@@ -12,7 +12,7 @@ Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kr
 - [ ] Probe 4: Zwischenablage unter Wayland und X11 (Text, Primary Selection, Bild)
 - [ ] Probe 5: tmux-Steuermodus mit Claude Code
 - [ ] Probe 6: Hook-Verhalten im Automodus
-- [ ] Probe 7: `#[gpui::test]` ohne Fenster
+- [x] Probe 7: `#[gpui::test]` ohne Fenster (Ergebnis: läuft ohne Bildschirm-Server)
 - [x] Cargo-Workspace nach dem Aufbau in `CLAUDE.md` anlegen
 - [ ] Automatische Builds und Tests für aarch64 und x86-64
 - [ ] Versionen aller Bausteine festlegen und pinnen

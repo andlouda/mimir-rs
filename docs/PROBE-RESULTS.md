@@ -57,6 +57,36 @@ Die Warnung zu "org.a11y.Bus" (zbus) betrifft nur die Bedienungshilfen-Schnittst
 - Derselbe Test auf x86-64 mit einer gewöhnlichen GPU.
 - Ob ein neuerer Mesa-Treiber den Fehler behebt (auf dem Rechner standen 200 Paket-Updates aus).
 
+## Probe 7: `#[gpui::test]` ohne Fenster
+
+**Datum:** 18. Dezember 2026
+**Programm:** `crates/mimir-ui/tests/headless_probe.rs` (GPUI 0.3.0 mit dem Feature `test-support` als Dev-Abhängigkeit)
+
+### Befehl
+
+```sh
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_SESSION_TYPE XDG_RUNTIME_DIR="$(mktemp -d)" \
+  cargo test -p mimir-ui --test headless_probe
+```
+
+Das leere `XDG_RUNTIME_DIR` schließt aus, dass der Test heimlich den laufenden Wayland-Server findet.
+
+### Beobachtung
+
+- Der Test öffnet über `TestAppContext::add_window_view` ein Testfenster mit einer Ansicht, schickt mit `simulate_click` zwei Mausklicks und liest den Zähler der Ansicht: 0, 1, 2. Ergebnis: `1 passed`, Laufzeit unter 0,01 Sekunden.
+- Es läuft kein Bildschirm-Server und kein Vulkan-Treiber mit; das Testfenster ist GPUIs `TestWindow`.
+- Erster Debug-Build von GPUI für den Test: 3 Minuten 18 Sekunden. Neubau nach einer Änderung am Test: rund 9 Sekunden.
+- Das Feature `test-support` verändert in GPUI auch Code außerhalb der Tests (zum Beispiel `executor.rs`). Es darf deshalb nur als Dev-Abhängigkeit aktiv sein, nie im ausgelieferten Programm.
+
+### Entscheidung
+
+- Oberflächentests laufen wie geplant mit `#[gpui::test]` in `cargo test`, ohne Bildschirm-Server.
+- `gpui` mit `test-support` steht nur unter `[dev-dependencies]`. Probe-Programme mit echtem Fenster liegen in `probe/` und nicht als Beispiele in `mimir-ui`, weil Beispiele die Dev-Abhängigkeiten mitbekommen.
+
+### Noch offen
+
+- Ob die Testumgebung echte Schriftmaße liefert (wichtig, um in Tests Pixel auf Zellen abzubilden), klärt Probe 2.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |
@@ -66,4 +96,3 @@ Die Warnung zu "org.a11y.Bus" (zbus) betrifft nur die Bedienungshilfen-Schnittst
 | 4 | Zwischenablage unter Wayland und X11, inklusive Primary Selection und Bildern | Text und ein PNG lassen sich in beiden Umgebungen lesen und schreiben |
 | 5 | tmux-Steuermodus mit Claude Code im Pane | Ausgabe kommt vollständig in Mimirs eigenes Gitter; Entscheidung Steuermodus oder Rückfall |
 | 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus | belegt, ob eine Ablehnung auch bei abgeschalteter Rechteprüfung blockiert, und wie lange der Hook warten darf |
-| 7 | `#[gpui::test]` ohne Fenster auf dem Pi | ein UI-Test läuft in `cargo test` ohne Bildschirm-Server |
