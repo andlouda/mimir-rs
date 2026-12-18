@@ -1,0 +1,531 @@
+//! The terminal pane: paints a `mimir_term::Terminal` and owns selection,
+//! scrolling and copying. The program in the pane never draws a selection
+//! and never sees the mouse (docs/SPEC.md, section "Terminal und Copy/Paste").
+
+use std::time::Duration;
+
+use gpui::{
+    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds,
+    ClipboardItem, ContentMask, Context, DispatchPhase, ElementId, Entity, FocusHandle, Focusable,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style,
+    Task, TextAlign, TextRun, Window,
+};
+use mimir_term::{GridPoint, Selection, Terminal};
+
+actions!(
+    terminal,
+    [
+        /// Copies the selection to the clipboard.
+        Copy
+    ]
+);
+
+const KEY_CONTEXT: &str = "Terminal";
+// Font and colours become settings and a theme in milestone 1.
+const FONT_FAMILY: &str = "DejaVu Sans Mono";
+const FONT_SIZE: f32 = 14.;
+const LINE_HEIGHT: f32 = 18.;
+const BACKGROUND: u32 = 0x0c0e14;
+const FOREGROUND: u32 = 0xd0d4dc;
+const CURSOR: u32 = 0xd0d4dc80;
+/// Background of selected cells.
+pub const SELECTION_BACKGROUND: u32 = 0x264f78;
+/// How often the view scrolls while a drag is held outside the pane.
+const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Registers the key bindings of the terminal pane.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("ctrl-shift-c", Copy, Some(KEY_CONTEXT))]);
+}
+
+/// Where the grid was painted in the last frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub bounds: Bounds<Pixels>,
+    pub cell_width: Pixels,
+    pub line_height: Pixels,
+}
+
+impl Geometry {
+    /// The middle of a cell of the view, in window coordinates.
+    pub fn cell_center(&self, row: usize, column: usize) -> Point<Pixels> {
+        point(
+            self.bounds.origin.x + self.cell_width * column + self.cell_width / 2.,
+            self.bounds.origin.y + self.line_height * row + self.line_height / 2.,
+        )
+    }
+}
+
+/// A left button held down after a press inside the pane.
+struct Drag {
+    /// The pressed cell.
+    anchor: GridPoint,
+    /// Where the pointer is now; it may be outside the pane and the window.
+    position: Point<Pixels>,
+}
+
+/// One terminal pane.
+pub struct TerminalView {
+    terminal: Terminal,
+    selection: Option<Selection>,
+    focus_handle: FocusHandle,
+    geometry: Option<Geometry>,
+    drag: Option<Drag>,
+    autoscroll: Option<Task<()>>,
+    /// Wheel movement that did not add up to a whole row yet, in pixels.
+    scroll_remainder: f32,
+}
+
+impl TerminalView {
+    pub fn new(terminal: Terminal, cx: &mut Context<Self>) -> Self {
+        Self {
+            terminal,
+            selection: None,
+            focus_handle: cx.focus_handle(),
+            geometry: None,
+            drag: None,
+            autoscroll: None,
+            scroll_remainder: 0.,
+        }
+    }
+
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
+    /// Where the grid was painted last; `None` before the first frame.
+    pub fn geometry(&self) -> Option<Geometry> {
+        self.geometry
+    }
+
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
+    }
+
+    /// The selected text as it is copied, see `Terminal::text_between`.
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection?.range();
+        Some(self.terminal.text_between(start, end))
+    }
+
+    /// Feeds program output into the grid.
+    pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.terminal.feed(bytes);
+        cx.notify();
+    }
+
+    /// Scrolls the view; positive `rows` go back into the scrollback.
+    pub fn scroll_display(&mut self, rows: i32, cx: &mut Context<Self>) {
+        self.terminal.scroll_display(rows);
+        self.extend_selection();
+        cx.notify();
+    }
+
+    /// The cell under a position; positions outside snap to the nearest cell.
+    fn cell_at(&self, position: Point<Pixels>) -> Option<GridPoint> {
+        let geometry = self.geometry?;
+        let x = (position.x - geometry.bounds.origin.x).max(px(0.));
+        let y = (position.y - geometry.bounds.origin.y).max(px(0.));
+        let column = ((x / geometry.cell_width).floor() as usize).min(self.terminal.columns() - 1);
+        let row =
+            ((y / geometry.line_height).floor() as usize).min(self.terminal.screen_lines() - 1);
+        Some(self.terminal.viewport_to_grid(row, column))
+    }
+
+    /// The end of the selection for a pointer position. Above the pane it is
+    /// the first cell of the view, below it the last one, so that a drag over
+    /// the edge takes whole rows.
+    fn head_at(&self, position: Point<Pixels>) -> Option<GridPoint> {
+        let geometry = self.geometry?;
+        if position.y < geometry.bounds.top() {
+            Some(self.terminal.viewport_to_grid(0, 0))
+        } else if position.y >= geometry.bounds.bottom() {
+            let row = self.terminal.screen_lines() - 1;
+            let column = self.terminal.columns() - 1;
+            Some(self.terminal.viewport_to_grid(row, column))
+        } else {
+            self.cell_at(position)
+        }
+    }
+
+    /// Rows to scroll per tick for a pointer outside the pane: positive above
+    /// it, negative below, faster the further away, at most one screen.
+    fn autoscroll_rows(&self, position: Point<Pixels>) -> i32 {
+        let Some(geometry) = self.geometry else {
+            return 0;
+        };
+        let distance = if position.y < geometry.bounds.top() {
+            geometry.bounds.top() - position.y
+        } else if position.y >= geometry.bounds.bottom() {
+            position.y - geometry.bounds.bottom()
+        } else {
+            return 0;
+        };
+        let rows = 1 + (distance / geometry.line_height).floor() as usize;
+        let rows = rows.min(self.terminal.screen_lines()) as i32;
+        if position.y < geometry.bounds.top() {
+            rows
+        } else {
+            -rows
+        }
+    }
+
+    fn mouse_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(anchor) = self.cell_at(position) else {
+            return;
+        };
+        self.selection = None;
+        self.drag = Some(Drag { anchor, position });
+        cx.notify();
+    }
+
+    fn mouse_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        drag.position = position;
+        self.extend_selection();
+
+        if self.autoscroll_rows(position) == 0 {
+            self.autoscroll = None;
+        } else if self.autoscroll.is_none() {
+            self.autoscroll = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(AUTOSCROLL_INTERVAL).await;
+                let keep_going = this
+                    .update(cx, |this, cx| this.autoscroll_tick(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Moves the end of the selection to the pointer. A selection only comes
+    /// into being once the pointer has left the pressed cell.
+    fn extend_selection(&mut self) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let Some(head) = self.head_at(drag.position) else {
+            return;
+        };
+        match self.selection.as_mut() {
+            Some(selection) => selection.set_head(head),
+            None if head != drag.anchor => {
+                let mut selection = Selection::new(drag.anchor);
+                selection.set_head(head);
+                self.selection = Some(selection);
+            }
+            None => {}
+        }
+    }
+
+    /// One step of scrolling while the pointer is held outside the pane.
+    /// Returns whether the timer should go on.
+    fn autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        let rows = self.autoscroll_rows(drag.position);
+        if rows == 0 {
+            return false;
+        }
+        self.terminal.scroll_display(rows);
+        self.extend_selection();
+        cx.notify();
+        true
+    }
+
+    /// Ends the drag. Selecting copies at once: to the clipboard and to the
+    /// primary selection.
+    fn mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_none() {
+            return;
+        }
+        self.autoscroll = None;
+        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let Some(geometry) = self.geometry else {
+            return;
+        };
+        let line_height = f32::from(geometry.line_height);
+        let delta = event.delta.pixel_delta(geometry.line_height);
+        self.scroll_remainder += f32::from(delta.y);
+        let rows = (self.scroll_remainder / line_height).trunc();
+        self.scroll_remainder -= rows * line_height;
+        if rows != 0. {
+            self.scroll_display(rows as i32, cx);
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// What the element paints: the text of every row of the view, the
+    /// selected columns of every row, and the cursor cell if it is in view.
+    fn frame(&self) -> Frame {
+        let columns = self.terminal.columns();
+        let range = self.selection.map(|selection| selection.range());
+        let mut rows = Vec::with_capacity(self.terminal.screen_lines());
+        let mut selected = Vec::with_capacity(self.terminal.screen_lines());
+        for row in 0..self.terminal.screen_lines() {
+            let line = self.terminal.viewport_to_grid(row, 0).line;
+            rows.push(SharedString::from(self.terminal.row_text(line)));
+            selected.push(range.and_then(|(start, end)| {
+                if line < start.line || line > end.line {
+                    return None;
+                }
+                let from = if line == start.line { start.column } else { 0 };
+                let to = if line == end.line {
+                    end.column + 1
+                } else {
+                    columns
+                };
+                Some((from, to))
+            }));
+        }
+        let cursor = self.terminal.cursor();
+        let cursor_row = cursor.line + self.terminal.display_offset() as i32;
+        let cursor = (0..self.terminal.screen_lines() as i32)
+            .contains(&cursor_row)
+            .then_some((cursor_row as usize, cursor.column));
+        Frame {
+            rows,
+            selected,
+            cursor,
+        }
+    }
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::copy))
+            .font_family(FONT_FAMILY)
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE_HEIGHT))
+            .text_color(rgb(FOREGROUND))
+            .child(TerminalElement { view: cx.entity() })
+    }
+}
+
+struct Frame {
+    rows: Vec<SharedString>,
+    /// Per row: the selected columns, end exclusive.
+    selected: Vec<Option<(usize, usize)>>,
+    /// Row and column of the cursor in the view.
+    cursor: Option<(usize, usize)>,
+}
+
+struct TerminalElement {
+    view: Entity<TerminalView>,
+}
+
+struct TerminalPrepaint {
+    hitbox: Hitbox,
+    geometry: Geometry,
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = TerminalPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        // Font, size and line height come from the style of the ancestors.
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let font_id = window.text_system().resolve_font(&text_style.font());
+        // The advance, not `em_width`: that one is the narrower glyph box.
+        let cell_width = window
+            .text_system()
+            .advance(font_id, font_size, 'm')
+            .map(|advance| advance.width)
+            .unwrap_or(font_size * 0.6);
+        TerminalPrepaint {
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            geometry: Geometry {
+                bounds,
+                cell_width,
+                line_height: window.line_height(),
+            },
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let geometry = prepaint.geometry;
+        let hitbox = prepaint.hitbox.clone();
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+
+        // Hands the geometry to the view without `cx.notify()`: this records
+        // where the grid is, it does not change what is shown.
+        let frame = self.view.update(cx, |view, _| {
+            view.geometry = Some(geometry);
+            view.frame()
+        });
+        let cell = |row: usize, from: usize, to: usize| {
+            Bounds::new(
+                point(
+                    bounds.origin.x + geometry.cell_width * from,
+                    bounds.origin.y + geometry.line_height * row,
+                ),
+                size(
+                    geometry.cell_width * to.saturating_sub(from),
+                    geometry.line_height,
+                ),
+            )
+        };
+
+        // Nothing clips to the element by itself.
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(fill(bounds, rgb(BACKGROUND)));
+            for (row, selected) in frame.selected.iter().enumerate() {
+                if let Some((from, to)) = *selected {
+                    window.paint_quad(fill(cell(row, from, to), rgb(SELECTION_BACKGROUND)));
+                }
+            }
+            if let Some((row, column)) = frame.cursor {
+                window.paint_quad(fill(cell(row, column, column + 1), rgba(CURSOR)));
+            }
+            for (row, text) in frame.rows.into_iter().enumerate() {
+                if text.is_empty() {
+                    continue;
+                }
+                let run = TextRun {
+                    len: text.len(),
+                    font: text_style.font(),
+                    color: text_style.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = window.text_system().shape_line(
+                    text,
+                    font_size,
+                    &[run],
+                    Some(geometry.cell_width),
+                );
+                let origin = point(
+                    bounds.origin.x,
+                    bounds.origin.y + geometry.line_height * row,
+                );
+                let _ = shaped.paint(
+                    origin,
+                    geometry.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        });
+
+        // Mouse listeners are window-wide and live for one frame.
+        window.on_mouse_event({
+            let view = self.view.clone();
+            let hitbox = hitbox.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && hitbox.is_hovered(window)
+                {
+                    view.update(cx, |view, cx| view.mouse_down(event.position, cx));
+                }
+            }
+        });
+        window.on_mouse_event({
+            let view = self.view.clone();
+            move |event: &MouseMoveEvent, phase, _window, cx| {
+                // No hitbox test: a drag goes on outside the pane. Pointer
+                // capture does not help, the hitbox is new in every frame.
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                view.update(cx, |view, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        view.mouse_drag(event.position, cx);
+                    } else {
+                        // The release happened where the window did not see it.
+                        view.mouse_up(cx);
+                    }
+                });
+            }
+        });
+        window.on_mouse_event({
+            let view = self.view.clone();
+            move |event: &MouseUpEvent, phase, _window, cx| {
+                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    view.update(cx, |view, cx| view.mouse_up(cx));
+                }
+            }
+        });
+        window.on_mouse_event({
+            let view = self.view.clone();
+            move |event: &ScrollEvent, phase, window, cx| {
+                // Not `is_hovered`: that is false after any key press.
+                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                    view.update(cx, |view, cx| view.scroll(event, cx));
+                }
+            }
+        });
+    }
+}

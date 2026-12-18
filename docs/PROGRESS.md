@@ -7,14 +7,14 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 ## In Arbeit
 - Probe 2 (Terminal-Element auf GPUI mit eigener Auswahl), zerlegt in:
   1. [x] `mimir-term`: Gitter über `alacritty_terminal`, eigene Auswahl, Kopierregeln; Abnahmetest 1 und 2 auf Gitter-Ebene.
-  2. [ ] `mimir-ui`: GPUI als Abhängigkeit (`gpui = "=0.3.0"`, `gpui_platform` wie in `probe/Cargo.toml`), Terminal-Element, das die Zeilen aus `Terminal::row_text` zeichnet und die Auswahl hervorhebt.
-  3. [ ] Maus: Drücken/Ziehen/Loslassen auf Zellen abbilden, Ziehen über den Rand scrollt in den Verlauf (`scroll_display` + `viewport_to_grid`).
+  2. [x] `mimir-ui`: Terminal-Element in `crates/mimir-ui/src/terminal.rs`, zeichnet die Zeilen aus `Terminal::row_text`, Auswahl und Cursor.
+  3. [x] Maus: Drücken/Ziehen/Loslassen auf Zellen, Ziehen über den Rand scrollt per Zeitgeber in den Verlauf, Rad, Kopieren beim Loslassen (Zwischenablage und Primary) und mit Strg+Shift+C. Abnahmetest 1 und 2 mit simulierter Maus in `crates/mimir-ui/tests/terminal_selection.rs`.
   4. [ ] Prototyp-Programm mit lokalem PTY oder eingespeister Ausgabe; Abnahmetest 1 und 2 im Prototyp, Start unter Xvfb mit Software-Rendering, Bildschirmfoto; Eintrag in `PROBE-RESULTS.md`, Häkchen setzen.
 
 ## Angefangen, noch zu prüfen und zu Ende zu führen
 - Probe 6: Dokumentation ausgewertet und in `PROBE-RESULTS.md` eingetragen, Versuchsskript in `probe/hook-probe/`. Der Versuch selbst wartet auf die Zustimmung des Nutzers (`BLOCKED.md`); das Häkchen bleibt bis dahin offen.
 - Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
-- Probe 2: Vorarbeit zur GPUI-Schnittstelle in `recovered/gpui-element-api-research/` (`gpui-api-brief.md`, `apicheck/api_check.rs`).
+- Probe 2: Die Vorarbeit zur GPUI-Schnittstelle in `recovered/gpui-element-api-research/gpui-api-brief.md` hat sich beim Bauen bestätigt; für Teilschritt 4 und Probe 3 weiter als Nachschlagewerk nutzen.
 
 ## Erledigt (neueste zuerst)
 - 19.12.2026 Probe 4: Zwischenablage über GPUI trägt für Text, Primary Selection und Bild lesen, unter X11 und Wayland (`probe/clipboard-probe.sh all`: 24 bestanden, 4 Lücken beim Bild schreiben).
@@ -34,6 +34,8 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - tmux-Steuermodus: Blöcke mit Flags 0 in `%begin` gehören zum Startbefehl und können nach der ersten eigenen Antwort kommen. Vergleiche mit `capture-pane` nur, wenn keine synchronisierte Ausgabe offen ist.
 - Zwischenablage: GPUI setzt sie unter Wayland nur nach einem Tastendruck oder Mausklick im Fenster und schreibt nie Bilder. Ein Lesen im schreibenden Prozess kommt aus GPUIs eigener Kopie; Tests brauchen einen zweiten Prozess (`probe/clipboard-helper.py`).
 - Server im Hintergrund in Skripten mit `(exec env -i ... server) &` starten. Ohne `exec` ist `$!` nur die Subshell, und der Server überlebt das Skript.
+- Terminal-Element, bewusst noch nicht gebaut (Meilenstein 1): Farben und Attribute je Zelle, breite Zeichen im Raster (`shape_line` mit `force_width` zählt Glyphen, nicht Spalten), Größe des Gitters an das Pane anpassen, Auswahl mitwandern lassen, wenn während des Markierens neue Ausgabe kommt, Shift+Ziehen bei Programmen mit Mausmodus, Einfügen.
+- GPUI-Tests haben Platzhalter-Schriftmaße (Zeichenbreite 0,6 der Schriftgröße). Positionen immer aus `TerminalView::geometry()` ableiten. `run_until_parked` bewegt die Uhr nicht; Zeitgeber laufen mit `cx.executor().advance_clock(..)`.
 - Noch nicht umgesetzt (Meilenstein 1, nicht Probe 2): Rahmenzeichen von Agenten-Boxen entfernen, "Ausgabe des letzten Befehls kopieren" (braucht Befehlsgrenzen). In der Probe steht `Terminal::all_text()` für "per Befehl kopieren".
 - Vorhanden: `tmux`, `Xvfb`, `xsel`, `grim`, `scrot`, `labwc`, `wayfire`. Nicht gefunden: `weston`, `sway`, `cage`, `wl-copy`, `wl-paste`, `xclip`. Unsichtbarer Wayland-Server: `labwc` oder `wayfire` mit `WLR_BACKENDS=headless` und eigenem `XDG_RUNTIME_DIR`.
 - Auf dem Rechner läuft die echte Sitzung des Nutzers (`wayland-0`, `:0`). GUI-Programme immer mit `env -u WAYLAND_DISPLAY -u DISPLAY` und eigenem Server starten, nie dort Fenster öffnen oder die Zwischenablage anfassen.

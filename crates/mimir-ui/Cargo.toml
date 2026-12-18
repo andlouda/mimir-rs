@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+gpui.workspace = true
+mimir-term.workspace = true
 
 [lints]
 workspace = true

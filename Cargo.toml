@@ -19,6 +19,7 @@ rust-version = "1.100"
 
 # Internal crates are added here as soon as another crate uses them.
 [workspace.dependencies]
+mimir-term = { path = "crates/mimir-term" }
 alacritty_terminal = "=0.26.0"
 # GPUI is pre-1.0 and pinned; updating it is a deliberate, separate change.
 gpui = "=0.3.0"
