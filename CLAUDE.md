@@ -70,6 +70,15 @@ export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json
 
 Mimir selbst bekommt dafür eine Einstellung und einen Startschalter; auf der Pi-GPU ist Software-Rendering der Standard.
 
+### Wichtig: Last auf dem Pi
+
+Am 18. Dezember 2026 haben rund zwölf gleichzeitige Agenten mit mehreren Builds den Pi eingefroren; nur ein harter Neustart half. Deshalb gilt auf diesem Rechner:
+
+- Höchstens zwei Unteragenten gleichzeitig, keine Workflows mit Auffächerung. Im Zweifel selbst und nacheinander arbeiten.
+- Immer nur ein `cargo`- oder `rustc`-Lauf gleichzeitig, immer in das gemeinsame `target/` auf der NVMe.
+- Kein `CARGO_TARGET_DIR` und keine Ergebnisse unter `/tmp`: `/tmp` liegt auf der SD-Karte und wird beim Start geleert.
+- Vor schweren Schritten `uptime` und `free -m` prüfen; bei Last über 4 oder weniger als 4 GB verfügbarem Speicher nichts dazustarten.
+
 ### Systempakete zum Bauen
 
 ```sh
