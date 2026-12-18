@@ -1,0 +1,108 @@
+# Meilensteine
+
+Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kriterium nachweislich erfüllt ist, nicht wenn der Code geschrieben ist. Einzelheiten zu jeder Funktion stehen in `SPEC.md`.
+
+## Meilenstein 0: Technik-Proben
+
+**Fertig, wenn:** zu jeder Probe eine Entscheidung in `PROBE-RESULTS.md` steht.
+
+- [x] Probe 1: GPUI auf dem Raspberry Pi (Ergebnis: Software-Rendering nötig)
+- [ ] Probe 2: Terminal-Element auf GPUI mit eigener Auswahl
+- [ ] Probe 3: Textauswahl über Markdown
+- [ ] Probe 4: Zwischenablage unter Wayland und X11 (Text, Primary Selection, Bild)
+- [ ] Probe 5: tmux-Steuermodus mit Claude Code
+- [ ] Probe 6: Hook-Verhalten im Automodus
+- [ ] Probe 7: `#[gpui::test]` ohne Fenster
+- [ ] Cargo-Workspace nach dem Aufbau in `CLAUDE.md` anlegen
+- [ ] Automatische Builds und Tests für aarch64 und x86-64
+- [ ] Versionen aller Bausteine festlegen und pinnen
+- [ ] Fehlerbericht zum V3D-Scrollfehler an das GPUI-Projekt
+
+Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung Tauri. Das ist dann zuerst eine Änderung an `SPEC.md`.
+
+## Meilenstein 1: Terminal-Kern
+
+**Fertig, wenn:** Abnahmetests 1, 2 und 5 lokal bestehen, unter Wayland und X11, mit und ohne tmux.
+
+- [ ] Lokale Panes über PTY
+- [ ] Terminal-Gitter und Verlauf in `mimir-term`, ohne Fenster testbar
+- [ ] Auswahl: weiche Umbrüche als eine Zeile, Leerzeichen am Zeilenende entfernen, Weiterziehen in den Verlauf
+- [ ] Kopieren beim Markieren, Strg+Shift+C, Rechtsklick, Primary Selection
+- [ ] Einfügen immer geklammert (Strg+Shift+V, Rechtsklick, Mittelklick)
+- [ ] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren"
+- [ ] Splits als Baum, per Drag umsortieren
+- [ ] Suche im Verlauf
+- [ ] Einstellung und Startschalter für den Zeichenweg (GPU oder Software)
+- [ ] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen
+- [ ] Gesamt-App-Test unter unsichtbarem Bildschirm-Server
+
+## Meilenstein 2: SSH
+
+**Fertig, wenn:** Abnahmetests 1 bis 5 über SSH bestehen und eine Sitzung App-Neustart und Verbindungsabbruch übersteht.
+
+- [ ] SSH-Profile (Datei), Import von `ssh_profiles.json` und `known_hosts` der Go-Version
+- [ ] Weg 1: System-OpenSSH im PTY, ControlMaster als Seitenkanal
+- [ ] Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort, Host-Schlüssel-Bestätigung
+- [ ] Jump Hosts, lokale und entfernte Port-Weiterleitung (Kern; Oberfläche in Meilenstein 6)
+- [ ] Persistenz-Modus je Profil: tmux (Standard) oder nackt
+- [ ] tmux fehlt: erkennen, Paketbefehl anzeigen, nur nach Bestätigung ausführen
+- [ ] Verlauf mit tmux nach dem Ergebnis von Probe 5
+- [ ] Shell-Einstellungen ohne Dateien (bash)
+- [ ] Bild aus der Zwischenablage auf den Host hochladen, Pfad einfügen, Fortschritt und Fehler sichtbar
+- [ ] Datei per Drag auf den Host hochladen
+- [ ] OSC 52: Schreiben je Profil schaltbar (Standard aus), Lesen nie
+- [ ] Secrets: Schlüsselbund, verschlüsselte Datei (Argon2id), FIDO2, Export und Import
+- [ ] Wiederverbinden nach Abbruch
+
+## Meilenstein 3: Agenten sehen
+
+**Fertig, wenn:** Abnahmetests 3 und 6 bestehen und ein wartender Agent auf einem SSH-Host binnen 3 Sekunden in der Inbox erscheint.
+
+- [ ] Erkennung von Claude Code und OpenCode im Pane, lokal und über SSH
+- [ ] Sitzungsdateien von Claude Code lesen (lokal und über den Seitenkanal)
+- [ ] OpenCode-Daten lokal; Weg über SSH klären (offener Punkt)
+- [ ] Zustand je Agent: arbeitet, wartet, fertig; laufender Tool-Aufruf mit Dauer
+- [ ] Sidebar nach Host und Git-Verzeichnis, Branch oder Worktree je Zeile
+- [ ] Agent-Panel: Antwort (formatiert, Codeblöcke mit Kopierknopf), Zustand
+- [ ] Links über Zeilenumbrüche hinweg; MR- und Issue-Verweise über das Git-Remote auflösen
+- [ ] "Letzte Agenten-Antwort kopieren" aus der Sitzungsdatei
+- [ ] Inbox über alle Hosts
+- [ ] Desktop-Meldung (nur Metadaten)
+- [ ] Kleine Lastanzeige im Pane-Kopf
+
+## Meilenstein 4: Agenten kontrollieren
+
+**Fertig, wenn:** ein unbekannter Befehl im Automodus auf die Antwort des Nutzers wartet und die Zeitleisten-Datei mit dem Format der Go-Version lesbar ist.
+
+- [ ] `mimir-hook` und Installation der Hooks, lokal und auf SSH-Hosts, nur nach Erlaubnis
+- [ ] Rückkanal über SSH: zurückgeleiteter Socket, Rückfall Postfach-Verzeichnis
+- [ ] Einmal-Freigabe: Regeldatei je Host, Inbox-Eintrag mit vier Antworten, Blockieren bei Zeitablauf oder fehlendem Mimir
+- [ ] Zeitleiste: Hook-Ereignisse, Telemetrie-Empfänger (auch über SSH zurückgeleitet), Prozess- und Netzbeobachtung lokal, Schwärzung
+- [ ] Zeitleisten-Reiter im Agent-Panel, Unteragenten eingerückt
+- [ ] Sitzungs-Browser mit Volltextsuche und "Fortsetzen"
+- [ ] Token- und Kostenübersicht mit änderbarer Preistabelle
+
+## Meilenstein 5: Kern als Prozess und eingebaute KI
+
+**Fertig, wenn:** die KI "wer wartet und warum?" korrekt beantwortet und ein Aufruf über der erlaubten Stufe abgelehnt und protokolliert wird.
+
+- [ ] Kern als eigener Prozess hinter einem Unix-Socket; Oberfläche als Client
+- [ ] Steuerschnittstelle vollständig, mit Rechte-Stufen 1 bis 4
+- [ ] Anbieter: OpenAI-kompatibler Endpunkt und Claude-API; Verbindungstest
+- [ ] Maskierte Brücke für ausgehende Aufrufe
+- [ ] Terminal-Inhalt als Daten übergeben, nie als Anweisung
+- [ ] Audit-Log jeder KI-Aktion
+- [ ] Notizen-Panel mit "An Agent senden"
+
+## Meilenstein 6: Abrundung
+
+**Fertig, wenn:** die Rust-Version die Go-Version im Alltag ersetzt.
+
+- [ ] Ordner in der Sidebar, Minimieren
+- [ ] Hintergrundbilder je Pane
+- [ ] Deutsch und Englisch
+- [ ] Audit-Log-Ansicht
+- [ ] Terminal-Mitschnitt mit einstellbarer Größe und Aufbewahrung
+- [ ] Port-Weiterleitung in der Oberfläche
+- [ ] Selbst-Update mit SHA256-Prüfung
+- [ ] Release-Builds auf Debian 12 für aarch64 und x86-64
