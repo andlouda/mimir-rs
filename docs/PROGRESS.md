@@ -2,7 +2,7 @@
 
 ## Stand
 Aktueller Meilenstein: 0
-Letzter Durchlauf: 18. Dezember 2026, Workspace, Probe 2 Teilschritt 1 und Probe 7 erledigt; Proben 4, 5, 6, Versionen, CI und Fehlerbericht laufen parallel.
+Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Probe 5 abgeschlossen. Angefangene Stände zu Proben 4 und 6, Versionen und CI liegen ungeprüft vor (siehe "Angefangen").
 
 ## In Arbeit
 - Probe 2 (Terminal-Element auf GPUI mit eigener Auswahl), zerlegt in:
@@ -11,15 +11,26 @@ Letzter Durchlauf: 18. Dezember 2026, Workspace, Probe 2 Teilschritt 1 und Probe
   3. [ ] Maus: Drücken/Ziehen/Loslassen auf Zellen abbilden, Ziehen über den Rand scrollt in den Verlauf (`scroll_display` + `viewport_to_grid`).
   4. [ ] Prototyp-Programm mit lokalem PTY oder eingespeister Ausgabe; Abnahmetest 1 und 2 im Prototyp, Start unter Xvfb mit Software-Rendering, Bildschirmfoto; Eintrag in `PROBE-RESULTS.md`, Häkchen setzen.
 
+## Angefangen, noch zu prüfen und zu Ende zu führen
+- Probe 6: Auswertung der Dokumentation in `recovered/work-probe6-hooks/` (Ergebnis, Frage an den Nutzer, Versuchsskript). Zitate vor dem Übernehmen gegen die Quelle prüfen; zwei von zwölf Stichproben waren nicht wörtlich.
+- Probe 4: `probe/src/bin/clipboard.rs` und `probe/clipboard-helper.py` liegen uncommittet im Arbeitsverzeichnis; gebaut und ausgewertet ist noch nichts.
+- Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
+- Probe 2: Vorarbeit zur GPUI-Schnittstelle in `recovered/gpui-element-api-research/` (`gpui-api-brief.md`, `apicheck/api_check.rs`).
+
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Probe 5: tmux-Steuermodus trägt; 10 Tests in `crates/mimir-term/tests/tmux_control.rs`, dazu ein von Hand gestarteter Test mit dem echten Claude Code. Zeichenverlust des Parsers bei geteilten Zeichen in `Terminal::feed` behoben.
 - 18.12.2026 Probe 7: `#[gpui::test]` läuft ohne Bildschirm-Server (`crates/mimir-ui/tests/headless_probe.rs`).
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- **Last auf dem Pi:** Am 18.12.2026 fror der Rechner mit rund zwölf parallelen Agenten ein (Last 9 bis 10, mehrere Builds zugleich), harter Neustart. Seitdem: höchstens zwei Unteragenten, ein Build gleichzeitig, nichts unter `/tmp` bauen oder ablegen (SD-Karte, wird beim Start geleert). Einzelheiten in `CLAUDE.md`, Abschnitt "Last auf dem Pi".
+- Zwischenergebnisse der abgebrochenen Agenten liegen in `recovered/` (nicht in Git, aus den Sitzungsprotokollen wiederhergestellt): je Agent ein Ordner mit `_STATE.md` und den geretteten Dateien. Ungeprüft; vor dem Übernehmen nachvollziehen.
 - `. "$HOME/.cargo/env"` vor jedem cargo-Aufruf. Netzwerk zu crates.io geht.
 - Cargo 1.100 warnt bei ungenutzten Abhängigkeiten (auch in `[workspace.dependencies]`); interne Crates deshalb erst eintragen, wenn sie benutzt werden.
 - `alacritty_terminal` 0.26.0: `Term::new(Config, &impl Dimensions, VoidListener)`, Parser ist `alacritty_terminal::vte::ansi::Processor` (`advance(&mut term, bytes)`). `Term::bounds_to_string(start, end)` lässt den Umbruch bei `WRAPLINE` schon weg und behandelt Tabs und breite Zeichen; Mimir entfernt danach nur noch Leerzeichen am Ende jeder Zeile. Zeilen im Verlauf haben negative Nummern (`Line(-1)` ist die zuletzt herausgescrollte).
 - Leerzeichen mit Hintergrundfarbe zählen für das Gitter als Inhalt; ohne eigenes Abschneiden blieben sie in der Kopie.
+- Synchronisierte Ausgabe (`CSI ? 2026 h`): Der Parser hält sie zurück und beendet sie nicht von selbst. Meilenstein 1 braucht den Zeitablauf (`Processor::stop_sync` nach 150 ms); bisher gibt es nur `Terminal::sync_update_pending`.
+- tmux-Steuermodus: Blöcke mit Flags 0 in `%begin` gehören zum Startbefehl und können nach der ersten eigenen Antwort kommen. Vergleiche mit `capture-pane` nur, wenn keine synchronisierte Ausgabe offen ist.
 - Noch nicht umgesetzt (Meilenstein 1, nicht Probe 2): Rahmenzeichen von Agenten-Boxen entfernen, "Ausgabe des letzten Befehls kopieren" (braucht Befehlsgrenzen). In der Probe steht `Terminal::all_text()` für "per Befehl kopieren".
 - Vorhanden: `tmux`, `Xvfb`, `xsel`, `grim`, `scrot`, `labwc`, `wayfire`. Nicht gefunden: `weston`, `sway`, `cage`, `wl-copy`, `wl-paste`, `xclip`. Unsichtbarer Wayland-Server: `labwc` oder `wayfire` mit `WLR_BACKENDS=headless` und eigenem `XDG_RUNTIME_DIR`.
 - Auf dem Rechner läuft die echte Sitzung des Nutzers (`wayland-0`, `:0`). GUI-Programme immer mit `env -u WAYLAND_DISPLAY -u DISPLAY` und eigenem Server starten, nie dort Fenster öffnen oder die Zwischenablage anfassen.

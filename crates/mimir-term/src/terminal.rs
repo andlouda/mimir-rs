@@ -32,6 +32,8 @@ impl Dimensions for Size {
 pub struct Terminal {
     term: Term<VoidListener>,
     parser: Processor,
+    /// Start of a multi-byte character whose remaining bytes are still to come.
+    partial: Vec<u8>,
 }
 
 impl Terminal {
@@ -48,12 +50,34 @@ impl Terminal {
         Self {
             term: Term::new(config, &size, VoidListener),
             parser: Processor::new(),
+            partial: Vec::new(),
         }
     }
 
-    /// Feeds program output (bytes read from the PTY) into the grid.
+    /// Feeds program output (bytes read from the PTY) into the grid. A chunk
+    /// may end anywhere, also inside a multi-byte character.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        // The parser (vte 0.15.0) can drop a character when a chunk ends
+        // inside a multi-byte character (tests/split_feed.rs). An incomplete
+        // character therefore waits here until its remaining bytes arrive.
+        if self.partial.is_empty() {
+            let complete = len_without_partial_character(bytes);
+            self.parser.advance(&mut self.term, &bytes[..complete]);
+            self.partial.extend_from_slice(&bytes[complete..]);
+        } else {
+            let mut joined = std::mem::take(&mut self.partial);
+            joined.extend_from_slice(bytes);
+            let complete = len_without_partial_character(&joined);
+            self.parser.advance(&mut self.term, &joined[..complete]);
+            self.partial.extend_from_slice(&joined[complete..]);
+        }
+    }
+
+    /// Whether the program began a synchronized update (`CSI ? 2026 h`) and
+    /// has not ended it yet. Until it ends the parser holds the output back,
+    /// so the grid still shows the frame before the update.
+    pub fn sync_update_pending(&self) -> bool {
+        self.parser.sync_timeout().sync_timeout().is_some()
     }
 
     /// Changes the grid size; soft-wrapped lines reflow.
@@ -148,5 +172,37 @@ impl Terminal {
             Line(point.line.clamp(top, bottom)),
             Column(point.column.min(self.columns() - 1)),
         )
+    }
+}
+
+/// Length of `bytes` without an incomplete UTF-8 character at the end.
+fn len_without_partial_character(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    for back in 1..=len.min(3) {
+        let needed = match bytes[len - back] {
+            0x80..=0xBF => continue,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        return if needed > back { len - back } else { len };
+    }
+    len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::len_without_partial_character;
+
+    #[test]
+    fn an_incomplete_character_at_the_end_is_left_out() {
+        assert_eq!(len_without_partial_character("aä✓".as_bytes()), 6);
+        assert_eq!(len_without_partial_character(b"a\xc3"), 1);
+        assert_eq!(len_without_partial_character(b"a\xe2\x9c"), 1);
+        assert_eq!(len_without_partial_character(b"\xf0\x9f\x8e"), 0);
+        // Continuation bytes without a start are not held back.
+        assert_eq!(len_without_partial_character(b"\x9c\x93"), 2);
+        assert_eq!(len_without_partial_character(b""), 0);
     }
 }

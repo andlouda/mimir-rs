@@ -87,6 +87,56 @@ Das leere `XDG_RUNTIME_DIR` schließt aus, dass der Test heimlich den laufenden 
 
 - Ob die Testumgebung echte Schriftmaße liefert (wichtig, um in Tests Pixel auf Zellen abzubilden), klärt Probe 2.
 
+## Probe 5: tmux-Steuermodus mit Claude Code
+
+**Datum:** 19. Dezember 2026
+**Programme:** tmux 3.3a (Debian 12), Claude Code 2.1.353, `alacritty_terminal` 0.26.0 (Parser `vte` 0.15.0)
+**Tests:** `crates/mimir-term/tests/tmux_control.rs`, `tests/split_feed.rs`, `tests/sync_update.rs`
+
+### Befehl
+
+```sh
+cargo test -p mimir-term                                                 # 10 tmux-Tests, laufen immer mit
+cargo test -p mimir-term --test tmux_control -- --ignored --nocapture    # echtes Claude Code, von Hand
+```
+
+Jeder Test startet einen eigenen tmux-Server (`tmux -L mimir-probe-<pid>-<n> -f /dev/null`) mit leerer Umgebung, hängt sich mit `-C` an, dekodiert `%output` und schreibt die Bytes in `mimir_term::Terminal`. Verglichen wird mit den Quelldaten und mit tmux' eigenem Gitter (`capture-pane`). Der Server des Nutzers und seine Konfiguration bleiben unberührt. 40 Durchläufe hintereinander ohne Fehler.
+
+### Beobachtung
+
+| Fall | Ergebnis |
+| --- | --- |
+| 5.000 Zeilen (Abnahmetest 2 durch tmux) | vollständig und byte-gleich im Rohstrom und im Gitter: 567.100 Bytes in rund 400 `%output`-Meldungen, davon 33 mitten in einem Zeichen geteilt |
+| Zeile mit 300 Zeichen bei 80 Spalten (Abnahmetest 1 durch tmux) | bleibt eine Zeile, getippt und von einem Programm ausgegeben |
+| `less` (und `vim`, wenn vorhanden) auf dem alternativen Bildschirm | nach jedem Schritt gleich wie in tmux |
+| Attrappe einer Vollbild-Agenten-Oberfläche (alternativer Bildschirm, Maus, Fokus, geklammertes Einfügen, synchronisierte Ausgabe, Scroll-Bereich, Farben, breite Zeichen) | Darstellung gleich wie in tmux; Mausklick, Fokus und ein Einfügen von 40 Zeilen kommen über `send-keys -H` byte-gleich beim Programm an |
+| Attrappe eines Agenten, der wie Claude Code ohne alternativen Bildschirm zeichnet (Bereich unten wird gelöscht und neu gezeichnet, fertige Zeilen wandern in den Verlauf) | an beliebigen Zeitpunkten gleich wie in tmux; der Verlauf enthält nur die fertigen Zeilen |
+| Größe ändern mit `refresh-client -C` | das Programm sieht die neue Größe nach 2 bis 250 ms; `%layout-change` markiert die Stelle im Strom, an der Mimirs Gitter folgen muss |
+| Wieder anhängen nach Abbruch | der neue Client bekommt keine alte Ausgabe; Verlauf, Bildschirm und Cursor lassen sich mit einer Befehlszeile (`display-message` und viermal `capture-pane`) holen, ohne dass dazwischen Ausgabe verloren geht oder doppelt ankommt |
+| Wieder anhängen, während `less` läuft | alternativer Bildschirm und der gesicherte Hauptbildschirm werden beide wiederhergestellt |
+| Claude Code 2.1.353, Startbildschirme (Farbschema, Anmeldeart) mit Wegwerf-`HOME` | 16 Vergleiche mit tmux ohne Abweichung, Verlauf danach gleich; eingeschaltete Modi: 25, 2004, 2031, 1004, 7; kein alternativer Bildschirm |
+
+Vier Dinge, die die Umsetzung wissen muss:
+
+1. **Zeichenverlust im Parser.** `vte` 0.15.0 verliert ein Zeichen, wenn ein Block nach dem ersten Byte eines Zwei-Byte-Zeichens endet (aus "ü ✓" wird "ü✓"). Das betrifft jede Quelle, auch ein lokales PTY. `Terminal::feed` hält deshalb ein unvollständiges Zeichen am Blockende zurück; `tests/split_feed.rs` prüft alle Schnittstellen.
+2. **Synchronisierte Ausgabe.** Zwischen `CSI ? 2026 h` und `CSI ? 2026 l` hält der Parser die Ausgabe absichtlich zurück, tmux 3.3a wendet sie sofort an. Die Gitter unterscheiden sich in dieser Zeit mit Absicht. Der Parser beendet eine offene Aktualisierung nicht von selbst: Der Besitzer muss nach 150 ms `stop_sync` aufrufen, sonst bleibt das Gitter stehen, wenn ein Programm mittendrin abbricht. Das ist noch nicht gebaut; `Terminal::sync_update_pending` zeigt den Zustand an.
+3. **Antwortblöcke zuordnen.** Der Block des Startbefehls (`new-session`, `attach-session`) kommt meist zuerst, in einem von 40 Versuchen aber erst nach der Antwort auf den ersten getippten Befehl. Das letzte Feld der Zeile `%begin <Zeit> <Nummer> <Flags>` unterscheidet sie: 1 für getippte Befehle, 0 für den Startbefehl.
+4. **Verlaufsgrenze.** tmux behält standardmäßig 2.000 Zeilen. Nach einem Abbruch lässt sich nur das wiederherstellen. Mimir muss `history-limit` setzen, bevor es das Pane anlegt.
+
+### Entscheidung
+
+- Der Steuermodus ist der Weg für Sitzungen mit tmux. Der Rückfall auf das Verfahren der Go-Version entfällt.
+- tmux zeichnet im Steuermodus nichts; Maus, Auswahl und Verlauf liegen damit allein bei Mimir, wie in der Spezifikation verlangt.
+- Mimir setzt für seine Sitzungen `history-limit` passend zum eigenen Verlauf und füllt das Gitter nach dem Wiederanhängen aus tmux.
+- Eingabe geht als Bytes über `send-keys -H`, Größenänderung über `refresh-client -C`.
+
+### Noch offen
+
+- Claude Code in einer angemeldeten Sitzung (laufende Antwort, Tool-Ausgaben, lange Sitzung) und OpenCode. Das braucht die echte Anmeldung des Nutzers und gehört zur selben Zustimmung wie der Versuch aus Probe 6.
+- Zeitablauf für synchronisierte Ausgabe (Punkt 2) in Meilenstein 1.
+- Andere tmux-Versionen als 3.3a; welche Mindestversion Mimir verlangt.
+- Flusskontrolle (`%pause`, `pause-after`) bei langsamer SSH-Verbindung und sehr viel Ausgabe; Verhalten über SSH überhaupt (Meilenstein 2).
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |
@@ -94,5 +144,4 @@ Das leere `XDG_RUNTIME_DIR` schließt aus, dass der Test heimlich den laufenden 
 | 2 | Terminal-Element auf GPUI mit eigener Auswahl über weiche Umbrüche und in den Verlauf hinein | Abnahmetest 1 und 2 aus der Spezifikation bestehen in einem Prototyp |
 | 3 | Textauswahl und Kopieren über formatierten Markdown-Text (Agent-Panel) | ein Codeblock lässt sich mit der Maus auswählen und byte-gleich kopieren |
 | 4 | Zwischenablage unter Wayland und X11, inklusive Primary Selection und Bildern | Text und ein PNG lassen sich in beiden Umgebungen lesen und schreiben |
-| 5 | tmux-Steuermodus mit Claude Code im Pane | Ausgabe kommt vollständig in Mimirs eigenes Gitter; Entscheidung Steuermodus oder Rückfall |
 | 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus | belegt, ob eine Ablehnung auch bei abgeschalteter Rechteprüfung blockiert, und wie lange der Hook warten darf |
