@@ -2,7 +2,7 @@
 
 ## Stand
 Aktueller Meilenstein: 0
-Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Probe 5 abgeschlossen. Angefangene Stände zu Proben 4 und 6, Versionen und CI liegen ungeprüft vor (siehe "Angefangen").
+Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Proben 4 und 5 abgeschlossen, Probe 6 bis auf den Versuch. Angefangene Stände zu Versionen, CI und Probe 2 liegen ungeprüft vor (siehe "Angefangen").
 
 ## In Arbeit
 - Probe 2 (Terminal-Element auf GPUI mit eigener Auswahl), zerlegt in:
@@ -13,11 +13,11 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 
 ## Angefangen, noch zu prüfen und zu Ende zu führen
 - Probe 6: Dokumentation ausgewertet und in `PROBE-RESULTS.md` eingetragen, Versuchsskript in `probe/hook-probe/`. Der Versuch selbst wartet auf die Zustimmung des Nutzers (`BLOCKED.md`); das Häkchen bleibt bis dahin offen.
-- Probe 4: `probe/src/bin/clipboard.rs` und `probe/clipboard-helper.py` liegen uncommittet im Arbeitsverzeichnis; gebaut und ausgewertet ist noch nichts.
 - Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
 - Probe 2: Vorarbeit zur GPUI-Schnittstelle in `recovered/gpui-element-api-research/` (`gpui-api-brief.md`, `apicheck/api_check.rs`).
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Probe 4: Zwischenablage über GPUI trägt für Text, Primary Selection und Bild lesen, unter X11 und Wayland (`probe/clipboard-probe.sh all`: 24 bestanden, 4 Lücken beim Bild schreiben).
 - 19.12.2026 Probe 6, Teil Dokumentation: Ablehnung durch einen `PreToolUse`-Hook blockiert laut Dokumentation in jedem Rechte-Modus; "blockiert bei fehlendem Mimir" braucht `onFailure: "block"` (Claude Code ab 2.1.295). Alle 50 Zitate gegen die Quelle geprüft.
 - 19.12.2026 Probe 5: tmux-Steuermodus trägt; 10 Tests in `crates/mimir-term/tests/tmux_control.rs`, dazu ein von Hand gestarteter Test mit dem echten Claude Code. Zeichenverlust des Parsers bei geteilten Zeichen in `Terminal::feed` behoben.
 - 18.12.2026 Probe 7: `#[gpui::test]` läuft ohne Bildschirm-Server (`crates/mimir-ui/tests/headless_probe.rs`).
@@ -32,6 +32,8 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - Leerzeichen mit Hintergrundfarbe zählen für das Gitter als Inhalt; ohne eigenes Abschneiden blieben sie in der Kopie.
 - Synchronisierte Ausgabe (`CSI ? 2026 h`): Der Parser hält sie zurück und beendet sie nicht von selbst. Meilenstein 1 braucht den Zeitablauf (`Processor::stop_sync` nach 150 ms); bisher gibt es nur `Terminal::sync_update_pending`.
 - tmux-Steuermodus: Blöcke mit Flags 0 in `%begin` gehören zum Startbefehl und können nach der ersten eigenen Antwort kommen. Vergleiche mit `capture-pane` nur, wenn keine synchronisierte Ausgabe offen ist.
+- Zwischenablage: GPUI setzt sie unter Wayland nur nach einem Tastendruck oder Mausklick im Fenster und schreibt nie Bilder. Ein Lesen im schreibenden Prozess kommt aus GPUIs eigener Kopie; Tests brauchen einen zweiten Prozess (`probe/clipboard-helper.py`).
+- Server im Hintergrund in Skripten mit `(exec env -i ... server) &` starten. Ohne `exec` ist `$!` nur die Subshell, und der Server überlebt das Skript.
 - Noch nicht umgesetzt (Meilenstein 1, nicht Probe 2): Rahmenzeichen von Agenten-Boxen entfernen, "Ausgabe des letzten Befehls kopieren" (braucht Befehlsgrenzen). In der Probe steht `Terminal::all_text()` für "per Befehl kopieren".
 - Vorhanden: `tmux`, `Xvfb`, `xsel`, `grim`, `scrot`, `labwc`, `wayfire`. Nicht gefunden: `weston`, `sway`, `cage`, `wl-copy`, `wl-paste`, `xclip`. Unsichtbarer Wayland-Server: `labwc` oder `wayfire` mit `WLR_BACKENDS=headless` und eigenem `XDG_RUNTIME_DIR`.
 - Auf dem Rechner läuft die echte Sitzung des Nutzers (`wayland-0`, `:0`). GUI-Programme immer mit `env -u WAYLAND_DISPLAY -u DISPLAY` und eigenem Server starten, nie dort Fenster öffnen oder die Zwischenablage anfassen.

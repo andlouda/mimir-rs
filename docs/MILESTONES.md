@@ -9,7 +9,7 @@ Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kr
 - [x] Probe 1: GPUI auf dem Raspberry Pi (Ergebnis: Software-Rendering nötig)
 - [ ] Probe 2: Terminal-Element auf GPUI mit eigener Auswahl
 - [ ] Probe 3: Textauswahl über Markdown
-- [ ] Probe 4: Zwischenablage unter Wayland und X11 (Text, Primary Selection, Bild)
+- [x] Probe 4: Zwischenablage unter Wayland und X11 (Text, Primary Selection, Bild) (Ergebnis: Text und Bild lesen gehen; Bild schreiben kann GPUI nicht und braucht Mimir nicht)
 - [x] Probe 5: tmux-Steuermodus mit Claude Code (Ergebnis: Steuermodus, kein Rückfall nötig)
 - [ ] Probe 6: Hook-Verhalten im Automodus
 - [x] Probe 7: `#[gpui::test]` ohne Fenster (Ergebnis: läuft ohne Bildschirm-Server)

@@ -87,6 +87,55 @@ Das leere `XDG_RUNTIME_DIR` schließt aus, dass der Test heimlich den laufenden 
 
 - Ob die Testumgebung echte Schriftmaße liefert (wichtig, um in Tests Pixel auf Zellen abzubilden), klärt Probe 2.
 
+## Probe 4: Zwischenablage unter Wayland und X11
+
+**Datum:** 19. Dezember 2026
+**Programme:** GPUI 0.3.0 (`probe/src/bin/clipboard.rs`), Xvfb (X.Org 1.21.1.7), labwc 0.8.4 ohne Bildschirm (`WLR_BACKENDS=headless`, Renderer pixman), xsel
+**Gegenstelle:** `probe/clipboard-helper.py`, ein eigener Client für X11 und Wayland nur mit der Python-Standardbibliothek, weil `wl-copy`, `wl-paste` und `xclip` auf dem Rechner fehlen. Er teilt keinen Code mit GPUI.
+
+### Befehl
+
+```sh
+cd probe && CARGO_TARGET_DIR=../target cargo build --bin clipboard && cd ..
+probe/clipboard-probe.sh all        # oder: x11, wayland
+```
+
+Das Skript startet einen eigenen Xvfb und ein eigenes labwc mit leerer Umgebung, eigenem `HOME` und eigenem `XDG_RUNTIME_DIR`. Die Sitzung und die Zwischenablage des Nutzers bleiben unberührt. Jede Übertragung geht über eine Prozessgrenze und wird mit `cmp` verglichen; ein Lesen im schreibenden Prozess beweist nichts, weil GPUI es aus der eigenen Kopie beantwortet.
+
+### Beobachtung
+
+| Übertragung | X11 | Wayland |
+| --- | --- | --- |
+| Text, GPUI schreibt, Gegenstelle liest (43 Bytes mit Umlauten, Tab, breiten Zeichen) | gleich | gleich |
+| Text, Gegenstelle schreibt, GPUI liest | gleich | gleich |
+| 5.000 Zeilen (338.834 Bytes), beide Richtungen | gleich | gleich |
+| Primary Selection, beide Richtungen | gleich | gleich |
+| PNG 64x48 (6.363 Bytes) und 700x500 (1.050.888 Bytes), GPUI liest | gleich | gleich |
+| PNG, GPUI schreibt | **geht nicht** | **geht nicht** |
+| Text zwischen zwei GPUI-Prozessen | gleich | gleich |
+| Stückweise Übertragung (INCR), GPUI liest Text und PNG | gleich | entfällt |
+| Text mit `xsel`, beide Richtungen | gleich | entfällt |
+| Leere Zwischenablage | "nichts vorhanden" | "nichts vorhanden" |
+
+24 Prüfungen bestanden, keine fehlgeschlagen, 4 Lücken (PNG schreiben).
+
+- **Bilder schreiben kann GPUI 0.3.0 nicht.** `write_to_clipboard` legt nur den Text eines Eintrags ab (X11: `set_text(item.text())` in `gpui_platform_linux`, `x11/client.rs`). Angeboten werden unter X11 `UTF8_STRING`, `text/plain;charset=utf-8` und `text/plain;charset=UTF-8`, unter Wayland `text/plain;charset=utf-8`, `UTF8_STRING` und `text/plain`. Im eigenen Prozess meldet GPUI das Bild trotzdem als vorhanden.
+- **Wayland verlangt eine Eingabe.** Ohne vorherigen Tastendruck oder Mausklick im Fenster setzt GPUI die Auswahl nicht: Das Programm bleibt ohne Besitz der Auswahl, andere Programme sehen nichts, und GPUI schreibt nur eine Warnung ins Log. Mit einem Tastendruck (im Versuch über eine virtuelle Tastatur) klappt es.
+- **X11 ohne Fenstermanager:** Das Fenster wird nie als aktiv gemeldet; die Zwischenablage geht trotzdem.
+
+### Entscheidung
+
+- GPUIs Zwischenablage reicht für das, was die Spezifikation verlangt: Text kopieren und einfügen, Primary Selection, und ein Bild aus der Zwischenablage lesen, um es zum Host hochzuladen.
+- Bilder in die Zwischenablage schreiben verlangt die Spezifikation nicht und wird nicht gebaut. Käme der Bedarf, bräuchte Mimir dafür eigenen Code neben GPUI.
+- Mimir setzt die Zwischenablage nur aus der Behandlung eines Tastendrucks oder Mausklicks im eigenen Fenster. Kopieren beim Markieren erfüllt das von selbst. Eine Aktion ohne Eingabe im Fenster (Steuerschnittstelle, eingebaute KI) kann unter Wayland nicht kopieren; die Steuerschnittstelle im Testmodus fragt deshalb Mimirs eigenen Stand ab, und der Gesamt-App-Test prüft die echte Zwischenablage mit der Gegenstelle aus dieser Probe.
+- Tests der Zwischenablage brauchen immer einen zweiten Prozess.
+
+### Noch offen
+
+- x86-64 und andere Wayland-Server als labwc (GNOME, KDE); dort fehlt der Gegenstelle möglicherweise das Protokoll, mit dem sie liest und schreibt.
+- Lesen unter Wayland ohne Fokus: nicht gemessen. Im Versuch hatte das lesende Fenster den Fokus.
+- Dateilisten in der Zwischenablage (für "Datei per Drag auf den Host" nicht nötig), Zwischenablage-Manager, sehr große Bilder.
+
 ## Probe 5: tmux-Steuermodus mit Claude Code
 
 **Datum:** 19. Dezember 2026
@@ -494,5 +543,4 @@ Kernserie: die ersten sieben Zeilen in beiden Modi, 14 Läufe. Zu beobachten je 
 | --- | --- | --- |
 | 2 | Terminal-Element auf GPUI mit eigener Auswahl über weiche Umbrüche und in den Verlauf hinein | Abnahmetest 1 und 2 aus der Spezifikation bestehen in einem Prototyp |
 | 3 | Textauswahl und Kopieren über formatierten Markdown-Text (Agent-Panel) | ein Codeblock lässt sich mit der Maus auswählen und byte-gleich kopieren |
-| 4 | Zwischenablage unter Wayland und X11, inklusive Primary Selection und Bildern | Text und ein PNG lassen sich in beiden Umgebungen lesen und schreiben |
 | 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus: Die Dokumentation ist ausgewertet (siehe oben), der Versuch steht aus | der Versuch aus `probe/hook-probe/` bestätigt oder widerlegt die Dokumentation am installierten Claude Code (wartet auf Zustimmung, `docs/BLOCKED.md`) |
