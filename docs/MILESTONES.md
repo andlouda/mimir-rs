@@ -13,7 +13,7 @@ Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kr
 - [ ] Probe 5: tmux-Steuermodus mit Claude Code
 - [ ] Probe 6: Hook-Verhalten im Automodus
 - [ ] Probe 7: `#[gpui::test]` ohne Fenster
-- [ ] Cargo-Workspace nach dem Aufbau in `CLAUDE.md` anlegen
+- [x] Cargo-Workspace nach dem Aufbau in `CLAUDE.md` anlegen
 - [ ] Automatische Builds und Tests für aarch64 und x86-64
 - [ ] Versionen aller Bausteine festlegen und pinnen
 - [ ] Fehlerbericht zum V3D-Scrollfehler an das GPUI-Projekt

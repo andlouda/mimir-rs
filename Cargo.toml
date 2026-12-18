@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mimir-core",
+    "crates/mimir-proto",
+    "crates/mimir-term",
+    "crates/mimir-ui",
+    "crates/mimir-agents",
+    "crates/mimir-hook",
+]
+# The milestone 0 GPUI probe keeps its own lockfile and target directory.
+exclude = ["probe"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.100"
+
+# Internal crates are added here as soon as another crate uses them.
+[workspace.dependencies]
+alacritty_terminal = "=0.26.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

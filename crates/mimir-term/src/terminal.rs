@@ -1,0 +1,152 @@
+//! Terminal state: grid, scrollback and the text extraction behind copying.
+
+use alacritty_terminal::event::VoidListener;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::vte::ansi::Processor;
+
+use crate::selection::GridPoint;
+
+struct Size {
+    columns: usize,
+    screen_lines: usize,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.screen_lines
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.screen_lines
+    }
+
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+/// One terminal: parser, visible grid and scrollback.
+pub struct Terminal {
+    term: Term<VoidListener>,
+    parser: Processor,
+}
+
+impl Terminal {
+    /// Creates an empty terminal with room for `scrollback` rows of history.
+    pub fn new(columns: usize, screen_lines: usize, scrollback: usize) -> Self {
+        let config = Config {
+            scrolling_history: scrollback,
+            ..Config::default()
+        };
+        let size = Size {
+            columns,
+            screen_lines,
+        };
+        Self {
+            term: Term::new(config, &size, VoidListener),
+            parser: Processor::new(),
+        }
+    }
+
+    /// Feeds program output (bytes read from the PTY) into the grid.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+    }
+
+    /// Changes the grid size; soft-wrapped lines reflow.
+    pub fn resize(&mut self, columns: usize, screen_lines: usize) {
+        self.term.resize(Size {
+            columns,
+            screen_lines,
+        });
+    }
+
+    pub fn columns(&self) -> usize {
+        self.term.columns()
+    }
+
+    pub fn screen_lines(&self) -> usize {
+        self.term.screen_lines()
+    }
+
+    /// Number of rows above the screen.
+    pub fn history_size(&self) -> usize {
+        self.term.history_size()
+    }
+
+    /// How many rows the view is scrolled back; 0 shows the live screen.
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// Scrolls the view; positive `rows` go back into the scrollback.
+    pub fn scroll_display(&mut self, rows: i32) {
+        self.term.scroll_display(Scroll::Delta(rows));
+    }
+
+    pub fn cursor(&self) -> GridPoint {
+        let point = self.term.grid().cursor.point;
+        GridPoint::new(point.line.0, point.column.0)
+    }
+
+    /// Grid position of a cell of the view, taking the scroll offset into account.
+    pub fn viewport_to_grid(&self, row: usize, column: usize) -> GridPoint {
+        GridPoint::new(row as i32 - self.display_offset() as i32, column)
+    }
+
+    /// Whether the row continues on the next row only because of the pane width.
+    pub fn row_wraps(&self, line: i32) -> bool {
+        let last = self.term.last_column();
+        self.term.grid()[Line(line)][last]
+            .flags
+            .contains(Flags::WRAPLINE)
+    }
+
+    /// Text of a single grid row, without trailing blanks.
+    pub fn row_text(&self, line: i32) -> String {
+        let end = self.columns() - 1;
+        self.text_between(GridPoint::new(line, 0), GridPoint::new(line, end))
+    }
+
+    /// Everything from the oldest scrollback row to the last row with content.
+    pub fn all_text(&self) -> String {
+        let start = GridPoint::new(-(self.history_size() as i32), 0);
+        let end = GridPoint::new(self.screen_lines() as i32 - 1, self.columns() - 1);
+        let text = self.text_between(start, end);
+        text.trim_end_matches('\n').to_owned()
+    }
+
+    /// Text between two cells (both inclusive, any order) as it is copied:
+    ///
+    /// - a row that wraps only because of the pane width continues without a
+    ///   line break,
+    /// - spaces at the end of every line are removed,
+    /// - line breaks written by the program are kept.
+    pub fn text_between(&self, a: GridPoint, b: GridPoint) -> String {
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let raw = self
+            .term
+            .bounds_to_string(self.clamp(start), self.clamp(end));
+
+        let mut text = String::with_capacity(raw.len());
+        for (index, line) in raw.split('\n').enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            text.push_str(line.trim_end_matches(' '));
+        }
+        text
+    }
+
+    fn clamp(&self, point: GridPoint) -> Point {
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.bottommost_line().0;
+        Point::new(
+            Line(point.line.clamp(top, bottom)),
+            Column(point.column.min(self.columns() - 1)),
+        )
+    }
+}
