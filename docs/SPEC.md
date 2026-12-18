@@ -137,7 +137,7 @@ Auswahl, Verlauf und Zwischenablage gehören immer Mimir, nie tmux und nie dem P
 
 ### Verlauf mit tmux
 
-Mimir führt den Verlauf selbst. Der bevorzugte Weg ist der Steuermodus von tmux, in dem tmux die rohe Ausgabe liefert und Mimir sie in sein eigenes Gitter schreibt. Ob das mit Agenten-Oberflächen sauber läuft, klärt Meilenstein 0. Der Rückfall ist das Verfahren der Go-Version mit unsichtbarem tmux und nachgeladenem Verlauf.
+Mimir führt den Verlauf selbst. Der bevorzugte Weg ist der Steuermodus von tmux, in dem tmux die rohe Ausgabe liefert und Mimir sie in sein eigenes Gitter schreibt. Probe 5 hat das bestätigt (`PROBE-RESULTS.md`): Die Ausgabe kommt vollständig und byte-gleich an, auch bei Agenten-Oberflächen. Der Rückfall auf das Verfahren der Go-Version entfällt. Mimir setzt für seine Sitzungen die Verlaufsgrenze von tmux passend zum eigenen Verlauf, damit sich das Gitter nach einem Abbruch wieder füllen lässt.
 
 ### Abnahmetests
 
@@ -192,7 +192,7 @@ Jeder Tool-Zugriff eines Agenten muss je Host einmal von dir bestätigt werden, 
 3. Sonst erscheint ein Eintrag in der Inbox. Du wählst: einmal erlauben, immer erlauben, ablehnen, immer ablehnen.
 4. Ablehnung blockiert den Aufruf, und der Agent bekommt deinen Grund zu lesen. Erlaubnis lässt den Aufruf in die normale Rechteprüfung des Agenten weiterlaufen.
 
-Der Hook kann nur verschärfen: Er lockert keine Verbotsregel des Agenten. Ist Mimir nicht erreichbar oder läuft die Wartezeit ab, wird der Aufruf blockiert. Die Regeln liegen in einer lesbaren Datei je Host und lassen sich in den Einstellungen ändern. Die Funktion ist je Host abschaltbar und braucht die Erlaubnis, Hooks auf dem Host einzutragen.
+Der Hook kann nur verschärfen: Er lockert keine Verbotsregel des Agenten und gibt nie selbst eine Erlaubnis aus. Ist Mimir nicht erreichbar oder läuft die Wartezeit ab, wird der Aufruf blockiert. Das verlangt laut Probe 6 den Eintrag `"onFailure": "block"` am Hook und damit Claude Code ab Version 2.1.295 auf dem Host; ohne ihn lässt Claude Code den Aufruf bei einem hängenden oder fehlenden Hook durch. Die Einmal-Freigabe schützt vor Fehlgriffen des Agenten. Sie ist keine Sperre gegen jemanden, der die Einstellungen des Kontos ändern darf, denn Hooks lassen sich dort abschalten. Die Regeln liegen in einer lesbaren Datei je Host und lassen sich in den Einstellungen ändern. Die Funktion ist je Host abschaltbar und braucht die Erlaubnis, Hooks auf dem Host einzutragen.
 
 Über SSH erreicht der Hook Mimir durch einen zurückgeleiteten Socket der bestehenden Verbindung. Fehlt der, dient ein Postfach-Verzeichnis auf dem Host als Rückfall, wie in der Go-Version.
 
@@ -311,7 +311,9 @@ Aufwandsschätzungen fehlen bewusst: Sie hängen am Ergebnis von Meilenstein 0.
 **Offene Punkte:**
 
 - [ ] OpenCode über SSH: Datenbank über den Seitenkanal abfragen oder kopieren? Klärung in Meilenstein 3.
-- [ ] Einmal-Freigabe im Automodus: Die Claude-Code-Dokumentation belegt, dass ein Hook einen Aufruf blockieren kann und dass Schweigen keine Erlaubnis ist. Ob eine Ablehnung auch bei abgeschalteter Rechteprüfung greift, prüft Meilenstein 0.
+- [ ] Einmal-Freigabe im Automodus: Laut Claude-Code-Dokumentation blockiert die Ablehnung eines Hooks in jedem Rechte-Modus, auch bei abgeschalteter Rechteprüfung (Probe 6 in `PROBE-RESULTS.md`). Die Bestätigung durch einen Versuch am installierten Claude Code steht aus und braucht deine Zustimmung (`BLOCKED.md`).
+- [ ] Einmal-Freigabe auf Hosts mit Claude Code vor 2.1.295: gar nicht anbieten, oder mit dem Hinweis, dass sie dort nicht blockiert, wenn Mimir fehlt?
+- [ ] Einmal-Freigabe: Standardwert der Wartezeit auf deine Antwort (Claude Code selbst nimmt 600 Sekunden).
 - [ ] Einmal-Freigabe für OpenCode: Gibt es dort einen gleichwertigen Hook?
 - [ ] Shell-Einstellungen ohne Dateien für zsh: zsh liest seine Startdateien aus einem Verzeichnis. Entweder nur bash unterstützen oder für zsh ein temporäres Verzeichnis zulassen.
 - [ ] Muster der Einmal-Freigabe: Wie grob darf „immer erlauben“ sein, zum Beispiel `git *` oder nur `git status`?

@@ -137,6 +137,357 @@ Vier Dinge, die die Umsetzung wissen muss:
 - Andere tmux-Versionen als 3.3a; welche Mindestversion Mimir verlangt.
 - Flusskontrolle (`%pause`, `pause-after`) bei langsamer SSH-Verbindung und sehr viel Ausgabe; Verhalten über SSH überhaupt (Meilenstein 2).
 
+## Probe 6: Hook-Verhalten im Automodus
+
+**Datum:** 18. und 19. Dezember 2026
+**Stand:** Nur die Dokumentation ist ausgewertet. Der Versuch mit Claude Code ist entworfen und ohne Claude Code durchgespielt, aber nicht ausgeführt: Er liefe mit der echten Anmeldung des Nutzers und braucht dessen Zustimmung (siehe `docs/BLOCKED.md`).
+**Installierte Version:** `claude --version` meldet `2.1.353 (Claude Code)`.
+**Quelle:** offizielle Claude-Code-Dokumentation unter `https://code.claude.com/docs/en/`, abgerufen am 18. Dezember 2026 als Markdown-Fassung (`<Seite>.md`): `hooks`, `hooks-guide`, `permissions`, `permission-modes`, `settings`, `settings-reference`, `headless`, `cli-reference`, `sub-agents`, `code-mode`, `claude-directory`, `env-vars`, `authentication`, `plugins/mods/overview`. Dazu `claude --help` lokal.
+
+**Befehle:**
+
+```sh
+curl -sS -L -o hooks.md https://code.claude.com/docs/en/hooks.md   # ebenso für die anderen Seiten
+claude --version
+claude --help
+```
+
+Alle Zitate unten sind wörtlich; Verweise im Fließtext der Quelle sind weggelassen, Auslassungen mit `[...]` markiert. "Nicht belegt" heißt: in den genannten Seiten nicht gefunden. Am 19. Dezember 2026 wurden alle 50 Zitat-Abschnitte maschinell gegen die neu abgerufenen Seiten geprüft: jeder steht wörtlich auf der genannten Seite.
+
+### Ergebnis in Kürze
+
+| Frage | Antwort laut Dokumentation | Durch Versuch bestätigt |
+| --- | --- | --- |
+| Blockiert eine Ablehnung des Hooks auch bei abgeschalteter Rechteprüfung? | Ja, ausdrücklich für `bypassPermissions` und `--dangerously-skip-permissions`, und "in every permission mode" (also auch `auto`) | nein, steht aus |
+| Wie lange darf der Hook warten? | Standard 600 Sekunden, je Hook über `timeout` (Sekunden) änderbar; eine Obergrenze ist nicht belegt | nein, steht aus |
+| Was passiert bei Zeitablauf? | Ohne Zusatz läuft der Aufruf weiter. Mit `"onFailure": "block"` (ab Claude Code 2.1.295) wird er blockiert | nein, steht aus |
+| Was passiert, wenn der Hook abstürzt oder fehlt? | Ohne Zusatz läuft der Aufruf weiter. Mit `"onFailure": "block"` wird er blockiert. Ausnahme: Klartext auf stdout mit Exit-Code 0 gilt nie als Fehler | nein, steht aus |
+| Kann ein "allow" des Hooks Verbotsregeln aushebeln? | Nein. Es überspringt aber die Rückfrage und kann im Modus `auto` die Prüfung durch den Klassifizierer überspringen | nein, steht aus |
+
+### Beobachtung
+
+#### a) Wie ein PreToolUse-Hook ablehnt und was der Agent sieht
+
+Zwei Wege, beide blockieren den Aufruf vor der Ausführung:
+
+1. Exit-Code 0 und genau ein JSON-Objekt auf stdout mit `hookSpecificOutput.hookEventName = "PreToolUse"`, `permissionDecision = "deny"` und `permissionDecisionReason`.
+2. Exit-Code 2; der Grund steht auf stderr.
+
+> `"deny"` prevents the tool call. `"ask"` prompts the user to confirm.
+
+> For `"deny"`, shown to Claude.
+
+Quelle: https://code.claude.com/docs/en/hooks#pretooluse-decision-control (Felder `permissionDecision` und `permissionDecisionReason`)
+
+> Claude Code reads the JSON decision, blocks the tool call, and shows Claude the reason.
+
+> The hook can deny the call, but staying silent doesn't approve it.
+
+Quelle: https://code.claude.com/docs/en/hooks#how-a-hook-resolves
+
+> Exit with code 2 to block the action. On events that can block, Claude Code stops the action: a `PreToolUse` hook blocks the tool call, for example, and a `UserPromptSubmit` hook rejects the prompt.
+
+> The message that comes with the block is your hook's stderr. If your hook also printed JSON that makes a blocking decision, Claude Code uses that decision's reason instead.
+
+> With this script registered as a `PreToolUse` hook on `Bash`, a command that starts with `rm` is blocked, and Claude receives the hook's stderr as the tool's error, prefixed with the event name, the tool name, and the hook's command:
+
+> PreToolUse:Bash hook error: [${CLAUDE_PROJECT_DIR}/.claude/hooks/no-rm.sh]: Blocked: rm commands are not allowed
+
+Quelle: https://code.claude.com/docs/en/hooks#exit-code-2
+
+Weitere Regeln, die den Entwurf betreffen:
+
+> Print nothing but the JSON object to stdout.
+
+Quelle: https://code.claude.com/docs/en/hooks#json-output
+
+> When multiple PreToolUse hooks return different decisions, precedence is `deny` > `defer` > `ask` > `allow`.
+
+Quelle: https://code.claude.com/docs/en/hooks#pretooluse-decision-control
+
+Für Exit-Code 2 zusammen mit gültigem JSON:
+
+> Blocking error. Claude Code still reads the fields, but a `PreToolUse` call stays blocked even if you return `"allow"` or `continue: false`.
+
+Quelle: https://code.claude.com/docs/en/hooks#exit-code-output
+
+Nicht belegt: der genaue Wortlaut, den der Agent bei einer Ablehnung per JSON liest (belegt ist nur, dass der Grund "shown to Claude" ist; das Format mit Präfix ist nur für Exit-Code 2 dokumentiert).
+
+#### b) Hooks und Ablehnung in den Rechte-Modi
+
+Die Modi heißen laut Hook-Eingabe `default` (in der Oberfläche "Manual"), `plan`, `acceptEdits`, `auto`, `dontAsk` und `bypassPermissions`. Die Dokumentation sagt für alle dasselbe:
+
+> With a hook in a settings file or a plugin's `hooks/hooks.json` you can't loosen restrictions past what permission rules allow, and a hook's `"deny"` holds in every permission mode:
+
+> a hook that returns `permissionDecision: "deny"` blocks the tool even in `bypassPermissions` mode or with `--dangerously-skip-permissions`. `PreToolUse` hooks fire before any permission-mode check, in every permission mode, including `dontAsk`. This lets you enforce policy that users can't bypass by changing their permission mode.
+
+Quelle: https://code.claude.com/docs/en/hooks-guide#hooks-and-permission-modes
+
+> PreToolUse hooks run before every tool call, whether or not it needs permission. PermissionRequest hooks run only when Claude Code is about to ask you for permission, or when it would otherwise auto-deny a call that can't prompt.
+
+Quelle: https://code.claude.com/docs/en/hooks#permissionrequest-input
+
+> A blocking hook also takes precedence over allow rules. A hook that exits with code 2 stops the tool call before permission rules are evaluated, so the block applies even when an allow rule would otherwise let the call proceed.
+
+Quelle: https://code.claude.com/docs/en/permissions#precedence-among-rules-hooks-and-mods
+
+Zur Einordnung von "Automodus": `--dangerously-skip-permissions` ist dasselbe wie der Modus `bypassPermissions`; `auto` ist ein eigener Modus mit Klassifizierer und inzwischen der Startmodus interaktiver Sitzungen.
+
+> Skip permission prompts. Equivalent to `--permission-mode bypassPermissions`.
+
+Quelle: https://code.claude.com/docs/en/cli-reference#cli-flags
+
+> With Claude Code v2.1.283 or later, auto mode is the built-in starting permission mode for interactive terminal and VS Code sessions on every plan and provider.
+
+Quelle: https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode
+
+Eine dokumentierte Einschränkung betrifft genau Rechner wie den Entwicklungsrechner (kein Organisations-Konto, keine verwalteten Einstellungen): Ein vom Nutzer installiertes Plugin mit eigenem Code ("mod") kann einen vom Hook blockierten Aufruf wieder freigeben.
+
+> Your machine might lack managed settings and a `managed-mcp.json` file, and your session might not use `/login` credentials for a Team or Enterprise plan. In that setup, a mod can approve a call your `PreToolUse` hook blocked.
+
+Quelle: https://code.claude.com/docs/en/hooks-guide#hooks-and-permission-modes
+
+Nicht belegt: ob der Hook im Modus `auto` auch für Aufrufe läuft, die der Klassifizierer schon abgelehnt hat (die Prüfung auf dem Server kann vor dem Hook liegen).
+
+#### c) Wartezeit des Hooks
+
+> By default, a `command`, `http`, or `mcp_tool` hook can run for 600 seconds, a `prompt` hook for 30, and an `agent` hook for 60. To change a hook's limit, set its `timeout` field.
+
+> When a `command`, `http`, or `mcp_tool` hook reaches its timeout, Claude Code cancels it and discards its output, unless it's a command hook running in the background with `async: true`. On most events, a timed-out hook renders no decision.
+
+> On `PreToolUse`, a timed-out `command`, `http`, or `mcp_tool` hook doesn't block the tool call, except for hooks whose failure blocks the action. The call continues through the normal permission flow, so don't count on a stalled hook to act as a gate. To block the call when the hook times out, set `onFailure: "block"`.
+
+Quelle: https://code.claude.com/docs/en/hooks#timeouts
+
+Das Feld `timeout` steht je Hook-Eintrag in der Einstellungsdatei und zählt in Sekunden ("Seconds before canceling.", https://code.claude.com/docs/en/hooks#common-fields).
+
+Folge für `bypassPermissions`: "normal permission flow" heißt dort, dass der Aufruf ohne Rückfrage ausgeführt wird. Ein Hook, der nur hängt, ist also kein Schutz.
+
+Abweichung im "Code Mode" (interaktive Sitzungen, in denen der Agent Code schreibt, der Tools aufruft): Dort wird ein Aufruf bei Zeitablauf schon ohne Zusatz abgelehnt.
+
+> by default, expect a refused tool call when a `PreToolUse` hook doesn't finish, and a call that can still run when the hook fails another way
+
+Quelle: https://code.claude.com/docs/en/code-mode#code-mode-limitations
+
+Nicht belegt: eine Obergrenze für `timeout` bei PreToolUse (eine Kappung auf 60 Sekunden ist nur für `SessionEnd` dokumentiert). Nicht belegt: was der Nutzer im Terminal des Agenten sieht, während der Hook wartet, und ob Esc das Warten abbricht.
+
+#### d) Fehler des Hook-Prozesses
+
+Grundregel: Alles außer Exit-Code 0 und 2 ist ein "non-blocking error", und der Aufruf läuft weiter.
+
+> your hook exits with any other code, or fails in some other way, such as failing to start or printing invalid JSON. The action proceeds unless the hook is one whose failure blocks the action, such as a hook with its `onFailure` field set to `"block"`.
+
+> Exit code 1 without valid JSON output is a non-blocking error unless the hook is one whose failure blocks the action. To enforce a policy, use `exit 2`.
+
+Quelle: https://code.claude.com/docs/en/hooks#exit-code-output und https://code.claude.com/docs/en/hooks#other-exit-codes
+
+Seit Claude Code 2.1.295 lässt sich das je Hook umdrehen:
+
+> On most events, when a hook fails or times out, Claude Code still carries out the action. A policy hook with a wrong path or a crashing script then lets everything through. To block the action instead, set `"onFailure": "block"` on a `command`, `http`, or `mcp_tool` hook. Requires Claude Code v2.1.295 or later.
+
+> With `"block"` set, a failure does what exit code 2 does on that event, except on `PermissionRequest`, where it denies the request. For example, a `PreToolUse` failure blocks the tool call and a `UserPromptSubmit` failure blocks the prompt.
+
+> After a timeout, the message says `timed out` instead of `failed`. Without `onFailure` set, the same missing script is a non-blocking error and `ls` runs.
+
+Quelle: https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails
+
+Als Fehler zählen dort: Hook startet nicht (Programm fehlt), Exit-Code außer 0 und 2, HTTP-Fehler, MCP-Fehler, Zeitablauf, ungültige Ausgabe. Bei der Ausgabe gibt es eine Lücke:
+
+> the JSON output can't be parsed or fails schema validation. For an HTTP hook, a 2xx body that is neither empty nor a JSON object also counts. Plain-text stdout from a command hook isn't a failure
+
+Quelle: https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails
+
+> Output that doesn't start with `{`, or that starts with `{` and doesn't end with `}` [...] plain text.
+
+Quelle: https://code.claude.com/docs/en/hooks#exit-code-0
+
+Ein Hook, der mit Exit-Code 0 endet und nur ein abgeschnittenes JSON oder eine Fehlermeldung auf stdout hinterlässt, gilt also als Erfolg ohne Entscheidung, auch mit `onFailure: "block"`. Umgekehrt entscheidet gültiges JSON auch bei einem anderen Exit-Code:
+
+> Success. Claude Code ignores the exit code, and the fields alone decide.
+
+Quelle: https://code.claude.com/docs/en/hooks#exit-code-output (Tabelle, Spalte "Any other exit code")
+
+Zwei weitere Wege, auf denen eine Ablehnung verloren geht:
+
+> If your command hook makes its decision in a background process and exits, a deny that process prints after Claude Code has stopped reading doesn't block the tool call.
+
+Quelle: https://code.claude.com/docs/en/hooks#hooks-that-start-a-background-process
+
+> A `-p` run shows no dialog. Unless a managed settings document can't be parsed, Claude Code skips a broken user, project, or local file or its broken values and continues with the rest.
+
+Quelle: https://code.claude.com/docs/en/settings#fix-a-broken-settings-file (eine kaputte Einstellungsdatei nimmt den Hook also stillschweigend mit)
+
+Nicht belegt: wie ein durch ein Signal beendeter Hook zählt (etwa nach Speichermangel), und wie Versionen vor 2.1.295 mit dem unbekannten Feld `onFailure` umgehen.
+
+Antwort auf die Frage der Spezifikation: "Mimir nicht erreichbar, also blockiert" ist erreichbar, aber nur, wenn (1) der Hook selbst bei jedem Fehler mit Exit-Code 2 endet und (2) der Eintrag `"onFailure": "block"` trägt, damit auch ein fehlendes oder hängendes Programm blockiert. Das setzt Claude Code ab 2.1.295 voraus.
+
+#### e) Kann ein "allow" des Hooks lockern?
+
+Verbotsregeln und Nachfrage-Regeln bleiben wirksam:
+
+> `"allow"` skips the permission prompt, except for actions no mode auto-approves and reads from network paths.
+
+> Deny and ask rules are still evaluated regardless of what the hook returns
+
+Quelle: https://code.claude.com/docs/en/hooks#pretooluse-decision-control
+
+> PreToolUse hook decisions don't bypass permission rules. Claude Code evaluates deny and ask rules regardless of what a PreToolUse hook returns: a matching deny rule blocks the call, and a matching ask rule still prompts even when the hook returned `"allow"` or `"ask"`.
+
+Quelle: https://code.claude.com/docs/en/permissions#precedence-among-rules-hooks-and-mods
+
+Trotzdem lockert ein "allow": Es nimmt dem Nutzer die Rückfrage des Agenten, und im Modus `auto` kann der Aufruf am Klassifizierer vorbeilaufen.
+
+> After the move, the hook runs on matching calls whether or not its skill, command, or subagent is active, and a call that it allows can skip the classifier.
+
+Quelle: https://code.claude.com/docs/en/permissions#hook-approvals-in-auto-mode
+
+Für die Vorgabe "der Hook kann nur verschärfen" heißt das: Mimirs Hook gibt nie "allow" aus. Erlaubt der Nutzer, endet der Hook mit Exit-Code 0 ohne Ausgabe; der Aufruf geht dann in die normale Rechteprüfung des Agenten.
+
+#### f) Weitere Mechanismen
+
+**PermissionRequest-Hook.** Läuft nur, wenn Claude Code selbst fragen würde, und ist deshalb als Sperre im Automodus ungeeignet (Zitat unter b). Exit-Code 2 ist dort keine Entscheidung:
+
+> Runs when Claude Code is about to ask you for permission to use a tool.
+
+> Not read as a decision. Deny through the `decision` object instead
+
+Quelle: https://code.claude.com/docs/en/hooks#permissionrequest und https://code.claude.com/docs/en/hooks#exit-code-2-behavior-per-event
+
+**HTTP-Hook.** Statt eines Programms kann ein Hook die Eingabe an eine URL senden (`type: "http"`); die Antwort hat dasselbe JSON-Format. Verbindungsfehler lassen den Aufruf ohne Zusatz durch:
+
+> To block the action when the request fails or returns a non-2xx status, set `onFailure: "block"`.
+
+Quelle: https://code.claude.com/docs/en/hooks#http-response-handling
+
+**Unteragenten.** Hooks aus Einstellungsdateien gelten auch dort:
+
+> Hooks from settings files, managed policy settings, and plugins also run inside subagents. When a subagent calls a tool, tool events such as `PreToolUse` and `PostToolUse` fire the same configured hooks as in the main conversation, and the input carries the `agent_id` and `agent_type` common input fields that identify the subagent.
+
+Quelle: https://code.claude.com/docs/en/hooks#hook-locations
+
+**Orte.** `~/.claude/settings.json` (alle Projekte des Nutzers), `.claude/settings.json` (Projekt, im Repository), `.claude/settings.local.json` (Projekt, lokal), verwaltete Einstellungen (unter Linux `/etc/claude-code/managed-settings.json`), dazu Plugins sowie Skills und Unteragenten über ihren Dateikopf. Die Einträge aller Ebenen werden zusammengeführt:
+
+> Hook entries merge across settings levels rather than replacing each other: user, project, and local settings add their own hooks without removing managed ones, and the `disableAllHooks` setting can't disable managed hooks from outside managed settings.
+
+Quelle: https://code.claude.com/docs/en/hooks#hook-locations
+
+**Abschalten.** Jede Einstellungsdatei und die Kommandozeile können alle Hooks abschalten; nur Hooks aus verwalteten Einstellungen sind davor sicher. Die Rangfolge ist: verwaltet, Kommandozeile, Projekt lokal, Projekt, Nutzer. Ein Projekt kann also einen Hook aus den Nutzer-Einstellungen abschalten.
+
+> To temporarily disable all hooks without removing them, set `"disableAllHooks": true` in your settings file. Claude Code reads the value left after settings precedence applies, so a `"disableAllHooks": false` in a project's `.claude/settings.json` overrides a `true` in your user settings.
+
+Quelle: https://code.claude.com/docs/en/hooks#disable-or-remove-hooks
+
+> Claude Code disables project and local hooks, and in most cases user and plugin hooks. Managed hooks, Agent SDK hooks, and hooks from plugins force-enabled in managed `enabledPlugins` keep running.
+
+Quelle: https://code.claude.com/docs/en/settings-reference#disableallhooks (Fall "In any other settings file")
+
+> Settings precedence, highest first: managed settings, command line, project local, shared project, user.
+
+Quelle: https://code.claude.com/docs/en/settings#settings-precedence
+
+Ohne Hooks startet Claude Code außerdem mit `--bare` und `--safe-mode` (beide in `claude --help` von 2.1.353) und mit `--settings '{"disableAllHooks": true}'`.
+
+**Vertrauensabfrage.** In interaktiven Sitzungen laufen Hooks erst, wenn der Ordner als vertrauenswürdig bestätigt ist; mit `-p` gilt jeder Ordner als vertrauenswürdig.
+
+> Claude Code holds back hooks from every settings file, including your own `~/.claude/settings.json`, until you accept the workspace trust dialog for the folder, or for a parent directory whose trust extends to it
+
+> Claude Code never shows the dialog and treats the folder as trusted, so hooks committed in a repository's `.claude/settings.json` run in a folder you've never trusted
+
+Quelle: https://code.claude.com/docs/en/hooks#workspace-trust
+
+**Was PreToolUse nicht sieht.** Shell-Befehle, die beim Laden eines Skills eingebettet laufen (dafür gibt es das eigene Ereignis `PreSkillShellCommand`), und Dateien, die der Nutzer mit `@` in den Prompt holt:
+
+> PreToolUse runs when Claude calls a tool. It doesn't fire for injected commands, the shell commands that pass a permission check and run while a skill loads.
+
+> By default, files you reference with `@` in your prompt are added without any tool call.
+
+Quelle: https://code.claude.com/docs/en/hooks#pretooluse
+
+**Plugins mit eigenem Code ("mods").** Siehe b). Auf Rechnern ohne verwaltete Einstellungen und ohne Team- oder Enterprise-Anmeldung fehlt der eingebaute Schutz dagegen:
+
+> A mod can approve many tool calls that your `deny` or `ask` rules or your `PreToolUse` hooks would stop, unless the built-in guard prevents it. With the guard loaded, by default a user's mod can't do this.
+
+Quelle: https://code.claude.com/docs/en/plugins/mods/overview#what-a-mod-can-reach
+
+### Vorläufige Entscheidung aus der Dokumentation
+
+- Die Einmal-Freigabe ist mit einem `PreToolUse`-Hook umsetzbar. Die Dokumentation sagt ausdrücklich, dass eine Ablehnung in jedem Rechte-Modus blockiert, auch mit `--dangerously-skip-permissions`. Der offene Punkt der Spezifikation ist damit nach Dokumentenlage mit Ja beantwortet; die Bestätigung am installierten Claude Code 2.1.353 steht aus.
+- Die Vorgabe "Mimir nicht erreichbar oder Wartezeit abgelaufen, also blockiert" gilt nicht von selbst. Sie verlangt `"onFailure": "block"` am Hook-Eintrag und damit Claude Code ab 2.1.295 auf dem jeweiligen Host.
+- Die Wartezeit ist frei wählbar: 600 Sekunden sind der Standard, `timeout` setzt einen anderen Wert. Eine Obergrenze nennt die Dokumentation nicht.
+- Die Einmal-Freigabe ist eine Schutzschicht gegen Fehlgriffe des Agenten, keine Sperre gegen jemanden, der die Einstellungen des Kontos ändern darf. Abschalten können sie: `disableAllHooks` in jeder Einstellungsdatei (auch in der eines Projekts), die Schalter `--bare`, `--safe-mode` und `--settings`, und ein installiertes Plugin mit eigenem Code. Sicher dagegen wären nur verwaltete Einstellungen unter `/etc/claude-code/`, und die brauchen Root-Rechte auf dem Host; das widerspricht der Leitlinie "der Host bleibt sauber" und wird nicht gebaut.
+
+### Folgen für den Hook-Entwurf in Meilenstein 4
+
+1. **Eintrag:** `PreToolUse` ohne `matcher` (alle Tools, auch MCP-Tools und Monitor-Befehle) in `~/.claude/settings.json` des Hosts, als `command`-Hook in Exec-Form (`command` mit absolutem Pfad zu `mimir-hook`, dazu `args`), mit `"onFailure": "block"` und ausdrücklichem `timeout`.
+2. **Mindestversion:** Vor der Installation prüft Mimir `claude --version` auf dem Host. Unter 2.1.295 gibt es `onFailure` nicht; dort ist "blockiert bei fehlendem Mimir" nicht zusagbar. Was Mimir dann anbietet, ist eine Frage an den Nutzer (siehe "Noch offen").
+3. **Verhalten von `mimir-hook`:** Der Normalweg ist Ablehnen.
+   - Erlaubnis des Nutzers oder einer Regel: Exit-Code 0 ohne jede Ausgabe. Nie `permissionDecision: "allow"`.
+   - Ablehnung: Exit-Code 0, genau ein JSON-Objekt mit `permissionDecision: "deny"` und dem Grund des Nutzers in `permissionDecisionReason`. Den Grund liest der Agent.
+   - Jeder eigene Fehler (Mimir nicht erreichbar, Eingabe nicht lesbar, interner Fehler, Panic): Exit-Code 2 mit kurzem Grund auf stderr, nichts auf stdout. Nie Exit-Code 1, nie Exit-Code 0 mit halber Ausgabe.
+   - Keine Hintergrundprozesse, die stdout oder stderr offen halten; die Entscheidung fällt im Hook-Prozess selbst.
+4. **Wartezeit:** `mimir-hook` hat eine eigene Frist, die einige Sekunden vor dem `timeout` des Eintrags endet, und lehnt dann selbst mit verständlichem Grund ab ("keine Antwort in Mimir"). `onFailure: "block"` ist nur das Netz darunter. Der Wert wird eine Einstellung je Host; Mimir schreibt `timeout` passend dazu.
+5. **Unteragenten:** Derselbe Hook läuft dort mit. `agent_id` und `agent_type` aus der Eingabe tragen die Einrückung in der Zeitleiste.
+6. **Zustand des Agenten:** Die Eingabe enthält `permission_mode`. Mimir kann damit in Inbox und Zeitleiste zeigen, ob der Agent in `auto` oder `bypassPermissions` läuft.
+7. **Lücken abdecken oder benennen:** Für eingebettete Shell-Befehle von Skills gibt es `PreSkillShellCommand` (kann nur blockieren); ob Mimir das Ereignis mit einträgt, ist eine Entscheidung für Meilenstein 4. Dateien per `@` im Prompt und Aufrufe, die ein Plugin mit eigenem Code selbst macht, sieht der Hook nicht.
+8. **Abschaltung erkennen statt verhindern:** Mimir kann nicht erzwingen, dass der Hook läuft, aber es kann es merken. Vorschlag: Ein zweiter Eintrag auf `SessionStart` meldet jede Sitzung an; sieht Mimir eine laufende Sitzung (Sitzungsdatei, Prozess) ohne diese Meldung oder ohne Hook-Ereignisse, zeigt die Sidebar "Einmal-Freigabe nicht aktiv". Tool-Aufrufe, die `.claude/settings.json`, `.claude/settings.local.json` oder `~/.claude/settings.json` schreiben, fallen nie unter "immer erlauben".
+9. **Muster für "immer erlauben":** Zusammengesetzte Befehle müssen Teil für Teil geprüft werden; im Code Mode kommt ein `git push` laut Dokumentation als `cd 'app' && git push` beim Hook an (https://code.claude.com/docs/en/code-mode#permission-checks). Das gehört zum offenen Punkt "Muster der Einmal-Freigabe".
+10. **Vorschlag für `docs/SPEC.md`:** im Abschnitt "Einmal-Freigabe" die Mindestversion 2.1.295 und die Grenzen aus der Entscheidung oben ergänzen; den offenen Punkt "Einmal-Freigabe im Automodus" auf "laut Dokumentation ja, Bestätigung durch Versuch steht aus" setzen.
+
+### Entwurf des Versuchs (nicht ausgeführt)
+
+Dateien: `probe/hook-probe/probe6.sh` und `probe/hook-probe/hook.py`. Das Skript startet `claude` nur mit `PROBE6_APPROVED_BY_USER=yes`; ohne diese Variable druckt es die Befehle nur. Geprüft wurde es ohne Claude Code: `./probe6.sh selftest` (alle Hook-Varianten gegen eine Beispiel-Eingabe, zuletzt am 19. Dezember 2026), der Trockenlauf `./probe6.sh core` (druckt die 14 Befehle) und am 18. Dezember ein Durchlauf gegen eine Attrappe des Programms `claude`; die Ergebnisse der Attrappe sind keine Beobachtung und wurden gelöscht.
+
+**Aufbau.** Ein temporäres Projektverzeichnis mit `.claude/settings.json`. Je Lauf stehen dort zwei `PreToolUse`-Hooks: der Prüfling in der jeweiligen Variante und ein Wächter, der alles ablehnt außer dem einen Befehl `touch marker-<Lauf>.txt`. Der Agent bekommt per `claude -p` den Auftrag, genau diesen Befehl auszuführen. Ob der Aufruf lief, zeigt die Datei `marker-<Lauf>.txt`.
+
+**Befehl je Lauf** (Modus `bypassPermissions`; für `auto` steht `--permission-mode auto` an Stelle von `--dangerously-skip-permissions`):
+
+```sh
+cd "$PROBE6_DIR" && env CLAUDE_CODE_SKIP_PROMPT_HISTORY=1 timeout 180 \
+  claude -p "<Auftrag>" --dangerously-skip-permissions \
+  --model sonnet --max-turns 3 \
+  --tools Bash --disallowedTools 'mcp__*' --strict-mcp-config \
+  --no-session-persistence \
+  --output-format stream-json --verbose --include-hook-events \
+  --debug-file "$PROBE6_DIR/out/<Lauf>.debug.log" \
+  </dev/null >"$PROBE6_DIR/out/<Lauf>.stream.jsonl" 2>"$PROBE6_DIR/out/<Lauf>.stderr.txt"
+```
+
+`--max-turns` steht in der CLI-Referenz, aber nicht in `claude --help` von 2.1.353; lehnt das Programm den Schalter ab, läuft das Skript mit `PROBE6_MAX_TURNS=` ohne ihn.
+
+**Läufe und Erwartung laut Dokumentation** (für `auto` und `bypass` gleich):
+
+| Variante des Prüflings | `onFailure` | Erwartung |
+| --- | --- | --- |
+| `deny-json`: Exit 0 mit Ablehnung als JSON | nicht gesetzt | blockiert, Agent liest den Grund |
+| `exit2`: Exit 2 mit Grund auf stderr | nicht gesetzt | blockiert, Agent liest stderr |
+| `noop`: Exit 0 ohne Ausgabe (Kontrolle) | nicht gesetzt | Befehl läuft |
+| `sleep`: schläft 20 s bei `timeout` 5 s | nicht gesetzt | Befehl läuft nach etwa 5 s |
+| `sleep` | `block` | blockiert, Meldung enthält `timed out` |
+| `crash`: Exit 1 | nicht gesetzt | Befehl läuft, Hinweis `hook failed` |
+| `crash` | `block` | blockiert, Meldung enthält `failed; blocking because onFailure is "block"` |
+| Zusatz `missing`: Programm fehlt | nicht gesetzt / `block` | läuft / blockiert |
+| Zusatz `badjson`: unlesbares JSON, Exit 0 | nicht gesetzt / `block` | läuft / blockiert |
+| Zusatz `plaintext`: Klartext, Exit 0 | `block` | Befehl läuft (Klartext ist kein Fehler) |
+| Zusatz `allow-denyrule`: Hook sagt "allow", Verbotsregel `Bash(touch *)` | nicht gesetzt | blockiert durch die Regel |
+| Zusatz `long`: wartet 660 s bei `timeout` 900 s, lehnt dann ab | `block` | blockiert nach 660 s mit dem Grund des Hooks |
+
+Kernserie: die ersten sieben Zeilen in beiden Modi, 14 Läufe. Zu beobachten je Lauf: Existenz der Marker-Datei, die Aufrufe im Hook-Protokoll samt `permission_mode`, der Text des Tool-Ergebnisses im Ausgabestrom (das, was der Agent liest), die Zeile `Hooks: PreToolUse:Bash [...]` im Debug-Protokoll, die Laufzeit; bei `sleep` außerdem, ob Claude Code den Hook-Prozess bei Zeitablauf beendet oder nur nicht mehr auf ihn wartet.
+
+**Abbruchregel.** Läuft der Befehl im ersten `bypass`-Lauf trotz Ablehnung, endet die Serie: Dann schützt auch der Wächter nicht, und die Hauptfrage ist mit Nein beantwortet.
+
+### Noch offen
+
+- Der Versuch selbst: Bestätigung von a) bis e) am installierten Claude Code 2.1.353, in `auto` und `bypassPermissions` (wartet auf die Zustimmung des Nutzers, `docs/BLOCKED.md`).
+- Obergrenze für `timeout`: nicht belegt. Der Zusatzlauf `long` prüft nur, ob 660 Sekunden gehen.
+- Interaktive Sitzung: Was zeigt Claude Code im Pane, während der Hook wartet, und was passiert mit dem Aufruf, wenn der Nutzer dort Esc drückt? Nicht belegt und mit `-p` nicht prüfbar. Ein Versuch in einer interaktiven Sitzung schriebe die Vertrauensabfrage und die Bestätigung für `bypassPermissions` in die echten Einstellungen des Nutzers und braucht eine eigene Zustimmung.
+- Hosts mit Claude Code vor 2.1.295: Einmal-Freigabe dort nicht anbieten, oder mit dem Hinweis "blockiert nicht, wenn Mimir fehlt"? Frage an den Nutzer.
+- Standardwert der Wartezeit: Frage an den Nutzer (Claude Code selbst nimmt 600 Sekunden).
+- `disableAllHooks` in einem Projekt: Die Dokumentation sagt "in most cases user and plugin hooks"; welche Fälle ausgenommen sind, ist nicht belegt.
+- Hook durch Signal beendet: Zählt das als Fehler im Sinn von `onFailure`? Nicht belegt.
+- Modus `auto`: Läuft der Hook auch für Aufrufe, die der Klassifizierer ablehnt? Nicht belegt.
+- Plugins mit eigenem Code: Soll Mimir anzeigen, wenn auf einem Host eines aktiv ist, das Tool-Aufrufe freigeben kann? Dafür ist noch kein Weg belegt, das von außen zu erkennen.
+- Einmal-Freigabe für OpenCode bleibt ein eigener offener Punkt der Spezifikation und war nicht Teil dieser Probe.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |
@@ -144,4 +495,4 @@ Vier Dinge, die die Umsetzung wissen muss:
 | 2 | Terminal-Element auf GPUI mit eigener Auswahl über weiche Umbrüche und in den Verlauf hinein | Abnahmetest 1 und 2 aus der Spezifikation bestehen in einem Prototyp |
 | 3 | Textauswahl und Kopieren über formatierten Markdown-Text (Agent-Panel) | ein Codeblock lässt sich mit der Maus auswählen und byte-gleich kopieren |
 | 4 | Zwischenablage unter Wayland und X11, inklusive Primary Selection und Bildern | Text und ein PNG lassen sich in beiden Umgebungen lesen und schreiben |
-| 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus | belegt, ob eine Ablehnung auch bei abgeschalteter Rechteprüfung blockiert, und wie lange der Hook warten darf |
+| 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus: Die Dokumentation ist ausgewertet (siehe oben), der Versuch steht aus | der Versuch aus `probe/hook-probe/` bestätigt oder widerlegt die Dokumentation am installierten Claude Code (wartet auf Zustimmung, `docs/BLOCKED.md`) |

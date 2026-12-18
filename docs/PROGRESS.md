@@ -12,12 +12,13 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
   4. [ ] Prototyp-Programm mit lokalem PTY oder eingespeister Ausgabe; Abnahmetest 1 und 2 im Prototyp, Start unter Xvfb mit Software-Rendering, Bildschirmfoto; Eintrag in `PROBE-RESULTS.md`, Häkchen setzen.
 
 ## Angefangen, noch zu prüfen und zu Ende zu führen
-- Probe 6: Auswertung der Dokumentation in `recovered/work-probe6-hooks/` (Ergebnis, Frage an den Nutzer, Versuchsskript). Zitate vor dem Übernehmen gegen die Quelle prüfen; zwei von zwölf Stichproben waren nicht wörtlich.
+- Probe 6: Dokumentation ausgewertet und in `PROBE-RESULTS.md` eingetragen, Versuchsskript in `probe/hook-probe/`. Der Versuch selbst wartet auf die Zustimmung des Nutzers (`BLOCKED.md`); das Häkchen bleibt bis dahin offen.
 - Probe 4: `probe/src/bin/clipboard.rs` und `probe/clipboard-helper.py` liegen uncommittet im Arbeitsverzeichnis; gebaut und ausgewertet ist noch nichts.
 - Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
 - Probe 2: Vorarbeit zur GPUI-Schnittstelle in `recovered/gpui-element-api-research/` (`gpui-api-brief.md`, `apicheck/api_check.rs`).
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Probe 6, Teil Dokumentation: Ablehnung durch einen `PreToolUse`-Hook blockiert laut Dokumentation in jedem Rechte-Modus; "blockiert bei fehlendem Mimir" braucht `onFailure: "block"` (Claude Code ab 2.1.295). Alle 50 Zitate gegen die Quelle geprüft.
 - 19.12.2026 Probe 5: tmux-Steuermodus trägt; 10 Tests in `crates/mimir-term/tests/tmux_control.rs`, dazu ein von Hand gestarteter Test mit dem echten Claude Code. Zeichenverlust des Parsers bei geteilten Zeichen in `Terminal::feed` behoben.
 - 18.12.2026 Probe 7: `#[gpui::test]` läuft ohne Bildschirm-Server (`crates/mimir-ui/tests/headless_probe.rs`).
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
