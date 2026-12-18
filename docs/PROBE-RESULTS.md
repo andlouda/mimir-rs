@@ -83,9 +83,51 @@ Das leere `XDG_RUNTIME_DIR` schließt aus, dass der Test heimlich den laufenden 
 - Oberflächentests laufen wie geplant mit `#[gpui::test]` in `cargo test`, ohne Bildschirm-Server.
 - `gpui` mit `test-support` steht nur unter `[dev-dependencies]`. Probe-Programme mit echtem Fenster liegen in `probe/` und nicht als Beispiele in `mimir-ui`, weil Beispiele die Dev-Abhängigkeiten mitbekommen.
 
+### Nachtrag aus Probe 2
+
+- Die Testumgebung liefert keine echten Schriftmaße, sondern feste Platzhalter (Zeichenbreite 0,6 der Schriftgröße). Tests leiten Positionen deshalb aus der Geometrie ab, die das Element meldet.
+
+## Probe 2: Terminal-Element auf GPUI mit eigener Auswahl
+
+**Datum:** 19. Dezember 2026
+**Programme:** GPUI 0.3.0, `alacritty_terminal` 0.26.0, Xvfb, labwc 0.8.4 ohne Bildschirm, Software-Rendering (llvmpipe)
+**Code:** Element und Ansicht in `crates/mimir-ui/src/terminal.rs`, Tests in `crates/mimir-ui/tests/terminal_selection.rs`, Prototyp mit Fenster in `probe/src/bin/terminal.rs`
+
+### Befehl
+
+```sh
+cargo test -p mimir-ui                      # 9 Tests mit simulierter Maus, ohne Fenster
+cd probe && CARGO_TARGET_DIR=../target cargo build --bin terminal && cd ..
+probe/terminal-probe.sh all                 # echtes Fenster unter Xvfb und unter labwc
+```
+
+### Beobachtung
+
+Das Element zeichnet die Zeilen aus dem Gitter von `mimir-term`, dazu Auswahl und Cursor. Die Auswahl gehört der Ansicht und steht in Gitter-Koordinaten (negative Zeilen liegen im Verlauf); das Programm im Pane sieht die Maus nicht.
+
+| Prüfung | Ohne Fenster (`#[gpui::test]`) | Fenster unter X11 | Fenster unter Wayland |
+| --- | --- | --- | --- |
+| Abnahmetest 1: 300 Zeichen in 80 Spalten, über vier Zeilen gezogen | eine Zeile, 300 Bytes | Zwischenablage und Primary: 300 Bytes gleich | ebenso |
+| Abnahmetest 2: 5.000 Zeilen, am Ende gedrückt und über den oberen Rand gezogen | byte-gleich | Zwischenablage und Primary: 562.099 Bytes gleich | ebenso |
+
+- **Ziehen in den Verlauf:** Solange der Zeiger bei gehaltener Taste außerhalb des Panes steht, scrollt die Ansicht alle 50 ms, je weiter weg desto schneller, höchstens eine Bildschirmhöhe je Schritt. Die 8.771 Gitterzeilen der 5.000 Zeilen waren im Fenster nach 19 Sekunden durchlaufen.
+- **Echte Schrift:** DejaVu Sans Mono mit 14 px ergibt Zellen von 8,43 mal 18 px. Umlaute, `✓`, `→` und `│` stehen im Raster (Bildschirmfotos unter `target/probe2/`).
+- **Im Prototyp gelesen hat ein fremdes Programm:** Zwischenablage und Primary Selection holt `probe/clipboard-helper.py` ab, nicht GPUI selbst.
+- **Weitere Tests ohne Fenster:** Ziehen unter den unteren Rand scrollt zurück, Rückwärts-Ziehen, Hervorhebung je Zeile, Klick ohne Bewegung wählt nichts, Mausrad nach Tastendruck, Strg+Shift+C, verpasstes Loslassen.
+- **Eigenheiten von GPUI,** die das Element berücksichtigt: Maus-Listener gelten fensterweit und nur für ein Bild; `capture_pointer` überlebt kein Neuzeichnen, deshalb liegt der Zustand des Ziehens in der Ansicht; `is_hovered` ist nach jedem Tastendruck falsch, das Mausrad fragt deshalb `should_handle_scroll`; nichts wird von selbst auf das Element beschnitten.
+- **Grenze des Prototyps:** Die Mausereignisse gehen an der Stelle in GPUI hinein, an der die Plattform-Schicht ihre abgibt (`Window::dispatch_event`). Ob X11 und Wayland Bewegungen weiter liefern, wenn der Zeiger bei gehaltener Taste das Fenster verlässt, ist damit nicht gemessen; ein Werkzeug für echte Mauseingabe fehlt auf dem Rechner.
+
+### Entscheidung
+
+- GPUI bleibt die Oberfläche. Ein eigenes Terminal-Element mit eigener Auswahl ist lösbar; die Notlösung Tauri ist für diesen Punkt vom Tisch.
+- Die Auswahl liegt in der Ansicht und in Gitter-Koordinaten, das Scrollen beim Ziehen läuft über einen Zeitgeber. Markieren kopiert beim Loslassen in Zwischenablage und Primary Selection.
+- Oberflächentests laufen mit `#[gpui::test]` und leiten Positionen aus der Geometrie des Elements ab, weil die Testumgebung nur Platzhalter-Schriftmaße hat.
+
 ### Noch offen
 
-- Ob die Testumgebung echte Schriftmaße liefert (wichtig, um in Tests Pixel auf Zellen abzubilden), klärt Probe 2.
+- Echte Zeigerereignisse vom Bildschirm-Server, vor allem außerhalb des Fensters bei gehaltener Taste. Das gehört in den Gesamt-App-Test von Meilenstein 1 und braucht dort eine Quelle für echte Mauseingabe.
+- Breite Zeichen (CJK, Emoji) im Raster, Farben und Attribute, Anpassen des Gitters an die Pane-Größe, Auswahl bei laufender Ausgabe, Shift+Ziehen bei Programmen mit Mausmodus. Alles Meilenstein 1.
+- Geschwindigkeit bei viel Ausgabe und mit vielen Panes unter Software-Rendering: nicht gemessen.
 
 ## Probe 4: Zwischenablage unter Wayland und X11
 
@@ -541,6 +583,5 @@ Kernserie: die ersten sieben Zeilen in beiden Modi, 14 Läufe. Zu beobachten je 
 
 | Nr. | Frage | Fertig, wenn |
 | --- | --- | --- |
-| 2 | Terminal-Element auf GPUI mit eigener Auswahl über weiche Umbrüche und in den Verlauf hinein | Abnahmetest 1 und 2 aus der Spezifikation bestehen in einem Prototyp |
 | 3 | Textauswahl und Kopieren über formatierten Markdown-Text (Agent-Panel) | ein Codeblock lässt sich mit der Maus auswählen und byte-gleich kopieren |
 | 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus: Die Dokumentation ist ausgewertet (siehe oben), der Versuch steht aus | der Versuch aus `probe/hook-probe/` bestätigt oder widerlegt die Dokumentation am installierten Claude Code (wartet auf Zustimmung, `docs/BLOCKED.md`) |

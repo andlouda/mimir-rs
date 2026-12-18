@@ -14,87 +14,15 @@
 # Usage:                    probe/clipboard-probe.sh [x11|wayland|all] [work-dir]
 set -u
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$(dirname "${BASH_SOURCE[0]}")/headless.sh"
 PROBE="${CLIPBOARD_PROBE:-$REPO/target/debug/clipboard}"
-HELPER="$REPO/probe/clipboard-helper.py"
-PY=/usr/bin/python3
 WHICH="${1:-all}"
 WORK="${2:-$REPO/target/probe4}"
-# Software rendering where the Mesa CPU driver is installed (needed on the Pi).
-ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -n 1)"
-TEXT_TYPE='text/plain;charset=utf-8'
 
 [ -x "$PROBE" ] || { echo "missing $PROBE; build it first" >&2; exit 2; }
 case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
 
-PIDS=()
-RESULTS=()
-FAILS=0
-GAPS=0
-W=""
-KIND=""
-ENVV=()
-
-cleanup() {
-  local pid
-  for pid in "${PIDS[@]:-}"; do
-    [ -n "$pid" ] && kill "$pid" 2>/dev/null
-  done
-  pkill -P $$ 2>/dev/null
-}
-trap cleanup EXIT
-
-env_for() { # <work dir>: fills CLEAN with the command line of an empty environment
-  CLEAN=(env -i PATH=/usr/bin:/bin HOME="$1/home" XDG_RUNTIME_DIR="$1/xdg"
-    XDG_CONFIG_HOME="$1/home/.config" XDG_CACHE_HOME="$1/home/.cache"
-    XDG_DATA_HOME="$1/home/.local/share" LC_ALL=C.UTF-8)
-  [ -n "$ICD" ] && CLEAN+=(VK_ICD_FILENAMES="$ICD")
-}
-clean_env() { # <work dir> <command...>
-  local w="$1"
-  shift
-  env_for "$w"
-  "${CLEAN[@]}" "$@"
-}
-# Starts a server in the background. `exec` makes SERVER_PID the server
-# itself, so that the kill at the end reaches it.
-spawn_server() { # <work dir> <log file> <command...>
-  local w="$1" log="$2"
-  shift 2
-  env_for "$w"
-  (exec "${CLEAN[@]}" "$@") >"$log" 2>&1 &
-  SERVER_PID=$!
-  PIDS+=("$SERVER_PID")
-}
-run() { clean_env "$W" "${ENVV[@]}" "$@"; }
 probe() { run timeout 60 "$PROBE" "$@" 2>>"$W/probe.log"; }
-helper() { run timeout 60 "$PY" -I "$HELPER" "$@" 2>>"$W/helper.log"; }
-
-wait_file() { # <path>: up to 20 s
-  local i
-  for i in $(seq 200); do
-    [ -e "$1" ] && return 0
-    sleep 0.1
-  done
-  return 1
-}
-
-# PASS and FAIL are checks. GAP is something GPUI 0.3.0 is known not to do,
-# NOTE an observation without an expectation; neither fails the run.
-record() { # <PASS|FAIL|GAP|NOTE> <name> <detail>
-  RESULTS+=("$1")
-  [ "$1" = FAIL ] && FAILS=$((FAILS + 1))
-  [ "$1" = GAP ] && GAPS=$((GAPS + 1))
-  printf '%-4s  %-7s  %-34s  %s\n' "$1" "$KIND" "$2" "$3"
-}
-
-compare() { # <name> <expected file> <actual file> <detail>
-  if [ -e "$3" ] && cmp -s "$2" "$3"; then
-    record PASS "$1" "$(stat -c %s "$2") bytes identical; $4"
-  else
-    record FAIL "$1" "expected $(stat -c %s "$2") bytes, got $(stat -c %s "$3" 2>/dev/null || echo none); $4"
-  fi
-}
 
 # The GPUI program writes, an independent client reads.
 gpui_writes() { # <name> <clipboard|primary> <text|image> <file>
@@ -190,10 +118,7 @@ gpui_to_gpui() { # <name> <file>
 }
 
 fixtures() {
-  mkdir -p "$W/home" "$W/xdg"
-  chmod 700 "$W/xdg"
   : >"$W/probe.log"
-  : >"$W/helper.log"
   printf 'hällo → wörld\nline2\ttab 日本語 🎉\n' >"$W/short.txt"
   "$PY" -I -c 'import sys
 for i in range(5000):
@@ -227,28 +152,10 @@ series() {
 }
 
 run_x11() {
-  KIND=x11
   W="$WORK/x11"
-  COPY=x-copy
-  PASTE=x-paste
-  rm -rf "$W"
+  prepare_work_dir
+  start_x11 || return
   fixtures
-  local n display="" pid i
-  for n in 91 92 93 94 95 96 97 98 99; do
-    if [ ! -e "/tmp/.X$n-lock" ] && [ ! -e "/tmp/.X11-unix/X$n" ]; then
-      display=":$n"
-      break
-    fi
-  done
-  [ -n "$display" ] || { record FAIL "start Xvfb" "no free display between :91 and :99"; return; }
-  spawn_server "$W" "$W/xvfb.log" Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp -noreset
-  pid=$SERVER_PID
-  ENVV=(DISPLAY="$display")
-  for i in $(seq 50); do
-    run xdpyinfo >/dev/null 2>&1 && break
-    sleep 0.1
-  done
-  run xdpyinfo >/dev/null 2>&1 || { record FAIL "start Xvfb" "see $W/xvfb.log"; return; }
 
   series
 
@@ -280,29 +187,14 @@ run_x11() {
     touch "$W/stop"
     wait "$writer"
   fi
-  kill "$pid" 2>/dev/null
-  wait "$pid" 2>/dev/null
+  stop_server
 }
 
 run_wayland() {
-  KIND=wayland
   W="$WORK/wayland"
-  COPY=wl-copy
-  PASTE=wl-paste
-  rm -rf "$W"
+  prepare_work_dir
+  start_wayland || return
   fixtures
-  mkdir -p "$W/labwc-config"
-  local pid i socket=""
-  spawn_server "$W" "$W/labwc.log" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
-    WLR_RENDERER=pixman LABWC_UPDATE_ACTIVATION_ENV=0 labwc -C "$W/labwc-config"
-  pid=$SERVER_PID
-  for i in $(seq 50); do
-    socket="$(find "$W/xdg" -maxdepth 1 -type s -name 'wayland-*' | head -n 1)"
-    [ -n "$socket" ] && break
-    sleep 0.1
-  done
-  [ -n "$socket" ] || { record FAIL "start labwc" "see $W/labwc.log"; return; }
-  ENVV=(WAYLAND_DISPLAY="$(basename "$socket")")
 
   series
 
@@ -320,8 +212,7 @@ run_wayland() {
   rc=$?
   record NOTE "GPUI writes without a key press" "exit $rc; $(cat "$W/ready" 2>/dev/null); other clients see: ${types:-nothing}"
 
-  kill "$pid" 2>/dev/null
-  wait "$pid" 2>/dev/null
+  stop_server
 }
 
 [ "$WHICH" = x11 ] || [ "$WHICH" = all ] && run_x11

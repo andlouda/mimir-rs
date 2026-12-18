@@ -7,7 +7,7 @@ Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kr
 **Fertig, wenn:** zu jeder Probe eine Entscheidung in `PROBE-RESULTS.md` steht.
 
 - [x] Probe 1: GPUI auf dem Raspberry Pi (Ergebnis: Software-Rendering nötig)
-- [ ] Probe 2: Terminal-Element auf GPUI mit eigener Auswahl
+- [x] Probe 2: Terminal-Element auf GPUI mit eigener Auswahl (Ergebnis: lösbar, Abnahmetest 1 und 2 bestehen im Prototyp unter X11 und Wayland)
 - [ ] Probe 3: Textauswahl über Markdown
 - [x] Probe 4: Zwischenablage unter Wayland und X11 (Text, Primary Selection, Bild) (Ergebnis: Text und Bild lesen gehen; Bild schreiben kann GPUI nicht und braucht Mimir nicht)
 - [x] Probe 5: tmux-Steuermodus mit Claude Code (Ergebnis: Steuermodus, kein Rückfall nötig)

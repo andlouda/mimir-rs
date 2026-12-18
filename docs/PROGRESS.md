@@ -2,21 +2,19 @@
 
 ## Stand
 Aktueller Meilenstein: 0
-Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Proben 4 und 5 abgeschlossen, Probe 6 bis auf den Versuch. Angefangene Stände zu Versionen, CI und Probe 2 liegen ungeprüft vor (siehe "Angefangen").
+Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Proben 2, 4 und 5 abgeschlossen, Probe 6 bis auf den Versuch. Offen: Probe 3, Versionen, CI, Fehlerbericht.
 
 ## In Arbeit
-- Probe 2 (Terminal-Element auf GPUI mit eigener Auswahl), zerlegt in:
-  1. [x] `mimir-term`: Gitter über `alacritty_terminal`, eigene Auswahl, Kopierregeln; Abnahmetest 1 und 2 auf Gitter-Ebene.
-  2. [x] `mimir-ui`: Terminal-Element in `crates/mimir-ui/src/terminal.rs`, zeichnet die Zeilen aus `Terminal::row_text`, Auswahl und Cursor.
-  3. [x] Maus: Drücken/Ziehen/Loslassen auf Zellen, Ziehen über den Rand scrollt per Zeitgeber in den Verlauf, Rad, Kopieren beim Loslassen (Zwischenablage und Primary) und mit Strg+Shift+C. Abnahmetest 1 und 2 mit simulierter Maus in `crates/mimir-ui/tests/terminal_selection.rs`.
-  4. [ ] Prototyp-Programm mit lokalem PTY oder eingespeister Ausgabe; Abnahmetest 1 und 2 im Prototyp, Start unter Xvfb mit Software-Rendering, Bildschirmfoto; Eintrag in `PROBE-RESULTS.md`, Häkchen setzen.
+- (nichts; als Nächstes Probe 3: Textauswahl über Markdown)
 
 ## Angefangen, noch zu prüfen und zu Ende zu führen
 - Probe 6: Dokumentation ausgewertet und in `PROBE-RESULTS.md` eingetragen, Versuchsskript in `probe/hook-probe/`. Der Versuch selbst wartet auf die Zustimmung des Nutzers (`BLOCKED.md`); das Häkchen bleibt bis dahin offen.
 - Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
-- Probe 2: Die Vorarbeit zur GPUI-Schnittstelle in `recovered/gpui-element-api-research/gpui-api-brief.md` hat sich beim Bauen bestätigt; für Teilschritt 4 und Probe 3 weiter als Nachschlagewerk nutzen.
+- GPUI-Schnittstelle: `recovered/gpui-element-api-research/gpui-api-brief.md` hat sich in Probe 2 bestätigt; für Probe 3 als Nachschlagewerk nutzen.
+- Probe 3: Von den abgebrochenen Agenten liegt dazu nichts Verwertbares vor (nur angefangene Recherche in den Protokollen).
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Probe 2: Terminal-Element mit eigener Auswahl; Abnahmetest 1 und 2 bestehen mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/terminal-probe.sh all`: 8 von 8).
 - 19.12.2026 Probe 4: Zwischenablage über GPUI trägt für Text, Primary Selection und Bild lesen, unter X11 und Wayland (`probe/clipboard-probe.sh all`: 24 bestanden, 4 Lücken beim Bild schreiben).
 - 19.12.2026 Probe 6, Teil Dokumentation: Ablehnung durch einen `PreToolUse`-Hook blockiert laut Dokumentation in jedem Rechte-Modus; "blockiert bei fehlendem Mimir" braucht `onFailure: "block"` (Claude Code ab 2.1.295). Alle 50 Zitate gegen die Quelle geprüft.
 - 19.12.2026 Probe 5: tmux-Steuermodus trägt; 10 Tests in `crates/mimir-term/tests/tmux_control.rs`, dazu ein von Hand gestarteter Test mit dem echten Claude Code. Zeichenverlust des Parsers bei geteilten Zeichen in `Terminal::feed` behoben.
@@ -33,6 +31,7 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - Synchronisierte Ausgabe (`CSI ? 2026 h`): Der Parser hält sie zurück und beendet sie nicht von selbst. Meilenstein 1 braucht den Zeitablauf (`Processor::stop_sync` nach 150 ms); bisher gibt es nur `Terminal::sync_update_pending`.
 - tmux-Steuermodus: Blöcke mit Flags 0 in `%begin` gehören zum Startbefehl und können nach der ersten eigenen Antwort kommen. Vergleiche mit `capture-pane` nur, wenn keine synchronisierte Ausgabe offen ist.
 - Zwischenablage: GPUI setzt sie unter Wayland nur nach einem Tastendruck oder Mausklick im Fenster und schreibt nie Bilder. Ein Lesen im schreibenden Prozess kommt aus GPUIs eigener Kopie; Tests brauchen einen zweiten Prozess (`probe/clipboard-helper.py`).
+- Probe-Skripte teilen sich `probe/headless.sh` (eigener Xvfb, eigenes labwc, leere Umgebung). Im echten Fenster lassen sich Mausereignisse über `Window::dispatch_event` einspeisen; unter Wayland braucht das Kopieren davor einen echten Tastendruck (`clipboard-helper.py wl-key`).
 - Server im Hintergrund in Skripten mit `(exec env -i ... server) &` starten. Ohne `exec` ist `$!` nur die Subshell, und der Server überlebt das Skript.
 - Terminal-Element, bewusst noch nicht gebaut (Meilenstein 1): Farben und Attribute je Zelle, breite Zeichen im Raster (`shape_line` mit `force_width` zählt Glyphen, nicht Spalten), Größe des Gitters an das Pane anpassen, Auswahl mitwandern lassen, wenn während des Markierens neue Ausgabe kommt, Shift+Ziehen bei Programmen mit Mausmodus, Einfügen.
 - GPUI-Tests haben Platzhalter-Schriftmaße (Zeichenbreite 0,6 der Schriftgröße). Positionen immer aus `TerminalView::geometry()` ableiten. `run_until_parked` bewegt die Uhr nicht; Zeitgeber laufen mit `cx.executor().advance_clock(..)`.
