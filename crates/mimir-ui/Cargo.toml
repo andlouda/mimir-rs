@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 gpui.workspace = true
 mimir-term.workspace = true
+pulldown-cmark.workspace = true
 
 [lints]
 workspace = true

@@ -23,6 +23,8 @@ mimir-term = { path = "crates/mimir-term" }
 alacritty_terminal = "=0.26.0"
 # GPUI is pre-1.0 and pinned; updating it is a deliberate, separate change.
 gpui = "=0.3.0"
+# Markdown parser for agent answers; only the parser, no HTML output.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
