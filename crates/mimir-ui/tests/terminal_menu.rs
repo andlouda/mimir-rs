@@ -196,3 +196,76 @@ fn typing_closes_the_menu_and_goes_to_the_program(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("context-menu").is_none());
     assert_eq!(*events.borrow(), [TerminalViewEvent::Input(b"x".to_vec())]);
 }
+
+/// Types `ls` at a prompt, presses Enter and lets the program answer.
+fn run_ls(view: &Entity<TerminalView>, cx: &mut VisualTestContext, output: &str) {
+    view.update(cx, |view, cx| view.feed(b"\r\n$ ls", cx));
+    cx.simulate_keystrokes("enter");
+    let output = format!("\r\n{output}$ ");
+    view.update(cx, |view, cx| view.feed(output.as_bytes(), cx));
+}
+
+#[gpui::test]
+fn the_output_of_the_last_command_is_copied_from_the_menu(cx: &mut TestAppContext) {
+    let (view, cx, _events, geometry) = open(cx);
+    run_ls(&view, cx, "one\r\ntwo\r\n");
+    right_click(cx, geometry.cell_center(10, 10));
+
+    click_entry(cx, "menu-copy-output");
+
+    assert_eq!(clipboard(cx).as_deref(), Some("one\ntwo"));
+    assert!(cx.debug_bounds("context-menu").is_none());
+}
+
+#[gpui::test]
+fn without_a_command_the_entry_does_nothing(cx: &mut TestAppContext) {
+    let (_view, cx, events, geometry) = open(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+    right_click(cx, geometry.cell_center(10, 10));
+
+    click_entry(cx, "menu-copy-output");
+
+    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn output_that_is_no_longer_whole_is_copied_with_a_warning(cx: &mut TestAppContext) {
+    cx.update(terminal::init);
+    // Room for 50 rows of history only.
+    let terminal = Terminal::new(80, 24, 50);
+    let (view, cx) = cx.add_window_view(|_window, cx| TerminalView::new(terminal, cx));
+    let events = Events::default();
+    cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &TerminalViewEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+        .detach();
+    });
+    cx.focus(&view);
+    let geometry = view.read_with(cx, |view, _| view.geometry()).unwrap();
+    let lines: String = (0..500).map(|line| format!("line {line}\r\n")).collect();
+    run_ls(&view, cx, &lines);
+    events.borrow_mut().clear();
+    right_click(cx, geometry.cell_center(10, 10));
+
+    click_entry(cx, "menu-copy-output");
+
+    let copied = clipboard(cx).expect("something was copied");
+    assert!(copied.ends_with("line 499"), "{copied:?}");
+    assert!(!copied.contains("line 0\n"));
+    assert_eq!(*events.borrow(), [TerminalViewEvent::OutputIncomplete]);
+}
+
+#[gpui::test]
+fn a_whole_output_gives_no_warning(cx: &mut TestAppContext) {
+    let (view, cx, events, geometry) = open(cx);
+    run_ls(&view, cx, "one\r\n");
+    events.borrow_mut().clear();
+    right_click(cx, geometry.cell_center(10, 10));
+
+    click_entry(cx, "menu-copy-output");
+
+    assert_eq!(*events.borrow(), []);
+}

@@ -314,6 +314,10 @@ impl Workspace {
                     cell_height: *cell_height,
                 }));
             }
+            TerminalViewEvent::OutputIncomplete => {
+                self.notice = Some(t!("notice.output_incomplete").into_owned());
+                cx.notify();
+            }
             TerminalViewEvent::Paste { text, confirmed } => {
                 let response = self.client.send(Request::Paste {
                     pane,

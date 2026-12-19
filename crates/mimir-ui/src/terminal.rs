@@ -29,6 +29,8 @@ actions!(
         ScrollPageUp,
         /// Scrolls one screen towards the live screen.
         ScrollPageDown,
+        /// Copies what the last command wrote.
+        CopyLastOutput,
     ]
 );
 
@@ -41,6 +43,9 @@ pub enum TerminalViewEvent {
     /// Text the user wants to paste; the owner applies the paste rules.
     /// `confirmed` is the user's yes to a question from `ask_to_paste`.
     Paste { text: String, confirmed: bool },
+    /// The output that was just copied is not whole: its start has left
+    /// the scrollback. The owner tells the user.
+    OutputIncomplete,
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -279,6 +284,10 @@ impl TerminalView {
         );
         if let Some(bytes) = bytes {
             self.terminal.scroll_to_bottom();
+            // Enter sends a line off: what follows is that command's output.
+            if bytes.contains(&b'\r') {
+                self.terminal.mark_command_submitted();
+            }
             cx.emit(TerminalViewEvent::Input(bytes));
             cx.stop_propagation();
             cx.notify();
@@ -530,6 +539,26 @@ impl TerminalView {
         }
     }
 
+    fn copy_last_output_action(
+        &mut self,
+        _: &CopyLastOutput,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_last_output(cx);
+    }
+
+    /// Copies what the last command wrote, as far as it is still there.
+    fn copy_last_output(&mut self, cx: &mut Context<Self>) {
+        let Some(output) = self.terminal.last_command_output() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(output.text));
+        if !output.complete {
+            cx.emit(TerminalViewEvent::OutputIncomplete);
+        }
+    }
+
     /// A press of a mouse button inside the pane.
     fn pressed(&mut self, button: MouseButton, position: Point<Pixels>, cx: &mut Context<Self>) {
         // With the menu open, a press beside it only closes it.
@@ -565,6 +594,12 @@ impl TerminalView {
                 label: t!("menu.paste").into_owned(),
                 enabled: true,
                 action: Self::paste_clipboard,
+            },
+            MenuEntry {
+                selector: "menu-copy-output",
+                label: t!("menu.copy_output").into_owned(),
+                enabled: self.terminal.last_command_output().is_some(),
+                action: Self::copy_last_output,
             },
         ];
         // Opens at the pointer, moved as far as needed to stay in the pane.
@@ -678,6 +713,7 @@ impl Render for TerminalView {
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::copy_last_output_action))
             .on_action(cx.listener(Self::scroll_page_up))
             .on_action(cx.listener(Self::scroll_page_down))
             .on_key_down(cx.listener(Self::key_down))
