@@ -8,9 +8,11 @@ use std::time::Duration;
 use mimir_core::access::AccessSettings;
 use mimir_core::access::{Carried, ClientInfo, Confirmation, Executor, Refusal, Role};
 use mimir_core::mcp::{Connection, SocketConnection};
+use mimir_proto::control::Level;
 use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
 use mimir_proto::control::{PaneInfo, RefusalCode, Tool};
-use mimir_ui::access::{claim_socket, Access, WindowExecutor};
+use mimir_ui::access::{ai_state, claim_socket, mcp_command, with_level, Access, WindowExecutor};
+use mimir_ui::ai_page::LogOutcome;
 use mimir_ui::workspace::Ask;
 use tokio::sync::mpsc;
 
@@ -386,4 +388,96 @@ async fn at_the_end_the_socket_is_gone_and_clients_with_it() {
     // Asking twice is harmless.
     access.close().await;
     access.disconnect_all();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_about_ai_is_told_what_is_true_of_gate_server_and_log() {
+    let places = Places::new();
+    let (asks, _window) = mpsc::channel(8);
+    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
+
+    // At the start: off, nobody connected, an empty log.
+    let command = Some("claude mcp add mimir -- /opt/mimir mcp".to_owned());
+    let state = ai_state(Ok(&access), 0, false, command.clone());
+    assert!(!state.enabled && state.unavailable.is_none());
+    assert_eq!(state.levels, Levels::default());
+    assert_eq!(state.socket, Some(places.socket()));
+    assert_eq!(state.log_directory.as_deref(), Some(places.log().as_path()));
+    assert_eq!(state.command, command);
+    assert!(state.clients.is_empty() && state.log.is_empty());
+
+    access.gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: with_level(Levels::default(), Level::Write, true),
+    });
+    let (_connection, welcome) = hello(places.socket()).await;
+    assert!(matches!(welcome, ServerMessage::Welcome { .. }));
+
+    let state = ai_state(Ok(&access), 2, true, None);
+    assert!(state.enabled && state.levels.write && !state.levels.run);
+    assert_eq!(state.isolated, 2);
+    assert!(state.test_interface);
+    assert_eq!(state.clients.len(), 1);
+    assert_eq!(state.clients[0].role, "mcp");
+    assert_eq!(state.clients[0].name, "claude-code");
+    // The log: the hello that was admitted, as the newest and only entry.
+    assert_eq!(state.log.len(), 1);
+    assert_eq!(state.log[0].tool, "hello");
+    assert_eq!(state.log[0].client, "claude-code");
+    assert_eq!(state.log[0].outcome, LogOutcome::Allowed);
+    assert_eq!(state.log_damaged, 0);
+}
+
+#[test]
+fn a_run_without_access_says_why_and_shows_everything_off() {
+    let state = ai_state(Err("another Mimir is listening"), 1, false, None);
+
+    assert_eq!(
+        state.unavailable.as_deref(),
+        Some("another Mimir is listening")
+    );
+    assert!(!state.enabled);
+    assert!(state.socket.is_none() && state.log_directory.is_none());
+    assert!(state.clients.is_empty() && state.log.is_empty());
+    assert_eq!(state.isolated, 1);
+}
+
+#[test]
+fn each_level_is_switched_by_itself() {
+    let levels = Levels::default();
+    assert_eq!(
+        with_level(levels, Level::Run, true),
+        Levels {
+            run: true,
+            ..levels
+        }
+    );
+    assert_eq!(
+        with_level(levels, Level::Read, false),
+        Levels {
+            read: false,
+            ..levels
+        }
+    );
+    assert_eq!(with_level(levels, Level::Navigate, true), levels);
+    assert_eq!(
+        with_level(levels, Level::Write, true),
+        Levels {
+            write: true,
+            ..levels
+        }
+    );
+}
+
+#[test]
+fn the_command_for_claude_code_names_this_program_as_one_word() {
+    assert_eq!(
+        mcp_command(std::path::Path::new("/opt/mimir/mimir")),
+        "claude mcp add mimir -- /opt/mimir/mimir mcp"
+    );
+    // A path a shell would take apart is quoted.
+    assert_eq!(
+        mcp_command(std::path::Path::new("/home/dev/my tools/it's/mimir")),
+        r"claude mcp add mimir -- '/home/dev/my tools/it'\''s/mimir' mcp"
+    );
 }

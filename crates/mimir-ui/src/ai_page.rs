@@ -1,92 +1,667 @@
-//! The page about AI in Mimir, shown in the place of the panes.
+//! The page "AI", shown in the place of the panes: whether AI clients may
+//! reach Mimir, what they may do there, who is connected right now, and
+//! what they did.
 //!
-//! It says what is there and what is not, and which rules will hold. As
-//! long as nothing lets an AI into Mimir, it has nothing to switch: a
-//! switch that changes nothing would say something untrue.
+//! # What the page is for
 //!
-//! Like the settings page it sets no background of its own; see there.
+//! Mimir is meant for work where it has to be checked what a program did.
+//! This page answers that in the program itself: is the access on, which
+//! levels count, which clients are connected, and what did each of them
+//! call. Three rules hold it together.
+//!
+//! - **It shows what it is given and decides nothing.** The owner fills in
+//!   an [`AiState`] and replaces it whenever something changes. A click on
+//!   a switch changes nothing here: it comes out as an [`AiPageEvent`], and
+//!   the switch moves when the owner answers with [`AiPage::set_state`]. A
+//!   switch therefore shows what is, never what was wished for. Nothing is
+//!   kept between two frames that could go stale: every row is made from
+//!   the state while the frame is built.
+//! - **Nothing that matters is behind a click.** The levels with the tools
+//!   they cover, the fixed rules, the connected clients and the log stand
+//!   on the page, one under the other.
+//! - **What a client says is data.** Its role, its name and the names in
+//!   the log are set in the terminal's typeface, and every character that
+//!   does not show is written as its code ([`as_data`]), so that a name
+//!   cannot pose as a part of the page.
+//!
+//! # The look
+//!
+//! The one loud thing is the sentence under the title, which says the truth
+//! of the moment. Everything else is quiet: switches stand at the left edge
+//! and what a switch means hangs under its words; the one action of a
+//! section stands at the right end of its title, the way the way back
+//! stands in the head row. The log is a ledger in the terminal's grid. A
+//! refused call is told by a bar at the edge and by heavier words, not by
+//! the red lamp: that one belongs to agents.
+//!
+//! # The keyboard
+//!
+//! Every switch and action is a *stop*. Building the page puts the stops
+//! into the order in which they are read, and Tab walks exactly that order.
+//! Enter and Space press the stop with the keyboard, which has an outline
+//! in the colour of text. The arrow keys, Page Up, Page Down, Home and End
+//! scroll, so that the log can be read without a pointer.
+//!
+//! The keyboard is not left on the page itself: when it arrives there, it
+//! goes on to the action it was on last, else to the way back. It never
+//! goes to a switch by itself, so no stray key press switches the access:
+//! a switch gets the keyboard by Tab or by a click, where the user sees it.
+//!
+//! Disconnecting every client asks in place. The keyboard goes to the
+//! answer that changes nothing, and the question lives as long as the
+//! keyboard is on one of its answers: Escape, an answer or moving on takes
+//! it back.
+//!
+//! Like the other pages this one sets no background of its own: a cleared
+//! window is black already, and with software rendering every painted area
+//! costs time on each key press.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{
-    actions, div, prelude::*, px, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, MouseButton, ScrollHandle, Window,
+    actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton,
+    MouseDownEvent, ScrollHandle, Stateful, Window,
 };
+use mimir_proto::control::{Level, Levels, ReadWhat, Tool};
 use rust_i18n::t;
 
-use crate::settings_page::{hairline, row, section_title, value_row, COLUMN_WIDTH};
+use crate::settings_page::{hairline, section_title, COLUMN_WIDTH};
 use crate::theme::{
-    MONO_FONT, PAD, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT, TEXT,
-    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
+    RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    TEXT_SMALL,
 };
 
 actions!(
     ai_page,
     [
-        /// Goes back to the panes.
-        Close
+        /// Takes back an open question, else goes back to the panes.
+        Close,
+        /// Gives the keyboard to the next switch or action.
+        FocusNext,
+        /// Gives the keyboard to the one before.
+        FocusPrevious,
+        /// Does what a click on the thing with the keyboard does.
+        Press,
+        /// Scrolls the page up by a few lines.
+        ScrollUp,
+        /// Scrolls the page down by a few lines.
+        ScrollDown,
+        /// Scrolls the page up by what the window shows of it.
+        PageUp,
+        /// Scrolls the page down by what the window shows of it.
+        PageDown,
+        /// Scrolls to the top of the page.
+        ScrollToTop,
+        /// Scrolls to the end of the page.
+        ScrollToBottom,
     ]
 );
 
 const KEY_CONTEXT: &str = "AiPage";
+/// A switch or an action: Enter and Space press it.
+const CONTROL_CONTEXT: &str = "AiControl";
 
+/// How thick the outline of the stop with the keyboard is. Every stop keeps
+/// room for it, so that nothing moves when the keyboard comes.
+const OUTLINE: f32 = 1.;
+/// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
+const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
+/// How wide a sentence that explains gets at most: about 75 characters.
+const PROSE_WIDTH: f32 = INDENT * 32.;
+/// The track of a switch and the knob in it.
+const SWITCH_WIDTH: f32 = 26.;
+const SWITCH_HEIGHT: f32 = 12.;
+const KNOB_WIDTH: f32 = 10.;
+/// Where the words of a switch start, and with them what hangs under it.
+const HANG: f32 = PAD + SWITCH_WIDTH + PAD;
+/// The first column of a row: the time of an entry, the name of a value.
+/// 11 cells, room for "59 min ago".
+const FIRST_COLUMN: f32 = INDENT * 5.5;
+/// The column with the name of a tool: 14 cells, the longest name has 13.
+const TOOL_COLUMN: f32 = INDENT * 7.;
+/// The columns with the pane and with the level of an entry: 8 cells each.
+const PANE_COLUMN: f32 = INDENT * 4.;
+const LEVEL_COLUMN: f32 = INDENT * 4.;
+/// The bar at the edge of an entry that was refused.
+const REFUSAL_BAR: f32 = 2.;
+/// How far an arrow key scrolls.
+const SCROLL_STEP: f32 = 3. * ROW_HEIGHT;
+/// The most entries of the log the page shows: the newest ones.
+pub const LOG_SHOWN: usize = 200;
+/// The most characters of a text from a client that are shown. A name is a
+/// few words; what is longer is cut, and the page says by how much.
+const DATA_SHOWN: usize = 120;
+
+/// Registers the key bindings of the page. They only apply while the page
+/// has the keyboard, so Escape in a pane stays input for its program.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", Press, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("space", Press, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("up", ScrollUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("down", ScrollDown, Some(KEY_CONTEXT)),
+        KeyBinding::new("pageup", PageUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("pagedown", PageDown, Some(KEY_CONTEXT)),
+        KeyBinding::new("home", ScrollToTop, Some(KEY_CONTEXT)),
+        KeyBinding::new("end", ScrollToBottom, Some(KEY_CONTEXT)),
+    ]);
 }
 
-/// What the page says about this run of Mimir; the owner fills it in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AiInfo {
-    /// Whether the control interface is open in this run. Today that is
-    /// the test interface, and only a start switch opens it.
+/// Everything the page shows; the owner fills it in and replaces it
+/// whenever something changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AiState {
+    /// Why AI clients cannot connect in this run at all, if so (for
+    /// example: another Mimir holds the socket). Then the switches are
+    /// shown unavailable and this sentence says why. It comes from the
+    /// program and is shown as it is.
+    pub unavailable: Option<String>,
+    /// Whether clients are admitted.
+    pub enabled: bool,
+    /// Which levels are switched on.
+    pub levels: Levels,
+    /// The socket clients connect to, for the user to see where it is.
+    pub socket: Option<PathBuf>,
+    /// The command line that adds Mimir to Claude Code, to be read and
+    /// copied, e.g. `claude mcp add mimir -- /path/to/mimir mcp`.
+    pub command: Option<String>,
+    /// The clients connected right now, in the order they came.
+    pub clients: Vec<ClientRow>,
+    /// How many panes are isolated (no client is told about them).
+    pub isolated: usize,
+    /// The newest entries of the audit log, the newest LAST (the page shows
+    /// the newest first).
+    pub log: Vec<LogRow>,
+    /// Lines of the log that could not be read.
+    pub log_damaged: usize,
+    /// Where the audit log is on disk.
+    pub log_directory: Option<PathBuf>,
+    /// The control interface of the test mode is open in this run (a start
+    /// switch opens it; it is not this access and has no levels).
     pub test_interface: bool,
 }
 
-/// A level of what an AI may do, as the specification has them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Level {
-    pub number: u8,
-    /// The translation keys of its name and of what it allows.
-    pub name: &'static str,
-    pub allows: &'static str,
-    /// Whether it is on unless the user says otherwise.
-    pub on_by_default: bool,
+/// A client that is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientRow {
+    /// What the client says it is: "mcp", "built_in", "voice" or "test".
+    pub role: String,
+    /// What the client calls itself.
+    pub name: String,
+    /// Since when it is connected, in milliseconds since the Unix epoch.
+    pub since: u64,
 }
 
-/// The four levels, the lowest first.
-pub const LEVELS: [Level; 4] = [
-    Level {
-        number: 1,
-        name: "ai.level_read",
-        allows: "ai.level_read_allows",
-        on_by_default: true,
-    },
-    Level {
-        number: 2,
-        name: "ai.level_navigate",
-        allows: "ai.level_navigate_allows",
-        on_by_default: true,
-    },
-    Level {
-        number: 3,
-        name: "ai.level_write",
-        allows: "ai.level_write_allows",
-        on_by_default: false,
-    },
-    Level {
-        number: 4,
-        name: "ai.level_run",
-        allows: "ai.level_run_allows",
-        on_by_default: false,
-    },
-];
+/// An entry of the audit log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRow {
+    /// When, in milliseconds since the Unix epoch.
+    pub time: u64,
+    /// The role and the name of the client that called.
+    pub role: String,
+    pub client: String,
+    /// The name of the tool, as the log has it.
+    pub tool: String,
+    /// The level the call needed, if the log says so.
+    pub level: Option<u8>,
+    /// The pane the call was about, if it was about one.
+    pub pane: Option<u64>,
+    pub outcome: LogOutcome,
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What became of a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogOutcome {
+    Allowed,
+    Done,
+    /// With the refusal code as the log has it, e.g. "level".
+    Refused(String),
+}
+
+/// What the page asks of its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiPageEvent {
     /// The user wants back to the panes.
     Closed,
+    /// The user switched the access on or off.
+    AccessToggled(bool),
+    /// The user switched one level on or off.
+    LevelToggled(Level, bool),
+    /// The user wants every connected client disconnected now. The user was
+    /// asked and said yes.
+    DisconnectRequested,
+    /// The user wants the log read again.
+    LogRequested,
+    /// The user wants the command line in the clipboard.
+    CommandCopied,
+}
+
+/// A tool as the page lists it under its level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolLine {
+    /// The name of the tool, as a client calls it and as the log has it.
+    pub name: &'static str,
+    /// What the tool does, in the language of the interface.
+    pub words: String,
+}
+
+/// A connected client as its row shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientLine {
+    /// The role in words; a role the page does not know as it was given.
+    pub role: String,
+    /// The name the client gave itself, as data. Empty if it gave none.
+    pub name: String,
+    /// When it connected: the day and the time in UTC.
+    pub since: String,
+    /// For how long it has been connected. `None` until the owner has said
+    /// what time it is.
+    pub duration: Option<String>,
+}
+
+/// An entry of the log as its row shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    /// The day in UTC. It stands once above the entries of that day.
+    pub day: String,
+    /// The time of day in UTC.
+    pub time: String,
+    /// How long ago that was. `None` until the owner has said what time it
+    /// is.
+    pub ago: Option<String>,
+    /// The role of the client in words, and its name as data.
+    pub role: String,
+    pub client: String,
+    pub tool: String,
+    /// The pane and the level in words, or nothing.
+    pub pane: Option<String>,
+    pub level: Option<String>,
+    /// What became of the call, in words.
+    pub outcome: String,
+    /// Whether the call was refused; such a row is set apart.
+    pub refused: bool,
+}
+
+/// The sentence at the top of the page: the truth of the moment.
+pub fn summary_text(state: &AiState) -> String {
+    if state.unavailable.is_some() {
+        return t!("ai.summary_unavailable").into_owned();
+    }
+    match (state.enabled, state.clients.len()) {
+        (false, 0) => t!("ai.summary_off").into_owned(),
+        // Off, and somebody is still there: "nobody" would not be true.
+        (false, 1) => t!("ai.summary_off_still_one").into_owned(),
+        (false, count) => t!("ai.summary_off_still_many", count = count).into_owned(),
+        (true, 0) => t!("ai.summary_on_none").into_owned(),
+        (true, 1) => t!("ai.summary_on_one").into_owned(),
+        (true, count) => t!("ai.summary_on_many", count = count).into_owned(),
+    }
+}
+
+/// How many panes are isolated, as a sentence.
+pub fn isolated_text(count: usize) -> String {
+    match count {
+        0 => t!("ai.isolated_none").into_owned(),
+        1 => t!("ai.isolated_one").into_owned(),
+        count => t!("ai.isolated_many", count = count).into_owned(),
+    }
+}
+
+/// How many lines of the log could not be read, as a sentence. Nothing if
+/// every line could.
+pub fn damaged_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(t!("ai.log_damaged_one").into_owned()),
+        count => Some(t!("ai.log_damaged_many", count = count).into_owned()),
+    }
+}
+
+/// The question before every client is disconnected.
+pub fn disconnect_question(count: usize) -> String {
+    match count {
+        1 => t!("ai.disconnect_question_one").into_owned(),
+        count => t!("ai.disconnect_question_many", count = count).into_owned(),
+    }
+}
+
+/// What a client says it is, in words. A role the page does not know is
+/// shown as it was given, as data.
+pub fn role_text(role: &str) -> String {
+    match role {
+        "mcp" => t!("ai.role_mcp").into_owned(),
+        "built_in" => t!("ai.role_built_in").into_owned(),
+        "voice" => t!("ai.role_voice").into_owned(),
+        "test" => t!("ai.role_test").into_owned(),
+        other => as_data(other),
+    }
+}
+
+/// What became of a call, in words. Every refusal code of the protocol has
+/// its own text; a code the page does not know is shown as itself.
+pub fn outcome_text(outcome: &LogOutcome) -> String {
+    let code = match outcome {
+        LogOutcome::Allowed => return t!("ai.outcome_allowed").into_owned(),
+        LogOutcome::Done => return t!("ai.outcome_done").into_owned(),
+        LogOutcome::Refused(code) => code.as_str(),
+    };
+    match code {
+        "disabled" => t!("ai.refused_disabled").into_owned(),
+        "level" => t!("ai.refused_level").into_owned(),
+        "isolated" => t!("ai.refused_isolated").into_owned(),
+        "unknown_pane" => t!("ai.refused_unknown_pane").into_owned(),
+        "not_confirmed" => t!("ai.refused_not_confirmed").into_owned(),
+        "invalid" => t!("ai.refused_invalid").into_owned(),
+        "busy" => t!("ai.refused_busy").into_owned(),
+        "protocol" => t!("ai.refused_protocol").into_owned(),
+        other => {
+            let code = as_data(other);
+            t!("ai.refused_other", code = code).into_owned()
+        }
+    }
+}
+
+/// The tools a level covers, in the order the page lists them.
+///
+/// Which level a tool needs is asked of the protocol itself, with one call
+/// of each tool: the page then cannot say something else than the core
+/// checks.
+pub fn level_tools(level: Level) -> Vec<ToolLine> {
+    let calls = [
+        Tool::ListPanes {},
+        Tool::ReadPane {
+            pane: 0,
+            what: ReadWhat::Screen,
+        },
+        Tool::FocusPane { pane: 0 },
+        Tool::OpenPane {
+            beside: None,
+            side: None,
+        },
+        Tool::MinimizePane { pane: 0 },
+        Tool::RestorePane { pane: 0 },
+        Tool::ZoomPane { pane: 0 },
+        Tool::WriteText {
+            pane: 0,
+            text: String::new(),
+        },
+        Tool::SendEnter { pane: 0 },
+        Tool::ClosePane { pane: 0 },
+    ];
+    let mut lines: Vec<ToolLine> = calls
+        .iter()
+        .filter(|call| call.level() == level)
+        .map(|call| ToolLine {
+            name: call.name(),
+            words: tool_words(call.name()),
+        })
+        .collect();
+    // Text with a line break in it is a key press, and needs the level of
+    // one. The page lists that under the level it needs.
+    let with_keys = Tool::WriteText {
+        pane: 0,
+        text: "\n".to_owned(),
+    };
+    if with_keys.level() == level {
+        lines.push(ToolLine {
+            name: with_keys.name(),
+            words: t!("ai.tool_write_text_keys").into_owned(),
+        });
+    }
+    lines
+}
+
+/// What a tool does, in plain words. Empty for a tool the page has no
+/// words for; a test holds that there is none.
+fn tool_words(name: &str) -> String {
+    match name {
+        "list_panes" => t!("ai.tool_list_panes").into_owned(),
+        "read_pane" => t!("ai.tool_read_pane").into_owned(),
+        "focus_pane" => t!("ai.tool_focus_pane").into_owned(),
+        "open_pane" => t!("ai.tool_open_pane").into_owned(),
+        "minimize_pane" => t!("ai.tool_minimize_pane").into_owned(),
+        "restore_pane" => t!("ai.tool_restore_pane").into_owned(),
+        "zoom_pane" => t!("ai.tool_zoom_pane").into_owned(),
+        "write_text" => t!("ai.tool_write_text").into_owned(),
+        "send_enter" => t!("ai.tool_send_enter").into_owned(),
+        "close_pane" => t!("ai.tool_close_pane").into_owned(),
+        _ => String::new(),
+    }
+}
+
+/// A text that came from a client, made fit to be shown: what can be read
+/// stays as it is, whatever it says. A character that does not show, or
+/// that changes how the text around it is laid out, is written as its code,
+/// so that a name cannot break out of its row or hide a part of itself.
+/// What is longer than a name has reason to be is cut, and the text says by
+/// how much.
+pub fn as_data(text: &str) -> String {
+    // The place of the cut is found without reading the text to its end: a
+    // client may have sent a very long one.
+    let cut = text.char_indices().nth(DATA_SHOWN).map(|(at, _)| at);
+    let (head, rest) = match cut {
+        Some(at) => text.split_at(at),
+        None => (text, ""),
+    };
+    let mut shown = String::with_capacity(head.len());
+    for character in head.chars() {
+        if hides(character) {
+            shown.extend(character.escape_unicode());
+        } else {
+            shown.push(character);
+        }
+    }
+    if !rest.is_empty() {
+        let count = rest.len();
+        shown.push(' ');
+        shown.push_str(&t!("ai.data_more", count = count));
+    }
+    shown
+}
+
+/// Whether a character does not show or changes the direction or the lines
+/// of the text around it: control characters, characters without width,
+/// marks and overrides of the writing direction, and the invisible tags.
+fn hides(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
+/// The day of a moment in UTC, as `YYYY-MM-DD`. `millis` counts from the
+/// Unix epoch.
+pub fn utc_day(millis: u64) -> String {
+    // The calendar from a count of days, without a library: the days are
+    // counted from 1 March of the year 0, so that the leap day is the last
+    // day of a year, in eras of 400 years, which all have the same length.
+    let days = millis / 86_400_000 + 719_468;
+    let era = days / 146_097;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    // The month, counted from March.
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The time of day of a moment in UTC, as `HH:MM:SS`.
+pub fn utc_time(millis: u64) -> String {
+    let seconds = millis / 1000;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// How long it is from `then` to `now`, as one number and its unit. `None`
+/// if `then` is the later one: a duration that is not known is left out.
+pub fn span_text(then: u64, now: u64) -> Option<String> {
+    let seconds = now.checked_sub(then)? / 1000;
+    let text = if seconds < 60 {
+        t!("ai.span_seconds", count = seconds).into_owned()
+    } else if seconds < 3600 {
+        let minutes = seconds / 60;
+        t!("ai.span_minutes", count = minutes).into_owned()
+    } else if seconds < 86_400 {
+        let hours = seconds / 3600;
+        t!("ai.span_hours", count = hours).into_owned()
+    } else {
+        let days = seconds / 86_400;
+        t!("ai.span_days", count = days).into_owned()
+    };
+    Some(text)
+}
+
+/// The name of a level's switch for tests.
+fn level_selector(level: Level) -> &'static str {
+    match level {
+        Level::Read => "ai-level-1",
+        Level::Navigate => "ai-level-2",
+        Level::Write => "ai-level-3",
+        Level::Run => "ai-level-4",
+    }
+}
+
+fn level_name(level: Level) -> String {
+    match level {
+        Level::Read => t!("ai.level_read").into_owned(),
+        Level::Navigate => t!("ai.level_navigate").into_owned(),
+        Level::Write => t!("ai.level_write").into_owned(),
+        Level::Run => t!("ai.level_run").into_owned(),
+    }
+}
+
+/// What switching a level on means for the user, beyond the list of tools.
+fn level_meaning(level: Level) -> String {
+    match level {
+        Level::Read => t!("ai.level_read_means").into_owned(),
+        Level::Navigate => t!("ai.level_navigate_means").into_owned(),
+        Level::Write => t!("ai.level_write_means").into_owned(),
+        Level::Run => t!("ai.level_run_means").into_owned(),
+    }
+}
+
+/// Where the keyboard can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Stop {
+    /// The way back to the panes.
+    Back,
+    /// The main switch.
+    Access,
+    Level(Level),
+    CopyCommand,
+    /// The action that asks whether to disconnect every client.
+    Disconnect,
+    /// The answer to that question that disconnects.
+    Yes,
+    /// The answer that changes nothing.
+    No,
+    LogAgain,
+}
+
+/// What a switch or an action does. A click comes from a listener as old
+/// as the last frame: what a switch asks for is worked out from the state
+/// at the moment of the click, not kept in the listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Close,
+    ToggleAccess,
+    ToggleLevel(Level),
+    CopyCommand,
+    AskDisconnect,
+    Answer { yes: bool },
+    ReadLog,
+}
+
+impl Act {
+    /// Whether the owner decides where the keyboard goes after this.
+    fn hands_over(self) -> bool {
+        matches!(self, Act::Close)
+    }
+}
+
+/// How much an action stands out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    /// The answer that changes nothing: bright text in a frame.
+    Main,
+    /// Everything else: quiet text.
+    Quiet,
+}
+
+struct Button {
+    stop: Stop,
+    act: Act,
+    /// Its name for tests.
+    selector: &'static str,
+    label: String,
+    tone: Tone,
+}
+
+struct Switch {
+    stop: Stop,
+    act: Act,
+    /// Its name for tests.
+    selector: &'static str,
+    label: String,
+    on: bool,
+}
+
+/// The open question whether to disconnect every client, and where the
+/// keyboard was when it was asked.
+struct Asked {
+    from: Option<Stop>,
 }
 
 pub struct AiPage {
-    info: AiInfo,
+    state: AiState,
+    /// The moment durations are counted up to, once the owner has said it.
+    now: Option<u64>,
+    asked: Option<Asked>,
+    /// The focus handles of the stops.
+    handles: HashMap<Stop, FocusHandle>,
+    /// The stops of the frame that is shown, in the order of reading.
+    order: Vec<Stop>,
+    /// In which block of the page a stop is, for scrolling to it.
+    place: HashMap<Stop, usize>,
+    /// How many stops of `order` have a place already.
+    placed: usize,
+    /// The stop the keyboard was on last.
+    last_stop: Option<Stop>,
+    /// The stop to bring into view with the next frame.
+    reveal: Option<Stop>,
+    /// Held here and not by the element, so that the page is where the user
+    /// left it when its owner shows it again.
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -94,103 +669,1167 @@ pub struct AiPage {
 impl EventEmitter<AiPageEvent> for AiPage {}
 
 impl AiPage {
-    pub fn new(info: AiInfo, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: AiState, cx: &mut Context<Self>) -> Self {
         Self {
-            info,
+            state,
+            now: None,
+            asked: None,
+            handles: HashMap::new(),
+            order: Vec::new(),
+            place: HashMap::new(),
+            placed: 0,
+            last_stop: None,
+            reveal: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
     }
 
-    pub fn info(&self) -> AiInfo {
-        self.info
+    pub fn state(&self) -> &AiState {
+        &self.state
     }
 
-    pub fn set_info(&mut self, info: AiInfo, cx: &mut Context<Self>) {
-        if self.info != info {
-            self.info = info;
+    /// Replaces everything the page shows. This is the only way a switch
+    /// moves.
+    pub fn set_state(&mut self, state: AiState, cx: &mut Context<Self>) {
+        if self.state == state {
+            return;
+        }
+        self.state = state;
+        // Without clients there is nothing to ask about.
+        if self.state.clients.is_empty() {
+            self.asked = None;
+        }
+        cx.notify();
+    }
+
+    /// The time "now" in milliseconds since the Unix epoch, for "connected
+    /// for 3 min" and the times in the log; the owner sets it when it sets
+    /// the state, tests set a fixed one. Without it durations are left out.
+    /// The page says which moment its durations count up to.
+    pub fn set_now(&mut self, now: u64, cx: &mut Context<Self>) {
+        if self.now != Some(now) {
+            self.now = Some(now);
             cx.notify();
         }
     }
 
-    fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
+    /// The sentence at the top, as it is shown.
+    pub fn summary(&self) -> String {
+        summary_text(&self.state)
+    }
+
+    /// The connected clients as their rows show them, in the order they
+    /// came.
+    pub fn client_lines(&self) -> Vec<ClientLine> {
+        self.state
+            .clients
+            .iter()
+            .map(|client| {
+                let day = utc_day(client.since);
+                let time = utc_time(client.since);
+                ClientLine {
+                    role: role_text(&client.role),
+                    name: as_data(&client.name),
+                    since: t!("ai.client_since", day = day, time = time).into_owned(),
+                    duration: self
+                        .now
+                        .and_then(|now| span_text(client.since, now))
+                        .map(|span| t!("ai.client_for", span = span).into_owned()),
+                }
+            })
+            .collect()
+    }
+
+    /// The log as its rows show it: the newest entry first, at most
+    /// [`LOG_SHOWN`] of them.
+    pub fn log_lines(&self) -> Vec<LogLine> {
+        self.state
+            .log
+            .iter()
+            .rev()
+            .take(LOG_SHOWN)
+            .map(|entry| LogLine {
+                day: utc_day(entry.time),
+                time: utc_time(entry.time),
+                ago: self
+                    .now
+                    .and_then(|now| span_text(entry.time, now))
+                    .map(|span| t!("ai.ago", span = span).into_owned()),
+                role: role_text(&entry.role),
+                client: as_data(&entry.client),
+                tool: as_data(&entry.tool),
+                pane: entry
+                    .pane
+                    .map(|pane| t!("ai.log_pane", pane = pane).into_owned()),
+                level: entry
+                    .level
+                    .map(|level| t!("ai.log_level", level = level).into_owned()),
+                outcome: outcome_text(&entry.outcome),
+                refused: matches!(entry.outcome, LogOutcome::Refused(_)),
+            })
+            .collect()
+    }
+
+    /// Whether the page asks if every client is really to be disconnected.
+    pub fn asks_disconnect(&self) -> bool {
+        self.asked.is_some() && !self.state.clients.is_empty()
+    }
+
+    /// Whether the switches can be used in this run.
+    fn switchable(&self) -> bool {
+        self.state.unavailable.is_none()
+    }
+
+    /// Whether a client can connect right now. Where none can in this run,
+    /// the main switch does not show "on", whatever is stored: what is
+    /// shown as off is off.
+    fn admits(&self) -> bool {
+        self.state.enabled && self.switchable()
+    }
+
+    /// The focus handle of a stop.
+    fn handle(&mut self, stop: Stop, cx: &mut Context<Self>) -> FocusHandle {
+        self.handles
+            .entry(stop)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    /// The focus handle of a stop that is being built: the stop takes the
+    /// next place in the order of Tab.
+    fn stop_handle(&mut self, stop: Stop, cx: &mut Context<Self>) -> FocusHandle {
+        self.order.push(stop);
+        self.handle(stop, cx)
+    }
+
+    /// The stop of the shown frame that has the keyboard.
+    fn focused_stop(&self, window: &Window) -> Option<Stop> {
+        self.order.iter().copied().find(|stop| {
+            self.handles
+                .get(stop)
+                .is_some_and(|handle| handle.is_focused(window))
+        })
+    }
+
+    /// Whether the keyboard is on something of this page, shown or not.
+    fn owns_keyboard(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+            || self
+                .handles
+                .values()
+                .any(|handle| handle.is_focused(window))
+    }
+
+    /// Gives the keyboard to a stop and brings it into view.
+    fn focus_stop(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.handle(stop, cx);
+        handle.focus(window, cx);
+        self.reveal = Some(stop);
+        cx.notify();
+    }
+
+    /// Where the keyboard goes when it comes to the page: to the action it
+    /// was on last, else to the way back. Never to a switch (see
+    /// `settle_keyboard`): a stray Enter then leaves the page or asks a
+    /// question, and switches nothing.
+    fn home(&self) -> Option<Stop> {
+        let last = self.last_stop.filter(|stop| self.order.contains(stop));
+        last.or_else(|| self.order.first().copied())
+    }
+
+    /// Tab and Shift+Tab: to the next stop or the one before, round the
+    /// ends.
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.order.len();
+        let at = self
+            .focused_stop(window)
+            .and_then(|stop| self.order.iter().position(|other| *other == stop));
+        let stop = match at {
+            Some(at) if forward => self.order[(at + 1) % count],
+            Some(at) => self.order[(at + count - 1) % count],
+            None => match self.home() {
+                Some(home) => home,
+                None => return,
+            },
+        };
+        self.focus_stop(stop, window, cx);
+    }
+
+    /// Scrolls the page down by this much, or up if it is negative.
+    fn scroll_by(&mut self, down: f32, cx: &mut Context<Self>) {
+        let offset = self.scroll.offset();
+        // Further down the offset is more negative. The element keeps it
+        // within what there is to scroll when it lays the frame out.
+        self.scroll.set_offset(point(offset.x, offset.y - px(down)));
+        cx.notify();
+    }
+
+    /// What Page Up and Page Down scroll by: what the window shows of the
+    /// page, less two rows that stay in view to read on from.
+    fn page_step(&self) -> f32 {
+        let room = f32::from(self.scroll.bounds().size.height);
+        (room - 2. * ROW_HEIGHT).max(ROW_HEIGHT)
+    }
+
+    /// Asks in place whether to disconnect every client. The keyboard goes
+    /// to the answer that changes nothing.
+    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.clients.is_empty() {
+            return;
+        }
+        let from = self.focused_stop(window);
+        self.asked = Some(Asked { from });
+        self.focus_stop(Stop::No, window, cx);
+    }
+
+    /// Gives the keyboard back to where the question was asked from.
+    fn back_to(&mut self, from: Option<Stop>, window: &mut Window, cx: &mut Context<Self>) {
+        match from {
+            Some(stop) => self.focus_stop(stop, window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// An answer to the question. It counts only while the question is
+    /// open: the button may be older than that.
+    fn answer(&mut self, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        if yes && !self.state.clients.is_empty() {
+            cx.emit(AiPageEvent::DisconnectRequested);
+        }
+        // The clients are listed until the owner says they are gone.
+        self.back_to(asked.from, window, cx);
+    }
+
+    /// Escape: takes back the question if one is open, else leaves the
+    /// page.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(asked) = self.asked.take() {
+            self.back_to(asked.from, window, cx);
+            cx.notify();
+            return;
+        }
         cx.emit(AiPageEvent::Closed);
     }
 
-    fn head(cx: &mut Context<Self>) -> Div {
+    /// A switch or an action was used, by a click or by a key.
+    fn pressed(&mut self, stop: Stop, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        // The keyboard is where the hand is, unless the owner takes it from
+        // here anyway.
+        if !act.hands_over() {
+            self.focus_stop(stop, window, cx);
+        }
+        self.act(act, window, cx);
+    }
+
+    /// Does what was asked for. A switch changes nothing here: the owner is
+    /// told what the user wants, and answers with a new state.
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Close => cx.emit(AiPageEvent::Closed),
+            Act::ToggleAccess => {
+                if self.switchable() {
+                    cx.emit(AiPageEvent::AccessToggled(!self.state.enabled));
+                }
+            }
+            Act::ToggleLevel(level) => {
+                if self.switchable() {
+                    let on = self.state.levels.allows(level);
+                    cx.emit(AiPageEvent::LevelToggled(level, !on));
+                }
+            }
+            Act::CopyCommand => {
+                if self.state.command.is_some() {
+                    cx.emit(AiPageEvent::CommandCopied);
+                }
+            }
+            Act::AskDisconnect => self.ask(window, cx),
+            Act::Answer { yes } => self.answer(yes, window, cx),
+            Act::ReadLog => cx.emit(AiPageEvent::LogRequested),
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
+        self.escape(window, cx);
+    }
+
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(true, window, cx);
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(false, window, cx);
+    }
+
+    fn scroll_up(&mut self, _: &ScrollUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-SCROLL_STEP, cx);
+    }
+
+    fn scroll_down(&mut self, _: &ScrollDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(SCROLL_STEP, cx);
+    }
+
+    fn page_up(&mut self, _: &PageUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-self.page_step(), cx);
+    }
+
+    fn page_down(&mut self, _: &PageDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(self.page_step(), cx);
+    }
+
+    fn scroll_to_top(&mut self, _: &ScrollToTop, _window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn scroll_to_bottom(
+        &mut self,
+        _: &ScrollToBottom,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// A question whose answers lost the keyboard is taken back: the user
+    /// has moved on.
+    fn settle_question(&mut self, window: &Window) {
+        if self.asked.is_none() {
+            return;
+        }
+        let on_answer = [Stop::Yes, Stop::No].iter().any(|stop| {
+            self.handles
+                .get(stop)
+                .is_some_and(|handle| handle.is_focused(window))
+        });
+        if !on_answer {
+            self.asked = None;
+        }
+    }
+
+    /// Runs when the frame is built and its stops are known: brings a stop
+    /// into view, and sees to it that the keyboard is on a stop that is
+    /// shown if it is on this page at all.
+    fn settle_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(stop) = self.reveal.take() {
+            self.bring_into_view(stop);
+        }
+        let focused = self.focused_stop(window);
+        // Not where the page is left from, and not an answer that will be
+        // gone: the keyboard does not come back to those. And not a switch:
+        // the keyboard never arrives on one without the user putting it
+        // there.
+        let lasting = focused.filter(|stop| {
+            !matches!(
+                stop,
+                Stop::Back | Stop::Yes | Stop::No | Stop::Access | Stop::Level(_)
+            )
+        });
+        if let Some(stop) = lasting {
+            self.last_stop = Some(stop);
+        }
+        // The page moves the keyboard only while it has it, and only when
+        // it is on the page itself or on something that is gone.
+        if !self.owns_keyboard(window) || focused.is_some() {
+            return;
+        }
+        let Some(home) = self.home() else {
+            return;
+        };
+        let handle = self.handle(home, cx);
+        // Not now: the frame is half built with the keyboard where it was.
+        // Moving it afterwards draws one more frame with it in its place.
+        window.defer(cx, move |window, cx| handle.focus(window, cx));
+    }
+
+    /// Scrolls the page as little as it takes to show the block a stop is
+    /// in. The scroll handle does that while the frame is laid out.
+    fn bring_into_view(&self, stop: Stop) {
+        match self.place.get(&stop) {
+            // The first block is the head of the page: with it the page is
+            // at its very top, the room above the head included.
+            Some(0) => self.scroll.set_offset(point(px(0.), px(0.))),
+            Some(block) => self.scroll.scroll_to_item(*block),
+            None => {}
+        }
+    }
+
+    /// Adds a block to the page. The stops built since the last block are
+    /// in this one.
+    fn push(&mut self, blocks: &mut Vec<AnyElement>, block: impl IntoElement) {
+        let index = blocks.len();
+        for stop in &self.order[self.placed..] {
+            self.place.insert(*stop, index);
+        }
+        self.placed = self.order.len();
+        blocks.push(block.into_any_element());
+    }
+
+    /// An action. It takes the keyboard and its place in the order of Tab.
+    fn button(&mut self, button: Button, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Button {
+            stop,
+            act,
+            selector,
+            label,
+            tone,
+        } = button;
+        let handle = self.stop_handle(stop, cx);
+        let (text, frame): (u32, Hsla) = match tone {
+            Tone::Main => (TEXT, rgb(LINE).into()),
+            Tone::Quiet => (TEXT_MUTED, transparent_black()),
+        };
+        let frame = if handle.is_focused(window) {
+            rgb(TEXT).into()
+        } else {
+            frame
+        };
+        div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .track_focus(&handle)
+            .key_context(CONTROL_CONTEXT)
+            .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                this.pressed(stop, act, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The page says where the keyboard goes, and what lies
+                    // under the button does not hear of the click.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // The second click of a double click is no second wish.
+                    if event.click_count <= 1 {
+                        this.pressed(stop, act, window, cx);
+                    }
+                }),
+            )
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .px(px(PAD - OUTLINE))
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(frame)
+            .rounded(px(RADIUS))
+            .whitespace_nowrap()
+            .text_color(rgb(text))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .child(label)
+    }
+
+    /// A switch with what it switches. While clients cannot connect in this
+    /// run it is shown, but it is no stop and hears no click: there is
+    /// nothing to switch.
+    fn switch(&mut self, switch: Switch, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Switch {
+            stop,
+            act,
+            selector,
+            label,
+            on,
+        } = switch;
+        let available = self.switchable();
+        let row = div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .max_w_full()
+            .min_h(px(ROW_HEIGHT))
+            .py(px(ROW_INSET - OUTLINE))
+            .px(px(PAD - OUTLINE))
+            .flex()
+            .items_center()
+            .gap(px(PAD))
+            .border_1()
+            .rounded(px(RADIUS))
+            .child(switch_mark(on, available, selector))
+            .child(div().min_w_0().child(label));
+        if !available {
+            return row
+                .border_color(transparent_black())
+                .text_color(rgb(TEXT_FAINT));
+        }
+        let handle = self.stop_handle(stop, cx);
+        row.track_focus(&handle)
+            .key_context(CONTROL_CONTEXT)
+            .border_color(outline(handle.is_focused(window)))
+            .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
+            .cursor_pointer()
+            .hover(|style| style.text_color(rgb(TEXT)))
+            .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                this.pressed(stop, act, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // The second click of a double click is no second wish:
+                    // it would switch back what the first one switched.
+                    if event.click_count <= 1 {
+                        this.pressed(stop, act, window, cx);
+                    }
+                }),
+            )
+    }
+
+    /// The question in place: what is asked, the answer that does it and
+    /// the answer that changes nothing.
+    fn question(&mut self, text: String, window: &Window, cx: &mut Context<Self>) -> Div {
+        let yes = self.button(
+            Button {
+                stop: Stop::Yes,
+                act: Act::Answer { yes: true },
+                selector: "ai-disconnect-yes",
+                label: t!("ai.disconnect").into_owned(),
+                tone: Tone::Quiet,
+            },
+            window,
+            cx,
+        );
+        let no = self.button(
+            Button {
+                stop: Stop::No,
+                act: Act::Answer { yes: false },
+                selector: "ai-disconnect-no",
+                label: t!("ai.keep").into_owned(),
+                tone: Tone::Main,
+            },
+            window,
+            cx,
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap(px(PAD_SMALL))
+            .child(
+                div()
+                    .debug_selector(|| "ai-disconnect-question".into())
+                    .pr(px(PAD_SMALL))
+                    .whitespace_nowrap()
+                    .text_color(rgb(TEXT))
+                    .child(text),
+            )
+            .child(yes)
+            .child(no)
+    }
+
+    /// The name of a section.
+    fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
+        self.push(blocks, block().child(section_title(title)));
+    }
+
+    /// The head row: the name of the page, and at its right end the way
+    /// back to the panes.
+    fn head(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
         let title = div()
+            .min_w_0()
+            .truncate()
             .font_family(PROSE_FONT)
             .text_size(px(PROSE_HEADING))
             .line_height(px(ROW_HEIGHT))
             .text_color(rgb(TEXT))
             .child(t!("ai.title").into_owned());
-        // The id lets the button repaint when the pointer comes or goes.
-        let back = div()
-            .id("ai-back")
-            .debug_selector(|| "ai-back".into())
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .hover(|style| style.text_color(rgb(TEXT)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
-                    // Where the keyboard goes from here is up to the owner.
-                    window.prevent_default();
-                    cx.emit(AiPageEvent::Closed);
-                }),
-            )
-            .child(t!("settings.back").into_owned());
-        div()
+        let back = self.button(
+            Button {
+                stop: Stop::Back,
+                act: Act::Close,
+                selector: "ai-back",
+                label: t!("ai.back").into_owned(),
+                tone: Tone::Quiet,
+            },
+            window,
+            cx,
+        );
+        let head = block()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(PAD))
             .child(title)
-            .child(back)
+            .child(back);
+        self.push(blocks, head);
     }
 
-    /// What is there today. Nothing that is not built is said to be there.
-    fn state(&self) -> Vec<Div> {
-        let not_built = || t!("ai.not_built").into_owned();
-        let outside = if self.info.test_interface {
-            t!("ai.outside_test").into_owned()
-        } else {
-            t!("ai.outside_off").into_owned()
+    /// The truth of the moment in one sentence, the one loud thing on the
+    /// page; under it why clients cannot connect, if they cannot, and the
+    /// moment the durations on the page count up to.
+    fn summary_block(&mut self, blocks: &mut Vec<AnyElement>) {
+        let sentence = div()
+            .debug_selector(|| "ai-summary".into())
+            .font_family(PROSE_FONT)
+            .text_size(px(PROSE_HEADING))
+            .line_height(px(ROW_HEIGHT))
+            .text_color(rgb(TEXT))
+            .child(summary_text(&self.state));
+        // The reason comes from the program and is shown as it is.
+        let reason = self.state.unavailable.clone().map(|reason| {
+            prose(reason)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-unavailable".into())
+        });
+        // The test interface is another way in. The sentence above is about
+        // this access only, so the other one is named right here as well.
+        let test = self.state.test_interface.then(|| {
+            prose(t!("ai.summary_test").into_owned()).debug_selector(|| "ai-summary-test".into())
+        });
+        let as_of = self.now.map(|now| {
+            let day = utc_day(now);
+            let time = utc_time(now);
+            div()
+                .debug_selector(|| "ai-as-of".into())
+                .text_size(px(TEXT_SMALL))
+                .child(t!("ai.as_of", day = day, time = time).into_owned())
+        });
+        let summary = block()
+            .mt(px(PAD))
+            .flex()
+            .flex_col()
+            .gap(px(PAD_SMALL))
+            .child(sentence)
+            .children(reason)
+            .children(test)
+            .children(as_of);
+        self.push(blocks, summary);
+    }
+
+    /// The main switch, and under it what a client is and what switching
+    /// does.
+    fn access_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = self.admits();
+        let switch = self.switch(
+            Switch {
+                stop: Stop::Access,
+                act: Act::ToggleAccess,
+                selector: "ai-access",
+                label: t!("ai.access").into_owned(),
+                on,
+            },
+            window,
+            cx,
+        );
+        let help = prose(t!("ai.access_help").into_owned())
+            .pl(px(HANG))
+            .pr(px(PAD));
+        // The switch reaches to the edge of the column, so that its outline
+        // stands clear of its mark and the mark stands at the text's edge.
+        let access = bare_block()
+            .mt(px(2. * PAD))
+            .flex()
+            .flex_col()
+            .child(div().flex().child(switch))
+            .child(help);
+        self.push(blocks, access);
+    }
+
+    /// The four levels: each a switch, the tools it covers by their names,
+    /// and what switching it on means.
+    fn level_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ai.levels_title").into_owned());
+        let intro = prose(t!("ai.levels_intro").into_owned());
+        self.push(blocks, block().child(intro));
+
+        for level in Level::ALL {
+            let on = self.state.levels.allows(level);
+            let number = level.number();
+            let name = level_name(level);
+            let selector = level_selector(level);
+            let switch = self.switch(
+                Switch {
+                    stop: Stop::Level(level),
+                    act: Act::ToggleLevel(level),
+                    selector,
+                    label: t!("ai.level_label", number = number, name = name).into_owned(),
+                    on,
+                },
+                window,
+                cx,
+            );
+            let lines = level_tools(level);
+            let tools = div()
+                .debug_selector(move || format!("{selector}-tools"))
+                .flex()
+                .flex_col()
+                .children(lines.iter().map(tool_row));
+            // What the level covers and means hangs under its name.
+            let detail = div()
+                .pl(px(HANG))
+                .pr(px(PAD))
+                .flex()
+                .flex_col()
+                .gap(px(PAD_SMALL))
+                .child(tools)
+                .child(prose(level_meaning(level)));
+            let level_block = bare_block()
+                .mt(px(PAD))
+                .flex()
+                .flex_col()
+                .child(div().flex().child(switch))
+                .child(detail);
+            self.push(blocks, level_block);
+        }
+    }
+
+    /// What no switch changes, and how many panes are isolated right now.
+    fn rule_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        self.section(blocks, t!("ai.rules").into_owned());
+        // The count is a fact of the moment: it is as bright as text that
+        // is read.
+        let isolated = prose(isolated_text(self.state.isolated))
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "ai-isolated".into());
+        let isolation = div()
+            .flex()
+            .flex_col()
+            .child(prose(t!("ai.rule_isolation").into_owned()))
+            .child(isolated);
+        let rules = block()
+            .flex()
+            .flex_col()
+            .gap(px(PAD))
+            .child(prose(t!("ai.rule_checked").into_owned()))
+            .child(isolation)
+            .child(prose(t!("ai.rule_marked_data").into_owned()))
+            .child(prose(t!("ai.rule_yours").into_owned()));
+        self.push(blocks, rules);
+    }
+
+    /// How an agent gets connected: the command line, to be read and
+    /// copied, and the socket.
+    fn connect_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ai.connect_title").into_owned());
+        match self.state.command.clone() {
+            Some(command) => {
+                let intro = prose(t!("ai.connect_intro").into_owned());
+                self.push(blocks, block().child(intro));
+                let copy = self.button(
+                    Button {
+                        stop: Stop::CopyCommand,
+                        act: Act::CopyCommand,
+                        selector: "ai-copy",
+                        label: t!("ai.copy").into_owned(),
+                        tone: Tone::Quiet,
+                    },
+                    window,
+                    cx,
+                );
+                // Framed like a field, because it is there to be taken
+                // literally. It is never cut short: a long path takes
+                // another line.
+                let line = div()
+                    .debug_selector(|| "ai-command".into())
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(PAD - OUTLINE))
+                    .py(px(ROW_INSET - OUTLINE))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(TEXT))
+                    .child(command);
+                let row = bare_block()
+                    .mt(px(PAD_SMALL))
+                    .flex()
+                    .items_start()
+                    .gap(px(PAD_SMALL))
+                    .child(line)
+                    .child(copy);
+                self.push(blocks, row);
+            }
+            None => {
+                let unknown = prose(t!("ai.command_unknown").into_owned())
+                    .debug_selector(|| "ai-no-command".into());
+                self.push(blocks, block().child(unknown));
+            }
+        }
+
+        // A socket that is not there steps back, the way an empty list
+        // does.
+        let (socket, colour) = match &self.state.socket {
+            Some(path) => (path.display().to_string(), TEXT),
+            None => (t!("ai.socket_none").into_owned(), TEXT_FAINT),
         };
-        vec![
-            value_row(t!("ai.built_in").into_owned(), not_built(), TEXT_FAINT),
-            value_row(t!("ai.central_agent").into_owned(), not_built(), TEXT_FAINT),
-            value_row(t!("ai.outside").into_owned(), outside, TEXT)
-                .debug_selector(|| "ai-outside".into()),
-        ]
+        let socket = pair(t!("ai.socket").into_owned(), socket, colour)
+            .debug_selector(|| "ai-socket".into());
+        let place = block()
+            .mt(px(PAD_SMALL))
+            .flex()
+            .flex_col()
+            .child(socket)
+            .child(prose(t!("ai.socket_note").into_owned()));
+        self.push(blocks, place);
+    }
+
+    /// Who is connected right now, and the action that disconnects them
+    /// all, or the question whether to.
+    fn client_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines = self.client_lines();
+        let action = if lines.is_empty() {
+            None
+        } else if self.asked.is_some() {
+            let question = self.question(disconnect_question(lines.len()), window, cx);
+            Some(question.into_any_element())
+        } else {
+            let disconnect = self.button(
+                Button {
+                    stop: Stop::Disconnect,
+                    act: Act::AskDisconnect,
+                    selector: "ai-disconnect",
+                    label: t!("ai.disconnect_all").into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            Some(disconnect.into_any_element())
+        };
+        // The action of a section stands at the right end of its title.
+        let head = block()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap(px(PAD))
+            .child(section_title(t!("ai.clients_title").into_owned()))
+            .children(action);
+        self.push(blocks, head);
+
+        if lines.is_empty() {
+            let none =
+                prose(t!("ai.no_clients").into_owned()).debug_selector(|| "ai-no-clients".into());
+            self.push(blocks, block().child(none));
+            return;
+        }
+        for (index, line) in lines.iter().enumerate() {
+            self.push(blocks, client_row(index, line));
+        }
+        let note = prose(t!("ai.clients_note").into_owned());
+        self.push(blocks, block().mt(px(PAD_SMALL)).child(note));
+    }
+
+    /// The log: what it holds and what it never holds, where it is on
+    /// disk, and its newest entries, the newest first.
+    fn log_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let again = self.button(
+            Button {
+                stop: Stop::LogAgain,
+                act: Act::ReadLog,
+                selector: "ai-log-again",
+                label: t!("ai.log_again").into_owned(),
+                tone: Tone::Quiet,
+            },
+            window,
+            cx,
+        );
+        let head = block()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap(px(PAD))
+            .child(section_title(t!("ai.log_title").into_owned()))
+            .child(again);
+        self.push(blocks, head);
+
+        let (directory, colour) = match &self.state.log_directory {
+            Some(path) => (path.display().to_string(), TEXT),
+            None => (t!("ai.log_directory_unknown").into_owned(), TEXT_FAINT),
+        };
+        let directory = pair(t!("ai.log_directory").into_owned(), directory, colour)
+            .debug_selector(|| "ai-log-directory".into());
+        let shown = LOG_SHOWN;
+        // Lines that could not be read are missing from the list below: the
+        // page says so, as bright as text that is read.
+        let damaged = damaged_text(self.state.log_damaged).map(|text| {
+            prose(text)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-log-damaged".into())
+        });
+        let about = block()
+            .flex()
+            .flex_col()
+            .gap(px(PAD_SMALL))
+            .child(prose(t!("ai.log_holds").into_owned()))
+            .child(prose(t!("ai.log_order", count = shown).into_owned()))
+            .child(directory)
+            .children(damaged);
+        self.push(blocks, about);
+
+        let lines = self.log_lines();
+        if lines.is_empty() {
+            let empty =
+                prose(t!("ai.log_empty").into_owned()).debug_selector(|| "ai-log-empty".into());
+            self.push(blocks, block().mt(px(PAD)).child(empty));
+            return;
+        }
+        // The entries of a day stand under its date, with a line between
+        // two days: a time alone would not say which day it belongs to.
+        let mut day: Option<&str> = None;
+        for (index, line) in lines.iter().enumerate() {
+            if day != Some(line.day.as_str()) {
+                if day.is_some() {
+                    self.push(blocks, block().flex().flex_col().child(hairline()));
+                }
+                self.push(blocks, day_row(index, &line.day));
+                day = Some(line.day.as_str());
+            }
+            self.push(blocks, log_row(index, line));
+        }
+    }
+
+    /// The last line of the page, while the test interface is open: it is
+    /// another way in, and these switches are not its switches.
+    fn test_block(&mut self, blocks: &mut Vec<AnyElement>) {
+        if !self.state.test_interface {
+            return;
+        }
+        let note = prose(t!("ai.test_interface").into_owned())
+            .debug_selector(|| "ai-test-interface".into());
+        self.push(blocks, block().mt(px(2. * PAD)).child(note));
     }
 }
 
-/// One level: its number and name, what it allows, and whether it is on
-/// unless the user says otherwise.
-fn level_row(level: &Level) -> Div {
-    let default = if level.on_by_default {
-        t!("ai.default_on").into_owned()
+/// The outline of a stop: in the colour of text where the keyboard is, not
+/// to be seen elsewhere.
+fn outline(on: bool) -> Hsla {
+    if on {
+        rgb(TEXT).into()
     } else {
-        t!("ai.default_off").into_owned()
-    };
-    let number = level.number;
-    let name = format!("{} {}", level.number, t!(level.name));
-    let allows = format!("{} ({default})", t!(level.allows));
-    row(name, TEXT, allows, TEXT_MUTED).debug_selector(move || format!("ai-level-{number}"))
+        transparent_black()
+    }
 }
 
-/// A sentence of prose in the column of the page.
-fn sentence(text: String) -> Div {
+/// A part of the page that lies directly in it: as wide as the column of
+/// the page, and never squeezed when the page is taller than the window.
+/// The page scrolls to such parts.
+fn bare_block() -> Div {
     div()
-        .py(px(PAD / 2.))
+        .flex_none()
+        .w_full()
+        .max_w(px(COLUMN_WIDTH + 2. * PAD))
+}
+
+/// A block whose content keeps away from the edges of the column.
+fn block() -> Div {
+    bare_block().px(px(PAD))
+}
+
+/// A sentence that explains, in the typeface of prose.
+fn prose(text: String) -> Div {
+    div()
+        .max_w(px(PROSE_WIDTH))
         .font_family(PROSE_FONT)
         .text_size(px(PROSE_SIZE))
         .line_height(px(PROSE_LINE))
         .child(text)
+}
+
+/// A cell of a row that is as wide as its column, whatever stands in it.
+fn cell(width: f32) -> Div {
+    div().w(px(width)).flex_none()
+}
+
+/// A name and its value in one row. The value is what is read; it takes
+/// another line where it does not fit and is never cut short.
+fn pair(name: String, value: String, value_colour: u32) -> Div {
+    div()
+        .min_h(px(ROW_HEIGHT))
+        .py(px(ROW_INSET))
+        .flex()
+        .items_start()
+        .gap(px(PAD))
+        .child(cell(FIRST_COLUMN).child(name))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(rgb(value_colour))
+                .child(value),
+        )
+}
+
+/// A tool under its level: its name as a client calls it, and beside it
+/// what it does.
+fn tool_row(tool: &ToolLine) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(PAD))
+        .child(cell(TOOL_COLUMN).text_color(rgb(TEXT)).child(tool.name))
+        .child(div().flex_1().min_w_0().child(tool.words.clone()))
+}
+
+/// The row of a connected client: what it says it is and what it calls
+/// itself, and under that since when it is connected.
+fn client_row(index: usize, line: &ClientLine) -> Div {
+    // A client that gave no name is said to have given none: an empty
+    // place would say nothing.
+    let name = if line.name.is_empty() {
+        div()
+            .text_color(rgb(TEXT_FAINT))
+            .child(t!("ai.client_unnamed").into_owned())
+    } else {
+        div().text_color(rgb(TEXT)).child(line.name.clone())
+    };
+    let who = div()
+        .flex()
+        .items_start()
+        .gap(px(2. * PAD))
+        .child(div().min_w_0().child(line.role.clone()))
+        .child(name.flex_1().min_w_0());
+    // Since when and for how long, set apart by room.
+    let when = div()
+        .flex()
+        .items_start()
+        .gap(px(2. * PAD))
+        .child(div().min_w_0().child(line.since.clone()))
+        .children(
+            line.duration
+                .clone()
+                .map(|duration| div().min_w_0().child(duration)),
+        );
+    block()
+        .debug_selector(move || format!("ai-client-{index}"))
+        .py(px(ROW_INSET))
+        .flex()
+        .flex_col()
+        .child(who)
+        .child(when)
+}
+
+/// The date above the entries of a day: small, like the name of a group.
+/// It carries the place of the first entry under it.
+fn day_row(index: usize, day: &str) -> Div {
+    block()
+        .debug_selector(move || format!("ai-log-day-{index}"))
+        .mt(px(PAD_SMALL))
+        .h(px(ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .text_size(px(TEXT_SMALL))
+        .child(day.to_owned())
+}
+
+/// An entry of the log. The first line says what was called and what
+/// became of it, in columns that can be read down the page; the second
+/// says who called, and how long ago.
+fn log_row(index: usize, line: &LogLine) -> Div {
+    let outcome = div().flex_1().min_w_0().child(line.outcome.clone());
+    // A refusal is told by its words, by their weight and by a bar at the
+    // edge, not by a colour: red is the lamp of an agent that failed.
+    let outcome = if line.refused {
+        outcome.text_color(rgb(TEXT)).font_weight(FontWeight::BOLD)
+    } else {
+        outcome
+    };
+    let what = div()
+        .flex()
+        .items_start()
+        .gap(px(PAD))
+        .child(cell(FIRST_COLUMN).child(line.time.clone()))
+        .child(
+            cell(TOOL_COLUMN)
+                .text_color(rgb(TEXT))
+                .child(line.tool.clone()),
+        )
+        .child(cell(PANE_COLUMN).children(line.pane.clone()))
+        .child(cell(LEVEL_COLUMN).children(line.level.clone()))
+        .child(outcome);
+    let who = div()
+        .flex()
+        .items_start()
+        .gap(px(PAD))
+        .child(
+            cell(FIRST_COLUMN)
+                .text_color(rgb(TEXT_FAINT))
+                .children(line.ago.clone()),
+        )
+        .child(div().min_w_0().child(line.role.clone()))
+        .child(div().flex_1().min_w_0().child(line.client.clone()));
+    block()
+        .debug_selector(move || format!("ai-log-{index}"))
+        .relative()
+        .py(px(ROW_INSET))
+        .flex()
+        .flex_col()
+        .child(what)
+        .child(who)
+        .when(line.refused, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(REFUSAL_BAR))
+                    .bg(rgb(TEXT)),
+            )
+        })
+}
+
+/// The mark of a switch: a track with a knob, on the left and hollow while
+/// it is off, on the right and filled while it is on. The state is told by
+/// place and shape, not by a colour. Track and knob carry names, so that a
+/// test can see where the knob stands.
+fn switch_mark(on: bool, available: bool, selector: &'static str) -> Div {
+    let colour = match (available, on) {
+        (false, _) => LINE,
+        (true, false) => TEXT_MUTED,
+        (true, true) => TEXT,
+    };
+    let knob = div()
+        .debug_selector(move || format!("{selector}-knob"))
+        .w(px(KNOB_WIDTH))
+        .h(px(SWITCH_HEIGHT - 4.))
+        .flex_none()
+        .border_1()
+        .border_color(rgb(colour))
+        .when(on, |knob| knob.bg(rgb(colour)));
+    let track = div()
+        .debug_selector(move || format!("{selector}-track"))
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .flex_none()
+        .p(px(1.))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(rgb(colour))
+        .rounded(px(RADIUS));
+    if on {
+        track.justify_end().child(knob)
+    } else {
+        track.justify_start().child(knob)
+    }
 }
 
 impl Focusable for AiPage {
@@ -200,44 +1839,58 @@ impl Focusable for AiPage {
 }
 
 impl Render for AiPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rules = [
-            "ai.rule_core",
-            "ai.rule_data",
-            "ai.rule_isolated",
-            "ai.rule_audit",
-        ];
-        let column = div()
-            .max_w(px(COLUMN_WIDTH + 4. * PAD))
-            .p(px(2. * PAD))
-            .flex()
-            .flex_col()
-            .child(Self::head(cx))
-            .child(section_title(t!("ai.state").into_owned()))
-            .children(self.state())
-            .child(sentence(t!("ai.state_hint").into_owned()))
-            .child(section_title(t!("ai.levels").into_owned()))
-            .children(LEVELS.iter().map(level_row))
-            .child(hairline())
-            .child(section_title(t!("ai.rules").into_owned()))
-            .children(
-                rules
-                    .into_iter()
-                    .map(|rule| sentence(t!(rule).into_owned())),
-            );
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_question(window);
+        self.order.clear();
+        self.place.clear();
+        self.placed = 0;
+
+        let mut blocks = Vec::new();
+        self.head(&mut blocks, window, cx);
+        self.summary_block(&mut blocks);
+        self.access_block(&mut blocks, window, cx);
+        self.level_blocks(&mut blocks, window, cx);
+        self.rule_blocks(&mut blocks);
+        self.connect_blocks(&mut blocks, window, cx);
+        self.client_blocks(&mut blocks, window, cx);
+        self.log_blocks(&mut blocks, window, cx);
+        self.test_block(&mut blocks);
+        self.settle_keyboard(window, cx);
+
+        // The page scrolls as one, and its blocks are its only children:
+        // the scroll handle counts them the way `place` does. It sets no
+        // background: see the module documentation.
         div()
             .id("ai-page")
             .debug_selector(|| "ai-page".into())
             .size_full()
+            .p(px(PAD))
+            .flex()
+            .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::scroll_up))
+            .on_action(cx.listener(Self::scroll_down))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::scroll_to_top))
+            .on_action(cx.listener(Self::scroll_to_bottom))
+            .on_any_mouse_down(cx.listener(|this, _, window, _| {
+                // A click beside the switches and actions leaves the
+                // keyboard where it is.
+                if this.owns_keyboard(window) {
+                    window.prevent_default();
+                }
+            }))
             .font_family(MONO_FONT)
             .text_size(px(TEXT_SIZE))
             .line_height(px(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
-            .child(column)
+            .children(blocks)
     }
 }

@@ -11,11 +11,11 @@ use std::rc::Rc;
 
 use gpui::{
     actions, div, fill, font, outline, point, prelude::*, px, relative, rgb, rgba, size,
-    AnyElement, App, BorderStyle, Bounds, Context, CursorStyle, DispatchPhase, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, SharedString, Style, Subscription,
-    TextAlign, TextRun, Window,
+    AnyElement, App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, SharedString, Style,
+    Subscription, TextAlign, TextRun, Window,
 };
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
@@ -23,7 +23,7 @@ use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
-use crate::ai_page::{self, AiInfo, AiPage, AiPageEvent};
+use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::client::CoreClient;
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
@@ -184,6 +184,9 @@ pub enum WorkspaceEvent {
     /// The user isolated a pane or ended its isolation. Whoever lets AI
     /// clients in has to know before the next call.
     Isolated { pane: PaneId, isolated: bool },
+    /// The user asked for something on the page about AI that the
+    /// workspace does not decide: a switch, a disconnect, a fresh log.
+    Ai(AiPageEvent),
 }
 
 struct Pane {
@@ -339,7 +342,10 @@ pub struct Workspace {
     /// The page about AI, while it is shown in the place of the panes. Of
     /// the two pages one is shown at a time.
     ai: Option<(Entity<AiPage>, Subscription)>,
-    ai_info: AiInfo,
+    /// What the page about AI shows, as its owner said last, and the time
+    /// that state is of.
+    ai_state: AiState,
+    ai_now: Option<u64>,
     /// The page with the SSH profiles. Once opened it lives on, so that
     /// what was typed into it stays; `ssh_shown` says whether it is in the
     /// place of the panes right now.
@@ -413,7 +419,8 @@ impl Workspace {
             isolated: HashSet::new(),
             questions: VecDeque::new(),
             ai: None,
-            ai_info: AiInfo::default(),
+            ai_state: AiState::default(),
+            ai_now: None,
             focus_handle: cx.focus_handle(),
         };
         match first {
@@ -517,11 +524,21 @@ impl Workspace {
         self.ai.as_ref().map(|(page, _)| page)
     }
 
-    /// Tells the workspace what the page about AI says about this run.
-    pub fn set_ai_info(&mut self, info: AiInfo, cx: &mut Context<Self>) {
-        self.ai_info = info;
+    /// Tells the workspace what is true of AI access right now: the page
+    /// about AI shows it, and the sidebar says whether clients are
+    /// connected. `now` is the time this state is of, in milliseconds
+    /// since the Unix epoch.
+    pub fn set_ai_state(&mut self, state: AiState, now: u64, cx: &mut Context<Self>) {
+        let clients = state.clients.len();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_ai_clients(clients, cx));
+        self.ai_state = state.clone();
+        self.ai_now = Some(now);
         if let Some((page, _)) = &self.ai {
-            page.update(cx, |page, cx| page.set_info(info, cx));
+            page.update(cx, |page, cx| {
+                page.set_state(state, cx);
+                page.set_now(now, cx);
+            });
         }
     }
 
@@ -964,15 +981,33 @@ impl Workspace {
         self.settings = None;
         self.ssh_shown = false;
         if self.ai.is_none() {
-            let info = self.ai_info;
-            let page = cx.new(|cx| AiPage::new(info, cx));
+            let state = self.ai_state.clone();
+            let now = self.ai_now;
+            let page = cx.new(|cx| {
+                let mut page = AiPage::new(state, cx);
+                if let Some(now) = now {
+                    page.set_now(now, cx);
+                }
+                page
+            });
             let closed =
                 cx.subscribe_in(&page, window, |this, _, event: &AiPageEvent, window, cx| {
                     match event {
                         AiPageEvent::Closed => this.close_settings(window, cx),
+                        AiPageEvent::CommandCopied => {
+                            if let Some(command) = this.ai_state.command.clone() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                            }
+                        }
+                        // The switches decide nothing here: whoever owns
+                        // the gate hears of them and says what is true
+                        // afterwards.
+                        other => cx.emit(WorkspaceEvent::Ai(other.clone())),
                     }
                 });
             self.ai = Some((page, closed));
+            // What the page shows may be old: its owner is asked.
+            cx.emit(WorkspaceEvent::Ai(AiPageEvent::LogRequested));
         }
         self.drag = None;
         self.hovered = None;

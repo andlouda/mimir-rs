@@ -19,8 +19,8 @@ use mimir_proto::control::Levels;
 use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
-use mimir_ui::access::Access;
-use mimir_ui::ai_page::AiInfo;
+use mimir_ui::access::{ai_state, mcp_command, with_level, Access};
+use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::layout::{layout_path, Layout};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
@@ -180,12 +180,12 @@ fn main() -> ExitCode {
         }
         _ => Err(t!("notice.ai_no_place").into_owned()),
     };
-    let access = match access {
-        Ok(access) => Some(access),
-        Err(reason) => {
-            notices.push(t!("notice.ai_unavailable", reason = reason).into_owned());
-            None
-        }
+    // Why AI clients cannot connect in this run, if they cannot: the page
+    // about AI says it. It is no failure of the program, so the window
+    // opens without a notice about it.
+    let (access, ai_unavailable) = match access {
+        Ok(access) => (Some(access), String::new()),
+        Err(reason) => (None, reason),
     };
 
     let access_at_the_end = access.clone();
@@ -250,6 +250,7 @@ fn main() -> ExitCode {
         questions: questions_receiver,
         asks: asks_receiver,
         access,
+        ai_unavailable,
         quit: quit_receiver,
         test_position: control
             .as_ref()
@@ -298,6 +299,8 @@ struct Start {
     asks: Receiver<Ask>,
     /// The access of AI clients, if this run can offer it.
     access: Option<Arc<Access>>,
+    /// Why it cannot, if it cannot.
+    ai_unavailable: String,
     /// Gets a message when a signal asks the program to end.
     quit: Receiver<()>,
     /// In test mode: where the window opens.
@@ -420,6 +423,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         mut questions,
         mut asks,
         access,
+        ai_unavailable,
         mut quit,
         test_position,
         persistence,
@@ -480,12 +484,6 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             workspace.update(cx, |workspace, cx| {
                 workspace.set_host(&host, cx);
                 workspace.set_settings_info(settings_info, cx);
-                workspace.set_ai_info(
-                    AiInfo {
-                        test_interface: test_position.is_some(),
-                    },
-                    cx,
-                );
                 // Before the core has answered for the first pane.
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
@@ -512,21 +510,106 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     };
 
+    // The page about AI and the sidebar show what is true of AI access:
+    // whenever something may have changed, the state is put together anew
+    // (the log is read from the disk, away from the interface) and handed
+    // to the window.
+    let (refresh, mut refreshes) = mpsc::channel::<()>(1);
+    let test_interface = test_position.is_some();
+    let command = std::env::current_exe()
+        .ok()
+        .map(|program| mcp_command(&program));
+    cx.spawn({
+        let access = access.clone();
+        let unavailable = ai_unavailable.clone();
+        async move |cx: &mut AsyncApp| {
+            while refreshes.recv().await.is_some() {
+                let Ok(isolated) = cx.update(|cx| {
+                    window.update(cx, |workspace, _, _| workspace.isolated_panes().len())
+                }) else {
+                    break;
+                };
+                let (access, unavailable, command) =
+                    (access.clone(), unavailable.clone(), command.clone());
+                let state = cx
+                    .background_spawn(async move {
+                        let access = access.as_deref().ok_or(unavailable.as_str());
+                        ai_state(access, isolated, test_interface, command)
+                    })
+                    .await;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as u64);
+                let shown = cx.update(|cx| {
+                    window.update(cx, |workspace, _, cx| {
+                        workspace.set_ai_state(state, now, cx)
+                    })
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }
+    })
+    .detach();
+    // Clients come and go without the user doing anything in the window.
+    if let Some(mut clients) = access.as_ref().and_then(|access| access.watch_clients()) {
+        let refresh = refresh.clone();
+        cx.spawn(async move |_: &mut AsyncApp| {
+            while clients.changed().await.is_ok() {
+                let _ = refresh.try_send(());
+            }
+        })
+        .detach();
+    }
+    let _ = refresh.try_send(());
+
     cx.update(|cx| {
         if let Ok(workspace) = window.entity(cx) {
-            let gate = access.as_ref().map(|access| access.gate.clone());
-            cx.subscribe(
-                &workspace,
-                move |_, event: &WorkspaceEvent, cx| match event {
+            let access = access.clone();
+            let refresh = refresh.clone();
+            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, cx| {
+                match event {
                     WorkspaceEvent::Empty => cx.quit(),
                     // The gate knows of an isolation before the next call.
                     WorkspaceEvent::Isolated { pane, isolated } => {
-                        if let Some(gate) = &gate {
-                            gate.set_isolated(pane.0, *isolated);
+                        if let Some(access) = &access {
+                            access.gate.set_isolated(pane.0, *isolated);
                         }
                     }
-                },
-            )
+                    // What the user switches on the page about AI. The gate
+                    // is told first; a client that is connected when access
+                    // goes off is disconnected at once.
+                    WorkspaceEvent::Ai(event) => {
+                        if let Some(access) = &access {
+                            let settings = access.gate.settings();
+                            match event {
+                                AiPageEvent::AccessToggled(enabled) => {
+                                    access.gate.set_settings(AccessSettings {
+                                        enabled: *enabled,
+                                        ..settings
+                                    });
+                                    if !enabled {
+                                        access.disconnect_all();
+                                    }
+                                }
+                                AiPageEvent::LevelToggled(level, on) => {
+                                    access.gate.set_settings(AccessSettings {
+                                        levels: with_level(settings.levels, *level, *on),
+                                        ..settings
+                                    });
+                                }
+                                AiPageEvent::DisconnectRequested => access.disconnect_all(),
+                                AiPageEvent::LogRequested
+                                | AiPageEvent::Closed
+                                | AiPageEvent::CommandCopied => {}
+                            }
+                        }
+                    }
+                }
+                // Whatever it was, the page shows what is true afterwards.
+                let _ = refresh.try_send(());
+            })
             .detach();
         }
         cx.on_window_closed(|cx, _| {

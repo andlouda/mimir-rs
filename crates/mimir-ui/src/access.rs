@@ -17,9 +17,11 @@ use std::time::Duration;
 use mimir_core::access::{Carried, Confirmation, Executor, Gate, Refusal, Reply};
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
-use mimir_proto::control::{PaneInfo, RefusalCode, Tool};
+use mimir_core::audit::ReadOutcome;
+use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::ai_page::{AiState, ClientRow, LogOutcome, LogRow};
 use crate::workspace::Ask;
 
 /// How long the window gets to name its panes or to carry out a tool.
@@ -220,4 +222,110 @@ impl Access {
             server.close().await;
         }
     }
+}
+
+/// How many entries of the log the page about AI is given.
+const LOG_ENTRIES: usize = 200;
+
+/// What the page about AI shows: what is true of the gate, the server and
+/// the log at this moment. Without access the reason says why.
+///
+/// It reads the log from the disk, so it is not for a thread that must
+/// not wait.
+pub fn ai_state(
+    access: Result<&Access, &str>,
+    isolated: usize,
+    test_interface: bool,
+    command: Option<String>,
+) -> AiState {
+    let access = match access {
+        Ok(access) => access,
+        Err(reason) => {
+            return AiState {
+                unavailable: Some(reason.to_owned()),
+                isolated,
+                test_interface,
+                command,
+                ..AiState::default()
+            }
+        }
+    };
+    let settings = access.gate.settings();
+    let clients = access
+        .clients()
+        .into_iter()
+        .map(|connected| ClientRow {
+            role: connected.client.role.name().to_owned(),
+            name: connected.client.name,
+            since: connected.since,
+        })
+        .collect();
+    // A log that cannot be read is said as lines that could not be read:
+    // the page shows no entries it does not have.
+    let (log, log_damaged) = match access.log.recent(LOG_ENTRIES) {
+        Ok(recent) => {
+            let rows = recent
+                .entries
+                .into_iter()
+                .map(|entry| LogRow {
+                    time: entry.time,
+                    role: entry.role,
+                    client: entry.client,
+                    tool: entry.tool,
+                    level: entry.level,
+                    pane: entry.pane,
+                    outcome: match entry.outcome {
+                        ReadOutcome::Allowed => LogOutcome::Allowed,
+                        ReadOutcome::Done => LogOutcome::Done,
+                        ReadOutcome::Refused(code) => LogOutcome::Refused(code),
+                    },
+                })
+                .collect();
+            (rows, recent.damaged)
+        }
+        Err(_) => (Vec::new(), 1),
+    };
+    AiState {
+        unavailable: None,
+        enabled: settings.enabled,
+        levels: settings.levels,
+        socket: Some(access.socket.clone()),
+        command,
+        clients,
+        isolated,
+        log,
+        log_damaged,
+        log_directory: Some(access.log.directory().to_owned()),
+        test_interface,
+    }
+}
+
+/// The levels with one of them switched. Each level has its own switch: a
+/// higher one does not include a lower one.
+pub fn with_level(levels: Levels, level: Level, on: bool) -> Levels {
+    match level {
+        Level::Read => Levels { read: on, ..levels },
+        Level::Navigate => Levels {
+            navigate: on,
+            ..levels
+        },
+        Level::Write => Levels {
+            write: on,
+            ..levels
+        },
+        Level::Run => Levels { run: on, ..levels },
+    }
+}
+
+/// The command line that adds this Mimir to Claude Code, with the path of
+/// the program as one word for a shell.
+pub fn mcp_command(program: &Path) -> String {
+    let path = program.to_string_lossy();
+    let plain = |character: char| character.is_ascii_alphanumeric() || "/._-+".contains(character);
+    let word = if !path.is_empty() && path.chars().all(plain) {
+        path.into_owned()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    };
+    format!("claude mcp add mimir -- {word} mcp")
 }

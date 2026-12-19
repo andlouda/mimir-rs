@@ -413,6 +413,8 @@ fn brand_row() -> Div {
 }
 
 pub struct Sidebar {
+    /// How many AI clients are connected right now.
+    ai_clients: usize,
     overview: Overview,
     folded: Folded,
     /// The pane that has the keyboard in the workspace.
@@ -434,6 +436,7 @@ impl Sidebar {
     /// A sidebar with nothing in it.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            ai_clients: 0,
             overview: Overview::default(),
             folded: Folded::default(),
             active: None,
@@ -461,6 +464,24 @@ impl Sidebar {
     }
 
     /// Makes the sidebar this wide. Its owner knows how much room there is.
+    /// Tells the sidebar how many AI clients are connected right now. Its
+    /// row for the page about AI says so, so that it is seen while the
+    /// page is closed.
+    pub fn set_ai_clients(&mut self, clients: usize, cx: &mut Context<Self>) {
+        if self.ai_clients != clients {
+            self.ai_clients = clients;
+            cx.notify();
+        }
+    }
+
+    /// What the row for the page about AI says.
+    pub fn ai_label(&self) -> String {
+        match self.ai_clients {
+            0 => t!("sidebar.ai").into_owned(),
+            clients => t!("sidebar.ai_connected", count = clients).into_owned(),
+        }
+    }
+
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if self.width != width {
             self.width = width;
@@ -986,7 +1007,7 @@ impl Render for Sidebar {
             ))
             .child(Self::page_row(
                 "sidebar-ai",
-                t!("sidebar.ai").into_owned(),
+                self.ai_label(),
                 SidebarEvent::AiRequested,
                 cx,
             ))

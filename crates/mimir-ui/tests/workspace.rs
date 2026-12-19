@@ -2348,23 +2348,139 @@ fn one_page_stands_in_the_place_of_the_panes_at_a_time(cx: &mut TestAppContext) 
     assert_eq!(setup.active(), Some(PaneId(1)));
 }
 
-#[gpui::test]
-fn the_page_about_ai_says_whether_the_test_interface_is_open(cx: &mut TestAppContext) {
-    use mimir_ui::ai_page::AiInfo;
-    let mut setup = open(cx);
-    let open_interface = AiInfo {
+/// A state of AI access that differs from the default in what matters.
+fn access_on() -> mimir_ui::ai_page::AiState {
+    mimir_ui::ai_page::AiState {
+        enabled: true,
+        command: Some("claude mcp add mimir -- /opt/mimir/mimir mcp".to_owned()),
         test_interface: true,
-    };
+        ..Default::default()
+    }
+}
+
+/// What the workspace told its owner since the last call.
+fn told(setup: &mut Setup) -> Rc<RefCell<Vec<WorkspaceEvent>>> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    setup.cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+        .detach();
+    });
+    events
+}
+
+#[gpui::test]
+fn the_page_about_ai_shows_the_state_it_is_given_before_and_after_it_opens(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
     setup.workspace.update(setup.cx, |workspace, cx| {
-        workspace.set_ai_info(open_interface, cx)
+        workspace.set_ai_state(access_on(), 1_766_160_000_000, cx)
     });
 
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
 
-    let shown = setup.workspace.read_with(setup.cx, |workspace, cx| {
-        workspace.ai_page().map(|page| page.read(cx).info())
+    let shown = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace
+                .ai_page()
+                .map(|page| page.read(cx).state().clone())
+        })
+    };
+    assert_eq!(shown(&mut setup), Some(access_on()));
+    // What changes while the page is open is shown at once.
+    let off = mimir_ui::ai_page::AiState::default();
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(off.clone(), 1_766_160_005_000, cx)
     });
-    assert_eq!(shown, Some(open_interface));
+    assert_eq!(shown(&mut setup), Some(off));
+}
+
+#[gpui::test]
+fn opening_the_page_about_ai_asks_its_owner_for_what_is_true_now(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open(cx);
+    let events = told(&mut setup);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+
+    assert_eq!(
+        *events.borrow(),
+        [WorkspaceEvent::Ai(AiPageEvent::LogRequested)]
+    );
+}
+
+#[gpui::test]
+fn a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let events = told(&mut setup);
+
+    press(&mut setup, "ai-access");
+
+    assert_eq!(
+        *events.borrow(),
+        [WorkspaceEvent::Ai(AiPageEvent::AccessToggled(true))]
+    );
+    // The page shows what is true, and nobody has said yet that it is on.
+    let enabled = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .ai_page()
+            .map(|page| page.read(cx).state().enabled)
+    });
+    assert_eq!(enabled, Some(false));
+    assert_eq!(setup.core.take(), [], "nothing of this is for a program");
+}
+
+#[gpui::test]
+fn copy_on_the_page_about_ai_puts_the_command_into_the_clipboard(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(access_on(), 1_766_160_000_000, cx)
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    // The page is long; the window is made tall enough to show the command.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(3200.)));
+    setup.cx.run_until_parked();
+
+    press(&mut setup, "ai-copy");
+
+    let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied.as_deref(),
+        Some("claude mcp add mimir -- /opt/mimir/mimir mcp")
+    );
+}
+
+#[gpui::test]
+fn the_sidebar_says_that_clients_are_connected_while_the_page_is_closed(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::{AiState, ClientRow};
+    let mut setup = open(cx);
+    let label = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).ai_label()
+        })
+    };
+    assert_eq!(label(&mut setup), "AI");
+
+    let connected = AiState {
+        enabled: true,
+        clients: vec![ClientRow {
+            role: "mcp".into(),
+            name: "claude-code".into(),
+            since: 1_766_160_000_000,
+        }],
+        ..AiState::default()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(connected, 1_766_160_000_000, cx)
+    });
+
+    let shown = label(&mut setup);
+    assert!(shown.contains('1') && shown != "AI", "{shown}");
 }
 
 /// The digit of every pane in the sidebar, by pane.
