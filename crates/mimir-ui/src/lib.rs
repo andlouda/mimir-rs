@@ -6,6 +6,7 @@ pub mod split;
 pub mod startup;
 pub mod terminal;
 pub mod test_interface;
+pub mod theme;
 pub mod workspace;
 
 // The texts of the interface live in `locales/`, one file per language;

@@ -1,0 +1,216 @@
+//! The look of Mimir: colours, type and measures in one place.
+//!
+//! # What the design is for
+//!
+//! Mimir is the desk of someone who keeps watch over several coding agents
+//! on remote machines. Two things have to be readable at a glance: what the
+//! programs wrote, and which agent waits for a decision. The rules come from
+//! control rooms, where a panel stays dark as long as nothing needs a hand.
+//!
+//! - **Dark panel.** While every agent works or is done, nothing on the
+//!   screen has a colour of its own. Working and done differ by their mark
+//!   and by how bright their text is, not by a hue.
+//! - **Two lamps.** Amber ([`WAITING`]) means "an agent waits for you",
+//!   red ([`FAILED`]) means "something failed or was refused". Neither is
+//!   ever used for anything else: not for focus, not for selection, not for
+//!   a search match, not for a button. Where a lamp is lit, there is
+//!   something to do.
+//! - **A lamp is a lit tile, not a dot.** What waits is shown as dark text on
+//!   the lamp's colour ([`WAITING`] behind [`ON_LAMP`]), the way a tile on an
+//!   annunciator panel lights up. This is the one loud thing in the whole
+//!   interface; everything around it stays quiet.
+//! - **State has a shape as well.** The marks of [`AgentState`] differ, so
+//!   that a state is readable without telling colours apart.
+//! - **The terminal is the content.** Chrome is one step lighter than the
+//!   terminal's background and set apart by hairlines: no boxes around
+//!   things, no shadows, no gradients, no rounded cards.
+//! - **One grid.** Chrome is set in the terminal's own typeface and size, a
+//!   row of chrome is as high as a row of the terminal plus its padding.
+//!   What chrome shows is mostly literal anyway: paths, branches, commands.
+//!   The second typeface is for prose only: an agent's answer, a notice that
+//!   explains something.
+//! - **Focus is quiet.** The pane with the keyboard has a lighter header and
+//!   brighter text. A control with the keyboard has an outline in [`TEXT`].
+//! - **Words are plain.** Sentence case, no labels in capitals, no facts
+//!   strung together with dots or dashes, no arrows on buttons. A button
+//!   says what happens ("Einmal erlauben"), an empty list says what would
+//!   be in it. Text comes from the translation files, never from code.
+//! - **What is to be approved is shown exactly.** A command an agent wants
+//!   to run is never cut short where the user decides about it, and
+//!   characters that do not show are made visible.
+//!
+//! # Where things are
+//!
+//! ```text
+//! +--------------+----------------------------------+------------------+
+//! | 2 warten     | title of the pane        state   | Antwort  Zustand |
+//! |--------------|----------------------------------|  Zeitleiste      |
+//! | host         |                                  |------------------|
+//! |   ~/dir      |  terminal                        |                  |
+//! |     branch   |                                  |  the answer of   |
+//! |     branch   +-----------------+----------------+  the agent in    |
+//! | host         | title           | title          |  the active pane |
+//! |   ~/dir      |-----------------|----------------|                  |
+//! |     branch   |  terminal       |  terminal      |                  |
+//! +--------------+-----------------+----------------+------------------+
+//!   sidebar        panes                              panel
+//! ```
+//!
+//! The sidebar lists agents by host and directory; its first row is the
+//! lamp that says how many wait. The panel on the right belongs to the
+//! agent in the active pane, or shows the inbox: everyone who waits, with
+//! the exact request and the answers. Both sides can be closed; the panes
+//! take the room.
+//!
+//! The terminal's own sixteen colours and its background are not here: they
+//! belong to the grid (`mimir_term::palette`), because the core answers the
+//! colour queries of programs from them.
+//!
+//! Every colour is `0xRRGGBB` for `gpui::rgb`, or `0xRRGGBBAA` for
+//! `gpui::rgba` where the name ends in `_VEIL`.
+
+/// The background of the terminal, as `mimir_term::palette` has it. Chrome
+/// colours are chosen against it.
+pub const GROUND: u32 = 0x0c0e14;
+/// Chrome at rest: the header of a pane without the keyboard, the sidebar,
+/// the panel.
+pub const SURFACE: u32 = 0x151a22;
+/// Chrome that is picked out: the header of the pane with the keyboard, a
+/// row under the pointer, the chosen row of a list, an open menu.
+pub const SURFACE_RAISED: u32 = 0x1f2630;
+/// Hairlines: dividers between panes, between sidebar, panes and panel,
+/// the border of a menu.
+pub const LINE: u32 = 0x2b3340;
+
+/// Text that is read: the title of the active pane, entries, answers.
+pub const TEXT: u32 = 0xd0d4dc;
+/// Text that accompanies: titles of other panes, paths, durations.
+pub const TEXT_MUTED: u32 = 0x8b93a1;
+/// Text that is there if looked for: entries that cannot be chosen, hints,
+/// what an empty list says.
+pub const TEXT_FAINT: u32 = 0x5f6876;
+
+/// The amber lamp: an agent waits for the user. Used for nothing else.
+pub const WAITING: u32 = 0xf2b14c;
+/// The red lamp: something failed or was refused. Used for nothing else.
+pub const FAILED: u32 = 0xe5604f;
+/// Text on a lit lamp of either colour.
+pub const ON_LAMP: u32 = 0x14100a;
+/// Behind a longer text that belongs to a lit amber lamp, such as the
+/// question before a paste or the request of an agent.
+pub const WAITING_SURFACE: u32 = 0x2b2110;
+/// Behind a longer text that belongs to a lit red lamp, such as a notice
+/// about a failure.
+pub const FAILED_SURFACE: u32 = 0x33181a;
+
+/// Behind selected cells of the terminal and selected text elsewhere.
+pub const SELECTION: u32 = 0x30445c;
+/// Behind a search match. The match the search stands on is shown
+/// inverted instead: [`GROUND`] on [`TEXT`].
+pub const MATCH: u32 = 0x3f4a5a;
+/// Laid over the half of a pane that a dragged pane would take.
+pub const DROP_VEIL: u32 = 0xd0d4dc2e;
+/// The cursor of the terminal, with the character under it still readable.
+pub const CURSOR_VEIL: u32 = 0xd0d4dc80;
+
+/// The typeface of the terminal and of all chrome: titles, rows, buttons,
+/// and everything that is typed or copied literally.
+pub const MONO_FONT: &str = "DejaVu Sans Mono";
+/// The typeface of prose: an agent's answer, a notice that explains. Both
+/// families come with the package `fonts-dejavu-core`, which the build
+/// instructions list.
+pub const PROSE_FONT: &str = "DejaVu Sans";
+
+/// Type sizes and line heights in pixels.
+///
+/// The terminal and the chrome share one size.
+pub const TEXT_SIZE: f32 = 14.;
+pub const TEXT_LINE: f32 = 18.;
+/// Durations, counts, key hints: what stands beside something else.
+pub const TEXT_SMALL: f32 = 12.;
+/// Prose is as large as the terminal's text and gets more air.
+pub const PROSE_SIZE: f32 = 14.;
+pub const PROSE_LINE: f32 = 21.;
+/// The heading of a prose text. There is one step up, not a ladder.
+pub const PROSE_HEADING: f32 = 17.;
+
+/// Measures in pixels.
+///
+/// A row of chrome: a terminal row with three pixels above and below.
+pub const ROW_HEIGHT: f32 = 24.;
+/// The gap between panes; the hairline is [`LINE`] showing through.
+pub const GAP: f32 = 1.;
+/// Between the edge of a surface and its text.
+pub const PAD: f32 = 8.;
+/// Between things that belong together.
+pub const PAD_SMALL: f32 = 4.;
+/// One step of indentation in a list, two cells of the terminal's type.
+pub const INDENT: f32 = 17.;
+pub const SIDEBAR_WIDTH: f32 = 264.;
+pub const PANEL_WIDTH: f32 = 420.;
+/// The only rounding there is, for lamps, buttons and menus. Surfaces are
+/// square.
+pub const RADIUS: f32 = 2.;
+
+/// What an agent is doing, as the user has to see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentState {
+    /// It runs a tool or thinks.
+    Working,
+    /// It waits for the user: for an approval or for the next prompt.
+    Waiting,
+    /// It has finished what it was asked to do.
+    Done,
+    /// It ended with an error, or a call was refused.
+    Failed,
+}
+
+impl AgentState {
+    /// The lamp of the state: its colour, if the state lights one.
+    pub const fn lamp(self) -> Option<u32> {
+        match self {
+            AgentState::Waiting => Some(WAITING),
+            AgentState::Failed => Some(FAILED),
+            AgentState::Working | AgentState::Done => None,
+        }
+    }
+
+    /// The colour of the state's mark and text where no lamp is lit.
+    pub const fn text(self) -> u32 {
+        match self {
+            AgentState::Working => TEXT_MUTED,
+            AgentState::Done => TEXT,
+            AgentState::Waiting => WAITING,
+            AgentState::Failed => FAILED,
+        }
+    }
+
+    /// The mark of the state, so that it does not rest on colour alone: an
+    /// open ring while work goes on, a filled disc that asks for attention,
+    /// a tick, a cross. All four are in the terminal's typeface.
+    pub const fn mark(self) -> &'static str {
+        match self {
+            AgentState::Working => "\u{25cb}",
+            AgentState::Waiting => "\u{25cf}",
+            AgentState::Done => "\u{2713}",
+            AgentState::Failed => "\u{2715}",
+        }
+    }
+}
+
+/// Which coding agent runs in a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentKind {
+    ClaudeCode,
+    OpenCode,
+}
+
+impl AgentKind {
+    /// The name of the product, the same in every language.
+    pub const fn name(self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "Claude Code",
+            AgentKind::OpenCode => "OpenCode",
+        }
+    }
+}
