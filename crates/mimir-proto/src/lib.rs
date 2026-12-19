@@ -111,6 +111,17 @@ pub enum Request {
     ListSessions {},
     /// What the machine the programs run on is called and what it can do.
     Host {},
+    /// The SSH profiles, in the order of what they are called.
+    ListProfiles {},
+    /// Stores a profile after checking it. Without an id it is a new one
+    /// and the core gives it its id; with an id it replaces the profile
+    /// that has it. A profile never holds a secret.
+    SaveProfile { profile: Box<ssh::SshProfile> },
+    /// Deletes a profile. One that is not there is gone already.
+    DeleteProfile { id: String },
+    /// The private keys on this machine a profile can name: where they
+    /// are and of what kind, never what is in them.
+    ListKeys {},
 }
 
 /// Why a request was not carried out.
@@ -126,6 +137,9 @@ pub enum ErrorCode {
     Busy,
     /// The request itself is wrong.
     Invalid,
+    /// The core cannot do this as it was started, or the place of its data
+    /// cannot be used.
+    Unavailable,
     /// The core has stopped.
     Stopped,
 }
@@ -157,6 +171,24 @@ pub enum Response {
     Host {
         name: String,
         capabilities: HostCapabilities,
+    },
+    /// The profiles that can be used. `damaged` counts the ones on disk
+    /// that could not be read or would not pass the check any more; they
+    /// are not handed out.
+    Profiles {
+        profiles: Vec<ssh::SshProfile>,
+        damaged: u32,
+    },
+    /// The profile as it was stored.
+    ProfileSaved {
+        profile: Box<ssh::SshProfile>,
+    },
+    /// Nothing was stored: this is wrong with the profile.
+    ProfileRefused {
+        problems: Vec<ssh::SshFieldProblem>,
+    },
+    Keys {
+        keys: Vec<ssh::SshKey>,
     },
     Error {
         code: ErrorCode,

@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, HostError, LocalHost, SessionSpec};
 use crate::pane::{self, Closing, Command, PaneHandle};
+use crate::profiles::Profiles;
 use crate::pty::PtySize;
 
 /// Requests waiting for the core.
@@ -34,6 +35,12 @@ pub struct CoreOptions {
     pub environment: Vec<(String, Option<String>)>,
     /// The tmux that keeps the sessions of panes opened with one.
     pub tmux: TmuxServer,
+    /// Where the core keeps its data as single entries (SSH profiles
+    /// first). Without it everything that needs stored data is refused.
+    pub data: Option<PathBuf>,
+    /// Where the user's private SSH keys are looked for, to offer them for
+    /// a profile. Without it none are offered.
+    pub ssh_directory: Option<PathBuf>,
 }
 
 /// Mimir's own tmux server: never the one the user works with.
@@ -69,6 +76,8 @@ impl Default for CoreOptions {
             scrollback: 10_000,
             environment: Vec::new(),
             tmux: TmuxServer::default(),
+            data: None,
+            ssh_directory: None,
         }
     }
 }
@@ -117,6 +126,8 @@ impl Core {
         let (envelopes, receiver) = mpsc::channel(REQUEST_QUEUE);
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
         let state = State {
+            profiles: Profiles::open(options.data.as_deref()),
+            ssh_directory: options.ssh_directory.clone(),
             options,
             host,
             events,
@@ -184,6 +195,9 @@ fn error(code: ErrorCode, message: impl Into<String>) -> Response {
 
 struct State {
     options: CoreOptions,
+    /// The SSH profiles on disk.
+    profiles: Profiles,
+    ssh_directory: Option<PathBuf>,
     /// The machine the programs run on.
     host: Arc<dyn Host>,
     events: mpsc::Sender<Event>,
@@ -314,6 +328,30 @@ impl State {
                 });
                 return;
             }
+            Request::ListProfiles {} => {
+                let profiles = self.profiles.clone();
+                answer_later(reply, move || profiles.list());
+                return;
+            }
+            Request::SaveProfile { profile } => {
+                let profiles = self.profiles.clone();
+                answer_later(reply, move || profiles.save(&profile));
+                return;
+            }
+            Request::DeleteProfile { id } => {
+                let profiles = self.profiles.clone();
+                answer_later(reply, move || profiles.delete(&id));
+                return;
+            }
+            Request::ListKeys {} => {
+                let directory = self.ssh_directory.clone();
+                answer_later(reply, move || Response::Keys {
+                    keys: directory
+                        .map(|directory| crate::ssh_profile::list_keys(&directory))
+                        .unwrap_or_default(),
+                });
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -378,6 +416,23 @@ impl State {
         }
         Response::PaneOpened { pane }
     }
+}
+
+/// Answers a request with work that reads or writes files, off the core's
+/// own task: the core never waits for a disk.
+fn answer_later(
+    reply: oneshot::Sender<Response>,
+    work: impl FnOnce() -> Response + Send + 'static,
+) {
+    tokio::spawn(async move {
+        let response = tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
+            error(
+                ErrorCode::Unavailable,
+                "the work on the stored data did not finish",
+            )
+        });
+        let _ = reply.send(response);
+    });
 }
 
 fn unknown(pane: PaneId) -> Response {

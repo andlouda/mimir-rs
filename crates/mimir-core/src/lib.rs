@@ -5,6 +5,7 @@ mod core;
 pub mod host;
 pub mod mcp;
 mod pane;
+mod profiles;
 pub mod pty;
 pub mod ssh;
 pub mod ssh_profile;

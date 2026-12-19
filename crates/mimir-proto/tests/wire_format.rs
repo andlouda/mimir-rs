@@ -2,8 +2,8 @@
 //! it, so a change here is a change of the interface.
 
 use mimir_proto::{
-    ControlRequest, ControlResponse, Event, Exit, HostCapabilities, PaneId, ReadScope, Request,
-    Response, UiRequest, UiResponse,
+    ControlRequest, ControlResponse, ErrorCode, Event, Exit, HostCapabilities, PaneId, ReadScope,
+    Request, Response, UiRequest, UiResponse,
 };
 use serde_json::{json, Value};
 
@@ -394,4 +394,65 @@ fn the_question_about_the_host_and_its_answer() {
     let json = r#"{"type":"host","name":"pi5","capabilities":{"resume":true,"hooks":false,"read_files":false,"upload":false,"run":false}}"#;
     assert_eq!(serde_json::to_string(&response).unwrap(), json);
     assert_eq!(serde_json::from_str::<Response>(json).unwrap(), response);
+}
+
+#[test]
+fn the_requests_about_ssh_profiles_and_their_answers() {
+    use mimir_proto::ssh::{SshField, SshFieldProblem, SshKey, SshProblem};
+
+    for (request, json) in [
+        (Request::ListProfiles {}, r#"{"type":"list_profiles"}"#),
+        (Request::ListKeys {}, r#"{"type":"list_keys"}"#),
+        (
+            Request::DeleteProfile { id: "ab".into() },
+            r#"{"type":"delete_profile","id":"ab"}"#,
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&request).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Request>(json).unwrap(), request);
+    }
+    let save = Request::SaveProfile {
+        profile: Box::default(),
+    };
+    let json = serde_json::to_value(&save).unwrap();
+    assert_eq!(json["type"], "save_profile");
+    assert_eq!(json["profile"]["port"], 22);
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), save);
+    assert!(serde_json::from_str::<Request>(r#"{"type":"list_profiles","more":1}"#).is_err());
+
+    let refused = Response::ProfileRefused {
+        problems: vec![SshFieldProblem {
+            field: SshField::Host,
+            problem: SshProblem::Missing,
+        }],
+    };
+    let json = r#"{"type":"profile_refused","problems":[{"field":"host","problem":"missing"}]}"#;
+    assert_eq!(serde_json::to_string(&refused).unwrap(), json);
+    assert_eq!(serde_json::from_str::<Response>(json).unwrap(), refused);
+
+    let keys = Response::Keys {
+        keys: vec![SshKey {
+            path: "/home/dev/.ssh/id_ed25519".into(),
+            kind: "ed25519".into(),
+        }],
+    };
+    let json = r#"{"type":"keys","keys":[{"path":"/home/dev/.ssh/id_ed25519","kind":"ed25519"}]}"#;
+    assert_eq!(serde_json::to_string(&keys).unwrap(), json);
+
+    let listed = Response::Profiles {
+        profiles: vec![],
+        damaged: 2,
+    };
+    assert_eq!(
+        serde_json::to_string(&listed).unwrap(),
+        r#"{"type":"profiles","profiles":[],"damaged":2}"#
+    );
+    let error = Response::Error {
+        code: ErrorCode::Unavailable,
+        message: "no place".into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&error).unwrap(),
+        r#"{"type":"error","code":"unavailable","message":"no place"}"#
+    );
 }
