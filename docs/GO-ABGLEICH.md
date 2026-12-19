@@ -98,9 +98,10 @@ Geheimnisse:
 
 Abbruch und Wiederverbinden:
 
-- [ ] Bricht die Verbindung ab, bleibt das Pane mit seinem Inhalt; es zeigt "Verbindung verloren" und einen Weg zum Wiederverbinden; danach steht eine Zeile "wieder verbunden" oder der Fehler im Pane.
-- [ ] Wiederverbinden nimmt dieselbe tmux-Sitzung wieder auf; der Jump Host wird neu aufgebaut.
-- [ ] Nach einem Neustart von Mimir kommen SSH-Panes mit ihrer Sitzung zurück; Panes, deren Profil es nicht mehr gibt, werden mit Hinweis verworfen.
+- [x] Bricht die Verbindung ab, bleibt das Pane mit seinem Inhalt; es heißt "nicht erreichbar", nennt den Grund, und Mimir sagt, dass Enter in diesem Pane die Sitzung wieder aufnimmt. Anders als in der Go-Version tritt ein neues Pane an die Stelle des alten; scheitert der Weg zurück, steht der Fehler von `ssh` darin, und Enter versucht es wieder.
+- [x] Wiederverbinden nimmt dieselbe tmux-Sitzung wieder auf (auch für lokale Sitzungen, deren tmux-Client verloren ging).
+- [ ] Beim Wiederverbinden wird der Jump Host neu aufgebaut (Jump Hosts sind noch nicht gebaut).
+- [x] Nach einem Neustart von Mimir kommen SSH-Panes mit ihrer Sitzung zurück; Sitzungen, deren Profil es nicht mehr gibt, werden nicht geöffnet, und Mimir sagt, wie viele das sind.
 - [ ] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen.
 
 tmux auf dem Host:

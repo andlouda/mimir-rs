@@ -378,6 +378,11 @@ pub struct Workspace {
     /// The panes whose profile asks for a session on the host that
     /// outlives the connection.
     wants_session: HashSet<PaneId>,
+    /// The id of the SSH profile of every pane on a host: with it a pane
+    /// comes back to its session.
+    pane_profiles: HashMap<PaneId, String>,
+    /// The panes for which a way back to their session is being asked for.
+    coming_back: HashSet<PaneId>,
     /// The panes that are kept in a session on their host.
     kept: HashSet<PaneId>,
     /// The panes that take up a session an earlier run left, until the
@@ -454,6 +459,8 @@ impl Workspace {
             profiles: Vec::new(),
             pane_hosts: HashMap::new(),
             wants_session: HashSet::new(),
+            pane_profiles: HashMap::new(),
+            coming_back: HashSet::new(),
             kept: HashSet::new(),
             taken_up: HashSet::new(),
             restarted: HashSet::new(),
@@ -925,6 +932,11 @@ impl Workspace {
                 };
                 if stays {
                     self.ended.insert(pane, exit);
+                    // The session may run on: the user has to know that,
+                    // and how to get back to it.
+                    if exit == Exit::Lost && self.sessions.contains_key(&pane) {
+                        self.notice = Some(t!("notice.pane_lost").into_owned());
+                    }
                     self.update_sidebar(cx);
                     cx.notify();
                     return;
@@ -1069,9 +1081,13 @@ impl Workspace {
         let terminal =
             Terminal::with_options(columns.into(), rows.into(), TerminalOptions::default());
         let view = cx.new(|cx| TerminalView::new(terminal, cx));
-        let events = cx.subscribe(&view, move |this, _, event: &TerminalViewEvent, cx| {
-            this.handle_pane_event(id, event, cx)
-        });
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &TerminalViewEvent, window, cx| {
+                this.handle_pane_event(id, event, window, cx)
+            },
+        );
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, _, cx| {
             if this.active != Some(id) {
                 this.active = Some(id);
@@ -1119,6 +1135,8 @@ impl Workspace {
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
         self.wants_session.remove(&id);
+        self.pane_profiles.remove(&id);
+        self.coming_back.remove(&id);
         self.kept.remove(&id);
         self.taken_up.remove(&id);
         self.restarted.remove(&id);
@@ -1470,6 +1488,7 @@ impl Workspace {
                 match response {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
+                        this.pane_profiles.insert(pane, id.clone());
                         let not_kept = this.not_kept.remove(&pane);
                         if wants_session {
                             this.wants_session.insert(pane);
@@ -1540,6 +1559,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = session.session;
+        let profile = session.profile.clone();
         let response = self.client.send(Request::OpenSshPane {
             profile: session.profile,
             session: Some(name.clone()),
@@ -1561,6 +1581,7 @@ impl Workspace {
                             .as_ref()
                             .is_some_and(|saved| saved.isolated.contains(&name));
                         this.pane_hosts.insert(pane, label);
+                        this.pane_profiles.insert(pane, profile);
                         this.wants_session.insert(pane);
                         this.taken_up.insert(pane);
                         this.sessions.insert(pane, name);
@@ -1575,6 +1596,84 @@ impl Workspace {
                     _ => {}
                 }
                 this.arrange_as_saved(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether Enter in this pane asks for the way back to its session:
+    /// the pane has ended and stays, and Mimir knows the name of its
+    /// session. A pane whose first connection failed has none.
+    fn can_come_back(&self, pane: PaneId) -> bool {
+        self.ended.contains_key(&pane)
+            && self.sessions.contains_key(&pane)
+            && !self.coming_back.contains(&pane)
+            // A pane on a host needs its profile for the way.
+            && (!self.pane_hosts.contains_key(&pane) || self.pane_profiles.contains_key(&pane))
+    }
+
+    /// Takes the session of an ended pane up again: a new pane enters the
+    /// session and gets the place of the old one, which is closed.
+    /// Closing it ends no session; it has no way to one.
+    fn come_back(&mut self, lost: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.sessions.get(&lost).cloned() else {
+            return;
+        };
+        let host = self
+            .pane_profiles
+            .get(&lost)
+            .cloned()
+            .zip(self.pane_hosts.get(&lost).cloned());
+        let request = match &host {
+            Some((profile, _)) => Request::OpenSshPane {
+                profile: profile.clone(),
+                session: Some(name.clone()),
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+            },
+            // A session on this machine.
+            None => Request::OpenPane {
+                command: None,
+                directory: None,
+                session: Some(name.clone()),
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+            },
+        };
+        self.coming_back.insert(lost);
+        let response = self.client.send(request);
+        self.awaited += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.awaited = this.awaited.saturating_sub(1);
+                this.coming_back.remove(&lost);
+                match response {
+                    Response::PaneOpened { pane } => {
+                        // What held for the old pane holds for the one in
+                        // its place from this moment on, before anybody
+                        // can ask for it.
+                        if this.isolated.contains(&lost) {
+                            this.set_isolated(pane, true, cx);
+                        }
+                        if let Some((profile, label)) = host {
+                            this.pane_hosts.insert(pane, label);
+                            this.pane_profiles.insert(pane, profile);
+                            this.wants_session.insert(pane);
+                        }
+                        // The session has one pane: the new one.
+                        this.sessions.remove(&lost);
+                        this.sessions.insert(pane, name);
+                        this.place(pane, Some((lost, Edge::Right)), cx);
+                        drop(this.client.send(Request::ClosePane { pane: lost }));
+                        this.update_sidebar(cx);
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                    }
+                    _ => {}
+                }
                 cx.notify();
             });
         })
@@ -1954,9 +2053,18 @@ impl Workspace {
         &mut self,
         pane: PaneId,
         event: &TerminalViewEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
+            // Enter in a pane that has ended but whose session Mimir
+            // knows is no input: there is no program to take it. It asks
+            // for the way back.
+            TerminalViewEvent::Input(bytes)
+                if bytes.as_slice() == b"\r" && self.can_come_back(pane) =>
+            {
+                self.come_back(pane, window, cx);
+            }
             TerminalViewEvent::Input(bytes) => {
                 drop(self.client.send(Request::Input {
                     pane,

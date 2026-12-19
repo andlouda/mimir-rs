@@ -3511,6 +3511,179 @@ fn a_session_whose_profile_is_gone_is_not_asked_for_and_the_user_is_told(cx: &mu
     assert!(notice.contains('1'), "{notice}");
 }
 
+/// A pane on the build box in its session, whose connection was then cut:
+/// pane 3, with the keyboard.
+fn lost_on_build_box(setup: &mut Setup) {
+    connect_to_build_box(setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Lost,
+    });
+    setup.core.take();
+}
+
+fn takes_up_on_build_box() -> Request {
+    Request::OpenSshPane {
+        profile: build_box().id,
+        session: Some(SESSION_ON_HOST.to_owned()),
+        columns: 80,
+        rows: 24,
+    }
+}
+
+#[gpui::test]
+fn enter_in_a_pane_that_lost_its_session_takes_the_session_up_again(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+    let before = setup.shape();
+    // The user is told that the session may run on and how to get back.
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("Enter"), "{notice}");
+
+    setup.cx.simulate_keystrokes("enter");
+
+    // Not input for a program nobody can reach: a pane in the same
+    // session is asked for, and the lost one is closed. Closing it ends
+    // no session, there is no way to one.
+    assert_eq!(
+        setup.core.take(),
+        [
+            takes_up_on_build_box(),
+            Request::ClosePane { pane: PaneId(3) }
+        ]
+    );
+    setup.announce(4);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    // The new pane stands where the lost one stood, under the same host.
+    assert_eq!(setup.shape(), before.replace('3', "4"));
+    assert!(!label_of(&mut setup, 4).contains("not reachable"));
+    // The layout names the session once, by the pane that shows it now.
+    let tree = sessions_shape(&layout_of(&mut setup).tree);
+    assert_eq!(tree.matches(SESSION_ON_HOST).count(), 1, "{tree}");
+}
+
+#[gpui::test]
+fn the_pane_that_takes_the_place_of_an_isolated_one_is_isolated_at_once(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [3]);
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("enter");
+
+    // From the answer of the core on, before the pane is even shown.
+    assert!(
+        isolated(&mut setup).contains(&4),
+        "{:?}",
+        isolated(&mut setup)
+    );
+    setup.announce(4);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    assert_eq!(isolated(&mut setup), [4]);
+}
+
+#[gpui::test]
+fn any_other_key_in_a_lost_pane_takes_nothing_up(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+
+    setup.cx.simulate_keystrokes("x");
+
+    let asked = setup.core.take();
+    assert!(
+        !asked
+            .iter()
+            .any(|request| matches!(request, Request::OpenSshPane { .. })),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn enter_in_a_pane_whose_first_connection_failed_takes_nothing_up(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    // `ssh` never got in: there is no session to come back to.
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(255),
+    });
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("enter");
+
+    let asked = setup.core.take();
+    assert!(
+        !asked.iter().any(|request| matches!(
+            request,
+            Request::OpenSshPane { .. } | Request::OpenPane { .. }
+        )),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn a_pane_whose_way_back_failed_can_try_again(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+    setup.cx.simulate_keystrokes("enter");
+    setup.announce(4);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    setup.core.take();
+    // The host is still not there: `ssh` gives up in the new pane.
+    setup.event(Event::PaneExited {
+        pane: PaneId(4),
+        exit: Exit::Code(255),
+    });
+    assert_eq!(setup.core.take(), []);
+
+    setup.cx.simulate_keystrokes("enter");
+
+    assert_eq!(
+        setup.core.take(),
+        [
+            takes_up_on_build_box(),
+            Request::ClosePane { pane: PaneId(4) }
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_lost_pane_of_this_machine_comes_back_to_its_session_too(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    setup.core.take();
+    // The tmux client of the pane was ended from outside; its session runs
+    // on.
+    setup.event(Event::PaneExited {
+        pane: PaneId(1),
+        exit: Exit::Lost,
+    });
+    assert_eq!(setup.core.take(), []);
+
+    setup.cx.simulate_keystrokes("enter");
+
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::OpenPane {
+                command: None,
+                directory: None,
+                session: Some("pane-1".to_owned()),
+                columns: 80,
+                rows: 24,
+            },
+            Request::ClosePane { pane: PaneId(1) }
+        ]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The window as the gate of the control interface sees it. The gate has
 // decided already; the window carries out and never widens.
