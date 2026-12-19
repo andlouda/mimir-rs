@@ -2,6 +2,7 @@
 //! scrolling and copying. The program in the pane never draws a selection
 //! and never sees the mouse (docs/SPEC.md, section "Terminal und Copy/Paste").
 
+use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
 use std::time::Duration;
 
@@ -11,13 +12,13 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Global, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
-    StrikethroughStyle, Style, Task, TextAlign, TextRun, UnderlineStyle, Window,
+    StrikethroughStyle, Style, Subscription, Task, TextAlign, TextRun, UnderlineStyle, Window,
 };
 use rust_i18n::t;
 
 use mimir_term::{
-    as_one_line, encode_key, without_box_frame, GridPoint, KeyModifiers, Run, Selection, Terminal,
-    MAX_COLUMNS, MAX_SCREEN_LINES,
+    as_one_line, encode_key, search, search_rows, without_box_frame, GridPoint, KeyModifiers, Run,
+    SearchMatch, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
 
 actions!(
@@ -31,6 +32,12 @@ actions!(
         ScrollPageUp,
         /// Scrolls one screen towards the live screen.
         ScrollPageDown,
+        /// Opens the search in the scrollback, or goes back into it.
+        Search,
+        /// Goes to the place found before the one the search stands on.
+        SearchOlder,
+        /// Goes to the place found after the one the search stands on.
+        SearchNewer,
         /// Copies what the last command wrote.
         CopyLastOutput,
         /// Copies the selection without its line breaks.
@@ -73,6 +80,25 @@ pub struct Drawing {
 impl Global for Drawing {}
 
 const KEY_CONTEXT: &str = "Terminal";
+const SEARCH_CONTEXT: &str = "TerminalSearch";
+/// How wide the search lies over the top right corner of a pane.
+const SEARCH_WIDTH: f32 = 320.;
+/// How long output has to be quiet before an open search counts again.
+const SEARCH_QUIET: Duration = Duration::from_millis(250);
+
+/// An open search in the scrollback.
+struct OpenSearch {
+    field: Entity<TextField>,
+    /// What is searched for, as the field has it.
+    query: String,
+    /// Every place in screen and scrollback, the oldest first.
+    places: Vec<SearchMatch>,
+    /// The place the search stands on.
+    current: Option<usize>,
+    /// Counts the places again once new output has been quiet for a moment.
+    recount: Option<Task<()>>,
+    _events: Subscription,
+}
 // Typeface and size become settings later; the colours are the theme's.
 const FONT_FAMILY: &str = theme::MONO_FONT;
 const FONT_SIZE: f32 = theme::TEXT_SIZE;
@@ -99,7 +125,13 @@ const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Registers the key bindings of the terminal pane.
 pub fn init(cx: &mut App) {
+    text_field::init(cx);
     cx.bind_keys([
+        KeyBinding::new("ctrl-shift-f", Search, Some(KEY_CONTEXT)),
+        // In the field of the search. Enter and Escape are the field's own.
+        KeyBinding::new("up", SearchOlder, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("down", SearchNewer, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("shift-enter", SearchNewer, Some(SEARCH_CONTEXT)),
         KeyBinding::new("ctrl-shift-c", Copy, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-v", Paste, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
@@ -159,6 +191,7 @@ pub struct TerminalView {
     held_back_paste: Option<String>,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
+    search: Option<OpenSearch>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -176,6 +209,7 @@ impl TerminalView {
             fitting: None,
             held_back_paste: None,
             menu: None,
+            search: None,
         }
     }
 
@@ -221,7 +255,220 @@ impl TerminalView {
     /// the owner of the program.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.terminal.feed(bytes);
+        if let Some(search) = &mut self.search {
+            // Searching all of the scrollback for every piece of output
+            // would be work without end during a flood.
+            search.recount = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SEARCH_QUIET).await;
+                let _ = this.update(cx, |this, cx| this.count_places(false, cx));
+            }));
+        }
         cx.notify();
+    }
+
+    /// What an open search looks for; `None` if no search is open.
+    pub fn search_query(&self, cx: &App) -> Option<String> {
+        let search = self.search.as_ref()?;
+        Some(search.field.read(cx).text().to_owned())
+    }
+
+    /// Which place an open search stands on, counted from the oldest, and
+    /// how many places there are: `(0, 0)` if the text is nowhere. `None`
+    /// if no search is open or nothing is searched for yet.
+    pub fn search_status(&self) -> Option<(usize, usize)> {
+        let search = self.search.as_ref()?;
+        if search.query.is_empty() {
+            return None;
+        }
+        let place = search.current.map_or(0, |current| current + 1);
+        Some((place, search.places.len()))
+    }
+
+    /// Opens the search, or gives the keyboard back to one that is open.
+    fn open_search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            let field = cx.new(|cx| {
+                let mut field = TextField::new(cx);
+                field.set_placeholder(t!("search.placeholder").into_owned(), cx);
+                field
+            });
+            let events = cx.subscribe_in(
+                &field,
+                window,
+                |this, _, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Changed => this.count_places(true, cx),
+                    TextFieldEvent::Submitted => this.step_search(false, cx),
+                    TextFieldEvent::Cancelled => this.close_search(window, cx),
+                },
+            );
+            self.search = Some(OpenSearch {
+                field,
+                query: String::new(),
+                places: Vec::new(),
+                current: None,
+                recount: None,
+                _events: events,
+            });
+        }
+        self.menu = None;
+        if let Some(search) = &self.search {
+            search.field.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Finds the places again. After a change of the text the search stands
+    /// on the newest place; after new output it stays where it was, as far
+    /// as there still is such a place.
+    fn count_places(&mut self, text_changed: bool, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.search else {
+            return;
+        };
+        open.query = open.field.read(cx).text().to_owned();
+        // Small letters find both cases; a capital asks for its own.
+        let case_sensitive = open.query.chars().any(char::is_uppercase);
+        open.places = search(&self.terminal, &open.query, case_sensitive);
+        let newest = open.places.len().checked_sub(1);
+        open.current = match open.current {
+            Some(current) if !text_changed => Some(current).min(newest),
+            _ => newest,
+        };
+        open.recount = None;
+        if text_changed {
+            self.reveal_place();
+        }
+        cx.notify();
+    }
+
+    /// Goes to the next place, older or newer; at either end it goes round.
+    fn step_search(&mut self, newer: bool, cx: &mut Context<Self>) {
+        // What the program wrote since counts too.
+        self.count_places(false, cx);
+        let Some(open) = &mut self.search else {
+            return;
+        };
+        let count = open.places.len();
+        if count == 0 {
+            return;
+        }
+        let current = open.current.unwrap_or(count - 1);
+        open.current = Some(if newer {
+            (current + 1) % count
+        } else {
+            (current + count - 1) % count
+        });
+        self.reveal_place();
+        cx.notify();
+    }
+
+    fn search_older(&mut self, _: &SearchOlder, _window: &mut Window, cx: &mut Context<Self>) {
+        self.step_search(false, cx);
+    }
+
+    fn search_newer(&mut self, _: &SearchNewer, _window: &mut Window, cx: &mut Context<Self>) {
+        self.step_search(true, cx);
+    }
+
+    /// Scrolls so that the place the search stands on is shown, in the
+    /// middle of the pane if it was not on it.
+    fn reveal_place(&mut self) {
+        let Some(place) = self
+            .search
+            .as_ref()
+            .and_then(|open| open.places.get(open.current?))
+        else {
+            return;
+        };
+        let rows = self.terminal.screen_lines() as i32;
+        let offset = self.terminal.display_offset() as i32;
+        let line = place.start.line;
+        if (-offset..rows - offset).contains(&line) {
+            return;
+        }
+        let history = self.terminal.history_size() as i32;
+        let wanted = (rows / 2 - line).clamp(0, history);
+        self.terminal.scroll_display(wanted - offset);
+    }
+
+    /// Closes the search; the keyboard goes back to the program.
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The places of an open search in the rows that are shown: per row the
+    /// columns from and to, end exclusive, and whether the search stands on
+    /// that place. These are found anew for every picture, so that they are
+    /// right while output moves the rows.
+    fn places_in_view(&self) -> Vec<Vec<(usize, usize, bool)>> {
+        let rows = self.terminal.screen_lines();
+        let mut found = vec![Vec::new(); rows];
+        let Some(open) = self.search.as_ref().filter(|open| !open.query.is_empty()) else {
+            return found;
+        };
+        let columns = self.terminal.columns();
+        let first = self.terminal.viewport_to_grid(0, 0).line;
+        let last = first + rows as i32 - 1;
+        let current = open.current.and_then(|current| open.places.get(current));
+        let case_sensitive = open.query.chars().any(char::is_uppercase);
+        for place in search_rows(&self.terminal, &open.query, case_sensitive, first, last) {
+            let on_it = current == Some(&place);
+            for line in place.start.line.max(first)..=place.end.line.min(last) {
+                let from = if line == place.start.line {
+                    place.start.column
+                } else {
+                    0
+                };
+                let to = if line == place.end.line {
+                    place.end.column + 1
+                } else {
+                    columns
+                };
+                found[(line - first) as usize].push((from, to, on_it));
+            }
+        }
+        found
+    }
+
+    /// The field of an open search and what it found, over the top right
+    /// corner of the pane.
+    fn search_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let open = self.search.as_ref()?;
+        let found = match self.search_status() {
+            None => String::new(),
+            Some((_, 0)) => t!("search.none").into_owned(),
+            Some((place, count)) => t!("search.count", place = place, count = count).into_owned(),
+        };
+        Some(
+            div()
+                .debug_selector(|| "terminal-search".into())
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(SEARCH_WIDTH))
+                .max_w_full()
+                .occlude()
+                .key_context(SEARCH_CONTEXT)
+                .on_action(cx.listener(Self::search_older))
+                .on_action(cx.listener(Self::search_newer))
+                .flex()
+                .items_center()
+                .bg(rgb(theme::SURFACE))
+                .border_1()
+                .border_color(rgb(theme::LINE))
+                .child(div().flex_1().min_w_0().child(open.field.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(theme::PAD))
+                        .whitespace_nowrap()
+                        .text_size(px(theme::TEXT_SMALL))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(found),
+                ),
+        )
     }
 
     /// Gives the grid a new size. The owner calls this at the point in the
@@ -258,7 +505,15 @@ impl TerminalView {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys typed into the field of the search are not for the program.
+        let in_search = self
+            .search
+            .as_ref()
+            .is_some_and(|open| open.field.focus_handle(cx).is_focused(window));
+        if in_search {
+            return;
+        }
         let keystroke = &event.keystroke;
         // Combinations with the super key belong to the desktop.
         if keystroke.modifiers.platform {
@@ -741,6 +996,7 @@ impl TerminalView {
         Frame {
             rows,
             selected,
+            found: self.places_in_view(),
             cursor,
         }
     }
@@ -764,6 +1020,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy_as_one_line_action))
             .on_action(cx.listener(Self::scroll_page_up))
             .on_action(cx.listener(Self::scroll_page_down))
+            .on_action(cx.listener(Self::open_search))
             .on_key_down(cx.listener(Self::key_down))
             .font_family(FONT_FAMILY)
             .text_size(px(FONT_SIZE))
@@ -773,6 +1030,7 @@ impl Render for TerminalView {
             .child(TerminalElement { view: cx.entity() })
             .children(self.paste_question())
             .children(self.context_menu(cx))
+            .children(self.search_bar(cx))
     }
 }
 
@@ -780,6 +1038,8 @@ struct Frame {
     rows: Vec<Vec<Run>>,
     /// Per row: the selected columns, end exclusive.
     selected: Vec<Option<(usize, usize)>>,
+    /// Per row: what an open search found, see `places_in_view`.
+    found: Vec<Vec<(usize, usize, bool)>>,
     /// Row and column of the cursor in the view.
     cursor: Option<(usize, usize)>,
 }
@@ -897,6 +1157,16 @@ impl Element for TerminalElement {
                     if let Some(background) = run.background {
                         let cells = cell(row, run.column, run.column + run.width);
                         window.paint_quad(fill(cells, rgb(background.to_hex())));
+                    }
+                }
+            }
+            for (row, found) in frame.found.iter().enumerate() {
+                for (from, to, on_it) in found {
+                    let cells = cell(row, *from, *to);
+                    window.paint_quad(fill(cells, rgb(theme::MATCH)));
+                    // The place the search stands on has a frame as well.
+                    if *on_it {
+                        window.paint_quad(outline(cells, rgb(theme::TEXT), BorderStyle::Solid));
                     }
                 }
             }

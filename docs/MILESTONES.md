@@ -31,10 +31,11 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [x] Einfügen immer geklammert (Strg+Shift+V, Rechtsklick, Mittelklick) (über die Einfügeregeln des Kerns; mehrzeiliger Text ohne Klammer-Unterstützung erst nach Rückfrage)
 - [x] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren" (beide im Rechtsklick-Menü)
 - [x] Splits als Baum, per Drag umsortieren (Pane am Kopf auf ein anderes ziehen; dazu Trenner ziehen und Fokus mit Strg+Shift+Pfeil)
-- [ ] Suche im Verlauf
+- [x] Suche im Verlauf (Strg+Shift+F: Feld oben rechts im Pane, Treffer markiert, Eingabe und Pfeiltasten springen, Esc schließt)
 - [ ] Sidebar mit Logo, ziehbarer Breite und Ausblenden; Ziffern und Strg+Shift+Ziffer (vorgezogen am 19. Dezember 2026 auf Wunsch des Nutzers; die Agentendaten folgen in Meilenstein 3)
 - [x] Panes minimieren und zurückholen; ein Pane auf das ganze Fenster; Knöpfe in der Kopfzeile (vorgezogen aus Meilenstein 6)
 - [ ] Eingabe ohne spürbare Verzögerung: Ziel aus der Spezifikation mit `e2e/latency.sh` nachgewiesen
+- [ ] Offenlegung auf der Einstellungsseite: welche Dateien Mimir schreibt, mit Pfad und Art des Inhalts; Test, dass Terminal-Inhalt in keiner davon und in keiner Meldung des Programms steht
 - [x] Anordnung der Panes, minimierte Panes und Breite der Sidebar überstehen einen Neustart von Mimir (`layout.json` im Zustandsverzeichnis; die Panes sind darin nach ihrer tmux-Sitzung benannt, bis es die Sitzungsliste als Einträge gibt)
 - [ ] Host-Schnittstelle in `mimir-core` definieren; lokale Implementierung (PTY) dahinter (Nachtrag vom 19. Dezember 2026)
 - [ ] Speicherung als einzelne Einträge mit ID, Änderungszeit, Geräte-Kennung und Löschvermerk; Sitzungsliste getrennt von der Split-Geometrie (Nachtrag vom 19. Dezember 2026)

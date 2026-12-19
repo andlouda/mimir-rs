@@ -111,8 +111,8 @@ pub const FAILED_SURFACE: u32 = 0x33181a;
 
 /// Behind selected cells of the terminal and selected text elsewhere.
 pub const SELECTION: u32 = 0x30445c;
-/// Behind a search match. The match the search stands on is shown
-/// inverted instead: [`GROUND`] on [`TEXT`].
+/// Behind a place a search found. The place the search stands on has a
+/// frame in [`TEXT`] as well.
 pub const MATCH: u32 = 0x3f4a5a;
 /// Laid over the half of a pane that a dragged pane would take.
 pub const DROP_VEIL: u32 = 0xd0d4dc2e;

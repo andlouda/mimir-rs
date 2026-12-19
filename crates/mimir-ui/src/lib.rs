@@ -10,6 +10,7 @@ pub mod split;
 pub mod startup;
 pub mod terminal;
 pub mod test_interface;
+pub mod text_field;
 pub mod theme;
 pub mod workspace;
 

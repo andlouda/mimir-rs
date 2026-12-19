@@ -1,7 +1,9 @@
 //! Search in the scrollback and on the screen: the places where a text
 //! occurs, as cells of the grid.
 
-use mimir_term::{search, GridPoint, RowChar, SearchMatch, Terminal, MAX_SEARCH_MATCHES};
+use mimir_term::{
+    search, search_rows, GridPoint, RowChar, SearchMatch, Terminal, MAX_SEARCH_MATCHES,
+};
 
 fn terminal(columns: usize, screen_lines: usize, output: &str) -> Terminal {
     let mut term = Terminal::new(columns, screen_lines, 1000);
@@ -331,4 +333,37 @@ fn a_line_outside_the_grid_has_no_characters() {
     let term = terminal(6, 2, "ab");
     assert_eq!(term.row_chars(2), []);
     assert_eq!(term.row_chars(-1), []);
+}
+
+#[test]
+fn a_search_over_some_rows_finds_what_is_in_them() {
+    // "line 0" to "line 9" on a screen of three rows: rows -7 to 2.
+    let term = ten_lines();
+    let all = find(&term, "line");
+    assert_eq!(all.len(), 10);
+
+    let shown = search_rows(&term, "line", true, 0, 2);
+
+    assert_eq!(shown, all[7..]);
+    assert_eq!(search_rows(&term, "line", true, -7, -6), all[..2]);
+    // Rows that are not there are no rows to search.
+    assert_eq!(search_rows(&term, "line", true, -100, -7), all[..1]);
+    assert_eq!(search_rows(&term, "line", true, 3, 100), []);
+    assert_eq!(search_rows(&term, "line", true, 2, 1), []);
+    assert_eq!(search_rows(&term, "", true, 0, 2), []);
+}
+
+#[test]
+fn a_search_over_some_rows_takes_whole_lines_of_text() {
+    // One line of text over three rows of ten columns; the word begins in
+    // the first row and ends in the second.
+    let term = terminal(10, 4, "abcdefgWORDxyz 0123456789\r\nnext");
+    let whole = search(&term, "word", false);
+    assert_eq!(whole, [found((0, 7), (1, 0))]);
+
+    // Asked for the second row only, the search still sees the word, which
+    // reaches into it.
+    assert_eq!(search_rows(&term, "word", false, 1, 1), whole);
+    assert_eq!(search_rows(&term, "word", false, 0, 0), whole);
+    assert_eq!(search_rows(&term, "word", false, 3, 3), []);
 }

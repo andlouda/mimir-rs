@@ -44,6 +44,59 @@ pub struct RowChar {
 /// finds nothing. Of more than `MAX_SEARCH_MATCHES` places the newest are
 /// returned, those nearest to the live screen.
 pub fn search(terminal: &Terminal, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
+    let top = -(terminal.history_size() as i32);
+    let bottom = terminal.screen_lines() as i32 - 1;
+    search_between(terminal, query, case_sensitive, top, bottom)
+}
+
+/// The same search over the rows from `first` to `last` only, for whoever
+/// needs the places in what is shown and not in all of the scrollback. Rows
+/// that belong to one line of text are searched together: the range grows
+/// to the start and the end of the lines it cuts, by at most
+/// `ROWS_OF_A_LINE` rows each way.
+pub fn search_rows(
+    terminal: &Terminal,
+    query: &str,
+    case_sensitive: bool,
+    first: i32,
+    last: i32,
+) -> Vec<SearchMatch> {
+    let top = -(terminal.history_size() as i32);
+    let bottom = terminal.screen_lines() as i32 - 1;
+    let (mut first, mut last) = (first.max(top), last.min(bottom));
+    if first > last {
+        return Vec::new();
+    }
+    for _ in 0..ROWS_OF_A_LINE {
+        if first > top && terminal.row_wraps(first - 1) {
+            first -= 1;
+        } else {
+            break;
+        }
+    }
+    for _ in 0..ROWS_OF_A_LINE {
+        if last < bottom && terminal.row_wraps(last) {
+            last += 1;
+        } else {
+            break;
+        }
+    }
+    search_between(terminal, query, case_sensitive, first, last)
+}
+
+/// How far `search_rows` follows a line of text beyond the rows it was
+/// given.
+const ROWS_OF_A_LINE: usize = 64;
+
+/// The search over the rows from `top` to `bottom`, which have to be rows
+/// of the grid.
+fn search_between(
+    terminal: &Terminal,
+    query: &str,
+    case_sensitive: bool,
+    top: i32,
+    bottom: i32,
+) -> Vec<SearchMatch> {
     let query: Vec<char> = query
         .chars()
         .map(|character| compared(character, case_sensitive))
@@ -53,8 +106,6 @@ pub fn search(terminal: &Terminal, query: &str, case_sensitive: bool) -> Vec<Sea
     }
 
     let mut finder = Finder::new(query);
-    let top = -(terminal.history_size() as i32);
-    let bottom = terminal.screen_lines() as i32 - 1;
     for line in top..=bottom {
         let mut characters = terminal.row_chars(line);
         let wraps = line < bottom && terminal.row_wraps(line);
