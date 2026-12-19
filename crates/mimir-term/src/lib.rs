@@ -7,9 +7,11 @@
 //! belong to Mimir, never to the program in the pane.
 
 pub mod palette;
+mod paste;
 mod selection;
 mod terminal;
 
 pub use palette::{default_color, Rgb};
+pub use paste::{encode_paste, Paste};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{Terminal, TerminalEvent, TerminalOptions};
