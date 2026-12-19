@@ -17,13 +17,13 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | PTY für lokale Panes | `pty-process` | 0.5.4 | Feature `async`. Hält den `unsafe`-Teil des Prozessstarts in der Crate; der Workspace verbietet `unsafe`. |
 | Systemaufrufe ohne `unsafe` | `rustix` | 1.1.6 | Feature `termios`, für den UTF-8-Modus des Terminals. Dieselbe Version bringt `pty-process` ohnehin mit. |
 | Fehlerbehandlung | `thiserror` | 2.0.21 | In Bibliotheken. |
+| Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | `serde` mit `derive`. |
 | Tests | `tempfile` | 3.27.0 | Nur als Dev-Abhängigkeit. |
 
 ## Festgelegt, noch nicht eingetragen
 
 | Baustein | Crate | Version | Ab | Bemerkung |
 | --- | --- | --- | --- | --- |
-| Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | M1 | `serde` mit `derive`. |
 | Fehlerbehandlung in Programmen | `anyhow` | 1.0.105 | M1 | In Programmen und Tests. |
 | Diagnose-Ausgaben | `log` | 0.4.35 | M1 | GPUI, `alacritty_terminal` und `russh` schreiben ebenfalls über `log`. |
 | Link-Erkennung, Schwärzung | `regex` | 1.13.2 | M1 |  |
@@ -45,8 +45,6 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 Die Einträge mit ihren Feature-Listen, so wie sie geprüft wurden. Sie wandern beim ersten Gebrauch nach `[workspace.dependencies]`:
 
 ```toml
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
 anyhow = "=1.0.105"
 log = "=0.4.35"
 regex = "=1.13.2"

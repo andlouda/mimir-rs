@@ -1,0 +1,535 @@
+//! The core as its clients see it: requests, responses and events. The
+//! programs in the panes are real ones.
+
+use std::time::Duration;
+
+use mimir_core::{Core, CoreOptions};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response};
+use tokio::sync::mpsc::Receiver;
+use tokio::time::timeout;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn start() -> (Core, Receiver<Event>) {
+    Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        ..CoreOptions::default()
+    })
+}
+
+async fn open(core: &Core, script: &str) -> PaneId {
+    let request = Request::OpenPane {
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        directory: None,
+        columns: 80,
+        rows: 24,
+    };
+    match core.request(request).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("the pane did not open: {other:?}"),
+    }
+}
+
+async fn next(events: &mut Receiver<Event>) -> Event {
+    timeout(PATIENCE, events.recv())
+        .await
+        .expect("an event in time")
+        .expect("the core is still running")
+}
+
+/// Collects the output of `pane` until it contains `needle`.
+async fn output_until(events: &mut Receiver<Event>, pane: PaneId, needle: &str) -> String {
+    let mut output = Vec::new();
+    loop {
+        let text = String::from_utf8_lossy(&output).into_owned();
+        if text.contains(needle) {
+            return text;
+        }
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                output.extend_from_slice(&bytes)
+            }
+            Ok(Some(Event::PaneExited { .. })) | Ok(None) | Err(_) => {
+                panic!("waiting for {needle:?}, output so far: {text:?}")
+            }
+            Ok(Some(_)) => {}
+        }
+    }
+}
+
+/// Collects the output of `pane` until its program ends.
+async fn output_until_exit(events: &mut Receiver<Event>, pane: PaneId) -> (String, Exit) {
+    let mut output = Vec::new();
+    loop {
+        match next(events).await {
+            Event::Output { pane: from, bytes } if from == pane => output.extend_from_slice(&bytes),
+            Event::PaneExited { pane: from, exit } if from == pane => {
+                return (String::from_utf8_lossy(&output).into_owned(), exit)
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn read(core: &Core, pane: PaneId, scope: ReadScope) -> String {
+    match core.request(Request::ReadPane { pane, scope }).await {
+        Response::PaneContent { text, .. } => text,
+        other => panic!("no content: {other:?}"),
+    }
+}
+
+fn is_error(response: &Response, expected: ErrorCode) -> bool {
+    matches!(response, Response::Error { code, .. } if *code == expected)
+}
+
+#[tokio::test]
+async fn a_pane_reports_that_it_opened_then_its_output_then_its_exit() {
+    let (core, mut events) = start();
+
+    let pane = open(&core, "printf hello").await;
+
+    assert_eq!(
+        next(&mut events).await,
+        Event::PaneOpened {
+            pane,
+            columns: 80,
+            rows: 24
+        }
+    );
+    let (output, exit) = output_until_exit(&mut events, pane).await;
+    assert_eq!(output, "hello");
+    assert_eq!(exit, Exit::Code(0));
+}
+
+#[tokio::test]
+async fn panes_get_different_ids() {
+    let (core, _events) = start();
+
+    let first = open(&core, "sleep 60").await;
+    let second = open(&core, "sleep 60").await;
+
+    assert_ne!(first, second);
+}
+
+#[tokio::test]
+async fn the_content_of_a_pane_can_be_read() {
+    let (core, mut events) = start();
+    let pane = open(&core, "seq 1 30; printf 'last line'; read x").await;
+    output_until(&mut events, pane, "last line").await;
+
+    let screen = read(&core, pane, ReadScope::Screen).await;
+    let all = read(&core, pane, ReadScope::All).await;
+
+    let expected_screen: Vec<String> = (8..=30).map(|n| n.to_string()).collect();
+    assert_eq!(screen, format!("{}\nlast line", expected_screen.join("\n")));
+    let expected_all: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
+    assert_eq!(all, format!("{}\nlast line", expected_all.join("\n")));
+}
+
+#[tokio::test]
+async fn the_content_stays_readable_after_the_program_ended() {
+    let (core, mut events) = start();
+    let pane = open(&core, "printf 'left behind'").await;
+    output_until_exit(&mut events, pane).await;
+
+    assert_eq!(read(&core, pane, ReadScope::Screen).await, "left behind");
+}
+
+#[tokio::test]
+async fn input_reaches_the_program() {
+    let (core, mut events) = start();
+    let script = r#"stty -echo; printf ready; read line; printf 'got:%s.' "$line""#;
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+
+    let response = core
+        .request(Request::Input {
+            pane,
+            bytes: b"abc\n".to_vec(),
+        })
+        .await;
+
+    assert_eq!(response, Response::Done);
+    output_until(&mut events, pane, "got:abc.").await;
+}
+
+#[tokio::test]
+async fn a_query_of_the_program_is_answered() {
+    let (core, mut events) = start();
+    // Asks for the cursor position and prints the six bytes of the answer.
+    let script = r"stty -echo raw; printf 'ab\033[6n'; head -c 6 | od -An -c";
+    let pane = open(&core, script).await;
+
+    let (output, _) = output_until_exit(&mut events, pane).await;
+
+    let answer: String = output.split_whitespace().collect();
+    assert!(answer.ends_with("033[1;3R"), "output: {output:?}");
+}
+
+#[tokio::test]
+async fn pasted_text_goes_in_brackets_when_the_program_asked_for_them() {
+    let (core, mut events) = start();
+    let script = r"stty -echo raw; printf '\033[?2004hready'; head -c 20 | od -An -c";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+
+    let response = core
+        .request(Request::Paste {
+            pane,
+            text: "one\ntwo\n".into(),
+            confirmed: false,
+        })
+        .await;
+
+    assert_eq!(response, Response::Done);
+    let (output, _) = output_until_exit(&mut events, pane).await;
+    let received: String = output.split_whitespace().collect();
+    assert_eq!(received, r"033[200~one\rtwo\r033[201~");
+}
+
+#[tokio::test]
+async fn pasted_lines_wait_for_a_yes_when_the_program_has_no_brackets() {
+    let (core, mut events) = start();
+    let script = "stty -echo raw; printf ready; head -c 7 | od -An -c";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+
+    let held_back = core
+        .request(Request::Paste {
+            pane,
+            text: "AAA\nBBB".into(),
+            confirmed: false,
+        })
+        .await;
+    let confirmed = core
+        .request(Request::Paste {
+            pane,
+            text: "one\ntwo".into(),
+            confirmed: true,
+        })
+        .await;
+
+    assert_eq!(held_back, Response::PasteNeedsConfirmation);
+    assert_eq!(confirmed, Response::Done);
+    let (output, _) = output_until_exit(&mut events, pane).await;
+    let received: String = output.split_whitespace().collect();
+    assert_eq!(received, r"one\rtwo", "only the confirmed text arrived");
+}
+
+#[tokio::test]
+async fn one_pasted_line_goes_directly_to_a_program_without_brackets() {
+    let (core, mut events) = start();
+    let script = "stty -echo raw; printf ready; head -c 3 | od -An -c";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+
+    let response = core
+        .request(Request::Paste {
+            pane,
+            text: "abc".into(),
+            confirmed: false,
+        })
+        .await;
+
+    assert_eq!(response, Response::Done);
+    output_until_exit(&mut events, pane).await;
+}
+
+#[tokio::test]
+async fn a_resize_reaches_the_program_the_grid_and_the_clients() {
+    let (core, mut events) = start();
+    let script = "stty -echo; printf ready; read line; stty size; read line";
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+
+    let response = core
+        .request(Request::Resize {
+            pane,
+            columns: 100,
+            rows: 30,
+            cell_width: 9,
+            cell_height: 18,
+        })
+        .await;
+    assert_eq!(response, Response::Done);
+
+    let mut resized = false;
+    while !resized {
+        resized = next(&mut events).await
+            == Event::Resized {
+                pane,
+                columns: 100,
+                rows: 30,
+            };
+    }
+    core.request(Request::Input {
+        pane,
+        bytes: b"\n".to_vec(),
+    })
+    .await;
+    output_until(&mut events, pane, "30 100").await;
+    match core
+        .request(Request::ReadPane {
+            pane,
+            scope: ReadScope::Screen,
+        })
+        .await
+    {
+        Response::PaneContent { columns, rows, .. } => assert_eq!((columns, rows), (100, 30)),
+        other => panic!("no content: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn closing_a_pane_ends_its_program_and_forgets_the_pane() {
+    let (core, mut events) = start();
+    let pane = open(&core, "echo pid:$$.; exec sleep 600").await;
+    let output = output_until(&mut events, pane, ".").await;
+    let pid = output
+        .trim()
+        .trim_start_matches("pid:")
+        .trim_end_matches('.')
+        .to_owned();
+
+    let response = core.request(Request::ClosePane { pane }).await;
+
+    assert_eq!(response, Response::Done);
+    loop {
+        match next(&mut events).await {
+            Event::PaneExited { pane: from, exit } if from == pane => {
+                assert_eq!(exit, Exit::Signal(1))
+            }
+            Event::PaneClosed { pane: from } if from == pane => break,
+            _ => {}
+        }
+    }
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    let again = core
+        .request(Request::ReadPane {
+            pane,
+            scope: ReadScope::Screen,
+        })
+        .await;
+    assert!(is_error(&again, ErrorCode::UnknownPane), "{again:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_pane_is_an_error() {
+    let (core, _events) = start();
+    let pane = PaneId(4711);
+
+    for request in [
+        Request::ClosePane { pane },
+        Request::Input {
+            pane,
+            bytes: vec![b'x'],
+        },
+        Request::Paste {
+            pane,
+            text: "x".into(),
+            confirmed: false,
+        },
+        Request::Resize {
+            pane,
+            columns: 80,
+            rows: 24,
+            cell_width: 0,
+            cell_height: 0,
+        },
+        Request::ReadPane {
+            pane,
+            scope: ReadScope::All,
+        },
+    ] {
+        let response = core.request(request.clone()).await;
+        assert!(
+            is_error(&response, ErrorCode::UnknownPane),
+            "{request:?} got {response:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn input_for_an_ended_program_is_an_error() {
+    let (core, mut events) = start();
+    let pane = open(&core, "true").await;
+    output_until_exit(&mut events, pane).await;
+
+    let response = core
+        .request(Request::Input {
+            pane,
+            bytes: vec![b'x'],
+        })
+        .await;
+
+    assert!(is_error(&response, ErrorCode::Exited), "{response:?}");
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_start_is_an_error_and_leaves_no_pane() {
+    let (core, mut events) = start();
+
+    let response = core
+        .request(Request::OpenPane {
+            command: Some(vec!["/nonexistent/mimir-test-program".into()]),
+            directory: None,
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+
+    assert!(is_error(&response, ErrorCode::Spawn), "{response:?}");
+    assert!(
+        timeout(Duration::from_millis(200), events.recv())
+            .await
+            .is_err(),
+        "no event for a pane that never was"
+    );
+}
+
+#[tokio::test]
+async fn sizes_out_of_range_are_refused() {
+    let (core, _events) = start();
+    let pane = open(&core, "sleep 60").await;
+
+    for (columns, rows) in [(0, 24), (80, 0), (60000, 24), (80, 60000)] {
+        let open = core
+            .request(Request::OpenPane {
+                command: None,
+                directory: None,
+                columns,
+                rows,
+            })
+            .await;
+        assert!(
+            is_error(&open, ErrorCode::Invalid),
+            "{columns}x{rows}: {open:?}"
+        );
+        let resize = core
+            .request(Request::Resize {
+                pane,
+                columns,
+                rows,
+                cell_width: 0,
+                cell_height: 0,
+            })
+            .await;
+        assert!(
+            is_error(&resize, ErrorCode::Invalid),
+            "{columns}x{rows}: {resize:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_command_is_refused() {
+    let (core, _events) = start();
+
+    let response = core
+        .request(Request::OpenPane {
+            command: Some(Vec::new()),
+            directory: None,
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+
+    assert!(is_error(&response, ErrorCode::Invalid), "{response:?}");
+}
+
+#[tokio::test]
+async fn without_a_command_the_shell_starts_in_the_given_directory() {
+    let (core, mut events) = start();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap();
+    let response = core
+        .request(Request::OpenPane {
+            command: None,
+            directory: Some(path.to_str().unwrap().to_owned()),
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+    let Response::PaneOpened { pane } = response else {
+        panic!("the pane did not open: {response:?}");
+    };
+
+    core.request(Request::Input {
+        pane,
+        bytes: b"printf '%s|%s.\\n' \"$(pwd -P)\" \"$TERM\"; exit\n".to_vec(),
+    })
+    .await;
+
+    let (output, _) = output_until_exit(&mut events, pane).await;
+    assert!(
+        output.contains(&format!("{}|xterm-256color.", path.display())),
+        "output: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_synchronized_update_that_never_ends_is_shown_after_its_deadline() {
+    let (core, mut events) = start();
+    let pane = open(&core, r"printf '\033[?2026hstuck'; sleep 60").await;
+    output_until(&mut events, pane, "stuck").await;
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert_eq!(read(&core, pane, ReadScope::Screen).await, "stuck");
+}
+
+#[tokio::test]
+async fn a_pane_stays_usable_while_nobody_takes_its_events() {
+    let (core, _events) = start();
+    // Far more output than the event queue holds; nobody reads `_events`.
+    let pane = open(&core, "seq 1 2000000").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let read = timeout(
+        Duration::from_secs(5),
+        core.request(Request::ReadPane {
+            pane,
+            scope: ReadScope::Screen,
+        }),
+    )
+    .await
+    .expect("the pane still answers");
+    assert!(matches!(read, Response::PaneContent { .. }), "{read:?}");
+
+    let closed = timeout(
+        Duration::from_secs(10),
+        core.request(Request::ClosePane { pane }),
+    )
+    .await
+    .expect("the pane can still be closed");
+    assert_eq!(closed, Response::Done);
+}
+
+#[tokio::test]
+async fn stopping_the_core_ends_all_programs() {
+    let (core, mut events) = start();
+    let mut pids = Vec::new();
+    for _ in 0..3 {
+        let pane = open(&core, "echo pid:$$.; exec sleep 600").await;
+        let output = output_until(&mut events, pane, ".").await;
+        pids.push(
+            output
+                .trim()
+                .trim_start_matches("pid:")
+                .trim_end_matches('.')
+                .to_owned(),
+        );
+    }
+    // Events must keep flowing while the core stops.
+    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    for pid in pids {
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+    timeout(PATIENCE, drain)
+        .await
+        .expect("the events end")
+        .unwrap();
+}

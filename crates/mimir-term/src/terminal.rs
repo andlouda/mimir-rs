@@ -20,6 +20,11 @@ const MAX_CONTROL_STRING: usize = 1 << 20;
 /// Longest title that is passed on, in bytes.
 const MAX_TITLE: usize = 1024;
 
+/// Widest grid a terminal can have; wider sizes are cut to this.
+pub const MAX_COLUMNS: usize = 1_000;
+/// Highest grid a terminal can have.
+pub const MAX_SCREEN_LINES: usize = 500;
+
 /// Collects what the terminal library reports while it parses.
 #[derive(Clone, Default)]
 struct Requests(Arc<Mutex<Vec<Event>>>);
@@ -73,10 +78,11 @@ impl Size {
     const MIN_COLUMNS: usize = 2;
     const MIN_SCREEN_LINES: usize = 1;
 
-    fn at_least_minimum(columns: usize, screen_lines: usize) -> Self {
+    /// The nearest size a grid can have.
+    fn within_limits(columns: usize, screen_lines: usize) -> Self {
         Self {
-            columns: columns.max(Self::MIN_COLUMNS),
-            screen_lines: screen_lines.max(Self::MIN_SCREEN_LINES),
+            columns: columns.clamp(Self::MIN_COLUMNS, MAX_COLUMNS),
+            screen_lines: screen_lines.clamp(Self::MIN_SCREEN_LINES, MAX_SCREEN_LINES),
         }
     }
 }
@@ -144,7 +150,8 @@ pub struct Terminal {
 
 impl Terminal {
     /// Creates an empty terminal with room for `scrollback` rows of history.
-    /// The grid is at least two columns wide and one row high.
+    /// The grid is at least two columns wide and one row high, and at most
+    /// `MAX_COLUMNS` wide and `MAX_SCREEN_LINES` high.
     pub fn new(columns: usize, screen_lines: usize, scrollback: usize) -> Self {
         let options = TerminalOptions {
             scrollback,
@@ -163,7 +170,7 @@ impl Terminal {
             },
             ..Config::default()
         };
-        let size = Size::at_least_minimum(columns, screen_lines);
+        let size = Size::within_limits(columns, screen_lines);
         let requests = Requests::default();
         Self {
             term: Term::new(config, &size, requests.clone()),
@@ -322,11 +329,10 @@ impl Terminal {
         self.parser.sync_timeout().sync_timeout().is_some()
     }
 
-    /// Changes the grid size; soft-wrapped lines reflow. The grid stays at
-    /// least two columns wide and one row high.
+    /// Changes the grid size; soft-wrapped lines reflow. The size is kept
+    /// within the same limits as in `new`.
     pub fn resize(&mut self, columns: usize, screen_lines: usize) {
-        self.term
-            .resize(Size::at_least_minimum(columns, screen_lines));
+        self.term.resize(Size::within_limits(columns, screen_lines));
     }
 
     pub fn columns(&self) -> usize {

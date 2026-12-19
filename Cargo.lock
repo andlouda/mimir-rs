@@ -1794,6 +1794,8 @@ version = "0.1.0"
 name = "mimir-core"
 version = "0.1.0"
 dependencies = [
+ "mimir-proto",
+ "mimir-term",
  "pty-process",
  "rustix",
  "tempfile",
@@ -1808,6 +1810,10 @@ version = "0.1.0"
 [[package]]
 name = "mimir-proto"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "mimir-term"

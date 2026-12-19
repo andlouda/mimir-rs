@@ -112,6 +112,26 @@ async fn the_program_sees_the_size_and_every_resize() {
 }
 
 #[tokio::test]
+async fn a_resize_takes_effect_before_input_that_follows_it() {
+    let script = "stty -echo; printf ready; while read line; do stty size; done";
+    let (pty, mut events) = Pty::spawn(sh(script), SIZE).unwrap();
+    read_until(&mut events, "ready").await;
+
+    for round in 0..40u16 {
+        let size = PtySize {
+            columns: 100 + round,
+            rows: 30 + round,
+        };
+        pty.resize(size).unwrap();
+        pty.write(b"\n".to_vec()).await.unwrap();
+
+        let expected = format!("{} {}\r\n", size.rows, size.columns);
+        let output = read_until(&mut events, "\n").await;
+        assert_eq!(output, expected, "round {round}");
+    }
+}
+
+#[tokio::test]
 async fn directory_and_environment_are_the_given_ones() {
     let directory = tempfile::tempdir().unwrap();
     let expected = directory.path().canonicalize().unwrap();

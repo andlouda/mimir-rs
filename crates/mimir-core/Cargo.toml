@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+mimir-proto.workspace = true
+mimir-term.workspace = true
 pty-process.workspace = true
 rustix.workspace = true
 thiserror.workspace = true

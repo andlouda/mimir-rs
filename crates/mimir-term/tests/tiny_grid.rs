@@ -51,3 +51,19 @@ fn wide_characters_survive_the_narrowest_grid() {
     term.resize(10, 5);
     assert_eq!(term.all_text(), "a日本b");
 }
+
+#[test]
+fn the_grid_has_an_upper_size_limit() {
+    // Every cell takes memory, in the scrollback too. A size from a broken
+    // or hostile client must not be able to take all of it.
+    let mut term = Terminal::new(5_000, 5_000, 0);
+    assert_eq!((term.columns(), term.screen_lines()), (1_000, 500));
+
+    term.resize(80, 24);
+    term.resize(usize::MAX, usize::MAX);
+    assert_eq!((term.columns(), term.screen_lines()), (1_000, 500));
+    assert_eq!(
+        (mimir_term::MAX_COLUMNS, mimir_term::MAX_SCREEN_LINES),
+        (1_000, 500)
+    );
+}

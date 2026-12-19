@@ -7,29 +7,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
+pub use mimir_proto::Exit;
 use pty_process::{OwnedReadPty, OwnedWritePty};
 use rustix::termios::{tcgetattr, tcsetattr, InputModes, OptionalActions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{timeout, Instant};
+use tokio::time::timeout;
 
 /// Size of the terminal in cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtySize {
     pub columns: u16,
     pub rows: u16,
-}
-
-/// How a program ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exit {
-    /// It returned this exit code.
-    Code(i32),
-    /// A signal with this number ended it.
-    Signal(i32),
-    /// The system did not say how it ended.
-    Unknown,
 }
 
 /// What a PTY reports, in order. `Exited` is always the last event.
@@ -51,6 +41,8 @@ pub enum PtyError {
     },
     #[error("the program has ended")]
     Closed,
+    #[error("the program does not read its input")]
+    Busy,
 }
 
 /// The program to start, its arguments, directory and environment.
@@ -108,10 +100,11 @@ const INPUT_QUEUE: usize = 64;
 const MAX_PENDING_INPUT: usize = 1 << 20;
 const READ_BUFFER: usize = 1 << 16;
 /// After the program has ended: how long to wait for more of its output, and
-/// for how long in total. A background process may hold the terminal open
-/// and write for ever.
+/// how much of it to take at most. What the program itself wrote is no more
+/// than the kernel holds for a terminal, but a background process may keep
+/// the terminal open and write for ever.
 const DRAIN_IDLE: Duration = Duration::from_millis(50);
-const DRAIN_TOTAL: Duration = Duration::from_secs(2);
+const DRAIN_LIMIT: usize = 1 << 20;
 /// How long a program gets to end after the hangup before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
 
@@ -181,6 +174,15 @@ impl Pty {
         self.input.send(bytes).await.map_err(|_| PtyError::Closed)
     }
 
+    /// Like `write`, but never waits: if too much input is queued already,
+    /// the bytes are refused with `PtyError::Busy`.
+    pub fn try_write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
+        self.input.try_send(bytes).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => PtyError::Busy,
+            mpsc::error::TrySendError::Closed(_) => PtyError::Closed,
+        })
+    }
+
     /// Tells the program the new size of the terminal. Never waits; of
     /// several sizes in quick succession the last one counts.
     pub fn resize(&self, size: PtySize) -> Result<(), PtyError> {
@@ -233,7 +235,10 @@ async fn run(session: Session) {
     let mut input_open = true;
 
     let end = loop {
+        // In this order, not at random: a new size is set before input that
+        // was sent after it, and input gets through while output floods.
         tokio::select! {
+            biased;
             status = child.wait() => break End::Exited(status),
             changed = size.changed() => match changed {
                 Ok(()) => {
@@ -244,12 +249,6 @@ async fn run(session: Session) {
                 // The `Pty` was dropped.
                 Err(_) => break End::Closed,
             },
-            message = input.recv(), if input_open && pending.len() - written < MAX_PENDING_INPUT => {
-                match message {
-                    Some(bytes) => pending.extend_from_slice(&bytes),
-                    None => input_open = false,
-                }
-            }
             result = writer.write(&pending[written..]), if written < pending.len() => {
                 match result {
                     Ok(count) => written += count,
@@ -259,6 +258,12 @@ async fn run(session: Session) {
                 if written == pending.len() {
                     pending.clear();
                     written = 0;
+                }
+            }
+            message = input.recv(), if input_open && pending.len() - written < MAX_PENDING_INPUT => {
+                match message {
+                    Some(bytes) => pending.extend_from_slice(&bytes),
+                    None => input_open = false,
                 }
             }
             permit = events.reserve(), if outgoing.is_some() => match permit {
@@ -281,14 +286,15 @@ async fn run(session: Session) {
     let status = match end {
         End::Exited(status) => {
             // What the program wrote before it ended is still on its way.
-            let deadline = Instant::now() + DRAIN_TOTAL;
+            let mut drained = 0;
             loop {
                 if let Some(bytes) = outgoing.take() {
+                    drained += bytes.len();
                     if events.send(PtyEvent::Output(bytes)).await.is_err() {
                         return;
                     }
                 }
-                if !readable || Instant::now() >= deadline {
+                if !readable || drained >= DRAIN_LIMIT {
                     break;
                 }
                 match timeout(DRAIN_IDLE, reader.read(&mut buffer)).await {

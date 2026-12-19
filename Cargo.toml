@@ -19,6 +19,7 @@ rust-version = "1.100"
 
 # Internal crates are added here as soon as another crate uses them.
 [workspace.dependencies]
+mimir-proto = { path = "crates/mimir-proto" }
 mimir-term = { path = "crates/mimir-term" }
 alacritty_terminal = "=0.26.0"
 # GPUI is pre-1.0 and pinned; updating it is a deliberate, separate change.
@@ -31,6 +32,8 @@ pty-process = { version = "=0.5.4", features = ["async"] }
 # Safe system calls; the same version pty-process brings along.
 rustix = { version = "=1.1.6", features = ["termios"] }
 thiserror = "=2.0.21"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 tempfile = "=3.27.0"
 
 [workspace.lints.rust]
