@@ -64,6 +64,7 @@ fn main() -> ExitCode {
             println!("mimir {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Ok(Command::Mcp) => return serve_agent(),
         Err(argument) => {
             eprintln!("mimir: {}", t!("cli.wrong_argument", argument = argument));
             eprintln!("{}", t!("cli.help"));
@@ -233,6 +234,22 @@ struct Start {
     layout_file: Option<PathBuf>,
     /// The arrangement the last run left.
     layout: Option<Layout>,
+}
+
+/// `mimir mcp`: serves one agent on standard input and output until its
+/// input ends, and hands its calls to the running Mimir. No window, no
+/// core and nothing printed but the answers: the output belongs to the
+/// protocol, and neither arguments nor pane content may reach a log.
+fn serve_agent() -> ExitCode {
+    let connect = || match mimir_core::mcp::socket_path(|name| std::env::var(name).ok()) {
+        Some(path) => mimir_core::mcp::SocketConnection::connect(&path),
+        None => Err(std::io::ErrorKind::NotFound.into()),
+    };
+    let input = std::io::BufReader::new(std::io::stdin());
+    match mimir_core::mcp::serve(input, std::io::stdout().lock(), connect) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
 /// Answers the requests of the test interface: those for the core by the

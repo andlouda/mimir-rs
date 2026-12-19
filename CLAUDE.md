@@ -12,6 +12,7 @@ Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Hosts. Es zeigt, was je
 ## Leitlinien (entscheiden im Zweifel)
 
 - **Sicherheit und Stabilität zuerst.** Mimir soll für sicherheitskritischen bis militärischen Einsatz taugen. Im Zweifel die sicherere und stabilere Lösung: bewährte Verfahren, Zero Knowledge, Passkeys und Hardware-Schlüssel, im Fehlerfall sperren. Geht den anderen Leitlinien vor.
+- **Transparent.** Sicher heißt hier auch nachprüfbar (Vorgabe des Nutzers vom 19. Dezember 2026). Was Mimir speichert, welche Verbindungen es aufbaut und was eine KI über Mimir getan hat, steht im Programm selbst, für den Nutzer lesbar: keine Datei, keine Verbindung und keine KI-Aktion, die dort nicht auftaucht. Eine Funktion ohne diese Einsicht ist nicht fertig.
 - **Agenten zuerst.** Jede Funktion dient dem Überblick über Agenten oder der Arbeit mit ihnen.
 - **Kopieren und Einfügen ist eine geprüfte Kernfunktion.** Jede Regel aus der Spezifikation hat einen automatischen Test.
 - **Der Host bleibt sauber, wenn der Nutzer es will.** SSH ohne tmux, ohne Hooks, ohne Dateien auf dem Host muss immer gehen.

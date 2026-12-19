@@ -292,3 +292,21 @@ fn local_panes_are_kept_in_tmux_unless_the_settings_say_otherwise() {
     let (_directory, path) = settings_file(r#"{"persistence": "screen"}"#);
     assert!(Settings::load(&path).is_err());
 }
+
+#[test]
+fn the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else() {
+    assert_eq!(arguments(&["mcp"]), Ok(Command::Mcp));
+    // It has no options: what follows is wrong, not ignored.
+    assert_eq!(
+        arguments(&["mcp", "--render", "gpu"]),
+        Err("--render".to_owned())
+    );
+    assert_eq!(arguments(&["mcp", "more"]), Err("more".to_owned()));
+    // It is a word of its own and the first one, not a value and not last.
+    assert_eq!(
+        arguments(&["--render", "gpu", "mcp"]),
+        Err("mcp".to_owned())
+    );
+    // Whoever asks for help gets help.
+    assert_eq!(arguments(&["mcp", "--help"]), Ok(Command::Help));
+}

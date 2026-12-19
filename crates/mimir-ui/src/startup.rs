@@ -32,16 +32,31 @@ pub struct Options {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Run(Options),
+    /// `mimir mcp`: no window, but the server an agent starts to reach the
+    /// running Mimir.
+    Mcp,
     Help,
     Version,
 }
+
+/// The word that makes the program the server for agents.
+const MCP: &str = "mcp";
 
 /// Reads the arguments after the program name. The error is the argument
 /// that is wrong, for the message to the user.
 pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut options = Options::default();
     let mut command = None;
-    let mut arguments = arguments.into_iter();
+    let mut arguments = arguments.into_iter().peekable();
+    // The word for the server for agents is the first one or it is wrong.
+    // That server has no options; only help may follow.
+    if arguments.peek().is_some_and(|first| first == MCP) {
+        return match arguments.nth(1) {
+            None => Ok(Command::Mcp),
+            Some(help) if help == "--help" || help == "-h" => Ok(Command::Help),
+            Some(other) => Err(other),
+        };
+    }
     while let Some(argument) = arguments.next() {
         // `--name value` and `--name=value` are the same.
         let (name, mut value) = match argument.split_once('=') {
