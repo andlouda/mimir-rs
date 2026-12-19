@@ -40,6 +40,23 @@ pub enum ReadScope {
     All,
 }
 
+/// What a host can do. Asked, not assumed: the interface hides what a host
+/// cannot do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostCapabilities {
+    /// Sessions outlive their panes and can be taken up again.
+    pub resume: bool,
+    /// Hooks of agents can be installed and reach Mimir.
+    pub hooks: bool,
+    /// Files and directories can be read.
+    pub read_files: bool,
+    /// Files can be put on the host.
+    pub upload: bool,
+    /// A command can be run beside the sessions.
+    pub run: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -89,6 +106,8 @@ pub enum Request {
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
+    /// What the machine the programs run on is called and what it can do.
+    Host {},
 }
 
 /// Why a request was not carried out.
@@ -131,6 +150,10 @@ pub enum Response {
     /// The names of the tmux sessions, sorted.
     Sessions {
         sessions: Vec<String>,
+    },
+    Host {
+        name: String,
+        capabilities: HostCapabilities,
     },
     Error {
         code: ErrorCode,

@@ -49,6 +49,87 @@ Meilenstein 5 und 6:
 - Kern als eigener Prozess, Steuerschnittstelle mit Stufen, eingebaute KI, maskierte Brücke, isolierte Panes, Notizen, Audit-Log.
 - Ordner, Hintergrundbilder, verschlüsselter Mitschnitt, Selbst-Update, Sprachwahl.
 
+## SSH: vollständige Liste
+
+Inventur vom 19. Dezember 2026: alle SSH-Funktionen von v0.8.47, aus dem Code der Go-Version gelesen (Felder, Abläufe, Dateiformate, Tests). Der Nutzer will sie vollständig wieder haben. Die Zeilen sind die Arbeitsliste für Meilenstein 2: `[ ]` offen, `[x]` gebaut und geprüft. "Anders" heißt: gleiche Wirkung auf dem Weg der Spezifikation.
+
+Entscheidungen des Nutzers vom 19. Dezember 2026: Der SFTP-Dateibrowser bleibt weg. Shell-Einstellungen kommen ohne Datei auf den Host. Screenshots und andere Bilder per Einfügen und per Ziehen auf ein SSH-Pane sind wichtig; in der Go-Version ging das über SSH nicht verlässlich.
+
+Profile (Daten):
+
+- [ ] Felder: Name, Host, Port (Vorgabe 22, erlaubt 1 bis 65535), Benutzer, Anmeldeart (Passwort, Schlüssel, Agent oder Hardware-Schlüssel), Schlüsselpfad (mit `~`), tmux verwenden (Vorgabe ja), Agenten-Host, Anordnung auf dem Host merken, Shell-Start.
+- [ ] Jump Host, ein Sprung: Host, Port, Benutzer, eigene Anmeldeart, eigener Schlüsselpfad.
+- [ ] Prüfung: Host und Benutzer Pflicht; Jump Host Pflicht, wenn eingeschaltet; Längen (Name 200, Host 253, Benutzer 128, Pfad 1024); keine NUL-Zeichen; Leerzeichen am Rand fallen weg; unbekannte Anmeldeart wird nicht still zu "Passwort", sondern abgelehnt (anders als in der Go-Version, die sicherere Wahl).
+- [ ] Speicherung als einzelne Einträge (ein Profil je Datei, zufällige ID, Änderungszeit, Gerät, Löschvermerk). Geheimnisse stehen nie im Profil; das Profil nennt die Quelle seines Geheimnisses.
+- [ ] Löschen eines Profils löscht seine Geheimnisse (Profil und Jump Host).
+- [ ] Einmaliger Import von `ssh_profiles.json` (JSON-Liste mit den Schlüsseln `id`, `name`, `host`, `port`, `username`, `authMethod`, `keyPath`, `jumpHostEnabled`, `jumpHost`, `jumpPort`, `jumpUsername`, `jumpAuthMethod`, `jumpKeyPath`, `useTmux`, `agentHost`, `layoutOnHost`, `rcMode`, `rcSnippet`) und von `known_hosts` der Go-Version.
+
+Seite "SSH" (Eintrag in der Sidebar über "KI"):
+
+- [ ] Liste der Profile: Name, `benutzer@host:port`, bei Jump Host "über …"; Verbinden, Bearbeiten, Löschen (mit Rückfrage; die Go-Version löschte ohne), Neues Profil; Text für die leere Liste.
+- [ ] Editor als ganze Seite, Felder in der Reihenfolge der Go-Version: Name, Host, Port, Benutzer, Anmeldeart, dann je nach Art Passwort oder Hinweis zum Agenten oder Schlüsselpfad mit Auswahl und Passphrase; Jump Host mit seinen Feldern; tmux, Agenten-Host, Anordnung auf dem Host (nur mit tmux); Shell-Start; Speichern und Abbrechen.
+- [ ] Schlüssel auswählen: private Schlüssel aus `~/.ssh` auflisten (ohne `.pub`, `known_hosts`, `config`, `authorized_keys`), mit Art (ed25519, ecdsa, rsa); der Pfad lässt sich auch eintippen.
+- [ ] Ein Geheimnis wird nur gespeichert, wenn das Feld gefüllt ist; ein gespeichertes lässt sich ausdrücklich löschen (fehlte in der Go-Version).
+- [ ] Das Geheimnis hängt an der ID des gespeicherten Profils (die Go-Version suchte das neue Profil über Name und Host und konnte das Passwort beim falschen ablegen).
+- [ ] Hinweis, wenn Geheimnisse in der verschlüsselten Datei statt im Schlüsselbund liegen.
+- [ ] Sidebar: Profile unter "SSH-Hosts", ein Klick verbindet; Zahl der Sitzungen ohne Pane je Host.
+- [ ] Neu gegenüber der Go-Version: Verbindung testen, Profil duplizieren.
+
+Verbinden:
+
+- [ ] Weg 1, System-OpenSSH im PTY (Schlüssel, Agent, Hardware-Schlüssel, `~/.ssh/config`); Passphrase und Host-Schlüssel fragt `ssh` im Pane ab. Weg 2, eingebaute Bibliothek, für Profile mit gespeichertem Passwort.
+- [ ] Zeitgrenzen wie in der Go-Version: Verbindungsaufbau 10 s, Lebenszeichen alle 15 s (minimiert alle 30 s), ohne Antwort nach 10 s gilt die Verbindung als abgebrochen.
+- [ ] Terminal `xterm-256color`; eine Anmeldung je Pane (tmux-Erkennung über dieselbe Verbindung); keine Agent-Weiterleitung, keine Kompression.
+- [ ] Ein geteiltes SSH-Pane öffnet eine neue Verbindung zum selben Profil mit eigener Sitzung.
+- [ ] Fehlertexte, die sagen, was zu tun ist: Anmeldung abgelehnt, Host nicht erreichbar, Schlüsseldatei nicht lesbar, Hardware-Schlüssel braucht den Agenten, kein Agent erreichbar, Agent ohne Schlüssel. Ohne doppelte Vorsätze wie in der Go-Version.
+- [ ] Grenze gegen Massenstarts (Go: 40 Verbindungen in 10 s).
+
+Host-Schlüssel (Weg 2):
+
+- [ ] Eigene `known_hosts` im OpenSSH-Format (`host` oder `[host]:port`), atomar geschrieben; Ergebnis bekannt, unbekannt oder abweichend; im Zweifel ablehnen.
+- [ ] Bestätigung im Pane der Verbindung: Host, Schlüsselart, Fingerabdruck (SHA256); "Vertrauen und verbinden" oder "Ablehnen"; bei abweichendem Schlüssel eine deutliche Warnung und kein Annehmen mit einem Tastendruck.
+- [ ] Jump Host und Ziel werden getrennt geprüft.
+
+Geheimnisse:
+
+- [ ] Kennungen je Profil und je Jump Host; Quelle System-Schlüsselbund, sonst verschlüsselte Datei (Argon2id, AES-GCM, je Eintrag an seine Kennung gebunden, FIDO2-Slot); gesperrt heißt: kein Zugriff, klare Meldung.
+- [ ] Einrichten und Entsperren als Seite; Hauptpasswort mindestens 8 Zeichen (Go) oder strenger.
+- [ ] Import der verschlüsselten Datei der Go-Version (Format 2), wenn der Nutzer es will.
+
+Abbruch und Wiederverbinden:
+
+- [ ] Bricht die Verbindung ab, bleibt das Pane mit seinem Inhalt; es zeigt "Verbindung verloren" und einen Weg zum Wiederverbinden; danach steht eine Zeile "wieder verbunden" oder der Fehler im Pane.
+- [ ] Wiederverbinden nimmt dieselbe tmux-Sitzung wieder auf; der Jump Host wird neu aufgebaut.
+- [ ] Nach einem Neustart von Mimir kommen SSH-Panes mit ihrer Sitzung zurück; Panes, deren Profil es nicht mehr gibt, werden mit Hinweis verworfen.
+- [ ] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen.
+
+tmux auf dem Host:
+
+- [ ] Erkennen, ob tmux da ist (mit Version); ohne tmux läuft die Sitzung nackt weiter, sichtbar am Pane (in der Go-Version "tx" und "no tx").
+- [ ] Sitzungsnamen nach festem Muster je Profil; nur Sitzungen mit diesem Muster gelten als Mimirs und dürfen von Mimir beendet werden, immer mit genauem Ziel (`=name`).
+- [ ] Pane schließen beendet die Sitzung; Mimir beenden, Abbruch und Minimieren lassen sie laufen.
+- [ ] Sitzungen je Host auflisten (Befehl, Zustand "im Pane", "anderswo verbunden", "ohne Pane", Verzeichnis, Alter, fremde Sitzungen nur lesend); zeigen, öffnen, alle ohne Pane öffnen, beenden mit zweitem Klick.
+- [ ] Verlauf nach einer Breitenänderung: im Neubau durch den Steuermodus von tmux gelöst (anders).
+- [ ] Anordnung und Namen der Panes auf dem Host merken (tmux-Option `@mimir-pane`, streng geprüft: höchstens 1500 Bytes, Name 80 Zeichen, Tiefe 24), wenn im Profil eingeschaltet.
+
+Shell:
+
+- [ ] Shell-Start je Profil: Vorgabe des Hosts; saubere Shell ohne die Dateien des Hosts (`bash --noprofile --rcfile /dev/null`, `zsh -f`); eigene Einstellungen ohne Datei auf dem Host (bash, höchstens 64 KiB). Das Hochladen einer Shell-Datei nach `~/.cache/mimir/shell/` entfällt.
+- [ ] Sichtbar am Pane, ob eigene Einstellungen gelten; Hinweis, dass sie für eine wieder aufgenommene Sitzung nicht neu gelten.
+
+Bilder und Dateien:
+
+- [ ] Bild aus der Zwischenablage in ein SSH-Pane: Upload über die bestehende Verbindung nach `~/.cache/mimir/paste/` (Verzeichnis 0700, Datei 0600, Name mit Zeit und Zufall, höchstens 32 MB, nur bekannte Bildarten), der Pfad wird eingefügt; Dateien älter als 7 Tage werden dabei aufgeräumt; Fortschritt und Fehler am Pane.
+- [ ] Datei oder Bild auf ein SSH-Pane ziehen: derselbe Upload (die Go-Version fügte nur den lokalen Pfad ein, der auf dem Host nichts nützt).
+- entfällt: SFTP-Dateibrowser, Import von Notizen über SSH (Notizen sind nicht im Plan).
+
+Sonstiges:
+
+- [ ] OSC 52: Schreiben je Profil schaltbar, Lesen nie.
+- [ ] Agenten-Host: Erkennung von Agenten auf dem Host nur, wenn im Profil eingeschaltet (Meilenstein 3).
+- [ ] Arbeitsverzeichnis eines SSH-Panes verfolgen.
+- neu im Neubau: Port-Weiterleitung, Installationsangebot für tmux.
+
 ## In der Go-Version vorhanden, im Plan nicht erwähnt
 
 Das sind Funktionen, die ein Nutzer der Go-Version vermissen könnte. Sie werden nicht gebaut, solange sie nicht in `SPEC.md` stehen; die Entscheidung liegt beim Nutzer.

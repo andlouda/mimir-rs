@@ -315,12 +315,19 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             _ => FirstPanes::Sessions(Vec::new()),
         },
     };
+    // What the machine is called is the core's to say, like everything
+    // about a host.
+    let host = match core.send(Request::Host {}).await {
+        Response::Host { name, .. } => name,
+        _ => String::new(),
+    };
     let restored = layout.clone();
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
             let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
             workspace.update(cx, |workspace, cx| {
+                workspace.set_host(&host, cx);
                 workspace.set_settings_info(settings_info, cx);
                 workspace.set_ai_info(
                     AiInfo {

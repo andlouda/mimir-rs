@@ -384,3 +384,24 @@ async fn a_paste_of_nothing_into_a_session_is_done_at_once() {
     assert_eq!(paste(&core, pane, "", false).await, Response::Done);
     assert_eq!(paste(&core, pane, "\x1b\x07", false).await, Response::Done);
 }
+
+#[tokio::test]
+async fn the_core_says_what_its_host_is_called_and_can_do() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, events) = server.core();
+    drain(events);
+
+    match core.request(Request::Host {}).await {
+        Response::Host { name, capabilities } => {
+            assert!(!name.trim().is_empty());
+            assert!(
+                capabilities.resume,
+                "tmux is installed: sessions can be kept"
+            );
+            assert!(!capabilities.hooks && !capabilities.upload);
+        }
+        other => panic!("no host: {other:?}"),
+    }
+}

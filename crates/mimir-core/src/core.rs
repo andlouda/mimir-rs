@@ -3,19 +3,16 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::process::Stdio;
-use std::time::Duration;
+use std::sync::Arc;
 
-use mimir_proto::{ErrorCode, Event, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, HostCapabilities, PaneId, Request, Response};
 
-use crate::pty::PtyEvent;
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
 
-use crate::pane::{self, Backend, Closing, Command, PaneHandle};
-use crate::pty::{Pty, PtyCommand, PtySize};
-use crate::tmux::{Tmux, TmuxCommand, TmuxError};
+use crate::host::{Host, HostError, LocalHost, SessionSpec};
+use crate::pane::{self, Closing, Command, PaneHandle};
+use crate::pty::PtySize;
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -24,8 +21,6 @@ const REQUEST_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 256;
 /// Longest text a single paste may have, in bytes.
 const MAX_PASTE: usize = 8 << 20;
-/// How long tmux gets to say which sessions it has.
-const TMUX_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Settings of a core.
 #[derive(Debug, Clone)]
@@ -108,10 +103,22 @@ impl Core {
     /// Starts the core on the current tokio runtime. The receiver gets all
     /// events; whoever holds it must keep reading.
     pub fn start(options: CoreOptions) -> (Self, mpsc::Receiver<Event>) {
+        let host = LocalHost::new(
+            options.shell.clone(),
+            options.tmux.clone(),
+            options.environment.clone(),
+        );
+        Self::start_on(options, Arc::new(host))
+    }
+
+    /// Starts the core with the host its programs run on. Everything the
+    /// core does on a machine, it asks of this host.
+    pub fn start_on(options: CoreOptions, host: Arc<dyn Host>) -> (Self, mpsc::Receiver<Event>) {
         let (envelopes, receiver) = mpsc::channel(REQUEST_QUEUE);
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
         let state = State {
             options,
+            host,
             events,
             panes: HashMap::new(),
             sessions: HashMap::new(),
@@ -177,6 +184,8 @@ fn error(code: ErrorCode, message: impl Into<String>) -> Response {
 
 struct State {
     options: CoreOptions,
+    /// The machine the programs run on.
+    host: Arc<dyn Host>,
     events: mpsc::Sender<Event>,
     panes: HashMap<PaneId, PaneHandle>,
     /// The tmux sessions that panes of this core show, by pane.
@@ -280,11 +289,28 @@ impl State {
             }
             Request::ReadPane { pane, scope } => (pane, Command::Read { scope, reply }),
             Request::ListSessions {} => {
-                // Asking tmux takes a moment; the core does not wait for it.
-                let server = self.options.tmux.clone();
+                // Asking the host takes a moment; the core does not wait.
+                let host = Arc::clone(&self.host);
                 tokio::spawn(async move {
-                    let sessions = list_sessions(&server).await;
+                    let sessions = host.sessions().await;
                     let _ = reply.send(Response::Sessions { sessions });
+                });
+                return;
+            }
+            Request::Host {} => {
+                let host = Arc::clone(&self.host);
+                tokio::spawn(async move {
+                    let can = host.capabilities().await;
+                    let _ = reply.send(Response::Host {
+                        name: host.name(),
+                        capabilities: HostCapabilities {
+                            resume: can.resume,
+                            hooks: can.hooks,
+                            read_files: can.read_files,
+                            upload: can.upload,
+                            run: can.run,
+                        },
+                    });
                 });
                 return;
             }
@@ -316,19 +342,26 @@ impl State {
         if command.as_ref().is_some_and(Vec::is_empty) {
             return error(ErrorCode::Invalid, "the command is empty");
         }
-        let directory = directory.map(PathBuf::from).or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_dir())
-        });
-        let size = PtySize { columns, rows };
-        let started = match &session {
-            Some(session) => self.start_in_tmux(session, command, directory, size),
-            None => self.start_in_pty(command, directory, size),
+        // Two panes on one session would fight over its size.
+        if let Some(session) = &session {
+            if let Some((pane, _)) = self.sessions.iter().find(|(_, name)| *name == session) {
+                return error(
+                    ErrorCode::Invalid,
+                    format!("pane {pane} shows the session {session} already"),
+                );
+            }
+        }
+        let spec = SessionSpec {
+            session: session.clone(),
+            command,
+            directory: directory.map(PathBuf::from),
+            size: PtySize { columns, rows },
+            scrollback: self.options.scrollback,
         };
-        let (backend, backend_events) = match started {
-            Ok(started) => started,
-            Err(response) => return response,
+        let (backend, backend_events) = match self.host.open(spec) {
+            Ok(opened) => opened.into_parts(),
+            Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
+            Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
         };
 
         let options = TerminalOptions {
@@ -345,121 +378,6 @@ impl State {
         }
         Response::PaneOpened { pane }
     }
-
-    /// The variables every program of a pane gets, apart from the name of
-    /// the terminal.
-    fn pane_environment(&self) -> Vec<(String, Option<String>)> {
-        let mut environment = self.options.environment.clone();
-        for (name, value) in [
-            ("COLORTERM", "truecolor"),
-            ("TERM_PROGRAM", "mimir"),
-            ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-        ] {
-            environment.push((name.to_owned(), Some(value.to_owned())));
-        }
-        environment
-    }
-
-    fn start_in_pty(
-        &self,
-        command: Option<Vec<String>>,
-        directory: Option<PathBuf>,
-        size: PtySize,
-    ) -> Result<(Backend, mpsc::Receiver<PtyEvent>), Response> {
-        let mut process = match command.as_deref() {
-            Some([program, arguments @ ..]) => arguments
-                .iter()
-                .fold(PtyCommand::new(program), |process, argument| {
-                    process.arg(argument)
-                }),
-            _ => PtyCommand::new(&self.options.shell),
-        };
-        for (name, value) in self.pane_environment() {
-            process = match value {
-                Some(value) => process.env(name, value),
-                None => process.env_remove(name),
-            };
-        }
-        process = process.env("TERM", "xterm-256color");
-        if let Some(directory) = directory {
-            process = process.current_dir(directory);
-        }
-        let (pty, events) = Pty::spawn(process, size)
-            .map_err(|failure| error(ErrorCode::Spawn, failure.to_string()))?;
-        Ok((Backend::Pty(pty), events))
-    }
-
-    fn start_in_tmux(
-        &self,
-        session: &str,
-        command: Option<Vec<String>>,
-        directory: Option<PathBuf>,
-        size: PtySize,
-    ) -> Result<(Backend, mpsc::Receiver<PtyEvent>), Response> {
-        // Two panes on one session would fight over its size.
-        if let Some((pane, _)) = self.sessions.iter().find(|(_, name)| *name == session) {
-            return Err(error(
-                ErrorCode::Invalid,
-                format!("pane {pane} shows the session {session} already"),
-            ));
-        }
-        let server = &self.options.tmux;
-        let shell = self.options.shell.to_string_lossy().into_owned();
-        let mut tmux = TmuxCommand::new(session)
-            .tmux_program(&server.program)
-            .program(command.unwrap_or_else(|| vec![shell]))
-            .history_limit(self.options.scrollback);
-        tmux = match &server.socket {
-            TmuxSocket::Name(name) => tmux.socket_name(name.clone()),
-            TmuxSocket::Path(path) => tmux.socket_path(path),
-        };
-        // The name of the terminal is tmux's to set inside its sessions.
-        for (name, value) in self.pane_environment() {
-            tmux = match value {
-                Some(value) => tmux.env(name, value),
-                None => tmux.env_remove(name),
-            };
-        }
-        if let Some(directory) = directory {
-            tmux = tmux.current_dir(directory);
-        }
-        let (tmux, events) = Tmux::spawn(tmux, size).map_err(|failure| {
-            let code = match failure {
-                TmuxError::NotFound { .. } | TmuxError::Spawn { .. } => ErrorCode::Spawn,
-                _ => ErrorCode::Invalid,
-            };
-            error(code, failure.to_string())
-        })?;
-        Ok((Backend::Tmux(tmux), events))
-    }
-}
-
-/// The names of the sessions on Mimir's tmux server; none if the server
-/// does not run or tmux is not there.
-async fn list_sessions(server: &TmuxServer) -> Vec<String> {
-    let mut tmux = tokio::process::Command::new(&server.program);
-    match &server.socket {
-        TmuxSocket::Name(name) => tmux.arg("-L").arg(name),
-        TmuxSocket::Path(path) => tmux.arg("-S").arg(path),
-    };
-    // This asks a server that runs and starts none.
-    tmux.args(["-f", "/dev/null", "list-sessions", "-F", "#{session_name}"])
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let output = match timeout(TMUX_PATIENCE, tmux.output()).await {
-        Ok(Ok(output)) if output.status.success() => output,
-        _ => return Vec::new(),
-    };
-    let mut sessions: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    sessions.sort();
-    sessions
 }
 
 fn unknown(pane: PaneId) -> Response {

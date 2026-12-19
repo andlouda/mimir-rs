@@ -355,7 +355,9 @@ impl Workspace {
             saved: None,
             sidebar,
             sidebar_shown: true,
-            host: local_host(),
+            // The core says what the machine is called; until then a word
+            // for it.
+            host: t!("sidebar.this_machine").into_owned(),
             _sidebar_events: sidebar_events,
             settings: None,
             settings_info: SettingsInfo::default(),
@@ -424,6 +426,17 @@ impl Workspace {
         if let Some((page, _)) = &self.settings {
             page.update(cx, |page, cx| page.set_info(info, cx));
         }
+    }
+
+    /// Tells the workspace what the core calls the machine the panes run
+    /// on. An empty name changes nothing.
+    pub fn set_host(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        if name.is_empty() || name == self.host {
+            return;
+        }
+        self.host = name.to_owned();
+        self.update_sidebar(cx);
     }
 
     /// Tells the workspace which keyboard layout is in use, by the name the
@@ -1810,15 +1823,6 @@ fn opposite(edge: Edge) -> Edge {
         Edge::Top => Edge::Bottom,
         Edge::Bottom => Edge::Top,
     }
-}
-
-/// What this machine calls itself, or a word for it if it does not say.
-fn local_host() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| t!("sidebar.this_machine").into_owned())
 }
 
 /// The name of the tmux session of the pane with this number.

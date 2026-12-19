@@ -2462,3 +2462,25 @@ fn alt_and_a_digit_give_the_keyboard_to_that_pane_on_any_layout(cx: &mut TestApp
     assert_eq!(setup.active(), Some(PaneId(2)));
     assert_eq!(setup.core.take(), []);
 }
+
+#[gpui::test]
+fn the_sidebar_names_the_machine_as_the_core_calls_it(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    let host = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).overview().hosts[0]
+                .host
+                .clone()
+        })
+    };
+
+    // Until the core has said what the machine is called, a word for it:
+    // the interface does not look into the system by itself.
+    assert_eq!(host(&mut setup), "This machine");
+
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.set_host("pi5", cx));
+
+    assert_eq!(host(&mut setup), "pi5");
+}

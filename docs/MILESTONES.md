@@ -40,7 +40,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Test: Jede auslösbare Funktion hat ein Werkzeug oder steht mit Grund auf der Ausnahmeliste
 - [ ] Offenlegung auf der Einstellungsseite: welche Dateien Mimir schreibt, mit Pfad und Art des Inhalts; Test, dass Terminal-Inhalt in keiner davon und in keiner Meldung des Programms steht
 - [x] Anordnung der Panes, minimierte Panes und Breite der Sidebar überstehen einen Neustart von Mimir (`layout.json` im Zustandsverzeichnis; die Panes sind darin nach ihrer tmux-Sitzung benannt, bis es die Sitzungsliste als Einträge gibt)
-- [ ] Host-Schnittstelle in `mimir-core` definieren; lokale Implementierung (PTY) dahinter (Nachtrag vom 19. Dezember 2026)
+- [x] Host-Schnittstelle in `mimir-core` definieren; lokale Implementierung (PTY und Mimirs eigenes tmux) dahinter (Nachtrag vom 19. Dezember 2026; `crates/mimir-core/tests/host.rs`)
 - [ ] Speicherung als einzelne Einträge mit ID, Änderungszeit, Geräte-Kennung und Löschvermerk; Sitzungsliste getrennt von der Split-Geometrie (Nachtrag vom 19. Dezember 2026)
 - [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [x] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen (Schalter `--test-socket`, Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage)
@@ -51,7 +51,8 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 **Fertig, wenn:** Abnahmetests 1 bis 5 über SSH bestehen und eine Sitzung App-Neustart und Verbindungsabbruch übersteht.
 
 - [ ] SSH-Profile (Datei), Import von `ssh_profiles.json` und `known_hosts` der Go-Version
-- [ ] SSH-Profile anlegen und bearbeiten als ganze Seite im Platz der Panes, nicht als Dialog (Wunsch des Nutzers vom 19. Dezember 2026; SSH war die meistgenutzte Funktion der Go-Version)
+- [ ] SSH-Profile anlegen und bearbeiten als ganze Seite im Platz der Panes, nicht als Dialog (Wunsch des Nutzers vom 19. Dezember 2026; SSH war die meistgenutzte Funktion der Go-Version); Eintrag "SSH" in der Sidebar über "KI"
+- [ ] Alle SSH-Funktionen der Go-Version nach der Liste in `docs/GO-ABGLEICH.md` (Abschnitt "SSH: vollständige Liste"); jede Zeile dort ist abgehakt oder begründet anders gelöst
 - [ ] Weg 1: System-OpenSSH im PTY, ControlMaster als Seitenkanal
 - [ ] Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort, Host-Schlüssel-Bestätigung
 - [ ] Jump Hosts, lokale und entfernte Port-Weiterleitung (Kern; Oberfläche in Meilenstein 6)
@@ -64,7 +65,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Verlauf mit tmux nach dem Ergebnis von Probe 5
 - [ ] Shell-Einstellungen ohne Dateien (bash)
 - [ ] Bild aus der Zwischenablage auf den Host hochladen, Pfad einfügen, Fortschritt und Fehler sichtbar
-- [ ] Datei per Drag auf den Host hochladen
+- [ ] Datei per Drag auf den Host hochladen, auch Screenshots und andere Bilder (Wunsch des Nutzers vom 19. Dezember 2026; geht ohne Zwischenablage)
 - [ ] OSC 52: Schreiben je Profil schaltbar (Standard aus), Lesen nie
 - [ ] Secrets: Schlüsselbund, verschlüsselte Datei (Argon2id), FIDO2, Export und Import
 - [ ] Wiederverbinden nach Abbruch

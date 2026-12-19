@@ -73,14 +73,14 @@ pub(crate) enum Closing {
 }
 
 impl Backend {
-    fn try_write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
+    pub(crate) fn try_write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
         match self {
             Backend::Pty(pty) => pty.try_write(bytes),
             Backend::Tmux(tmux) => tmux.try_write(bytes),
         }
     }
 
-    fn resize(&self, size: PtySize) -> Result<(), PtyError> {
+    pub(crate) fn resize(&self, size: PtySize) -> Result<(), PtyError> {
         match self {
             Backend::Pty(pty) => pty.resize(size),
             Backend::Tmux(tmux) => tmux.resize(size),
@@ -93,7 +93,7 @@ impl Backend {
         matches!(self, Backend::Pty(_))
     }
 
-    fn close(self, closing: Closing) {
+    pub(crate) fn close(self, closing: Closing) {
         match (self, closing) {
             (Backend::Pty(pty), _) => pty.close(),
             (Backend::Tmux(tmux), Closing::End) => tmux.kill(),

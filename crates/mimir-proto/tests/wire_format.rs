@@ -2,8 +2,8 @@
 //! it, so a change here is a change of the interface.
 
 use mimir_proto::{
-    ControlRequest, ControlResponse, Event, Exit, PaneId, ReadScope, Request, Response, UiRequest,
-    UiResponse,
+    ControlRequest, ControlResponse, Event, Exit, HostCapabilities, PaneId, ReadScope, Request,
+    Response, UiRequest, UiResponse,
 };
 use serde_json::{json, Value};
 
@@ -366,4 +366,32 @@ fn the_tmux_sessions_can_be_listed() {
         }),
         json!({"type": "sessions", "sessions": ["pane-1", "pane-2"]})
     );
+}
+
+#[test]
+fn the_question_about_the_host_and_its_answer() {
+    let request = Request::Host {};
+    assert_eq!(
+        serde_json::to_string(&request).unwrap(),
+        r#"{"type":"host"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(r#"{"type":"host"}"#).unwrap(),
+        request
+    );
+    assert!(serde_json::from_str::<Request>(r#"{"type":"host","more":1}"#).is_err());
+
+    let response = Response::Host {
+        name: "pi5".into(),
+        capabilities: HostCapabilities {
+            resume: true,
+            hooks: false,
+            read_files: false,
+            upload: false,
+            run: false,
+        },
+    };
+    let json = r#"{"type":"host","name":"pi5","capabilities":{"resume":true,"hooks":false,"read_files":false,"upload":false,"run":false}}"#;
+    assert_eq!(serde_json::to_string(&response).unwrap(), json);
+    assert_eq!(serde_json::from_str::<Response>(json).unwrap(), response);
 }

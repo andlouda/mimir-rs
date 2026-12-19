@@ -112,6 +112,8 @@ Ergänzt am 19. Dezember 2026: In der Go-Version lag das Anlegen eines SSH-Profi
 - Eingaben einer Seite gehen nicht verloren, wenn das Fenster den Fokus verliert, seine Größe ändert oder ein Pane dazwischen eine Meldung zeigt.
 - Nur kurze Fragen stehen dort, wo sie entstehen: die Rückfrage vor dem Einfügen im Pane, die Bestätigung eines Host-Schlüssels im Pane der Verbindung, die Rückfrage beim Schließen.
 - SSH war in der Go-Version die meistgenutzte Funktion. Profile sind deshalb mit zwei Schritten erreichbar: aus der Sidebar am Host und über ein Tastenkürzel.
+- Unten in der Sidebar stehen die Seiten in dieser Reihenfolge: SSH (Profile anlegen, bearbeiten, verbinden), KI, Einstellungen (Wunsch des Nutzers vom 19. Dezember 2026).
+- Der Umfang von SSH ist der der Go-Version, vollständig (Wunsch des Nutzers vom 19. Dezember 2026); die Liste steht in `docs/GO-ABGLEICH.md`, Abschnitt "SSH: vollständige Liste". Ausgenommen bleiben der SFTP-Dateibrowser und das Hochladen einer Shell-Datei auf den Host; beides hat der Nutzer am selben Tag bestätigt.
 
 ### Eingabe ohne spürbare Verzögerung
 
@@ -180,7 +182,8 @@ Auswahl, Verlauf und Zwischenablage gehören immer Mimir, nie tmux und nie dem P
 - **Steuerzeichen:** Zeichen, mit denen eingefügter Text die Klammer verlassen oder Tasten auslösen könnte (Escape, Strg+C), werden vor dem Einfügen entfernt.
 - **Programme ohne geklammertes Einfügen:** Hat das Programm im Pane das geklammerte Einfügen nicht eingeschaltet, fügt Mimir einzeiligen Text direkt ein. Mehrzeiligen Text hält es zurück und fragt im Pane nach, bevor etwas gesendet wird; so gilt "nichts wird abgeschickt, bevor du Enter drückst" auch dort.
 - **Bilder zum SSH-Host:** Ein Bild in der Zwischenablage wird über die bestehende Verbindung nach `~/.cache/mimir/paste/` hochgeladen, der Pfad landet im Prompt. Der Pane-Kopf zeigt Fortschritt und Fehler. In der Go-Version schlug das unbemerkt fehl; hier ist ein stiller Fehler ein Release-Blocker.
-- **Dateien zum SSH-Host:** Eine auf das Pane gezogene Datei wird auf dieselbe Weise hochgeladen. Bei lokalen Panes wird nur der Pfad eingefügt.
+- **Dateien zum SSH-Host:** Eine auf das Pane gezogene Datei wird auf dieselbe Weise hochgeladen, auch ein Screenshot oder ein anderes Bild, das als Datei vorliegt: Das Ziehen braucht keine Zwischenablage. Bei lokalen Panes wird nur der Pfad eingefügt.
+- Beides, Einfügen und Ziehen, ist ein ausdrücklicher Wunsch des Nutzers (19. Dezember 2026): In der Go-Version ging es über SSH nicht verlässlich. Auf dem Entwicklungsrechner fehlt ein Programm, das Bilder in die Zwischenablage legt (`wl-clipboard`); das Ziehen muss dort trotzdem gehen.
 - **Schreiben in die Zwischenablage vom Host (OSC 52):** je Profil schaltbar, Standard aus. Lesen der Zwischenablage durch den Host ist nie erlaubt.
 
 ### Verlauf mit tmux

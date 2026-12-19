@@ -2,6 +2,7 @@
 
 pub mod control;
 mod core;
+pub mod host;
 mod pane;
 pub mod pty;
 pub mod tmux;

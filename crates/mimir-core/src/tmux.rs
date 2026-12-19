@@ -1195,7 +1195,7 @@ fn argument(word: &[u8]) -> OsString {
     OsString::from_vec(bytes)
 }
 
-fn check_session(name: &str) -> Result<(), TmuxError> {
+pub(crate) fn check_session(name: &str) -> Result<(), TmuxError> {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
     let reason = if name.is_empty() {
         "it is empty"
