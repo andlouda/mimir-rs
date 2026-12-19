@@ -899,13 +899,22 @@ impl Workspace {
                 children,
                 shares,
             } => {
-                // The gap lets the background through as the divider.
-                let split = div().size_full().flex().gap(px(GAP));
+                // The dividers are drawn as lines of their own. A background
+                // under the whole window would be painted and then painted
+                // over; in software every such layer costs time per key.
+                let split = div().size_full().flex();
                 let mut split = match axis {
                     Axis::Row => split.flex_row(),
                     Axis::Column => split.flex_col(),
                 };
-                for (child, share) in children.iter().zip(shares) {
+                for (index, (child, share)) in children.iter().zip(shares).enumerate() {
+                    if index > 0 {
+                        let divider = div().flex_none().bg(rgb(DIVIDER));
+                        split = split.child(match axis {
+                            Axis::Row => divider.w(px(GAP)).h_full(),
+                            Axis::Column => divider.h(px(GAP)).w_full(),
+                        });
+                    }
                     split = split.child(
                         div()
                             .flex_basis(px(0.))
@@ -1068,7 +1077,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_up))
             .on_action(cx.listener(Self::focus_down))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
-            .bg(rgb(DIVIDER))
             .child(beside)
             .children(self.notice.clone().map(|notice| {
                 div()

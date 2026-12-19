@@ -43,11 +43,13 @@ fn the_size_in_pixels_is_answered_from_the_cell_size() {
 #[test]
 fn a_colour_query_is_answered_from_the_palette() {
     let background = mimir_term::default_color(mimir_term::palette::BACKGROUND);
-    assert_eq!(background, Rgb::from_hex(0x0c0e14));
+    // Black: a window that was cleared has this colour already, so the
+    // interface need not paint it where every painted area costs time.
+    assert_eq!(background, Rgb::from_hex(0x000000));
 
     assert_eq!(
         terminal().feed(b"\x1b]11;?\x07"),
-        [reply("\x1b]11;rgb:0c0c/0e0e/1414\x07")]
+        [reply("\x1b]11;rgb:0000/0000/0000\x07")]
     );
 }
 

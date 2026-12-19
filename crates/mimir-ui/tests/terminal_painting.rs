@@ -145,3 +145,53 @@ fn a_pane_without_the_keyboard_shows_a_hollow_cursor(cx: &mut TestAppContext) {
         assert!(thin, "a part of the cursor is {width} by {height} pixels");
     }
 }
+
+/// The quads as large as the whole pane or larger, whatever their colour.
+fn fills(cx: &mut VisualTestContext, geometry: Geometry) -> usize {
+    let whole = cells(geometry, 0, 0, 80);
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| {
+                quad.bounds.size.width.0 / scale >= f32::from(whole.size.width)
+                    && quad.bounds.size.height.0 / scale >= f32::from(geometry.line_height) * 24.
+            })
+            .count()
+    })
+}
+
+#[gpui::test]
+fn the_pane_fills_its_background(cx: &mut TestAppContext) {
+    let (_view, cx, geometry) = open(cx, b"text");
+
+    assert_eq!(fills(cx, geometry), 1);
+}
+
+#[gpui::test]
+fn the_pane_leaves_its_background_out_where_the_cleared_window_has_its_colour(
+    cx: &mut TestAppContext,
+) {
+    // Drawing in software, every painted area costs time, and a window that
+    // was cleared is black already: the colour of the terminal's background.
+    cx.update(|cx| {
+        cx.set_global(terminal::Drawing {
+            fill_background: false,
+        })
+    });
+    let (view, cx, geometry) = open(cx, b"plain \x1b[41mred\x1b[0m");
+
+    assert_eq!(fills(cx, geometry), 0);
+    // Cells with a background of their own are still painted.
+    let red = quads_of(cx, color(1));
+    assert_eq!(red.len(), 1);
+    assert!(close_to(red[0], cells(geometry, 0, 6, 9)));
+    // The colour a program is told is the one that is seen: black.
+    assert_eq!(
+        view.read_with(cx, |view, _| view
+            .terminal()
+            .color(mimir_term::palette::BACKGROUND)),
+        mimir_term::Rgb::from_hex(0x000000)
+    );
+}

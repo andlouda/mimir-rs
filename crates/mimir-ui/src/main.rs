@@ -21,6 +21,7 @@ use mimir_ui::startup::{
     choose_render_path, parse_arguments, settings_path, Command, Graphics, Persistence, RenderPath,
     Settings,
 };
+use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
 use rust_i18n::t;
@@ -76,6 +77,7 @@ fn main() -> ExitCode {
     };
     let rendering = options.rendering.unwrap_or(settings.rendering);
     let mut core_options = CoreOptions::from_environment();
+    let mut software = false;
     match choose_render_path(rendering, &Graphics::detect(Path::new("/"))) {
         Ok(RenderPath::Gpu) => {}
         Ok(RenderPath::FaultyGpu) => notices.push(t!("notice.faulty_gpu").into_owned()),
@@ -86,6 +88,7 @@ fn main() -> ExitCode {
                 .environment
                 .push((VULKAN_DRIVERS.to_owned(), variable(VULKAN_DRIVERS)));
             std::env::set_var(VULKAN_DRIVERS, driver);
+            software = true;
         }
         Err(_) => {
             eprintln!("mimir: {}", t!("cli.no_software_driver"));
@@ -162,6 +165,7 @@ fn main() -> ExitCode {
             .as_ref()
             .map(|_| options.test_position.unwrap_or((0, 0))),
         persistence: settings.persistence,
+        software,
     };
 
     application().run(move |cx: &mut App| {
@@ -193,6 +197,8 @@ struct Start {
     test_position: Option<(u32, u32)>,
     /// What keeps the programs of the panes alive.
     persistence: Persistence,
+    /// Whether the window is drawn by the processor.
+    software: bool,
 }
 
 /// Answers the requests of the test interface: those for the core by the
@@ -232,7 +238,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         mut quit,
         test_position,
         persistence,
+        software,
     } = start;
+    // Drawn in software, the panes leave their black background to the
+    // cleared window: that halves the work for every key press.
+    cx.update(|cx| {
+        cx.set_global(terminal::Drawing {
+            fill_background: !software,
+        })
+    });
     cx.spawn(async move |cx: &mut AsyncApp| {
         if quit.recv().await.is_some() {
             cx.update(|cx| cx.quit());

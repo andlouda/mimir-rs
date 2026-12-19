@@ -664,6 +664,68 @@ Kernserie: die ersten sieben Zeilen in beiden Modi, 14 Läufe. Zu beobachten je 
 - Plugins mit eigenem Code: Soll Mimir anzeigen, wenn auf einem Host eines aktiv ist, das Tool-Aufrufe freigeben kann? Dafür ist noch kein Weg belegt, das von außen zu erkennen.
 - Einmal-Freigabe für OpenCode bleibt ein eigener offener Punkt der Spezifikation und war nicht Teil dieser Probe.
 
+## Probe 8: Eingabeverzögerung mit Software-Rendering
+
+**Datum:** 19. Dezember 2026
+**Anlass:** Rückmeldung des Nutzers zur Vorschau: Getipptes erscheint manchmal verzögert; es soll sofort erscheinen, auch bei 90 % CPU-Last.
+**Rechner:** der Raspberry Pi 5 aus Probe 1, während der Messungen nicht in Ruhe (Last 4 bis 6 durch Browser und andere Sitzungen).
+
+### Befehl
+
+```sh
+cargo build --release -p mimir-ui --bin mimir
+MIMIR=target/release/mimir e2e/latency.sh    # MODES, LOADS, SAMPLES siehe Kopf des Skripts
+```
+
+`e2e/latency.py` drückt echte Tasten über XTEST in einem eigenen Xvfb und misst die Zeit bis zum ersten geänderten Pixel im Bildspeicher des Servers (`Xvfb -fbdir`). Dazu liest es die Rechenzeit des Programms je Taste aus `/proc`, nach Threads getrennt. Für die Zerlegung standen vorübergehend Zeitmarken im Programm (Taste, Echo, Zeichnen); sie sind wieder entfernt.
+
+### Beobachtung
+
+Zerlegung mit dem Debug-Build (40 Tasten, Median, in Ruhe und mit vier Endlosschleifen):
+
+| Abschnitt | in Ruhe | unter Last |
+| --- | --- | --- |
+| Taste erreicht Mimir | 0,4 ms | 0,6 ms |
+| Echo des Programms zurück (Kern, PTY, Shell) | 0,7 ms | 1,1 ms |
+| Warten bis zum Zeichnen (nächster Bildtakt) | 10 ms | 9 ms |
+| Zeichnen bis sichtbar | 16 ms | 40 ms |
+
+- tmux macht keinen Unterschied (47 gegen 46 ms im Median).
+- Von rund 30 ms Rechenzeit je Taste entfielen 23 ms auf die Threads von llvmpipe, 4 ms auf Mimir selbst.
+- Ein Release-Build allein brachte wenig (Median 24 statt 29 ms): Der Zeichner ist eine Systembibliothek.
+- Den Fensterhintergrund wegzulassen brachte wenig (llvmpipe 20 statt 23 ms): Der Renderer von GPUI 0.3.0 verwirft verdeckte Flächen über einen Tiefenpuffer selbst.
+- Die Hintergrundfläche der Panes wegzulassen halbierte die Arbeit: llvmpipe 8 bis 9 statt über 20 ms, insgesamt 13 statt 30 ms je Taste. Ein geleertes Fenster ist schwarz; ist der Terminalhintergrund ebenfalls schwarz, muss ihn niemand malen.
+- Jeder Tastendruck forderte ein Neuzeichnen an, bevor das Echo da war. Fiel ein Bildtakt dazwischen (etwa jede zehnte Taste), kostete das ein zusätzliches Bild.
+- Unter Wayland ist die unbemalte Fläche deckend: Mit einem roten Fenster hinter Mimir zeigt das Bildschirmfoto im Pane reines Schwarz (`target/m1/opaque-check.sh`, labwc ohne Bildschirm).
+- Auf dem Rechner ist `sched_autogroup_enabled` gesetzt: `nice` wirkt nur innerhalb einer Sitzung. Builds mit `nice -n 19` nehmen Mimir in einer anderen Sitzung trotzdem Rechenzeit.
+
+Ergebnis mit dem Release-Build nach beiden Änderungen (60 Tasten):
+
+| | Median | 90 % unter | längste |
+| --- | --- | --- | --- |
+| ohne tmux, in Ruhe | 19 ms | 28 ms | 33 ms |
+| ohne tmux, vier Endlosschleifen | 30 ms | 42 ms | 115 ms |
+| mit tmux, in Ruhe | 19 ms | 30 ms | 44 ms |
+| mit tmux, vier Endlosschleifen | 30 ms | 53 ms | 72 ms |
+
+Zum Vergleich der erste Lauf mit dem Debug-Build vor den Änderungen: 46 ms und 100 ms in Ruhe, 82 ms und 146 ms unter Last.
+
+### Entscheidung
+
+- Der Terminalhintergrund ist reines Schwarz. Mit Software-Rendering malt ein Pane seinen Hintergrund nicht; mit GPU bleibt alles wie zuvor (`terminal::Drawing`).
+- Ein Tastendruck löst nur dann ein Neuzeichnen aus, wenn das Pane im Verlauf stand.
+- Die Vorschau für den Nutzer ist ein Release-Build.
+- Große Flächen in der Oberfläche kosten mit Software-Rendering bei jedem Tastendruck Zeit; das steht als Regel in `theme.rs`.
+
+### Noch offen
+
+- Unter voller Last mit tmux liegt das 90-Prozent-Maß mit 53 ms knapp über dem Ziel von 50 ms.
+- Messung unter Wayland: Dort gibt es keinen Bildspeicher zum Mitlesen; bisher ist nur X11 gemessen.
+- Das Warten auf den Bildtakt (im Mittel 8 ms bei 60 Hz) liegt in GPUI.
+- Die Fläche der Sidebar wird noch gemalt (rund ein Fünftel des Fensters).
+- Zeichnen über die Pi-GPU wäre um ein Vielfaches schneller; ob der Fehler aus Probe 1 mit dem jetzigen Terminal-Element noch auftritt, kann nur an einem echten Bildschirm geprüft werden (`mimir --render gpu`).
+- In den Endlosschleifen der Messung laufen Last und Mimir in derselben Sitzung; Last aus anderen Sitzungen (ein Build in einem Pane) verteilt der Kernel anders.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |

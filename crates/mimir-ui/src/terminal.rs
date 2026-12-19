@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{
     actions, div, fill, outline, point, prelude::*, px, relative, rgb, rgba, size, App,
     BorderStyle, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hitbox,
+    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Global, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
     StrikethroughStyle, Style, Task, TextAlign, TextRun, UnderlineStyle, Window,
@@ -59,6 +59,18 @@ pub enum TerminalViewEvent {
         cell_height: u16,
     },
 }
+
+/// How panes are drawn in this program. Set once at the start; without it
+/// everything is painted.
+pub struct Drawing {
+    /// Whether a pane paints its background. With software rendering every
+    /// painted area costs time on each key press, and a window that was
+    /// cleared is black already, which is the colour of the terminal's
+    /// background. There the background is left out.
+    pub fill_background: bool,
+}
+
+impl Global for Drawing {}
 
 const KEY_CONTEXT: &str = "Terminal";
 // Typeface and size become settings later; the colours are the theme's.
@@ -289,14 +301,19 @@ impl TerminalView {
             self.terminal.application_cursor(),
         );
         if let Some(bytes) = bytes {
-            self.terminal.scroll_to_bottom();
+            // A key press changes nothing that is shown, unless the pane was
+            // scrolled back. A picture drawn for the key alone would only
+            // delay the one that shows the program's answer.
+            if self.terminal.display_offset() != 0 {
+                self.terminal.scroll_to_bottom();
+                cx.notify();
+            }
             // Enter sends a line off: what follows is that command's output.
             if bytes.contains(&b'\r') {
                 self.terminal.mark_command_submitted();
             }
             cx.emit(TerminalViewEvent::Input(bytes));
             cx.stop_propagation();
-            cx.notify();
         }
     }
 
@@ -867,7 +884,14 @@ impl Element for TerminalElement {
         // Nothing clips to the element by itself.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // Back to front: pane, cell backgrounds, selection, cursor, text.
-            window.paint_quad(fill(bounds, rgb(BACKGROUND)));
+            // Where the cleared window has the colour of the background
+            // already, painting it again only costs time.
+            if cx
+                .try_global::<Drawing>()
+                .is_none_or(|drawing| drawing.fill_background)
+            {
+                window.paint_quad(fill(bounds, rgb(BACKGROUND)));
+            }
             for (row, runs) in frame.rows.iter().enumerate() {
                 for run in runs {
                     if let Some(background) = run.background {

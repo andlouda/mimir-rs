@@ -24,6 +24,10 @@
 //! - **The terminal is the content.** Chrome is one step lighter than the
 //!   terminal's background and set apart by hairlines: no boxes around
 //!   things, no shadows, no gradients, no rounded cards.
+//! - **Large areas are not painted twice, and the largest not at all.** On
+//!   the Raspberry Pi every pixel is drawn by the processor, on every key
+//!   press. The panes are black like the cleared window and paint no
+//!   background there; chrome that covers much room has to earn it.
 //! - **One grid.** Chrome is set in the terminal's own typeface and size, a
 //!   row of chrome is as high as a row of the terminal plus its padding.
 //!   What chrome shows is mostly literal anyway: paths, branches, commands.
@@ -70,8 +74,10 @@
 //! `gpui::rgba` where the name ends in `_VEIL`.
 
 /// The background of the terminal, as `mimir_term::palette` has it. Chrome
-/// colours are chosen against it.
-pub const GROUND: u32 = 0x0c0e14;
+/// colours are chosen against it. It is black and nothing else, because a
+/// cleared window is black: where Mimir draws in software it leaves the
+/// background of the panes unpainted, and typing shows twice as fast.
+pub const GROUND: u32 = 0x000000;
 /// Chrome at rest: the header of a pane without the keyboard, the sidebar,
 /// the panel, an open menu.
 pub const SURFACE: u32 = 0x151a22;

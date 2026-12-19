@@ -251,3 +251,49 @@ fn nothing_else_gets_through_while_a_paste_is_held_back(cx: &mut TestAppContext)
         Some("one\ntwo".to_owned())
     );
 }
+
+/// How often the view asks to be painted again from here on.
+fn repaints(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> Rc<std::cell::Cell<u32>> {
+    let count = Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let count = count.clone();
+        cx.observe(view, move |_, _| count.set(count.get() + 1))
+            .detach();
+    });
+    count
+}
+
+#[gpui::test]
+fn a_key_press_alone_asks_for_no_repaint(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, Terminal::new(80, 24, 100));
+    let repaints = repaints(&view, cx);
+
+    cx.simulate_keystrokes("x enter");
+
+    // Nothing on the screen changes before the program answers, and a
+    // picture drawn for the key would only delay the one with the answer.
+    assert_eq!(repaints.get(), 0);
+    assert_eq!(input(&events), b"x\r");
+}
+
+#[gpui::test]
+fn a_key_press_brings_a_pane_that_was_scrolled_back_to_its_end(cx: &mut TestAppContext) {
+    let mut terminal = Terminal::new(80, 24, 100);
+    let lines: String = (1..=60).map(|line| format!("{line}\r\n")).collect();
+    terminal.feed(lines.as_bytes());
+    let (view, cx, _events) = open(cx, terminal);
+    view.update(cx, |view, cx| view.scroll_display(10, cx));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.terminal().display_offset()),
+        10
+    );
+    let repaints = repaints(&view, cx);
+
+    cx.simulate_keystrokes("x");
+
+    assert_eq!(
+        view.read_with(cx, |view, _| view.terminal().display_offset()),
+        0
+    );
+    assert!(repaints.get() >= 1, "the pane shows another part now");
+}

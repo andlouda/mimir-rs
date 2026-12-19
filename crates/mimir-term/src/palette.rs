@@ -44,7 +44,9 @@ pub const CURSOR: usize = 258;
 pub const COLOR_COUNT: usize = 269;
 
 const DEFAULT_FOREGROUND: Rgb = Rgb::from_hex(0xd0d4dc);
-const DEFAULT_BACKGROUND: Rgb = Rgb::from_hex(0x0c0e14);
+// Black, not a dark tint: a window that was cleared has this colour already,
+// so an interface that draws in software need not paint the background.
+const DEFAULT_BACKGROUND: Rgb = Rgb::from_hex(0x000000);
 
 /// The sixteen ANSI colours: black, red, green, yellow, blue, magenta, cyan,
 /// white, then their bright variants.

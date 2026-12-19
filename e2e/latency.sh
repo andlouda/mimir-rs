@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Measures how long a typed character takes to appear in a pane
+# (e2e/latency.py): the real program under a private Xvfb with software
+# rendering, real key presses, the time to the first changed pixel. Once
+# with the machine at rest and once with every core busy, without and with
+# tmux. Nothing touches the session of the user.
+#
+# Build first:  cargo build -p mimir-ui --bin mimir
+# Usage:        e2e/latency.sh [work-dir]
+# Environment:  MODES ("none tmux"), LOADS ("0 4": busy loops beside the
+#               program), SAMPLES (60), LIMIT_MS (none: only measure)
+set -u
+
+. "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
+MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+W="${1:-$REPO/target/e2e/latency}"
+MODES="${MODES:-none tmux}"
+LOADS="${LOADS:-0 4}"
+SAMPLES="${SAMPLES:-60}"
+WINDOW_X=0
+WINDOW_Y=0
+FAILS=0
+
+[ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+
+# The program chooses software rendering by itself where it has to.
+ICD=""
+prepare_work_dir
+mkdir -p "$W/fb"
+# The server keeps its screen in a file, where the measurement reads it.
+XVFB_ARGS=(-fbdir "$W/fb")
+start_x11 || exit 1
+printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/home/.bashrc"
+mkdir -p "$W/home/.config/mimir-rs"
+
+measure() { # <none|tmux> <busy loops>
+  local mode="$1" load="$2" socket="$W/xdg/mimir-test.sock" burners=() pid i limit=()
+  printf '{"persistence": "%s"}\n' "$mode" >"$W/home/.config/mimir-rs/settings.json"
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$socket" \
+    --test-position "$WINDOW_X,$WINDOW_Y"
+  wait_file "$socket" || { echo "LATENCY $mode: the program did not start, see $W/mimir.log"; FAILS=$((FAILS + 1)); return; }
+  env_for "$W"
+  for i in $(seq 1 "$load"); do
+    (exec "${CLEAN[@]}" sh -c 'while :; do :; done') &
+    burners+=("$!")
+    PIDS+=("$!")
+  done
+  [ -n "${LIMIT_MS:-}" ] && limit=(--limit-ms "$LIMIT_MS")
+  run timeout 600 "$PY" -I "$REPO/e2e/latency.py" --socket "$socket" \
+    --framebuffer "$W/fb/Xvfb_screen0" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" \
+    --samples "$SAMPLES" --label "$mode, $load busy loops" --pid "$APP" "${limit[@]}" |
+    tee -a "$W/results.txt"
+  [ "${PIPESTATUS[0]}" = 0 ] || FAILS=$((FAILS + 1))
+  for pid in "${burners[@]}"; do kill "$pid" 2>/dev/null; done
+  # Only the program this run started, by its number.
+  kill "$APP" 2>/dev/null
+  wait "$APP" 2>/dev/null
+  [ "$mode" = tmux ] && run tmux -L mimir -f /dev/null kill-server 2>/dev/null
+}
+
+for mode in $MODES; do
+  for load in $LOADS; do
+    measure "$mode" "$load"
+  done
+done
+echo "$FAILS failed; results in $W/results.txt"
+[ "$FAILS" = 0 ]
