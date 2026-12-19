@@ -6,6 +6,7 @@ pub mod audit_page;
 pub mod client;
 pub mod layout;
 pub mod markdown;
+pub mod page;
 pub mod settings_page;
 pub mod shortcuts;
 pub mod sidebar;

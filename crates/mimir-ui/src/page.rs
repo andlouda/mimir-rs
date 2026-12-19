@@ -1,0 +1,274 @@
+//! What the pages in the place of the panes are built from: "SSH", "Log"
+//! and "Settings".
+//!
+//! # A page is a pane
+//!
+//! A page stands where the panes stand, so it is built like one. It has the
+//! band of a pane at its top, with its name at the left and what can be
+//! done with the page at the right, and below the band the terminal's grid:
+//! the same typeface, the same row height, hairlines and no boxes. Nobody
+//! has to learn a second kind of screen.
+//!
+//! ```text
+//! +---------------------------------------------------------------------+
+//! | Log                                    Read again  Back to the panes |  band
+//! +---------------------------------------------------+-----------------+
+//! | what the page is about, from the first row on:     | notes: what it  |
+//! | a table that is read down the page, a form,        | means, where it |
+//! | a list                                             | is kept         |
+//! |                                                    |                 |
+//! +---------------------------------------------------+-----------------+
+//!   main                                                 rail
+//! ```
+//!
+//! - **The content comes first.** What a page is about starts in the first
+//!   row under the band. Sentences that explain stand in the rail beside
+//!   it, where they can be read without pushing the content down. In a
+//!   window too narrow for both ([`is_wide`]) the notes follow the content.
+//! - **Columns are read down the page.** A table has a faint row of names
+//!   above it ([`column_head`]) and cells of a fixed width, in steps of the
+//!   terminal's cell.
+//! - **A section starts with its name on a rule** ([`section`]): the line
+//!   runs from the name to the edge and says where the section begins.
+//! - **A button looks like one.** Every action has a frame ([`button_look`]).
+//!   The action that is the next step is filled; the one with the keyboard
+//!   has its frame in the colour of text. No action is a bare word.
+//! - **Keys are keys.** A shortcut is shown as the keys to press, each in
+//!   its own cap ([`keys`]).
+//! - **Shape before colour.** The two lamps of the theme stay what they
+//!   are. On a page a state is told by a mark and by the weight of its
+//!   words.
+//!
+//! Nothing here keeps state or takes the keyboard: these are the looks. A
+//! page puts its own handlers on what it gets.
+
+use gpui::{div, prelude::*, px, rgb, transparent_black, Div, Hsla, Pixels, Styled, Window};
+
+use crate::theme::{
+    GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT,
+    SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
+};
+
+/// How high the band at the top of a page is: as high as the header of a
+/// pane, with room for the frame of a button in it.
+pub const BAND_HEIGHT: f32 = ROW_HEIGHT + 2. * PAD_SMALL;
+/// How wide the rail with the notes is: 42 cells, about 50 characters of
+/// prose in a line.
+pub const RAIL_WIDTH: f32 = INDENT * 21.;
+/// The most the main part of a page gets wide: 120 cells. Wider than that,
+/// the eye loses the row on its way across a table.
+pub const MAIN_MAX_WIDTH: f32 = INDENT * 60.;
+/// From this width of the window on the notes stand beside the content.
+pub const WIDE_FROM: f32 = 1100.;
+/// How high a key cap is: a line of text and a pixel above and below.
+const CAP_HEIGHT: f32 = TEXT_LINE + 2.;
+
+/// Whether the window has room for the rail beside the main part.
+pub fn is_wide(window: &Window) -> bool {
+    window.viewport_size().width >= px(WIDE_FROM)
+}
+
+/// The band at the top of a page. Its children stand in one row; the name
+/// of the page ([`band_title`]) takes the room the actions leave.
+pub fn band() -> Div {
+    div()
+        .h(px(BAND_HEIGHT))
+        .flex_none()
+        .w_full()
+        .px(px(PAD))
+        .flex()
+        .items_center()
+        .gap(px(PAD))
+        .bg(rgb(SURFACE))
+        .border_b_1()
+        .border_color(rgb(LINE))
+}
+
+/// The name of the page in its band, in the type of a pane's title.
+pub fn band_title(title: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(TEXT))
+        .child(title)
+}
+
+/// How much an action stands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// The next step where it stands: filled.
+    Primary,
+    /// Any other action: a frame.
+    Plain,
+}
+
+/// The frame of an action: in the colour of text where the keyboard is, a
+/// hairline elsewhere.
+pub fn frame(focused: bool) -> Hsla {
+    if focused {
+        rgb(TEXT).into()
+    } else {
+        rgb(LINE).into()
+    }
+}
+
+/// The frame of something that only shows one where the keyboard is.
+pub fn outline(focused: bool) -> Hsla {
+    if focused {
+        rgb(TEXT).into()
+    } else {
+        transparent_black()
+    }
+}
+
+/// Gives an element the look of an action. The element keeps what it had:
+/// its handlers, its name for tests, its child.
+pub fn button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
+    let element = element
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .px(px(PAD))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(frame(focused))
+        .rounded(px(RADIUS))
+        .whitespace_nowrap()
+        .cursor_pointer();
+    match tone {
+        Tone::Primary => element.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)),
+        Tone::Plain => element.text_color(rgb(TEXT_MUTED)),
+    }
+}
+
+/// The keys of a shortcut as they are named, one for each cap: "Ctrl+Shift+D"
+/// is Ctrl, Shift and D. A plus that stands where a key is expected is the
+/// plus key itself.
+pub fn key_pieces(shortcut: &str) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut piece = String::new();
+    // Whether a key is expected: at the start and after a plus that joins.
+    let mut expects_key = true;
+    for character in shortcut.chars() {
+        if character == '+' && !expects_key {
+            pieces.push(std::mem::take(&mut piece));
+            expects_key = true;
+        } else {
+            piece.push(character);
+            expects_key = false;
+        }
+    }
+    if !piece.is_empty() {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// One key in its cap.
+pub fn keycap(key: String) -> Div {
+    div()
+        .h(px(CAP_HEIGHT))
+        .min_w(px(CAP_HEIGHT))
+        .flex_none()
+        .px(px(PAD_SMALL + 1.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(SURFACE))
+        .border_1()
+        .border_color(rgb(LINE))
+        .rounded(px(RADIUS))
+        .whitespace_nowrap()
+        .text_color(rgb(TEXT))
+        .child(key)
+}
+
+/// A shortcut as the keys to press, side by side.
+pub fn keys(shortcut: &str) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(PAD_SMALL))
+        .children(key_pieces(shortcut).into_iter().map(keycap))
+}
+
+/// The start of a section: its name, and a rule from there to the edge.
+pub fn section(title: String) -> Div {
+    div()
+        .mt(px(2. * PAD))
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(PAD))
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(rgb(TEXT))
+                .child(title),
+        )
+        .child(rule().flex_1())
+}
+
+/// A hairline. In a column it is as wide as the column; in a row it takes
+/// the width it is given.
+pub fn rule() -> Div {
+    div().h(px(GAP)).flex_none().bg(rgb(LINE))
+}
+
+/// The name of a column above a table, or of a group above its rows:
+/// small and faint, because it is read once.
+pub fn column_head(name: String) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(px(TEXT_SMALL))
+        .text_color(rgb(TEXT_FAINT))
+        .child(name)
+}
+
+/// A cell of a table that is as wide as its column, whatever stands in it.
+pub fn cell(width: f32) -> Div {
+    div().w(px(width)).flex_none().min_w_0()
+}
+
+/// The main part of a page beside the rail: it takes the room there is, up
+/// to [`MAIN_MAX_WIDTH`].
+pub fn main_width() -> Pixels {
+    px(MAIN_MAX_WIDTH)
+}
+
+/// The rail: the notes of a page, behind a hairline at its left.
+pub fn rail() -> Div {
+    div()
+        .w(px(RAIL_WIDTH))
+        .flex_none()
+        .h_full()
+        .px(px(2. * PAD))
+        .py(px(PAD))
+        .flex()
+        .flex_col()
+        .gap(px(PAD))
+        .border_l_1()
+        .border_color(rgb(LINE))
+        .overflow_hidden()
+}
+
+/// The name of a note in the rail.
+pub fn note_title(title: String) -> Div {
+    div().flex_none().text_color(rgb(TEXT)).child(title)
+}
+
+/// A note: a sentence that explains, in the typeface of prose.
+pub fn note(text: String) -> Div {
+    div()
+        .flex_none()
+        .font_family(PROSE_FONT)
+        .text_size(px(PROSE_SIZE))
+        .line_height(px(PROSE_LINE))
+        .text_color(rgb(TEXT_MUTED))
+        .child(text)
+}
