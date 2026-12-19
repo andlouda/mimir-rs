@@ -63,6 +63,13 @@ const FOREGROUND: u32 = 0xd0d4dc;
 pub const CURSOR_COLOR: u32 = 0xd0d4dc80;
 /// Background of selected cells.
 pub const SELECTION_BACKGROUND: u32 = 0x264f78;
+const MENU_BACKGROUND: u32 = 0x1f2430;
+const MENU_BORDER: u32 = 0x3a4050;
+const MENU_HOVER: u32 = 0x2d3444;
+const MENU_TEXT_DISABLED: u32 = 0x6a7080;
+const MENU_WIDTH: f32 = 260.;
+const MENU_ENTRY_HEIGHT: f32 = 26.;
+const MENU_PADDING: f32 = 4.;
 const QUESTION_BACKGROUND: u32 = 0x2a2210;
 const QUESTION_BORDER: u32 = 0xd0a040;
 /// How often the view scrolls while a drag is held outside the pane.
@@ -96,6 +103,16 @@ impl Geometry {
     }
 }
 
+/// An entry of the context menu.
+struct MenuEntry {
+    /// Name under which tests find the entry.
+    selector: &'static str,
+    label: String,
+    /// A disabled entry is greyed out and does nothing.
+    enabled: bool,
+    action: fn(&mut TerminalView, &mut Context<TerminalView>),
+}
+
 /// A left button held down after a press inside the pane.
 struct Drag {
     /// The pressed cell.
@@ -118,6 +135,8 @@ pub struct TerminalView {
     fitting: Option<(u16, u16)>,
     /// Pasted text that waits for the user's yes or no.
     held_back_paste: Option<String>,
+    /// Where the context menu was opened, in window coordinates.
+    menu: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -134,6 +153,7 @@ impl TerminalView {
             scroll_remainder: 0.,
             fitting: None,
             held_back_paste: None,
+            menu: None,
         }
     }
 
@@ -221,6 +241,14 @@ impl TerminalView {
         if keystroke.modifiers.platform {
             return;
         }
+        if self.menu.take().is_some() {
+            cx.notify();
+            // Escape only closes the menu; any other key also does its work.
+            if keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.held_back_paste.is_some() {
             match keystroke.key.as_str() {
                 "enter" => {
@@ -258,6 +286,10 @@ impl TerminalView {
     }
 
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(cx);
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         self.request_paste(text, cx);
     }
@@ -489,9 +521,111 @@ impl TerminalView {
     }
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    /// A press of a mouse button inside the pane.
+    fn pressed(&mut self, button: MouseButton, position: Point<Pixels>, cx: &mut Context<Self>) {
+        // With the menu open, a press beside it only closes it.
+        if self.menu.take().is_some() && button != MouseButton::Right {
+            cx.notify();
+            return;
+        }
+        match button {
+            MouseButton::Left => self.mouse_down(position, cx),
+            MouseButton::Middle => self.paste_primary(cx),
+            MouseButton::Right => {
+                self.menu = Some(position);
+                cx.notify();
+            }
+            MouseButton::Navigate(_) => {}
+        }
+    }
+
+    /// The menu of a right click, laid over the pane where it was opened.
+    fn context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let position = self.menu?;
+        let pane = self.geometry?.bounds;
+        let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
+        let entries = [
+            MenuEntry {
+                selector: "menu-copy",
+                label: t!("menu.copy").into_owned(),
+                enabled: has_selection,
+                action: Self::copy_selection,
+            },
+            MenuEntry {
+                selector: "menu-paste",
+                label: t!("menu.paste").into_owned(),
+                enabled: true,
+                action: Self::paste_clipboard,
+            },
+        ];
+        // Opens at the pointer, moved as far as needed to stay in the pane.
+        let width = px(MENU_WIDTH);
+        // The border of one pixel on each side counts.
+        let height = px(MENU_ENTRY_HEIGHT * entries.len() as f32 + 2. * MENU_PADDING + 2.);
+        let left = (position.x - pane.origin.x)
+            .min(pane.size.width - width)
+            .max(px(0.));
+        let top = (position.y - pane.origin.y)
+            .min(pane.size.height - height)
+            .max(px(0.));
+        let mut menu = div()
+            .debug_selector(|| "context-menu".into())
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(width)
+            .py(px(MENU_PADDING))
+            .occlude()
+            .bg(rgb(MENU_BACKGROUND))
+            .border_1()
+            .border_color(rgb(MENU_BORDER))
+            .text_size(px(13.));
+        for entry in entries {
+            let MenuEntry {
+                selector,
+                label,
+                enabled,
+                action,
+            } = entry;
+            menu = menu.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .h(px(MENU_ENTRY_HEIGHT))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_color(rgb(if enabled {
+                        FOREGROUND
+                    } else {
+                        MENU_TEXT_DISABLED
+                    }))
+                    .when(enabled, |entry| {
+                        entry.hover(|style| style.bg(rgb(MENU_HOVER)))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            if enabled {
+                                action(this, cx);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(label),
+            );
+        }
+        Some(menu)
     }
 
     /// What the element paints: the runs of every row of the view, the
@@ -554,6 +688,7 @@ impl Render for TerminalView {
             .relative()
             .child(TerminalElement { view: cx.entity() })
             .children(self.paste_question())
+            .children(self.context_menu(cx))
     }
 }
 
@@ -750,13 +885,9 @@ impl Element for TerminalElement {
                 if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                     return;
                 }
-                match event.button {
-                    MouseButton::Left => {
-                        view.update(cx, |view, cx| view.mouse_down(event.position, cx))
-                    }
-                    MouseButton::Middle => view.update(cx, |view, cx| view.paste_primary(cx)),
-                    _ => {}
-                }
+                view.update(cx, |view, cx| {
+                    view.pressed(event.button, event.position, cx)
+                });
             }
         });
         window.on_mouse_event({
