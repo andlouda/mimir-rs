@@ -21,6 +21,7 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Nachtrag vom 19. Dezember 2026 eingearbeitet (`docs/NACHTRAG-2026-12-19.md`): Leitlinie "Lokal zuerst" neu gefasst in `SPEC.md` und `CLAUDE.md`, Ausblick unter "Später", "Regeln für den Kern" und erweiterte Liste "Nicht bauen" in `CLAUDE.md`, vier Aufgaben in `MILESTONES.md`. Der Code ist gegen die drei Regeln geprüft; die Abweichungen stehen unter "Erkenntnisse".
 - 19.12.2026 Knöpfe in der Kopfzeile jedes Panes (rechts teilen, unten teilen, ganzes Fenster, minimieren, schließen), Doppelklick auf die Kopfzeile schaltet auf das ganze Fenster; in der Sidebar unten der Weg zu den Einstellungen; Panes ohne bekanntes Verzeichnis stehen eine Stufe eingerückt unter ihrem Rechner.
 - 19.12.2026 Eingabeverzögerung gemessen und halbiert (Probe 8): schwarzer Terminalhintergrund, der mit Software-Rendering nicht gemalt wird; kein Neuzeichnen für den Tastendruck allein; Trenner als Linien statt Fensterhintergrund; Messwerkzeug `e2e/latency.sh`.
 - 19.12.2026 Panes minimieren (Strg+Shift+M), zurückholen (Strg+Shift+O, Klick in der Sidebar) und auf das ganze Fenster schalten (Strg+Shift+Z). Sidebar mit Logo aus der Go-Version, schmaler, Kante ziehbar.
@@ -56,6 +57,11 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- Abweichungen vom Nachtrag vom 19.12.2026 (Regeln für den Kern), Stand Commit `17fe3d4`. Behoben wird jede, sobald die Stelle das nächste Mal angefasst wird; die erste davon mit der Aufgabe "Host-Schnittstelle" in Meilenstein 1.
+  - Host-Schnittstelle: `mimir-core` hat kein Trait für Hosts. `core.rs` wählt in `open_pane` selbst zwischen `start_in_pty` und `start_in_tmux` und ruft für `ListSessions` selbst `tmux list-sessions` auf; `pane.rs` unterscheidet PTY und tmux über das Enum `Backend`. Fähigkeiten sind nicht abfragbar: Dass tmux fehlt, zeigt sich erst am Fehlschlag (`ErrorCode::Spawn`), und die Oberfläche fällt daraufhin selbst zurück.
+  - Host-Schnittstelle, Oberfläche: `mimir-ui` ruft weder `ssh` noch `tmux` auf, kennt aber zwei Dinge, die dem Host gehören: das Namensschema der Sitzungen (`pane-N` in `workspace.rs`) und den Namen des Rechners (liest `/proc/sys/kernel/hostname`).
+  - Geheimnisse: noch kein Code, also keine Abweichung.
+  - Einzelne Einträge: Es gibt noch keine gespeicherte Sitzungsliste und keine gespeicherte Geometrie. Sitzungen heißen `pane-1`, `pane-2` und so weiter: fortlaufend, nicht zufällig, auf zwei Geräten also gleich. `settings.json` ist eine Datei, die im Ganzen gelesen wird; Mimir schreibt sie bisher nie.
 - Testskripte beenden nur den Prozess, den sie selbst gestartet haben (`spawn_app` in `probe/headless.sh`, Prozessnummer statt Name): Der Nutzer hatte am 19.12. die Vorschau offen, während Tests liefen, und `pgrep -n -x mimir` hätte sein Fenster treffen können.
 - Rückmeldung des Nutzers vom 19.12.2026: Getipptes muss sofort erscheinen, auch bei 90 % CPU-Last. Auf dem Pi konkurriert das Software-Zeichnen mit allem anderen um die Kerne. Messung und Abhilfe stehen aus; Builds und Tests laufen deshalb mit `nice -n 19` und zwei Jobs, solange der Nutzer die Vorschau benutzt.
 - Eine Anfrage an den Kern, deren Antwort die Oberfläche erst nach dem Öffnen des Fensters verarbeitet, wartet hinter dem ersten Bild: mit Software-Rendering 1,5 bis 2,5 s (gemessen an `ListSessions`: tmux antwortet in unter 10 ms, die Antwort wurde 1,5 s später verarbeitet). Was für das erste Bild nötig ist, wird deshalb vor `open_window` erfragt. Erstes Pane mit tmux danach nach rund 1 s statt 4,8 bis 5,5 s.

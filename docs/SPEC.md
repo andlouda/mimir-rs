@@ -15,7 +15,9 @@ Sechs Leitlinien entscheiden im Zweifel:
 - **Kopieren und Einfügen ist eine geprüfte Kernfunktion.** Jede Regel aus dem Abschnitt dazu hat einen automatischen Test; ein Fehler dort blockiert ein Release.
 - **Der Host bleibt sauber, wenn du es willst.** Eine SSH-Verbindung ohne tmux, ohne Hooks und ohne Dateien auf dem Host ist immer möglich.
 - **Der Kern entscheidet, Oberfläche und KI fragen an.** Sitzungen, Rechte und Freigaberegeln liegen im Kern. Oberfläche, eingebaute KI und später Sprache und Sync sind Clients derselben Schnittstelle.
-- **Lokal zuerst.** Ohne Konto und ohne Server voll benutzbar; der Sync-Server ist eine spätere Ergänzung.
+- **Lokal zuerst.** Jede Funktion muss ohne Konto und ohne zusätzlichen Dienst funktionieren. Sync-Server, Mimir-Backend, Agentenmanager und OpenBao sind Ergänzungen, nie Voraussetzung; fällt einer aus, arbeitet Mimir mit den lokalen Daten weiter.
+
+  Prüfstein für jede Funktion: Geht sie noch, wenn nur das Gerät und die SSH-Hosts erreichbar sind? Wenn nein, ist sie falsch gebaut.
 
 ### Zielgeräte
 
@@ -368,6 +370,29 @@ Ein Gateway zwischen Claude Code und der Claude-API kann prüfen und verändern,
 - **Ort:** Das Gateway muss dort laufen, wo der Agent läuft. Ein Agent in tmux arbeitet weiter, wenn Mimir geschlossen ist; ein Gateway auf deinem Rechner würde ihn dann anhalten. Auf SSH-Hosts gehört es deshalb in den Helfer.
 - **Pflege:** Das Gateway muss neue Header und Funktionen von Claude Code durchreichen, sonst fallen diese Funktionen aus.
 - **Offen:** ob OpenCode sich genauso umleiten lässt.
+
+### Ausblick: Agentenmanager, Mimir-Backend, Sync und OpenBao
+
+Aus dem Nachtrag vom 19. Dezember 2026 (`docs/NACHTRAG-2026-12-19.md`).
+
+Vier Ergänzungen sind geplant, alle außerhalb des ersten Umfangs. Für den Agentenmanager folgt eine eigene Spezifikation. Bis dahin wird nichts davon gebaut.
+
+- **Agentenmanager:** eigenständiger Dienst, der Container erstellt und verwaltet, in denen Agenten leben, samt Forward-Proxy. Nicht Teil von Mimir. Er kennt keine Geheimnisse.
+- **Mimir-Backend:** davon getrennt; vermittelt Zugänge (zum Beispiel Modell-Anmeldung, SSH-Zertifikate). Es startet nichts. Der Zuschnitt ist offen.
+- **Sync zwischen Geräten:** Die Liste der offenen Sitzungen (Host, tmux-Sitzung, Verzeichnis, Titel, Ordner, Reihenfolge) und die Einstellungen sollen zwischen den Geräten eines Nutzers wandern, Ende-zu-Ende verschlüsselt. Der einfachste Weg kommt ohne Server aus: ein gemeinsamer Ordner, zum Beispiel auf einem NAS, in den jedes Gerät nur seine eigenen verschlüsselten Dateien schreibt und die der anderen liest. Ein selbst gehosteter Server, der nur verschlüsselte Pakete speichert, ist eine zweite Möglichkeit für Abgleich in Echtzeit und von unterwegs. Ein zweites Gerät verbindet sich selbst per SSH und hängt sich an dieselbe tmux-Sitzung. Geheimnisse und Terminal-Inhalt laufen nie über den Sync. Einzelheiten (Passphrase oder Geräteschlüssel, Koppeln, Wiederherstellung) sind noch nicht entschieden.
+- **OpenBao:** Ein vorhandenes OpenBao kann die Geheimnisse hinter dem Mimir-Backend halten. Naheliegend ist dessen SSH-Zertifikatsstelle: Geräte und Agenten-Container bekommen kurzlebige, signierte SSH-Zertifikate statt kopierter Schlüssel. OpenBao ist eine wählbare Quelle; der lokale Vault bleibt der Standard.
+
+Mimir ist die Oberfläche vor diesen Diensten und muss ohne jeden von ihnen voll benutzbar bleiben.
+
+Pro Host kennt Mimir später drei Stufen und zeigt an, welche gilt:
+
+| Stufe | Auf dem Host nötig | Was Mimir dort kann |
+| --- | --- | --- |
+| Nackt | nichts | Terminal, Kopieren und Einfügen |
+| tmux | tmux | zusätzlich Sitzungen wieder aufnehmen, Agenten erkennen und beobachten, Einmal-Freigabe per Hook |
+| Dienste | Agentenmanager und/oder Mimir-Backend | zusätzlich, was diese Dienste anbieten |
+
+Der erste Umfang baut die Stufen "Nackt" und "tmux".
 
 ## Meilensteine
 

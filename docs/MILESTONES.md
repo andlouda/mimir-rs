@@ -36,6 +36,8 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Panes minimieren und zurückholen; ein Pane auf das ganze Fenster; Knöpfe in der Kopfzeile (vorgezogen aus Meilenstein 6)
 - [ ] Eingabe ohne spürbare Verzögerung: Ziel aus der Spezifikation mit `e2e/latency.sh` nachgewiesen
 - [ ] Anordnung der Panes, minimierte Panes und Breite der Sidebar überstehen einen Neustart von Mimir
+- [ ] Host-Schnittstelle in `mimir-core` definieren; lokale Implementierung (PTY) dahinter (Nachtrag vom 19. Dezember 2026)
+- [ ] Speicherung als einzelne Einträge mit ID, Änderungszeit, Geräte-Kennung und Löschvermerk; Sitzungsliste getrennt von der Split-Geometrie (Nachtrag vom 19. Dezember 2026)
 - [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [x] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen (Schalter `--test-socket`, Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage)
 - [x] Gesamt-App-Test unter unsichtbarem Bildschirm-Server (`e2e/run.sh`: Abnahmetests 1, 2 und 5 unter X11 und Wayland; jeweils ohne und mit tmux, dazu: Die Sitzung überlebt das Beenden und ist nach dem Neustart wieder da.)
@@ -50,6 +52,8 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort, Host-Schlüssel-Bestätigung
 - [ ] Jump Hosts, lokale und entfernte Port-Weiterleitung (Kern; Oberfläche in Meilenstein 6)
 - [ ] Persistenz-Modus je Profil: tmux (Standard) oder nackt
+- [ ] SSH nackt und SSH mit tmux als Implementierungen der Host-Schnittstelle; Fähigkeiten abfragbar (Nachtrag vom 19. Dezember 2026)
+- [ ] Schnittstelle für Geheimnisse mit den Quellen Schlüsselbund und Vault-Datei; Quelle je Profil (Nachtrag vom 19. Dezember 2026)
 - [ ] Lokale Panes nach einem Neustart des Rechners: gemerkte Panes am alten Platz im alten Verzeichnis neu öffnen, deutlich als neu gekennzeichnet; Arbeitsverzeichnis je Pane verfolgen (lokal und über tmux)
 - [ ] Keine verlorenen Sitzungen: Sitzungen ohne Pane je Host in der Sidebar, öffnen oder beenden; Rückfrage beim Schließen eines Panes mit laufendem Programm; Pane trennen (lokal und über SSH)
 - [ ] tmux fehlt: erkennen, Paketbefehl anzeigen, nur nach Bestätigung ausführen

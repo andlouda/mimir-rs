@@ -16,13 +16,48 @@ Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Hosts. Es zeigt, was je
 - **Kopieren und Einfügen ist eine geprüfte Kernfunktion.** Jede Regel aus der Spezifikation hat einen automatischen Test.
 - **Der Host bleibt sauber, wenn der Nutzer es will.** SSH ohne tmux, ohne Hooks, ohne Dateien auf dem Host muss immer gehen.
 - **Der Kern entscheidet, Oberfläche und KI fragen an.** Sitzungen, Rechte und Freigaberegeln liegen im Kern.
-- **Lokal zuerst.** Ohne Konto und ohne Server voll benutzbar.
+- **Lokal zuerst.** Jede Funktion muss ohne Konto und ohne zusätzlichen Dienst funktionieren. Sync-Server, Mimir-Backend, Agentenmanager und OpenBao sind Ergänzungen, nie Voraussetzung; fällt einer aus, arbeitet Mimir mit den lokalen Daten weiter.
+
+  Prüfstein für jede Funktion: Geht sie noch, wenn nur das Gerät und die SSH-Hosts erreichbar sind? Wenn nein, ist sie falsch gebaut.
 
 ## Nicht bauen
 
 Befehlsvorlagen, Workflows, Playbooks, Befehlshistorie, .env-Betrachter, SFTP-Dateibrowser, Projekte und Tasks, Unterstützung für Codex/Gemini/Aider/Hermes, Windows, macOS, WSL. Aufnahme/GIF, Sync-Server, Sprachsteuerung, Helfer-Binary und DLP-Gateway sind als "Später" markiert: nicht bauen, aber die Architektur nicht dagegen verbauen.
 
 Wenn eine Aufgabe etwas davon zu verlangen scheint: nachfragen, nicht einbauen.
+
+Ebenfalls nicht bauen (Nachtrag vom 19. Dezember 2026): Agentenmanager, Container-Verwaltung, Forward-Proxy, Mimir-Backend, Sync-Server und Geräte-Kopplung, OpenBao-Anbindung, SSH-Zertifikate. Wenn eine Aufgabe eines davon zu brauchen scheint: nach `docs/BLOCKED.md` schreiben und nachfragen.
+
+## Regeln für den Kern
+
+Aus dem Nachtrag vom 19. Dezember 2026 (`docs/NACHTRAG-2026-12-19.md`). Diese drei Regeln gelten ab sofort; sie kosten jetzt wenig und ersparen später einen Umbau.
+
+### Eine Host-Schnittstelle
+
+Alles, was Mimir über einen Host wissen oder dort tun will, läuft in `mimir-core` über eine einzige Schnittstelle (ein Trait): Sitzung öffnen, wieder aufnehmen, beenden, Sitzungen auflisten, Datei hochladen, Datei oder Verzeichnis lesen (Seitenkanal), Befehl ausführen, Fähigkeiten des Hosts abfragen.
+
+- Heutige Implementierungen: lokal (PTY), SSH nackt, SSH mit tmux.
+- Oberfläche, Agentenerkennung, Zeitleiste und Einmal-Freigabe rufen nie direkt `ssh`, `tmux` oder Dateipfade auf, sondern nur diese Schnittstelle.
+- Fähigkeiten werden abgefragt, nicht angenommen: "kann wieder aufnehmen", "kann Hooks", "kann Dateien lesen". Die Oberfläche blendet aus, was ein Host nicht kann.
+
+### Eine Schnittstelle für Geheimnisse
+
+Der Kern fragt Geheimnisse (Passwort, Passphrase, API-Schlüssel, später SSH-Zertifikat) über eine Schnittstelle ab, die mehrere Quellen haben kann.
+
+- Heutige Quellen: System-Schlüsselbund, verschlüsselte Vault-Datei.
+- Ein SSH-Profil nennt seine Quelle; fehlt die Angabe, gilt die lokale.
+- Jede nicht lokale Quelle braucht einen lokalen Rückfall oder eine klare Fehlermeldung. Mimir bleibt nie stehen, weil eine entfernte Quelle fehlt.
+
+### Daten als einzelne Einträge
+
+Profile, Einstellungen, Freigaberegeln, Notizen und die Liste der offenen Sitzungen werden als einzelne Einträge gespeichert, nicht als eine große Datei, die im Ganzen überschrieben wird.
+
+- Jeder Eintrag hat eine stabile, zufällige ID, eine Änderungszeit und eine Kennung des Geräts, das ihn zuletzt geändert hat.
+- Löschen hinterlässt einen Löschvermerk mit Zeit, statt den Eintrag spurlos zu entfernen.
+- Die Aufteilung der Splits (Geometrie) wird getrennt von der Sitzungsliste gespeichert, weil sie pro Gerät verschieden sein darf.
+- Geheimnisse gehören nie in diese Einträge.
+
+Mehr Sync-Vorbereitung ist nicht nötig: kein Netzwerkcode, keine Verschlüsselung, kein Konto.
 
 ## Technik
 
