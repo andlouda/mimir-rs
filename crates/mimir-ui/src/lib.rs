@@ -15,3 +15,17 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub fn text(key: &str, locale: &str) -> String {
     rust_i18n::t!(key, locale = locale).into_owned()
 }
+
+/// The language of the interface for an environment: German if the system
+/// says so, English otherwise. `variable` looks up an environment variable.
+pub fn locale_from(variable: impl Fn(&str) -> Option<String>) -> &'static str {
+    let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|name| variable(name).filter(|value| !value.is_empty()))
+        .unwrap_or_default();
+    if language.starts_with("de") {
+        "de"
+    } else {
+        "en"
+    }
+}

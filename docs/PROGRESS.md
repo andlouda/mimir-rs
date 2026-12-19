@@ -5,7 +5,14 @@ Aktueller Meilenstein: 1
 Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen anhalten, selbst nach "Sicherheit und Stabilität zuerst" entscheiden. Meilenstein 0 ist bis auf zwei Punkte fertig, die sein Ja brauchen (Remote für die CI, Einreichen des Fehlerberichts); die Abnahme von Meilenstein 0 durch den Nutzer steht aus. Meilenstein 1 hat begonnen.
 
 ## In Arbeit
-- Lokale Panes über PTY: `mimir-proto` bekommt Pane-Kennung und die ersten Nachrichten, `mimir-core` startet eine Shell in einem PTY (`pty-process`, `tokio`), liefert die Ausgabe als Ereignisse und nimmt Eingabe und Größenänderung an. Tests zuerst, gegen echte Programme (`printf`, `cat`, `stty size`).
+- Meilenstein 1, Programm `mimir` (`crates/mimir-ui/src/main.rs`): Fenster mit Arbeitsbereich, Kern in eigenen tokio-Threads. Nächste Schritte in dieser Reihenfolge: erster Start unter unsichtbarem Bildschirm-Server mit Bildschirmfoto; Einstellung und Startschalter für den Zeichenweg; Steuerschnittstelle im Testmodus (Unix-Socket, JSON-Zeilen aus `mimir-proto`); Gesamt-App-Test mit den Abnahmetests 1, 2 und 5.
+- Danach offen in Meilenstein 1: tmux-Sitzung als zweite Art von Pane im Kern (Vorlage: `crates/mimir-term/tests/tmux_control.rs`), Rechtsklick-Menü, "Ausgabe des letzten Befehls kopieren" und "Als eine Zeile kopieren", Rahmenzeichen von Agenten-Boxen beim Kopieren entfernen, Auswahl mitwandern lassen bei neuer Ausgabe, Maus-Meldungen an Programme und Shift+Ziehen, Suche im Verlauf, Panes per Ziehen umsortieren und Trenner ziehen, Tastaturprotokoll von kitty für Shift+Enter in Claude Code.
+
+## Stand von Meilenstein 1 (Häkchen erst nach dem Gesamt-App-Test)
+- Lokale Panes über PTY: Kern fertig und getestet (`mimir-core`: `pty.rs`, `pane.rs`, `core.rs`), Oberfläche angeschlossen; noch ohne tmux.
+- Terminal-Gitter und Verlauf: Antworten an Programme, Modi, Obergrenzen, Zeilen als gestaltete Textstücke, Tastenkodierung, Einfügeregeln; alles ohne Fenster getestet.
+- Kopieren beim Markieren, Strg+Shift+C, Primary Selection: aus Probe 2 vorhanden. Einfügen über Strg+Shift+V und Mittelklick, immer über die Einfügeregeln des Kerns, mit Rückfrage im Pane.
+- Splits als Baum: Modell fertig (`split.rs`), Teilen und Schließen per Tastatur; Ziehen fehlt.
 
 ## Wartet auf den Nutzer (hält nichts auf)
 - CI: `.github/workflows/ci.yml` und `ci/run-in-container.sh`. Der Workflow lief noch nie; es fehlt ein Remote.
@@ -13,6 +20,11 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Arbeitsbereich (`workspace.rs`) mit Panes im Split-Baum, Anbindung an den Kern über `CoreClient`; Rückfrage vor mehrzeiligem Einfügen; Übersetzungsdateien Deutsch und Englisch.
+- 19.12.2026 Terminal-Ansicht: Tasten, Einfügewunsch, passende Gittergröße, Farben und Attribute, Cursor.
+- 19.12.2026 Kern (`mimir-core`) mit Panes hinter Anfragen, Antworten und Ereignissen; Nachrichten in `mimir-proto` mit festgelegter JSON-Form.
+- 19.12.2026 `mimir-term`: Antworten an Programme, Obergrenze für Steuersequenzen (1 MiB) und Gittergröße (1000 x 500), Einfügeregeln, Tastenkodierung.
+- 19.12.2026 Programm im PTY (`mimir-core/src/pty.rs`).
 - 19.12.2026 Leitlinie "Sicherheit und Stabilität zuerst" in `SPEC.md` und `CLAUDE.md`; offene Punkte danach entschieden (`BLOCKED.md`); Probe 6 nach Dokumentenlage abgeschlossen.
 - 19.12.2026 Mindestgröße des Gitters (zwei Spalten, eine Zeile) in `mimir-term`, Speichergrenze für alle von cargo gestarteten Programme.
 - 19.12.2026 Versionen: alle Bausteine in `docs/VERSIONS.md` festgelegt und gegen crates.io geprüft, Rust in `rust-toolchain.toml` gepinnt; der ganze Satz löst auf und besteht `cargo check` auf dem Pi ohne zusätzliche Systempakete.
@@ -25,6 +37,14 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- **Vor jedem Commit `ci/check.sh` und nur bei Erfolg committen:** `if ci/check.sh > target/check.log 2>&1; then git commit ...; else grep -n error -A8 target/check.log; fi`. Eine Pipe (`| tail`) oder ein `;` dahinter verschluckt den Fehlerstatus; das ist am 19.12.2026 zweimal passiert und wurde per `--amend` berichtigt.
+- Der Parser (vte 0.15.0) hält eine Steuersequenz (OSC) ohne Grenze im Speicher, bis sie endet. `Terminal::feed` lässt deshalb höchstens 1 MiB davon durch.
+- Der Kern rechnet mit, die Oberfläche hält nur eine Kopie des Gitters. Beide bekommen dieselben Bytes; eine Größenänderung kommt als Ereignis `Resized` an der Stelle im Ausgabestrom, ab der sie gilt. Antworten an Programme (Cursor-Abfrage und so weiter) schreibt nur der Kern.
+- Kein Aufruf im Pane-Task des Kerns darf warten (`try_write`, eigene Warteschlange für Ereignisse); sonst hängt ein Pane, dessen Programm nicht liest oder dessen Client keine Ereignisse abholt.
+- Die Auswahlschleife im PTY-Task ist `biased`: Kind-Ende, Größe, Eingabe, dann Ausgabe. Mit zufälliger Reihenfolge kam eine Größenänderung in 1 von 40 Läufen nach der Eingabe an.
+- Eine Mutation zum Gegenprüfen eines Tests nur an Dateien, die schon committet sind (`git checkout` stellt sie wieder her); bei neuen Dateien vorher eine Kopie in den Scratchpad legen.
+- GPUI-Tests: Ein Umriss (`outline`) erscheint in `painted_quads` als vier Quads in Zellengröße mit je eigener `content_mask`. `VisualContext` muss für `cx.focus(&view)` importiert sein.
+- `rust-i18n`: Texte in `crates/mimir-ui/locales/{de,en}.yml` (eine Zeile je Schlüssel), `t!("schlüssel", name = wert)`; ein Test vergleicht Schlüssel und Platzhalter beider Dateien.
 - **Last auf dem Pi:** Am 18.12.2026 fror der Rechner ein, harter Neustart. Es liefen rund zwölf Agenten (Last 9 bis 10, mehrere Builds zugleich), und 75 Sekunden vor dem Einfrieren startete einer einen Test, der ohne Ende Speicher belegt. Am 19.12. belegte derselbe Test allein 14 GB, bis der Kernel ihn beendete. Seitdem: höchstens zwei Unteragenten, ein Build gleichzeitig, nichts unter `/tmp`, Tests nur über `cargo` (Grenze 4 GB je Programm aus `.cargo/config.toml`), fremden Code erst lesen. Einzelheiten in `CLAUDE.md`, Abschnitt "Last auf dem Pi".
 - `alacritty_terminal` 0.26.0 verträgt kein Gitter mit einer Spalte: Ein breites Zeichen bricht ab (`grid/mod.rs:439`), und ein Verkleinern auf eine Spalte mit breiten Zeichen im Gitter belegt Speicher ohne Ende. `Terminal::new` und `Terminal::resize` halten deshalb mindestens zwei Spalten und eine Zeile.
 - Zwischenergebnisse der abgebrochenen Agenten liegen in `recovered/` (nicht in Git, aus den Sitzungsprotokollen wiederhergestellt): je Agent ein Ordner mit `_STATE.md` und den geretteten Dateien. Ungeprüft; vor dem Übernehmen nachvollziehen.

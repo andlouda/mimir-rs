@@ -7,11 +7,17 @@ rust-version.workspace = true
 
 [dependencies]
 gpui.workspace = true
+gpui_platform.workspace = true
 mimir-core.workspace = true
 mimir-proto.workspace = true
 mimir-term.workspace = true
 rust-i18n.workspace = true
+tokio.workspace = true
 pulldown-cmark.workspace = true
+
+[[bin]]
+name = "mimir"
+path = "src/main.rs"
 
 [lints]
 workspace = true

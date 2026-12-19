@@ -58,3 +58,37 @@ fn a_text_comes_in_the_chosen_language() {
     // A language without a file falls back to English.
     assert_eq!(mimir_ui::text("paste.confirm", "fr"), "Enter: paste");
 }
+
+#[test]
+fn the_language_follows_the_environment() {
+    let from = |pairs: &[(&str, &str)]| {
+        mimir_ui::locale_from(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    };
+    assert_eq!(from(&[("LANG", "de_DE.UTF-8")]), "de");
+    assert_eq!(from(&[("LANG", "en_US.UTF-8")]), "en");
+    assert_eq!(
+        from(&[("LANG", "fr_FR.UTF-8")]),
+        "en",
+        "no French texts yet"
+    );
+    assert_eq!(from(&[]), "en");
+    // The more specific setting wins, in the order the system uses.
+    assert_eq!(
+        from(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "de_AT")]),
+        "de"
+    );
+    assert_eq!(
+        from(&[("LC_MESSAGES", "de_DE"), ("LC_ALL", "en_GB.UTF-8")]),
+        "en"
+    );
+    assert_eq!(
+        from(&[("LC_ALL", ""), ("LANG", "de_DE")]),
+        "de",
+        "empty counts as unset"
+    );
+}
