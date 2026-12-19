@@ -148,7 +148,7 @@ fn listing(lines: &[Line]) -> Vec<String> {
             let (name, folded) = match line {
                 Line::Host { host, folded, .. } => (host.as_str(), *folded),
                 Line::Directory { path, folded, .. } => (path.as_str(), *folded),
-                Line::Agent(row) => (row.label.as_str(), false),
+                Line::Agent(row) | Line::Pane(row) => (row.label.as_str(), false),
             };
             let indent = "  ".repeat(line.depth());
             let folded = if folded { " [folded]" } else { "" };
@@ -220,7 +220,7 @@ fn panes_whose_directory_is_not_known_stand_under_their_host_without_a_line_for_
 
     assert_eq!(
         listing(&lines),
-        ["pi5", "    Shell", "    vim", "  ~/mimir", "    zsh"]
+        ["pi5", "  Shell", "  vim", "  ~/mimir", "    zsh"]
     );
 }
 
@@ -1078,4 +1078,28 @@ fn a_minimised_pane_is_marked_and_a_click_away(cx: &mut TestAppContext) {
 
     click_line(cx, 2);
     assert_eq!(*events.borrow(), [SidebarEvent::PaneChosen(PaneId(2))]);
+}
+
+#[gpui::test]
+fn the_sidebar_ends_with_the_way_to_the_settings(cx: &mut TestAppContext) {
+    let (_sidebar, cx, events) = open(cx, long_overview(80));
+    let room = room(cx);
+
+    let row = cx
+        .debug_bounds("sidebar-settings")
+        .expect("the row for the settings was painted");
+
+    // The last row of the sidebar, below the list and not part of it.
+    assert!(near(row.bottom(), room.bottom()));
+    assert_eq!(row.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+    let in_the_list = line_row(cx, 10).center();
+    cx.simulate_event(ScrollEvent {
+        position: in_the_list,
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    });
+    assert_eq!(cx.debug_bounds("sidebar-settings"), Some(row));
+
+    click(cx, row);
+    assert_eq!(*events.borrow(), [SidebarEvent::SettingsRequested]);
 }

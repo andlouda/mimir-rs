@@ -262,16 +262,19 @@ pub enum Line {
         /// Everything in the directory, shown or not.
         tally: Tally,
     },
+    /// A pane in a directory.
     Agent(AgentRow),
+    /// A pane whose directory is not known: it stands right under its host.
+    Pane(AgentRow),
 }
 
 impl Line {
-    /// How far the line is indented: a host not at all, a directory one
-    /// step, an agent two.
+    /// How far the line is indented: a host not at all, a directory and a
+    /// pane without one a step, a pane in a directory two.
     pub fn depth(&self) -> usize {
         match self {
             Line::Host { .. } => 0,
-            Line::Directory { .. } => 1,
+            Line::Directory { .. } | Line::Pane(_) => 1,
             Line::Agent(_) => 2,
         }
     }
@@ -284,7 +287,7 @@ impl Line {
                 host: host.clone(),
                 path: path.clone(),
             },
-            Line::Agent(agent) => Target::Pane(agent.pane),
+            Line::Agent(agent) | Line::Pane(agent) => Target::Pane(agent.pane),
         }
     }
 }
@@ -320,9 +323,10 @@ pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
             continue;
         }
         for directory in &host.directories {
-            // Panes whose directory is not known stand under the host.
+            // Panes whose directory is not known stand under the host, one
+            // step in like a directory would.
             if directory.path.is_empty() {
-                lines.extend(directory.rows.iter().cloned().map(Line::Agent));
+                lines.extend(directory.rows.iter().cloned().map(Line::Pane));
                 continue;
             }
             let directory_folded = folded.directory(&host.host, &directory.path);
@@ -359,6 +363,8 @@ pub enum SidebarEvent {
     PaneChosen(PaneId),
     /// The user wants to see who waits.
     InboxRequested,
+    /// The user wants the page with the settings.
+    SettingsRequested,
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
@@ -667,6 +673,36 @@ impl Sidebar {
             })
     }
 
+    /// The last row: the way to the settings, where the keyboard shortcuts
+    /// are listed too.
+    fn settings_row(cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("sidebar-settings")
+            .debug_selector(|| "sidebar-settings".into())
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .px(px(PAD))
+            .flex()
+            .items_center()
+            .text_color(rgb(TEXT_MUTED))
+            .hover(|row| row.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(t!("sidebar.settings").into_owned()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, cx| {
+                    // The owner shows the page; the keyboard does not stop
+                    // at the sidebar on the way.
+                    window.prevent_default();
+                    cx.emit(SidebarEvent::SettingsRequested);
+                }),
+            )
+    }
+
     /// One line of the list.
     fn line_row(
         &self,
@@ -711,7 +747,7 @@ impl Sidebar {
                     // Directories differ at the end of their paths, so a
                     // path that does not fit is cut at its start.
                     Line::Directory { .. } => name.text_ellipsis_start(),
-                    Line::Host { .. } | Line::Agent(_) => name.text_ellipsis(),
+                    Line::Host { .. } | Line::Agent(_) | Line::Pane(_) => name.text_ellipsis(),
                 };
                 let target = line.target();
                 row.pl(px(left))
@@ -723,7 +759,7 @@ impl Sidebar {
                         cx.listener(move |this, _, _, cx| this.clicked(target.clone(), cx)),
                     )
             }
-            Line::Agent(agent) => {
+            Line::Agent(agent) | Line::Pane(agent) => {
                 let pane = agent.pane;
                 // The tile has padding of its own; the marks still stand
                 // two steps in.
@@ -918,5 +954,7 @@ impl Render for Sidebar {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
+            .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
+            .child(Self::settings_row(cx))
     }
 }

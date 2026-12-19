@@ -10,11 +10,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size, AnyElement, App, Bounds,
-    Context, CursorStyle, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
-    Style, Subscription, Window,
+    actions, div, fill, font, outline, point, prelude::*, px, relative, rgb, rgba, size,
+    AnyElement, App, BorderStyle, Bounds, Context, CursorStyle, DispatchPhase, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, SharedString, Style, Subscription,
+    TextAlign, TextRun, Window,
 };
 use mimir_proto::{ErrorCode, Event, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
@@ -165,6 +166,54 @@ enum Drag {
     },
 }
 
+/// A button in the header of a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderButton {
+    /// Opens a pane to the right of this one.
+    SplitRight,
+    /// Opens a pane below this one.
+    SplitDown,
+    /// Gives this pane the room of all panes, or takes it back.
+    Zoom,
+    /// Takes this pane out of the arrangement.
+    Minimize,
+    /// Ends the program of this pane and closes it.
+    Close,
+}
+
+/// The buttons from left to right. Where a header is too narrow for all of
+/// them, the ones at the left go first.
+const HEADER_BUTTONS: [HeaderButton; 5] = [
+    HeaderButton::SplitRight,
+    HeaderButton::SplitDown,
+    HeaderButton::Zoom,
+    HeaderButton::Minimize,
+    HeaderButton::Close,
+];
+/// A button is a square of the header's height.
+const BUTTON_WIDTH: f32 = theme::ROW_HEIGHT;
+/// What a header keeps for its title before it shows a button.
+const TITLE_ROOM: f32 = 72.;
+
+/// The buttons a header shows and where, at its right end.
+fn header_buttons(header: Rect) -> Vec<(HeaderButton, Rect)> {
+    let fit = ((header.width - TITLE_ROOM) / BUTTON_WIDTH).floor().max(0.) as usize;
+    let shown = &HEADER_BUTTONS[HEADER_BUTTONS.len() - fit.min(HEADER_BUTTONS.len())..];
+    shown
+        .iter()
+        .enumerate()
+        .map(|(index, button)| {
+            let from_right = (shown.len() - index) as f32;
+            let place = Rect {
+                x: header.x + header.width - from_right * BUTTON_WIDTH,
+                width: BUTTON_WIDTH,
+                ..header
+            };
+            (*button, place)
+        })
+        .collect()
+}
+
 /// A pane that is out of the arrangement. Its view and its program go on.
 struct Minimized {
     pane: PaneId,
@@ -202,6 +251,8 @@ pub struct Workspace {
     minimized: Vec<Minimized>,
     /// The pane that has the room of all panes for now.
     zoomed: Option<PaneId>,
+    /// The button of a header the pointer is over.
+    hovered: Option<(PaneId, HeaderButton)>,
     /// The list of all panes at the left of the window.
     sidebar: Entity<Sidebar>,
     sidebar_shown: bool,
@@ -240,6 +291,7 @@ impl Workspace {
             next_session: 1,
             minimized: Vec::new(),
             zoomed: None,
+            hovered: None,
             sidebar,
             sidebar_shown: true,
             host: local_host(),
@@ -333,6 +385,20 @@ impl Workspace {
     pub fn header_bounds(&self, pane: PaneId) -> Option<Bounds<Pixels>> {
         let rect = self.pane_rect(pane)?;
         Some(to_bounds(header_of(rect)))
+    }
+
+    /// Where a button in the header of a pane is in the window; `None` if
+    /// the header is too narrow to show it, or the pane is not shown.
+    pub fn header_button_bounds(
+        &self,
+        pane: PaneId,
+        button: HeaderButton,
+    ) -> Option<Bounds<Pixels>> {
+        let header = header_of(self.pane_rect(pane)?);
+        header_buttons(header)
+            .into_iter()
+            .find(|(other, _)| *other == button)
+            .map(|(_, place)| to_bounds(place))
     }
 
     /// What went wrong last; it stays until the user clicks it away.
@@ -650,18 +716,10 @@ impl Workspace {
     }
 
     /// Gives the active pane the room of all panes, or takes it back.
-    fn zoom_active(&mut self, _: &ZoomPane, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.active.filter(|pane| self.tree.contains(*pane)) else {
-            return;
-        };
-        self.zoomed = if self.zoomed == Some(pane) {
-            None
-        } else {
-            Some(pane)
-        };
-        // A border or a pane the pointer holds is no longer where it was.
-        self.drag = None;
-        cx.notify();
+    fn zoom_active(&mut self, _: &ZoomPane, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active {
+            self.toggle_zoom(pane, window, cx);
+        }
     }
 
     /// Tells the sidebar which panes there are, in the order they were
@@ -711,6 +769,8 @@ impl Workspace {
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
             // There is no inbox yet.
             SidebarEvent::InboxRequested => {}
+            // The page is not there yet.
+            SidebarEvent::SettingsRequested => {}
         }
     }
 
@@ -969,6 +1029,54 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The left button went down on a button of a header.
+    fn press_button(
+        &mut self,
+        pane: PaneId,
+        button: HeaderButton,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // As old as the last frame: the pane may be gone since.
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        self.drag = None;
+        match button {
+            HeaderButton::SplitRight => self.open_pane(Some((pane, Edge::Right)), cx),
+            HeaderButton::SplitDown => self.open_pane(Some((pane, Edge::Bottom)), cx),
+            HeaderButton::Zoom => self.toggle_zoom(pane, window, cx),
+            HeaderButton::Minimize => self.minimize(pane, window, cx),
+            HeaderButton::Close => drop(self.client.send(Request::ClosePane { pane })),
+        }
+    }
+
+    /// Gives a pane the room of all panes and the keyboard, or takes the
+    /// room back.
+    fn toggle_zoom(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tree.contains(pane) {
+            return;
+        }
+        // A border or a pane the pointer holds is no longer where it was.
+        self.drag = None;
+        if self.zoomed == Some(pane) {
+            self.zoomed = None;
+        } else {
+            self.zoomed = Some(pane);
+            self.activate(pane, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Notes which button of a header the pointer is over, so that it can
+    /// show that.
+    fn hover_button(&mut self, button: Option<(PaneId, HeaderButton)>, cx: &mut Context<Self>) {
+        if self.hovered != button {
+            self.hovered = button;
+            cx.notify();
+        }
+    }
+
     /// The left button went down on the header of a pane: the pane gets the
     /// keyboard, and it follows the pointer once that moves away.
     fn press_header(
@@ -1160,6 +1268,11 @@ impl Workspace {
         } else {
             (HEADER_INACTIVE, HEADER_TEXT_INACTIVE)
         };
+        // As wide as the pane was in the last frame; before the first one
+        // the title gets all the room.
+        let buttons = self
+            .pane_rect(id)
+            .map_or(0, |rect| header_buttons(header_of(rect)).len());
         div()
             .size_full()
             .flex()
@@ -1178,12 +1291,117 @@ impl Workspace {
                     .font_family(theme::MONO_FONT)
                     .text_size(px(theme::TEXT_SIZE))
                     .line_height(px(theme::TEXT_LINE))
-                    .child(self.pane_label(id).unwrap_or_default()),
+                    // The buttons are painted over the right end of the
+                    // header; the title ends before them.
+                    .pr(px(buttons as f32 * BUTTON_WIDTH))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.pane_label(id).unwrap_or_default()),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
     }
 }
+
+/// How a button of a header looks right now.
+#[derive(Clone, Copy)]
+struct ButtonLook {
+    /// Whether its pane has the keyboard.
+    on_active: bool,
+    /// Whether the pointer is over it.
+    hovered: bool,
+    /// Whether its pane has the room of all panes.
+    zoomed: bool,
+}
+
+/// Paints a button of a header: a small sign made of lines, on the colour
+/// of the header so that a long title does not show through.
+fn paint_button(
+    button: HeaderButton,
+    place: Bounds<Pixels>,
+    look: ButtonLook,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ground = match (look.hovered, look.on_active) {
+        (true, _) => theme::LINE,
+        (false, true) => HEADER_ACTIVE,
+        (false, false) => HEADER_INACTIVE,
+    };
+    let ink = rgb(if look.hovered {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    });
+    window.paint_quad(fill(place, rgb(ground)));
+    let centre = place.center();
+    let frame = |width: f32, height: f32| {
+        Bounds::new(
+            point(centre.x - px(width / 2.), centre.y - px(height / 2.)),
+            size(px(width), px(height)),
+        )
+    };
+    let line = px(1.);
+    match button {
+        HeaderButton::SplitRight => {
+            let frame = frame(12., 10.);
+            window.paint_quad(outline(frame, ink, BorderStyle::Solid));
+            let middle = Bounds::new(
+                point(centre.x - line / 2., frame.top()),
+                size(line, frame.size.height),
+            );
+            window.paint_quad(fill(middle, ink));
+        }
+        HeaderButton::SplitDown => {
+            let frame = frame(12., 10.);
+            window.paint_quad(outline(frame, ink, BorderStyle::Solid));
+            let middle = Bounds::new(
+                point(frame.left(), centre.y - line / 2.),
+                size(frame.size.width, line),
+            );
+            window.paint_quad(fill(middle, ink));
+        }
+        // A pane that has all the room shows the smaller frame it goes
+        // back to.
+        HeaderButton::Zoom if look.zoomed => {
+            window.paint_quad(outline(frame(8., 6.), ink, BorderStyle::Solid));
+        }
+        HeaderButton::Zoom => {
+            window.paint_quad(outline(frame(12., 10.), ink, BorderStyle::Solid));
+        }
+        HeaderButton::Minimize => {
+            let stroke = Bounds::new(
+                point(centre.x - px(5.), centre.y + px(4.)),
+                size(px(10.), line),
+            );
+            window.paint_quad(fill(stroke, ink));
+        }
+        HeaderButton::Close => {
+            let sign = SharedString::from(CLOSE_SIGN);
+            let run = TextRun {
+                len: sign.len(),
+                font: font(theme::MONO_FONT),
+                color: ink.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let font_size = px(theme::TEXT_SIZE);
+            let shaped = window
+                .text_system()
+                .shape_line(sign, font_size, &[run], None);
+            let line_height = px(theme::TEXT_LINE);
+            let origin = point(centre.x - shaped.width / 2., centre.y - line_height / 2.);
+            let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
+        }
+    }
+}
+
+/// The sign on the button that closes a pane: a multiplication cross.
+const CLOSE_SIGN: &str = "\u{d7}";
 
 /// The side across from a side.
 fn opposite(edge: Edge) -> Edge {
@@ -1369,11 +1587,15 @@ enum Grip {
     Border(Border<PaneId>),
     /// The edge between the sidebar and the panes.
     Sidebar,
+    /// A button in the header of a pane.
+    Button(PaneId, HeaderButton),
 }
 
 struct ArrangerPrepaint {
     /// Where the pointer takes hold of what.
     grips: Vec<(Grip, Hitbox)>,
+    /// The buttons of the headers, to be painted.
+    buttons: Vec<(PaneId, HeaderButton, Bounds<Pixels>)>,
 }
 
 impl Element for Arranger {
@@ -1427,9 +1649,17 @@ impl Element for Arranger {
             )
         });
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
+        let mut buttons = Vec::new();
         for (pane, header) in headers {
             let hitbox = window.insert_hitbox(header, HitboxBehavior::Normal);
             grips.push((Grip::Pane(pane), hitbox));
+            // The buttons lie over the header and keep a press from it.
+            for (button, place) in header_buttons(to_rect(header)) {
+                let hitbox =
+                    window.insert_hitbox(to_bounds(place), HitboxBehavior::BlockMouseExceptScroll);
+                grips.push((Grip::Button(pane, button), hitbox));
+                buttons.push((pane, button, to_bounds(place)));
+            }
         }
         // A later hitbox lies over an earlier one: a border takes the
         // pointer from a header it crosses.
@@ -1450,7 +1680,7 @@ impl Element for Arranger {
             let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
             grips.push((Grip::Sidebar, hitbox));
         }
-        ArrangerPrepaint { grips }
+        ArrangerPrepaint { grips, buttons }
     }
 
     fn paint(
@@ -1463,10 +1693,24 @@ impl Element for Arranger {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (drop_zone, drag_cursor) = {
+        let (drop_zone, drag_cursor, active, zoomed, hovered) = {
             let workspace = self.view.read(cx);
-            (workspace.drop_zone(), workspace.drag_cursor())
+            (
+                workspace.drop_zone(),
+                workspace.drag_cursor(),
+                workspace.active,
+                workspace.zoomed,
+                workspace.hovered,
+            )
         };
+        for (pane, button, place) in &prepaint.buttons {
+            let look = ButtonLook {
+                on_active: active == Some(*pane),
+                hovered: hovered == Some((*pane, *button)),
+                zoomed: zoomed == Some(*pane),
+            };
+            paint_button(*button, *place, look, window, cx);
+        }
         if let Some(drop_zone) = drop_zone {
             window.paint_quad(fill(drop_zone, rgba(DROP_ZONE)));
         }
@@ -1476,6 +1720,7 @@ impl Element for Arranger {
                     window.set_cursor_style(resize_cursor(border.edge.axis()), hitbox)
                 }
                 Grip::Sidebar => window.set_cursor_style(resize_cursor(Axis::Row), hitbox),
+                Grip::Button(..) => window.set_cursor_style(CursorStyle::PointingHand, hitbox),
                 Grip::Pane(_) => {}
             }
         }
@@ -1501,7 +1746,12 @@ impl Element for Arranger {
                     return;
                 };
                 view.update(cx, |workspace, cx| match *grip {
+                    // The second press of a double click.
+                    Grip::Pane(pane) if event.click_count >= 2 => {
+                        workspace.toggle_zoom(pane, window, cx)
+                    }
                     Grip::Pane(pane) => workspace.press_header(pane, event.position, window, cx),
+                    Grip::Button(pane, button) => workspace.press_button(pane, button, window, cx),
                     Grip::Border(border) => {
                         workspace.grab_border(border.pane, border.edge, event.position, cx)
                     }
@@ -1514,11 +1764,23 @@ impl Element for Arranger {
         });
         window.on_mouse_event({
             let view = self.view.clone();
-            move |event: &MouseMoveEvent, phase, _window, cx| {
-                // No hitbox test: a drag goes on outside the panes and the
-                // window. Pointer capture does not help, the hitboxes are
-                // new in every frame.
-                if phase != DispatchPhase::Bubble || view.read(cx).drag.is_none() {
+            let grips = prepaint.grips.clone();
+            move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                // The button under the pointer shows that it is.
+                let over = grips.iter().find_map(|(grip, hitbox)| match grip {
+                    Grip::Button(pane, button) if hitbox.is_hovered(window) => {
+                        Some((*pane, *button))
+                    }
+                    _ => None,
+                });
+                view.update(cx, |workspace, cx| workspace.hover_button(over, cx));
+                // No hitbox test from here on: a drag goes on outside the
+                // panes and the window. Pointer capture does not help, the
+                // hitboxes are new in every frame.
+                if view.read(cx).drag.is_none() {
                     return;
                 }
                 view.update(cx, |workspace, cx| {

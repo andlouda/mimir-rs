@@ -21,6 +21,7 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Knöpfe in der Kopfzeile jedes Panes (rechts teilen, unten teilen, ganzes Fenster, minimieren, schließen), Doppelklick auf die Kopfzeile schaltet auf das ganze Fenster; in der Sidebar unten der Weg zu den Einstellungen; Panes ohne bekanntes Verzeichnis stehen eine Stufe eingerückt unter ihrem Rechner.
 - 19.12.2026 Eingabeverzögerung gemessen und halbiert (Probe 8): schwarzer Terminalhintergrund, der mit Software-Rendering nicht gemalt wird; kein Neuzeichnen für den Tastendruck allein; Trenner als Linien statt Fensterhintergrund; Messwerkzeug `e2e/latency.sh`.
 - 19.12.2026 Panes minimieren (Strg+Shift+M), zurückholen (Strg+Shift+O, Klick in der Sidebar) und auf das ganze Fenster schalten (Strg+Shift+Z). Sidebar mit Logo aus der Go-Version, schmaler, Kante ziehbar.
 - 19.12.2026 Spezifikation ergänzt nach Rückmeldungen des Nutzers: Fenster und Bedienung, Seiten statt Dialoge, keine verlorenen Sitzungen, lokale Panes nach einem Neustart des Rechners, isolierte Panes, zentraler Agent.

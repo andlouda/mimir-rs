@@ -8,16 +8,16 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{
-    point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, Pixels, Point,
-    TestAppContext, VisualTestContext,
+    point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
 };
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::workspace::{
-    self, ClosePane, FirstPanes, MinimizePane, RestorePane, SplitDown, SplitRight, ToggleSidebar,
-    Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
+    self, ClosePane, FirstPanes, HeaderButton, MinimizePane, RestorePane, SplitDown, SplitRight,
+    ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
 };
 
 #[derive(Default)]
@@ -1700,4 +1700,187 @@ fn a_pane_chosen_in_the_sidebar_while_another_is_zoomed_is_shown(cx: &mut TestAp
 
     assert_eq!(zoomed(&mut setup), None);
     assert_eq!(setup.active(), Some(PaneId(1)));
+}
+
+/// Where a button in the header of a pane is, if the header shows it.
+fn button(setup: &mut Setup, pane: u64, button: HeaderButton) -> Option<Bounds<Pixels>> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.header_button_bounds(PaneId(pane), button)
+    })
+}
+
+/// A click of the left button in the middle of a button of a header.
+fn click_button(setup: &mut Setup, pane: u64, which: HeaderButton) {
+    let at = button(setup, pane, which)
+        .expect("the header shows the button")
+        .center();
+    setup.press(at);
+    setup.release(at);
+}
+
+/// Two presses in quick succession at one place, as a double click arrives.
+fn double_click(setup: &mut Setup, position: Point<Pixels>) {
+    for click_count in [1, 2] {
+        setup.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        setup.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+        });
+    }
+}
+
+#[gpui::test]
+fn the_header_of_a_pane_has_its_buttons_at_the_right_end(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let header = setup.header_bounds(1);
+    let order = [
+        HeaderButton::SplitRight,
+        HeaderButton::SplitDown,
+        HeaderButton::Zoom,
+        HeaderButton::Minimize,
+        HeaderButton::Close,
+    ];
+
+    let places: Vec<Bounds<Pixels>> = order
+        .iter()
+        .map(|which| button(&mut setup, 1, *which).expect("a wide header shows every button"))
+        .collect();
+
+    // Side by side in this order, as high as the header, the last one at
+    // its right end.
+    for pair in places.windows(2) {
+        assert!(near(pair[0].right(), pair[1].left()), "{pair:?}");
+    }
+    for place in &places {
+        assert!(near(place.top(), header.top()) && near(place.bottom(), header.bottom()));
+        assert!(place.left() >= header.left());
+    }
+    assert!(near(places[4].right(), header.right()));
+    // A pane that is not there has none.
+    assert_eq!(button(&mut setup, 9, HeaderButton::Close), None);
+}
+
+#[gpui::test]
+fn the_minimise_button_puts_its_pane_away(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    // Not the pane with the keyboard: the button acts on its own pane.
+    click_button(&mut setup, 1, HeaderButton::Minimize);
+
+    assert_eq!(minimised(&mut setup), [1]);
+    assert_eq!(setup.shape(), "2");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(setup.core.take(), [], "the program is not ended");
+}
+
+#[gpui::test]
+fn the_zoom_button_gives_its_pane_the_room_and_takes_it_back(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    click_button(&mut setup, 1, HeaderButton::Zoom);
+    assert_eq!(zoomed(&mut setup), Some(PaneId(1)));
+    assert_eq!(
+        setup.active(),
+        Some(PaneId(1)),
+        "the pane that is shown has the keyboard"
+    );
+
+    // The button is at the right end of the larger header now.
+    click_button(&mut setup, 1, HeaderButton::Zoom);
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(setup.shape(), "[1 2]");
+}
+
+#[gpui::test]
+fn the_close_button_asks_the_core_to_close_its_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    click_button(&mut setup, 1, HeaderButton::Close);
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
+    // The pane goes when the core says so.
+    assert_eq!(setup.shape(), "[1 2]");
+}
+
+#[gpui::test]
+fn the_split_buttons_open_a_pane_beside_and_below_their_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    click_button(&mut setup, 1, HeaderButton::SplitRight);
+    assert!(matches!(setup.core.take()[..], [Request::OpenPane { .. }]));
+    setup.announce(3);
+    assert_eq!(setup.shape(), "[1 3 2]");
+
+    click_button(&mut setup, 2, HeaderButton::SplitDown);
+    assert!(matches!(setup.core.take()[..], [Request::OpenPane { .. }]));
+    setup.announce(4);
+    assert_eq!(setup.shape(), "[1 3 {2 4}]");
+}
+
+#[gpui::test]
+fn a_press_on_a_button_does_not_take_hold_of_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let at = button(&mut setup, 1, HeaderButton::SplitDown)
+        .expect("the button")
+        .center();
+    let far = setup.zone(2, Edge::Right);
+
+    setup.press(at);
+    setup.drag_to(far);
+    setup.release(far);
+
+    assert_eq!(setup.shape(), "[1 2]", "the pane was not dragged");
+}
+
+#[gpui::test]
+fn a_narrow_pane_keeps_the_buttons_at_the_right_as_long_as_they_fit(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // Pane 1 is squeezed by the border between the panes.
+    let border = point(setup.pane_bounds(2).left(), setup.pane_bounds(2).center().y);
+    let target = point(setup.pane_bounds(1).left() + px(130.), border.y);
+    setup.press(border);
+    setup.drag_to(target);
+    setup.release(target);
+    let header = setup.header_bounds(1);
+    assert!(header.size.width < px(160.), "{header:?}");
+
+    let close = button(&mut setup, 1, HeaderButton::Close).expect("the last button stays");
+    assert!(near(close.right(), header.right()));
+    assert_eq!(button(&mut setup, 1, HeaderButton::SplitRight), None);
+    // Whatever is shown lies inside the header and leaves the title room.
+    for which in [
+        HeaderButton::SplitDown,
+        HeaderButton::Zoom,
+        HeaderButton::Minimize,
+        HeaderButton::Close,
+    ] {
+        if let Some(place) = button(&mut setup, 1, which) {
+            assert!(
+                place.left() >= header.left() + px(60.),
+                "{which:?} at {place:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_double_click_on_a_header_zooms_the_pane_and_another_takes_it_back(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let title = point(setup.header_bounds(1).left() + px(30.), setup.header(1).y);
+
+    double_click(&mut setup, title);
+    assert_eq!(zoomed(&mut setup), Some(PaneId(1)));
+    assert_eq!(setup.shape(), "[1 2]", "nothing was dragged");
+
+    let title = point(setup.header_bounds(1).left() + px(30.), setup.header(1).y);
+    double_click(&mut setup, title);
+    assert_eq!(zoomed(&mut setup), None);
 }
