@@ -43,12 +43,25 @@ pub enum ReadScope {
     All,
 }
 
+/// What is put on the host of a pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UploadSource {
+    /// A file on this machine, by its path: one that was dragged onto the
+    /// pane.
+    File { path: String },
+    /// A picture from the clipboard. `extension` says its kind: `png`,
+    /// `jpg`, `jpeg`, `gif`, `webp` or `bmp`.
+    Image { bytes: Vec<u8>, extension: String },
+}
+
 impl Request {
     /// The pane a request touches, if it names one. Whoever lets requests
     /// in from outside the window refuses the ones for an isolated pane.
     pub fn pane(&self) -> Option<PaneId> {
         match self {
             Request::ClosePane { pane }
+            | Request::UploadToPane { pane, .. }
             | Request::Input { pane, .. }
             | Request::Paste { pane, .. }
             | Request::Resize { pane, .. }
@@ -145,6 +158,10 @@ pub enum Request {
     /// The private keys on this machine a profile can name: where they
     /// are and of what kind, never what is in them.
     ListKeys {},
+    /// Puts a file or a picture on the host of a pane and types its path
+    /// there into the pane, without Enter. Only for a pane on a host: on
+    /// this machine a file has a path already.
+    UploadToPane { pane: PaneId, source: UploadSource },
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -203,6 +220,11 @@ pub enum Response {
     Host {
         name: String,
         capabilities: HostCapabilities,
+    },
+    /// The file is on the host under this path, and the path stands in the
+    /// pane.
+    Uploaded {
+        path: String,
     },
     /// The profiles that can be used. `damaged` counts the ones on disk
     /// that could not be read or would not pass the check any more; they

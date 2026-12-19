@@ -60,7 +60,14 @@ const IGNORE_HANGUP: &str = r#"trap "" HUP; exec "$@""#;
 const RUN: &str = r#"cd -- "$HOME" 2>/dev/null; exec "$@""#;
 /// Writes what it is given into the file `$1`, for its owner only, and
 /// shows it under its name only when it is complete.
-const UPLOAD: &str = r#"cd -- "$HOME" || exit 125; umask 077; directory=$(dirname -- "$1") && mkdir -p -- "$directory" && cat > "$1.part" && mv -f -- "$1.part" "$1" || { rm -f -- "$1.part"; exit 1; }"#;
+/// It prints the whole path of the file, as a program anywhere on the
+/// host needs it.
+const UPLOAD: &str = r#"cd -- "$HOME" || exit 125; umask 077; directory=$(dirname -- "$1") && mkdir -p -- "$directory" && cat > "$1.part" && mv -f -- "$1.part" "$1" || { rm -f -- "$1.part"; exit 1; }; case "$1" in /*) printf %s "$1";; *) printf %s "$HOME/$1";; esac"#;
+/// Where pictures and dropped files go on a host, below its home.
+pub const UPLOAD_DIRECTORY: &str = ".cache/mimir/paste";
+/// Removes what Mimir put into that directory more than a week ago: files
+/// with the names it gives, directly in it, and nothing else.
+const SWEEP: &str = r#"cd -- "$HOME" || exit 125; [ -d "$1" ] || exit 0; find "$1" -maxdepth 1 -type f \( -name 'paste-*' -o -name 'drop-*' \) -mtime +7 -exec rm -f -- {} +"#;
 /// Gives back the file `$1`.
 const READ: &str = r#"cd -- "$HOME" || exit 125; exec cat -- "$1""#;
 /// Starts the words after `$1` in the directory `$1`, or where the login
@@ -356,6 +363,28 @@ impl SshHost {
         }
     }
 
+    /// Puts these bytes on the host as the file `to`, for its owner only,
+    /// and gives back the whole path of the file there. A path that does
+    /// not start with a slash is below the home on the host; directories
+    /// that are missing are made, for the owner only.
+    pub async fn put(&self, content: Vec<u8>, to: &str) -> Result<String, HostError> {
+        if content.len() as u64 > MAX_UPLOAD {
+            return Err(invalid(format!(
+                "the file is larger than {MAX_UPLOAD} bytes"
+            )));
+        }
+        let path = self.side(UPLOAD, &[to], Some(content)).await?;
+        String::from_utf8(path).map_err(|_| invalid("the host named a path that is not text"))
+    }
+
+    /// Removes the pictures and files Mimir put on the host more than a
+    /// week ago. What the user or a program put beside them stays.
+    pub async fn sweep_uploads(&self) -> Result<(), HostError> {
+        self.side(SWEEP, &[UPLOAD_DIRECTORY], None)
+            .await
+            .map(|_| ())
+    }
+
     /// Runs a script with its arguments on the host, beside the sessions,
     /// over the shared connection only. `input` is what the script reads.
     async fn side(
@@ -510,7 +539,7 @@ impl Host for SshHost {
                 )));
             }
             let content = tokio::fs::read(from).await.map_err(unreadable)?;
-            self.side(UPLOAD, &[to], Some(content)).await.map(|_| ())
+            self.put(content, to).await.map(|_| ())
         })
     }
 
@@ -592,7 +621,7 @@ fn remote_command(script: &str, arguments: &[&str]) -> Result<String, HostError>
 }
 
 /// A word in single quotes for a shell.
-fn quoted(word: &str) -> Result<String, HostError> {
+pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
     if word.contains('\0') {
         return Err(invalid("a word for the host has a NUL character"));
     }

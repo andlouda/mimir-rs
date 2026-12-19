@@ -15,8 +15,9 @@ use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
 use crate::pane::{self, Closing, Command, PaneHandle};
 use crate::profiles::Profiles;
 use crate::pty::PtySize;
-use crate::ssh::{SshClient, SshHost};
+use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use mimir_proto::ssh::SshProfile;
+use mimir_proto::UploadSource;
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -150,6 +151,7 @@ impl Core {
             back: envelopes.downgrade(),
             ssh_hosts: HashMap::new(),
             retired: Vec::new(),
+            pane_hosts: HashMap::new(),
             profiles: Profiles::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             options,
@@ -228,6 +230,8 @@ struct State {
     /// Hosts whose profile has changed since. Their connections are ended
     /// with the others.
     retired: Vec<Arc<SshHost>>,
+    /// The host of every pane that is not on this machine.
+    pane_hosts: HashMap<PaneId, Arc<SshHost>>,
     /// The SSH profiles on disk.
     profiles: Profiles,
     ssh_directory: Option<PathBuf>,
@@ -299,8 +303,13 @@ impl State {
                 let _ = reply.send(self.open_pane(command, directory, session, columns, rows));
                 return;
             }
+            Request::UploadToPane { pane, source } => {
+                self.upload_to_pane(pane, source, reply);
+                return;
+            }
             Request::ClosePane { pane } => {
                 self.sessions.remove(&pane);
+                self.pane_hosts.remove(&pane);
                 match self.panes.remove(&pane) {
                     Some(handle) => handle.close(Closing::End, reply),
                     None => {
@@ -516,6 +525,81 @@ impl State {
         pane
     }
 
+    /// Puts a file or a picture on the host of a pane and types its path
+    /// into the pane. The upload goes over the connection the pane has;
+    /// the core does not wait for it.
+    fn upload_to_pane(
+        &mut self,
+        pane: PaneId,
+        source: UploadSource,
+        reply: oneshot::Sender<Response>,
+    ) {
+        if !self.panes.contains_key(&pane) {
+            let _ = reply.send(unknown(pane));
+            return;
+        }
+        let Some(host) = self.pane_hosts.get(&pane).cloned() else {
+            let _ = reply.send(error(
+                ErrorCode::Invalid,
+                "the pane is on this machine: there is no host to put a file on",
+            ));
+            return;
+        };
+        // The name on the host is Mimir's: when, a random part so that no
+        // name is guessed or met twice, and what kind of file it is.
+        let name = match upload_name(&source) {
+            Ok(name) => name,
+            Err(response) => {
+                let _ = reply.send(response);
+                return;
+            }
+        };
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            let content = match source {
+                UploadSource::Image { bytes, .. } => bytes,
+                UploadSource::File { path } => match read_upload(&path).await {
+                    Ok(content) => content,
+                    Err(response) => {
+                        let _ = reply.send(response);
+                        return;
+                    }
+                },
+            };
+            let to = format!("{UPLOAD_DIRECTORY}/{name}");
+            let path = match host.put(content, &to).await {
+                Ok(path) => path,
+                Err(HostError::Invalid(message)) => {
+                    let _ = reply.send(error(ErrorCode::Invalid, message));
+                    return;
+                }
+                Err(failure) => {
+                    let _ = reply.send(error(ErrorCode::Unavailable, failure.to_string()));
+                    return;
+                }
+            };
+            // Old uploads go while the connection is there anyway. If that
+            // fails, the upload has still happened.
+            let _ = host.sweep_uploads().await;
+            // The path is typed into the pane as one word for a shell,
+            // without Enter: the user sends it.
+            let (Ok(word), Some(back)) = (quoted(&path), back.upgrade()) else {
+                let _ = reply.send(Response::Uploaded { path });
+                return;
+            };
+            let (typed, done) = oneshot::channel();
+            let paste = Request::Paste {
+                pane,
+                text: word,
+                confirmed: true,
+            };
+            if back.send(Envelope::Request(paste, typed)).await.is_ok() {
+                let _ = done.await;
+            }
+            let _ = reply.send(Response::Uploaded { path });
+        });
+    }
+
     /// Opens a pane with a shell on the host of a profile. The first pane
     /// of a host logs in in its own terminal; the later ones share its
     /// connection.
@@ -561,13 +645,78 @@ impl State {
             scrollback: self.options.scrollback,
         };
         match host.open(spec) {
-            Ok(opened) => Response::PaneOpened {
-                pane: self.adopt(opened, size.columns, size.rows),
-            },
+            Ok(opened) => {
+                let pane = self.adopt(opened, size.columns, size.rows);
+                self.pane_hosts.insert(pane, host);
+                Response::PaneOpened { pane }
+            }
             Err(HostError::Spawn(message)) => error(ErrorCode::Spawn, message),
             Err(refused) => error(ErrorCode::Invalid, refused.to_string()),
         }
     }
+}
+
+/// The kinds of picture that are put on a host.
+const IMAGE_KINDS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// The name an upload gets on the host: `paste-` or `drop-`, the time, a
+/// random part, and for a file its own name with everything but letters,
+/// digits, dots, dashes and underscores replaced.
+fn upload_name(source: &UploadSource) -> Result<String, Response> {
+    let random = crate::store::Store::new_id()
+        .map_err(|failure| error(ErrorCode::Unavailable, failure.to_string()))?;
+    let random = &random[..8];
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    match source {
+        UploadSource::Image { bytes, extension } => {
+            if !IMAGE_KINDS.contains(&extension.as_str()) {
+                return Err(error(ErrorCode::Invalid, "this is no kind of picture"));
+            }
+            if bytes.len() as u64 > MAX_UPLOAD {
+                return Err(error(ErrorCode::Invalid, "the picture is too large"));
+            }
+            Ok(format!("paste-{time}-{random}.{extension}"))
+        }
+        UploadSource::File { path } => {
+            let own = std::path::Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let harmless: String = own
+                .chars()
+                .map(|character| {
+                    let plain = character.is_ascii_alphanumeric() || "._-".contains(character);
+                    if plain {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            // The end of the name says what kind of file it is: that part
+            // is kept when the name is long.
+            let from = harmless.len().saturating_sub(64);
+            let kept = harmless[from..].trim_start_matches('.');
+            let kept = if kept.is_empty() { "file" } else { kept };
+            Ok(format!("drop-{time}-{random}-{kept}"))
+        }
+    }
+}
+
+/// Reads a file that is to be put on a host: a regular file of at most
+/// `MAX_UPLOAD` bytes.
+async fn read_upload(path: &str) -> Result<Vec<u8>, Response> {
+    let unreadable = |_| error(ErrorCode::Invalid, "the file cannot be read");
+    let found = tokio::fs::metadata(path).await.map_err(unreadable)?;
+    if !found.is_file() {
+        return Err(error(ErrorCode::Invalid, "this is no file"));
+    }
+    if found.len() > MAX_UPLOAD {
+        return Err(error(ErrorCode::Invalid, "the file is too large"));
+    }
+    tokio::fs::read(path).await.map_err(unreadable)
 }
 
 /// Answers a request with work that reads or writes files, off the core's

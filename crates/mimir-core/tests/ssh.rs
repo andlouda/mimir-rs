@@ -19,7 +19,7 @@ use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshAuth, SshProfile};
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response, UploadSource};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -931,4 +931,266 @@ async fn the_socket_of_a_connection_may_be_as_long_as_ssh_takes_and_no_longer() 
         SshHost::new(server.profile(), one_more),
         Err(HostError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn bytes_are_put_on_the_host_and_the_host_says_where_they_are() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    let stored = host
+        .put(
+            b"not a picture".to_vec(),
+            ".cache/mimir/paste/paste-1-ab.png",
+        )
+        .await
+        .unwrap();
+
+    // The whole path, as a program in a pane needs it wherever it stands.
+    let expected = server.path("home/.cache/mimir/paste/paste-1-ab.png");
+    assert_eq!(stored, expected.to_string_lossy());
+    assert_eq!(std::fs::read(&expected).unwrap(), b"not a picture");
+    // A path that starts at the root stays as it is.
+    let elsewhere = server.path("home/elsewhere.bin");
+    let stored = host
+        .put(vec![1, 2, 3], &elsewhere.to_string_lossy())
+        .await
+        .unwrap();
+    assert_eq!(stored, elsewhere.to_string_lossy());
+}
+
+#[tokio::test]
+async fn old_uploads_are_swept_and_nothing_else_is_touched() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let directory = server.path("home/.cache/mimir/paste");
+    std::fs::create_dir_all(&directory).unwrap();
+    let old = |name: &str| {
+        let path = directory.join(name);
+        std::fs::write(&path, "x").unwrap();
+        let aged = Command::new("touch")
+            .args(["-d", "10 days ago"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(aged.success());
+        path
+    };
+    let old_paste = old("paste-1-aa.png");
+    let old_drop = old("drop-1-bb-notes.txt");
+    let old_other = old("something-of-the-users.txt");
+    let fresh = directory.join("paste-2-cc.png");
+    std::fs::write(&fresh, "x").unwrap();
+    std::fs::create_dir(directory.join("paste-directory")).unwrap();
+
+    host.sweep_uploads().await.unwrap();
+
+    assert!(!old_paste.exists() && !old_drop.exists(), "old uploads go");
+    assert!(fresh.exists(), "a fresh upload stays");
+    assert!(old_other.exists(), "what Mimir did not put there stays");
+    assert!(directory.join("paste-directory").exists());
+}
+
+/// Waits until the pane shows `needle`. A long path is broken over two
+/// rows of the terminal; the content of the pane has it whole.
+async fn shown(core: &Core, pane: PaneId, needle: &str) {
+    let found = async {
+        loop {
+            let request = Request::ReadPane {
+                pane,
+                scope: mimir_proto::ReadScope::All,
+            };
+            if let Response::PaneContent { text, .. } = core.request(request).await {
+                // Rows that the terminal broke are read as one line.
+                if text.replace('\n', "").contains(needle) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, found)
+        .await
+        .unwrap_or_else(|_| panic!("the pane never showed {needle:?}"));
+}
+
+/// Opens a pane on the test server through the core and waits for its
+/// prompt to take input.
+async fn pane_on_host(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    server: &Server,
+) -> PaneId {
+    let profile = stored_profile(core, server).await;
+    let Response::PaneOpened { pane } = open_on_host(core, &profile.id).await else {
+        panic!("no pane");
+    };
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo ready-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(events, pane, "ready-42").await;
+    pane
+}
+
+#[tokio::test]
+async fn a_dropped_file_is_put_on_the_host_of_the_pane_and_its_path_typed_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let pane = pane_on_host(&core, &mut events, &server).await;
+    let local = server.path("screen shot (1).png");
+    std::fs::write(&local, b"not a picture either").unwrap();
+
+    let request = Request::UploadToPane {
+        pane,
+        source: UploadSource::File {
+            path: local.to_string_lossy().into_owned(),
+        },
+    };
+    let Response::Uploaded { path } = core.request(request).await else {
+        panic!("not uploaded");
+    };
+
+    // On the host, under a name of Mimir's with the file's own name made
+    // harmless at its end, for its owner only.
+    let stored = std::path::PathBuf::from(&path);
+    assert_eq!(
+        stored.parent().unwrap(),
+        server.path("home/.cache/mimir/paste")
+    );
+    let name = stored.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("drop-") && name.ends_with("-screen_shot__1_.png"),
+        "{name}"
+    );
+    assert_eq!(std::fs::read(&stored).unwrap(), b"not a picture either");
+    let mode = std::fs::metadata(&stored).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    // And its path stands at the prompt of the pane, without Enter.
+    shown(&core, pane, &name).await;
+    assert_eq!(server.logins(), 1, "over the connection of the pane");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_picture_from_the_clipboard_gets_a_name_by_its_kind() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let pane = pane_on_host(&core, &mut events, &server).await;
+
+    let request = Request::UploadToPane {
+        pane,
+        source: UploadSource::Image {
+            bytes: b"\x89PNG not really".to_vec(),
+            extension: "png".to_owned(),
+        },
+    };
+    let Response::Uploaded { path } = core.request(request).await else {
+        panic!("not uploaded");
+    };
+
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        name.starts_with("paste-") && name.ends_with(".png"),
+        "{name}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG not really");
+    shown(&core, pane, &name).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn what_cannot_be_uploaded_is_refused_and_nothing_is_typed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let pane = pane_on_host(&core, &mut events, &server).await;
+    let invalid = |response: &Response| {
+        matches!(
+            response,
+            Response::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        )
+    };
+    let image = |extension: &str| Request::UploadToPane {
+        pane,
+        source: UploadSource::Image {
+            bytes: vec![1, 2, 3],
+            extension: extension.to_owned(),
+        },
+    };
+
+    // A kind of picture that is none, and one that is a path.
+    for extension in ["exe", "", "png/../../x", "PNG "] {
+        let refused = core.request(image(extension)).await;
+        assert!(invalid(&refused), "{extension:?}: {refused:?}");
+    }
+    // A file that is not there, and a directory.
+    for path in ["/nonexistent/file.png", "/tmp"] {
+        let request = Request::UploadToPane {
+            pane,
+            source: UploadSource::File { path: path.into() },
+        };
+        let refused = core.request(request).await;
+        assert!(invalid(&refused), "{path}: {refused:?}");
+    }
+    // A pane on this machine has no host to put a file on.
+    let Response::PaneOpened { pane: local } = core
+        .request(Request::OpenPane {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "sleep 600".into()]),
+            directory: None,
+            session: None,
+            columns: 80,
+            rows: 24,
+        })
+        .await
+    else {
+        panic!("no local pane");
+    };
+    let request = Request::UploadToPane {
+        pane: local,
+        source: UploadSource::Image {
+            bytes: vec![1],
+            extension: "png".into(),
+        },
+    };
+    assert!(invalid(&core.request(request).await));
+    let unknown = Request::UploadToPane {
+        pane: PaneId(99),
+        source: UploadSource::Image {
+            bytes: vec![1],
+            extension: "png".into(),
+        },
+    };
+    assert!(matches!(
+        core.request(unknown).await,
+        Response::Error {
+            code: ErrorCode::UnknownPane,
+            ..
+        }
+    ));
+    // Nothing arrived on the host.
+    assert!(!server.path("home/.cache").exists());
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
