@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod control;
 pub mod ssh;
 
 /// Names a pane for as long as the core runs. Never reused.

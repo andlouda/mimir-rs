@@ -1,0 +1,648 @@
+//! The control interface as it is on the wire: one JSON object per line.
+//! Clients outside this repository rely on it, so a change here is a change
+//! of the interface and needs a new `PROTOCOL`.
+
+use std::fmt::Debug;
+
+use mimir_proto::control::{
+    ClientMessage, Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
+    MAX_LINE, PROTOCOL,
+};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+
+/// `message` is written as exactly `wire` and read back from it.
+fn pinned<T>(message: &T, wire: &str)
+where
+    T: Serialize + DeserializeOwned + PartialEq + Debug,
+{
+    assert_eq!(serde_json::to_string(message).unwrap(), wire);
+    assert_eq!(&serde_json::from_str::<T>(wire).unwrap(), message, "{wire}");
+}
+
+/// `wire` is not read as a `T`.
+fn refused<T: DeserializeOwned + Debug>(wire: &str) {
+    let read: Result<T, _> = serde_json::from_str(wire);
+    assert!(read.is_err(), "{wire} was read as {read:?}");
+}
+
+/// The place of a tool among the variants. A new tool does not compile
+/// until it stands here, and the tests below then ask for it in
+/// `every_tool` and in the table of levels.
+fn place(tool: &Tool) -> usize {
+    match tool {
+        Tool::ListPanes {} => 0,
+        Tool::ReadPane { .. } => 1,
+        Tool::FocusPane { .. } => 2,
+        Tool::OpenPane { .. } => 3,
+        Tool::MinimizePane { .. } => 4,
+        Tool::RestorePane { .. } => 5,
+        Tool::ZoomPane { .. } => 6,
+        Tool::WriteText { .. } => 7,
+        Tool::SendEnter { .. } => 8,
+        Tool::ClosePane { .. } => 9,
+    }
+}
+
+/// One call of every tool, in the order of the variants, with its line.
+fn every_tool() -> Vec<(Tool, &'static str)> {
+    vec![
+        (Tool::ListPanes {}, r#"{"type":"list_panes"}"#),
+        (
+            Tool::ReadPane {
+                pane: 3,
+                what: ReadWhat::Screen,
+            },
+            r#"{"type":"read_pane","pane":3,"what":"screen"}"#,
+        ),
+        (
+            Tool::FocusPane { pane: 3 },
+            r#"{"type":"focus_pane","pane":3}"#,
+        ),
+        (
+            Tool::OpenPane {
+                beside: Some(3),
+                side: Some(Side::Right),
+            },
+            r#"{"type":"open_pane","beside":3,"side":"right"}"#,
+        ),
+        (
+            Tool::MinimizePane { pane: 3 },
+            r#"{"type":"minimize_pane","pane":3}"#,
+        ),
+        (
+            Tool::RestorePane { pane: 3 },
+            r#"{"type":"restore_pane","pane":3}"#,
+        ),
+        (
+            Tool::ZoomPane { pane: 3 },
+            r#"{"type":"zoom_pane","pane":3}"#,
+        ),
+        (
+            Tool::WriteText {
+                pane: 3,
+                text: "ls -la".into(),
+            },
+            r#"{"type":"write_text","pane":3,"text":"ls -la"}"#,
+        ),
+        (
+            Tool::SendEnter { pane: 3 },
+            r#"{"type":"send_enter","pane":3}"#,
+        ),
+        (
+            Tool::ClosePane { pane: 3 },
+            r#"{"type":"close_pane","pane":3}"#,
+        ),
+    ]
+}
+
+fn write(text: &str) -> Tool {
+    Tool::WriteText {
+        pane: 1,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn the_version_and_the_longest_line() {
+    assert_eq!(PROTOCOL, 1);
+    assert_eq!(MAX_LINE, 4 * 1024 * 1024);
+}
+
+#[test]
+fn every_tool_on_the_wire() {
+    for (tool, wire) in every_tool() {
+        pinned(&tool, wire);
+    }
+}
+
+#[test]
+fn the_other_forms_of_the_tools() {
+    pinned(
+        &Tool::ReadPane {
+            pane: 0,
+            what: ReadWhat::Scrollback,
+        },
+        r#"{"type":"read_pane","pane":0,"what":"scrollback"}"#,
+    );
+    pinned(
+        &Tool::ReadPane {
+            pane: u64::MAX,
+            what: ReadWhat::LastOutput,
+        },
+        r#"{"type":"read_pane","pane":18446744073709551615,"what":"last_output"}"#,
+    );
+    // A pane that is opened without saying where.
+    pinned(
+        &Tool::OpenPane {
+            beside: None,
+            side: None,
+        },
+        r#"{"type":"open_pane"}"#,
+    );
+    pinned(
+        &Tool::OpenPane {
+            beside: Some(3),
+            side: Some(Side::Below),
+        },
+        r#"{"type":"open_pane","beside":3,"side":"below"}"#,
+    );
+    pinned(
+        &Tool::OpenPane {
+            beside: Some(3),
+            side: None,
+        },
+        r#"{"type":"open_pane","beside":3}"#,
+    );
+    // Said aloud, "nowhere" reads the same as left out.
+    assert_eq!(
+        serde_json::from_str::<Tool>(r#"{"type":"open_pane","beside":null,"side":null}"#).unwrap(),
+        Tool::OpenPane {
+            beside: None,
+            side: None,
+        }
+    );
+    pinned(
+        &write("größer ✓ \"quoted\" a\\b\tc"),
+        r#"{"type":"write_text","pane":1,"text":"größer ✓ \"quoted\" a\\b\tc"}"#,
+    );
+}
+
+#[test]
+fn the_names_are_those_of_all_variants() {
+    let tools = every_tool();
+
+    // Every variant once, in order.
+    let places: Vec<usize> = tools.iter().map(|(tool, _)| place(tool)).collect();
+    assert_eq!(places, (0..Tool::NAMES.len()).collect::<Vec<_>>());
+
+    for ((tool, wire), name) in tools.iter().zip(Tool::NAMES) {
+        assert_eq!(tool.name(), name);
+        let line: Value = serde_json::from_str(wire).unwrap();
+        assert_eq!(line["type"], name, "{wire}");
+    }
+}
+
+#[test]
+fn the_level_of_every_tool() {
+    let screen = |what| Tool::ReadPane { pane: 1, what };
+    let table = [
+        (Tool::ListPanes {}, Level::Read),
+        (screen(ReadWhat::Screen), Level::Read),
+        (screen(ReadWhat::Scrollback), Level::Read),
+        (screen(ReadWhat::LastOutput), Level::Read),
+        (Tool::FocusPane { pane: 1 }, Level::Navigate),
+        (
+            Tool::OpenPane {
+                beside: None,
+                side: None,
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::OpenPane {
+                beside: Some(1),
+                side: Some(Side::Below),
+            },
+            Level::Navigate,
+        ),
+        (Tool::MinimizePane { pane: 1 }, Level::Navigate),
+        (Tool::RestorePane { pane: 1 }, Level::Navigate),
+        (Tool::ZoomPane { pane: 1 }, Level::Navigate),
+        // Plain text, however long or strange, is only written.
+        (write(""), Level::Write),
+        (write("cargo test --workspace"), Level::Write),
+        (write("größer ✓ 日本語"), Level::Write),
+        (write("a\tb"), Level::Write),
+        (write("rm -rf / # still only text"), Level::Write),
+        // A line break is Enter, in every form it has.
+        (write("ls\n"), Level::Run),
+        (write("ls\r"), Level::Run),
+        (write("a\r\nb"), Level::Run),
+        (write("\nls"), Level::Run),
+        (write("a\u{0B}b"), Level::Run),
+        (write("a\u{0C}b"), Level::Run),
+        (write("a\u{85}b"), Level::Run),
+        (write("a\u{2028}b"), Level::Run),
+        (write("a\u{2029}b"), Level::Run),
+        // Other control characters are key presses, not text.
+        (write("\u{03}"), Level::Run),
+        (write("exit\u{04}"), Level::Run),
+        (write("a\u{0F}"), Level::Run),
+        (write("\u{1B}[201~ls"), Level::Run),
+        (write("a\u{7F}"), Level::Run),
+        (write("a\u{9B}b"), Level::Run),
+        (write("\u{0}"), Level::Run),
+        (Tool::SendEnter { pane: 1 }, Level::Run),
+        (Tool::ClosePane { pane: 1 }, Level::Run),
+    ];
+
+    // No variant is missing from the table.
+    let mut places: Vec<usize> = table.iter().map(|(tool, _)| place(tool)).collect();
+    places.sort_unstable();
+    places.dedup();
+    assert_eq!(places, (0..Tool::NAMES.len()).collect::<Vec<_>>());
+
+    for (tool, level) in &table {
+        assert_eq!(tool.level(), *level, "{tool:?}");
+    }
+}
+
+#[test]
+fn the_pane_a_tool_touches() {
+    assert_eq!(Tool::ListPanes {}.pane(), None);
+    assert_eq!(
+        Tool::OpenPane {
+            beside: None,
+            side: None,
+        }
+        .pane(),
+        None
+    );
+    assert_eq!(
+        Tool::OpenPane {
+            beside: Some(8),
+            side: Some(Side::Right),
+        }
+        .pane(),
+        Some(8)
+    );
+    for (tool, _) in every_tool() {
+        match tool {
+            Tool::ListPanes {} => {}
+            other => assert_eq!(other.pane(), Some(3), "{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_level_is_its_number() {
+    let numbers: Vec<u8> = Level::ALL.iter().map(|level| level.number()).collect();
+    assert_eq!(numbers, [1, 2, 3, 4]);
+    pinned(&Level::Read, "1");
+    pinned(&Level::Navigate, "2");
+    pinned(&Level::Write, "3");
+    pinned(&Level::Run, "4");
+    assert!(Level::Read < Level::Navigate);
+    assert!(Level::Navigate < Level::Write);
+    assert!(Level::Write < Level::Run);
+}
+
+#[test]
+fn a_level_of_0_or_5_is_refused() {
+    for wire in [
+        "0", "5", "-1", "255", "256", "1.0", "1.5", "\"1\"", "\"read\"", "null", "true", "[1]",
+        "{}",
+    ] {
+        refused::<Level>(wire);
+    }
+}
+
+#[test]
+fn the_levels_that_are_on_at_first() {
+    let levels = Levels::default();
+
+    assert_eq!(
+        levels,
+        Levels {
+            read: true,
+            navigate: true,
+            write: false,
+            run: false,
+        }
+    );
+    assert!(levels.allows(Level::Read));
+    assert!(levels.allows(Level::Navigate));
+    assert!(!levels.allows(Level::Write));
+    assert!(!levels.allows(Level::Run));
+    pinned(
+        &levels,
+        r#"{"read":true,"navigate":true,"write":false,"run":false}"#,
+    );
+}
+
+#[test]
+fn every_level_has_its_own_switch() {
+    let only_run = Levels {
+        read: false,
+        navigate: false,
+        write: false,
+        run: true,
+    };
+
+    assert!(only_run.allows(Level::Run));
+    for lower in [Level::Read, Level::Navigate, Level::Write] {
+        assert!(!only_run.allows(lower), "{lower:?}");
+    }
+    let all = Levels {
+        read: true,
+        navigate: true,
+        write: true,
+        run: true,
+    };
+    for level in Level::ALL {
+        assert!(all.allows(level), "{level:?}");
+    }
+}
+
+#[test]
+fn what_a_client_says() {
+    pinned(
+        &ClientMessage::Hello {
+            protocol: PROTOCOL,
+            role: "mcp".into(),
+            name: "claude-code".into(),
+        },
+        r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code"}"#,
+    );
+    pinned(
+        &ClientMessage::Call {
+            id: 7,
+            tool: Tool::ReadPane {
+                pane: 3,
+                what: ReadWhat::Screen,
+            },
+        },
+        r#"{"type":"call","id":7,"tool":{"type":"read_pane","pane":3,"what":"screen"}}"#,
+    );
+    pinned(
+        &ClientMessage::Call {
+            id: u64::MAX,
+            tool: Tool::ListPanes {},
+        },
+        r#"{"type":"call","id":18446744073709551615,"tool":{"type":"list_panes"}}"#,
+    );
+    // Every tool travels inside a call as it stands alone.
+    for (tool, wire) in every_tool() {
+        pinned(
+            &ClientMessage::Call { id: 1, tool },
+            &format!(r#"{{"type":"call","id":1,"tool":{wire}}}"#),
+        );
+    }
+}
+
+#[test]
+fn what_mimir_answers() {
+    pinned(
+        &ServerMessage::Welcome {
+            protocol: PROTOCOL,
+            levels: Levels::default(),
+            guide: "Read first.".into(),
+        },
+        concat!(
+            r#"{"type":"welcome","protocol":1,"#,
+            r#""levels":{"read":true,"navigate":true,"write":false,"run":false},"#,
+            r#""guide":"Read first."}"#
+        ),
+    );
+    pinned(&ServerMessage::Done { id: 7 }, r#"{"type":"done","id":7}"#);
+    pinned(
+        &ServerMessage::Panes {
+            id: 7,
+            panes: vec![
+                PaneInfo {
+                    pane: 1,
+                    title: "vim".into(),
+                    host: "pi".into(),
+                    active: true,
+                    minimized: false,
+                    zoomed: false,
+                },
+                PaneInfo {
+                    pane: 4,
+                    title: String::new(),
+                    host: String::new(),
+                    active: false,
+                    minimized: true,
+                    zoomed: true,
+                },
+            ],
+            isolated: 2,
+        },
+        concat!(
+            r#"{"type":"panes","id":7,"panes":["#,
+            r#"{"pane":1,"title":"vim","host":"pi","#,
+            r#""active":true,"minimized":false,"zoomed":false},"#,
+            r#"{"pane":4,"title":"","host":"","active":false,"minimized":true,"zoomed":true}"#,
+            r#"],"isolated":2}"#
+        ),
+    );
+    pinned(
+        &ServerMessage::Panes {
+            id: 8,
+            panes: Vec::new(),
+            isolated: 0,
+        },
+        r#"{"type":"panes","id":8,"panes":[],"isolated":0}"#,
+    );
+    pinned(
+        &ServerMessage::Content {
+            id: 7,
+            pane: 3,
+            text: "$ ls\nCargo.toml".into(),
+            complete: true,
+        },
+        r#"{"type":"content","id":7,"pane":3,"text":"$ ls\nCargo.toml","complete":true}"#,
+    );
+    pinned(
+        &ServerMessage::Content {
+            id: 9,
+            pane: 3,
+            text: String::new(),
+            complete: false,
+        },
+        r#"{"type":"content","id":9,"pane":3,"text":"","complete":false}"#,
+    );
+    pinned(
+        &ServerMessage::Opened { id: 7, pane: 9 },
+        r#"{"type":"opened","id":7,"pane":9}"#,
+    );
+    pinned(
+        &ServerMessage::Refused {
+            id: Some(7),
+            code: RefusalCode::Level,
+            message: "level 3 is off".into(),
+        },
+        r#"{"type":"refused","id":7,"code":"level","message":"level 3 is off"}"#,
+    );
+    pinned(
+        &ServerMessage::Refused {
+            id: None,
+            code: RefusalCode::Disabled,
+            message: "switched off".into(),
+        },
+        r#"{"type":"refused","id":null,"code":"disabled","message":"switched off"}"#,
+    );
+}
+
+#[test]
+fn a_refusal_that_belongs_to_no_call_may_leave_the_id_out() {
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(r#"{"type":"refused","code":"busy","message":"m"}"#)
+            .unwrap(),
+        ServerMessage::Refused {
+            id: None,
+            code: RefusalCode::Busy,
+            message: "m".into(),
+        }
+    );
+}
+
+#[test]
+fn the_words_of_the_small_types() {
+    pinned(&RefusalCode::Disabled, r#""disabled""#);
+    pinned(&RefusalCode::Level, r#""level""#);
+    pinned(&RefusalCode::Isolated, r#""isolated""#);
+    pinned(&RefusalCode::UnknownPane, r#""unknown_pane""#);
+    pinned(&RefusalCode::NotConfirmed, r#""not_confirmed""#);
+    pinned(&RefusalCode::Invalid, r#""invalid""#);
+    pinned(&RefusalCode::Busy, r#""busy""#);
+    pinned(&RefusalCode::Protocol, r#""protocol""#);
+    pinned(&Side::Right, r#""right""#);
+    pinned(&Side::Below, r#""below""#);
+    pinned(&ReadWhat::Screen, r#""screen""#);
+    pinned(&ReadWhat::Scrollback, r#""scrollback""#);
+    pinned(&ReadWhat::LastOutput, r#""last_output""#);
+    refused::<RefusalCode>(r#""forbidden""#);
+    refused::<RefusalCode>(r#""Level""#);
+    refused::<Side>(r#""left""#);
+    refused::<ReadWhat>(r#""all""#);
+}
+
+#[test]
+fn a_pane_as_a_client_is_told_about_it() {
+    pinned(
+        &PaneInfo {
+            pane: 12,
+            title: "claude — mimir-rs".into(),
+            host: "build.example".into(),
+            active: false,
+            minimized: false,
+            zoomed: true,
+        },
+        concat!(
+            r#"{"pane":12,"title":"claude — mimir-rs","host":"build.example","#,
+            r#""active":false,"minimized":false,"zoomed":true}"#
+        ),
+    );
+    refused::<PaneInfo>(r#"{"pane":12,"title":"t","host":"h","active":false,"minimized":false}"#);
+}
+
+#[test]
+fn unknown_fields_are_refused() {
+    refused::<Tool>(r#"{"type":"list_panes","all":true}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":1,"force":true}"#);
+    refused::<Tool>(r#"{"type":"read_pane","pane":1,"what":"screen","isolated":true}"#);
+    refused::<Tool>(r#"{"type":"write_text","pane":1,"text":"x","confirmed":true}"#);
+    refused::<Tool>(r#"{"type":"open_pane","command":["sh"]}"#);
+    refused::<ClientMessage>(
+        r#"{"type":"hello","protocol":1,"role":"mcp","name":"x","token":"y"}"#,
+    );
+    refused::<ClientMessage>(
+        r#"{"type":"call","id":1,"tool":{"type":"list_panes"},"confirmed":true}"#,
+    );
+    refused::<ClientMessage>(
+        r#"{"type":"call","id":1,"tool":{"type":"send_enter","pane":1,"confirmed":true}}"#,
+    );
+    refused::<ServerMessage>(r#"{"type":"done","id":1,"note":"x"}"#);
+    refused::<ServerMessage>(r#"{"type":"opened","id":1,"pane":2,"title":"x"}"#);
+    refused::<ServerMessage>(concat!(
+        r#"{"type":"welcome","protocol":1,"guide":"g","#,
+        r#""levels":{"read":true,"navigate":true,"write":false,"run":false,"admin":true}}"#
+    ));
+    refused::<Levels>(r#"{"read":true,"navigate":true,"write":false,"run":false,"admin":true}"#);
+    refused::<PaneInfo>(concat!(
+        r#"{"pane":1,"title":"t","host":"h","active":true,"minimized":false,"zoomed":false,"#,
+        r#""directory":"/home/user"}"#
+    ));
+}
+
+#[test]
+fn unknown_tools_and_messages_are_refused() {
+    refused::<Tool>(r#"{"type":"format_disk"}"#);
+    refused::<Tool>(r#"{"type":"run_command","pane":1,"command":"ls"}"#);
+    refused::<Tool>(r#"{"type":"set_isolated","pane":1,"isolated":false}"#);
+    refused::<Tool>(r#"{"type":"ListPanes"}"#);
+    refused::<Tool>(r#"{"type":"list-panes"}"#);
+    refused::<ClientMessage>(r#"{"type":"call","id":1,"tool":{"type":"format_disk"}}"#);
+    refused::<ClientMessage>(r#"{"type":"shutdown"}"#);
+    refused::<ClientMessage>(r#"{"type":"done","id":1}"#);
+    refused::<ServerMessage>(r#"{"type":"call","id":1,"tool":{"type":"list_panes"}}"#);
+    refused::<ServerMessage>(r#"{"type":"error","code":"invalid","message":"m"}"#);
+}
+
+#[test]
+fn a_missing_type_is_refused() {
+    refused::<Tool>(r#"{"pane":1}"#);
+    refused::<Tool>(r#"{}"#);
+    refused::<Tool>(r#"{"Type":"list_panes"}"#);
+    refused::<ClientMessage>(r#"{"id":1,"tool":{"type":"list_panes"}}"#);
+    refused::<ClientMessage>(r#"{"type":"call","id":1,"tool":{"pane":1}}"#);
+    refused::<ClientMessage>(r#"{"protocol":1,"role":"mcp","name":"x"}"#);
+    refused::<ServerMessage>(r#"{"id":1}"#);
+    refused::<ServerMessage>(r#"{"id":1,"pane":2,"text":"t","complete":true}"#);
+}
+
+#[test]
+fn missing_and_misshapen_fields_are_refused() {
+    refused::<Tool>(r#"{"type":"focus_pane"}"#);
+    refused::<Tool>(r#"{"type":"read_pane","pane":1}"#);
+    refused::<Tool>(r#"{"type":"read_pane","what":"screen"}"#);
+    refused::<Tool>(r#"{"type":"read_pane","pane":1,"what":"everything"}"#);
+    refused::<Tool>(r#"{"type":"write_text","pane":1}"#);
+    refused::<Tool>(r#"{"type":"write_text","pane":1,"text":7}"#);
+    refused::<Tool>(r#"{"type":"write_text","pane":1,"text":null}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":-1}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":"1"}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":1.5}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":null}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":18446744073709551616}"#);
+    refused::<Tool>(r#"{"type":"open_pane","side":"left"}"#);
+    refused::<Tool>(r#"{"type":"open_pane","beside":"1"}"#);
+    refused::<Tool>(r#""list_panes""#);
+    refused::<ClientMessage>(r#"{"type":"hello","role":"mcp","name":"x"}"#);
+    refused::<ClientMessage>(r#"{"type":"hello","protocol":"1","role":"mcp","name":"x"}"#);
+    refused::<ClientMessage>(r#"{"type":"hello","protocol":-1,"role":"mcp","name":"x"}"#);
+    refused::<ClientMessage>(r#"{"type":"call","tool":{"type":"list_panes"}}"#);
+    refused::<ClientMessage>(r#"{"type":"call","id":-1,"tool":{"type":"list_panes"}}"#);
+    refused::<ClientMessage>(r#"{"type":"call","id":1}"#);
+    refused::<ClientMessage>(r#"{"type":"call","id":1,"tool":"list_panes"}"#);
+    refused::<ServerMessage>(r#"{"type":"done"}"#);
+    refused::<ServerMessage>(r#"{"type":"refused","id":1,"code":"forbidden","message":"m"}"#);
+    refused::<ServerMessage>(r#"{"type":"refused","id":1,"code":"level"}"#);
+    refused::<ServerMessage>(r#"{"type":"content","id":1,"pane":2,"text":"t"}"#);
+    refused::<ServerMessage>(r#"{"type":"panes","id":1,"panes":[],"isolated":-1}"#);
+    refused::<Levels>(r#"{"read":true,"navigate":true,"write":false}"#);
+    refused::<Levels>(r#"{"read":1,"navigate":1,"write":0,"run":0}"#);
+}
+
+#[test]
+fn a_message_is_one_line_whatever_its_text() {
+    let content = ServerMessage::Content {
+        id: 1,
+        pane: 2,
+        text: "a\nb\r\nc\u{2028}d\u{85}e\u{0}f".into(),
+        complete: true,
+    };
+    let call = ClientMessage::Call {
+        id: 1,
+        tool: write("a\nb\rc"),
+    };
+
+    let content_line = serde_json::to_string(&content).unwrap();
+    let call_line = serde_json::to_string(&call).unwrap();
+
+    for line in [&content_line, &call_line] {
+        assert!(!line.contains('\n'), "{line:?}");
+        assert!(!line.contains('\r'), "{line:?}");
+    }
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&content_line).unwrap(),
+        content
+    );
+    assert_eq!(
+        serde_json::from_str::<ClientMessage>(&call_line).unwrap(),
+        call
+    );
+}

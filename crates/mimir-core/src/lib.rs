@@ -3,9 +3,12 @@
 pub mod control;
 mod core;
 pub mod host;
+pub mod mcp;
 mod pane;
 pub mod pty;
 pub mod ssh;
+pub mod ssh_profile;
+pub mod store;
 pub mod tmux;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};

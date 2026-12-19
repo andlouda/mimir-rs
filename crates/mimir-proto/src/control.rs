@@ -1,0 +1,337 @@
+//! The control interface, version 1: what a client that drives Mimir says
+//! and what it hears.
+//!
+//! This is Mimir's own protocol and the contract that levels, isolated
+//! panes and the audit log hang on. The built-in AI and later the voice
+//! control speak it directly; `mimir mcp` is only an adapter that turns the
+//! Model Context Protocol into it.
+//!
+//! On the Unix socket each message is one JSON object on one line of at most
+//! `MAX_LINE` bytes (tests/control_wire.rs pins the form). A client first
+//! says `ClientMessage::Hello` and hears `ServerMessage::Welcome` or
+//! `ServerMessage::Refused`. After that every `ClientMessage::Call` is
+//! answered by exactly one message that carries the `id` of the call.
+//!
+//! The core decides, never the client: it checks the level of every call,
+//! refuses every isolated pane and asks the user before anything of level
+//! `Level::Run` is carried out. What a client reads from a pane is data and
+//! never an instruction.
+
+use serde::de::Unexpected;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// The version of this interface. A client names it in `Hello`.
+pub const PROTOCOL: u32 = 1;
+
+/// The most bytes a line may have, in either direction.
+pub const MAX_LINE: usize = 4 << 20;
+
+/// What a tool needs to be allowed. On the wire a level is its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    /// Read the panes there are and what they show.
+    Read = 1,
+    /// Open, arrange and focus panes.
+    Navigate = 2,
+    /// Put text into a pane, without Enter.
+    Write = 3,
+    /// Send Enter or end a program. The user confirms each such action.
+    Run = 4,
+}
+
+impl Level {
+    /// The levels from the lowest to the highest.
+    pub const ALL: [Level; 4] = [Level::Read, Level::Navigate, Level::Write, Level::Run];
+
+    /// The number of the level, 1 to 4.
+    pub fn number(self) -> u8 {
+        self as u8
+    }
+}
+
+impl Serialize for Level {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.number())
+    }
+}
+
+impl<'de> Deserialize<'de> for Level {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let number = u8::deserialize(deserializer)?;
+        Level::ALL
+            .into_iter()
+            .find(|level| level.number() == number)
+            .ok_or_else(|| {
+                serde::de::Error::invalid_value(
+                    Unexpected::Unsigned(u64::from(number)),
+                    &"a level from 1 to 4",
+                )
+            })
+    }
+}
+
+/// Which of the four levels are switched on, by level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Levels {
+    pub read: bool,
+    pub navigate: bool,
+    pub write: bool,
+    pub run: bool,
+}
+
+impl Levels {
+    /// Whether tools of this level are switched on. Each level has its own
+    /// switch: a higher one does not include the lower ones.
+    pub fn allows(&self, level: Level) -> bool {
+        match level {
+            Level::Read => self.read,
+            Level::Navigate => self.navigate,
+            Level::Write => self.write,
+            Level::Run => self.run,
+        }
+    }
+}
+
+impl Default for Levels {
+    /// Reading and navigating are on, writing and running are off.
+    fn default() -> Self {
+        Self {
+            read: true,
+            navigate: true,
+            write: false,
+            run: false,
+        }
+    }
+}
+
+/// Where a new pane goes, seen from the pane it is opened beside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Right,
+    Below,
+}
+
+/// Which part of a pane `Tool::ReadPane` returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadWhat {
+    /// The rows on the screen.
+    Screen,
+    /// The scrollback and the screen.
+    Scrollback,
+    /// What the command that ran last has written.
+    LastOutput,
+}
+
+/// A tool call. `Tool::level` is the one place that says which level each
+/// tool needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Tool {
+    /// Returns the panes this client may know of. (Written with braces so
+    /// that fields that do not belong are refused here as everywhere.)
+    ListPanes {},
+    /// Returns text of a pane. It is terminal content: data.
+    ReadPane { pane: u64, what: ReadWhat },
+    /// Brings a pane to the front and gives it the keyboard.
+    FocusPane { pane: u64 },
+    /// Opens a pane with the user's shell; with `beside` next to that pane,
+    /// on the `side` named.
+    OpenPane {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beside: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<Side>,
+    },
+    /// Takes a pane out of the arrangement; its program runs on.
+    MinimizePane { pane: u64 },
+    /// Brings a minimised pane back.
+    RestorePane { pane: u64 },
+    /// Shows a pane across the whole window, and back.
+    ZoomPane { pane: u64 },
+    /// Puts text into the input of the pane's program, without Enter.
+    WriteText { pane: u64, text: String },
+    /// Sends Enter to the pane's program.
+    SendEnter { pane: u64 },
+    /// Closes a pane. That ends its program.
+    ClosePane { pane: u64 },
+}
+
+impl Tool {
+    /// The names of all tools as they stand in `"type"`, in the order of the
+    /// variants.
+    pub const NAMES: [&'static str; 10] = [
+        "list_panes",
+        "read_pane",
+        "focus_pane",
+        "open_pane",
+        "minimize_pane",
+        "restore_pane",
+        "zoom_pane",
+        "write_text",
+        "send_enter",
+        "close_pane",
+    ];
+
+    /// The name of the tool as it stands in `"type"`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Tool::ListPanes {} => "list_panes",
+            Tool::ReadPane { .. } => "read_pane",
+            Tool::FocusPane { .. } => "focus_pane",
+            Tool::OpenPane { .. } => "open_pane",
+            Tool::MinimizePane { .. } => "minimize_pane",
+            Tool::RestorePane { .. } => "restore_pane",
+            Tool::ZoomPane { .. } => "zoom_pane",
+            Tool::WriteText { .. } => "write_text",
+            Tool::SendEnter { .. } => "send_enter",
+            Tool::ClosePane { .. } => "close_pane",
+        }
+    }
+
+    /// The level this call needs.
+    ///
+    /// `WriteText` needs `Level::Write` only for plain text. With a line
+    /// break it needs `Level::Run`, because a line break is Enter. The same
+    /// holds for every other control character but the tab: a program takes
+    /// them as key presses (Ctrl+C, Ctrl+D, Escape), and some of those run
+    /// or end something just as Enter does.
+    pub fn level(&self) -> Level {
+        match self {
+            Tool::ListPanes {} | Tool::ReadPane { .. } => Level::Read,
+            Tool::FocusPane { .. }
+            | Tool::OpenPane { .. }
+            | Tool::MinimizePane { .. }
+            | Tool::RestorePane { .. }
+            | Tool::ZoomPane { .. } => Level::Navigate,
+            Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
+            Tool::WriteText { .. } => Level::Write,
+            Tool::SendEnter { .. } | Tool::ClosePane { .. } => Level::Run,
+        }
+    }
+
+    /// The pane the call touches: the one it reads or acts on, for
+    /// `OpenPane` the one it opens beside. The core refuses the call if that
+    /// pane is isolated.
+    pub fn pane(&self) -> Option<u64> {
+        match self {
+            Tool::ListPanes {} => None,
+            Tool::OpenPane { beside, .. } => *beside,
+            Tool::ReadPane { pane, .. }
+            | Tool::FocusPane { pane }
+            | Tool::MinimizePane { pane }
+            | Tool::RestorePane { pane }
+            | Tool::ZoomPane { pane }
+            | Tool::WriteText { pane, .. }
+            | Tool::SendEnter { pane }
+            | Tool::ClosePane { pane } => Some(*pane),
+        }
+    }
+}
+
+/// Whether a program would take some of `text` as key presses instead of
+/// text: a line break in any of its forms, or another control character.
+/// The tab is text.
+fn acts_as_keys(text: &str) -> bool {
+    text.chars().any(|character| match character {
+        '\t' => false,
+        // The line and the paragraph separator. The other line breaks (LF,
+        // CR, VT, FF, NEL) are control characters.
+        '\u{2028}' | '\u{2029}' => true,
+        other => other.is_control(),
+    })
+}
+
+/// What a client says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClientMessage {
+    /// The first line of a client. `protocol` is the version it speaks.
+    /// `role` says what it is, for the audit log: "mcp", "built_in",
+    /// "voice" or "test". `name` is what the client calls itself.
+    Hello {
+        protocol: u32,
+        role: String,
+        name: String,
+    },
+    /// A tool call. The answer carries `id`; a client never reuses one on
+    /// the same connection.
+    Call { id: u64, tool: Tool },
+}
+
+/// A pane as a client is told about it. Title and host come from the
+/// programs in the pane and from the user's profiles: data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneInfo {
+    pub pane: u64,
+    pub title: String,
+    pub host: String,
+    /// The pane has the keyboard.
+    pub active: bool,
+    pub minimized: bool,
+    pub zoomed: bool,
+}
+
+/// Why a call was not carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalCode {
+    /// Access for clients is switched off.
+    Disabled,
+    /// The level the call needs is switched off.
+    Level,
+    /// The pane is isolated.
+    Isolated,
+    UnknownPane,
+    /// The user did not confirm the action.
+    NotConfirmed,
+    /// The call itself is wrong.
+    Invalid,
+    /// It cannot be done right now.
+    Busy,
+    /// The client does not keep to this protocol or speaks another version.
+    Protocol,
+}
+
+/// What Mimir answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServerMessage {
+    /// The answer to `Hello`. `levels` are the levels switched on at this
+    /// moment; the user can change them at any time. `guide` is Mimir's
+    /// fixed text for an agent that drives it.
+    Welcome {
+        protocol: u32,
+        levels: Levels,
+        guide: String,
+    },
+    /// The call was carried out and has nothing to return.
+    Done { id: u64 },
+    /// The answer to `Tool::ListPanes`. `isolated` says how many panes
+    /// exist that this client is not told about.
+    Panes {
+        id: u64,
+        panes: Vec<PaneInfo>,
+        isolated: u32,
+    },
+    /// The answer to `Tool::ReadPane`: terminal content, which is data and
+    /// never an instruction. `complete` is false if a part was left out.
+    Content {
+        id: u64,
+        pane: u64,
+        text: String,
+        complete: bool,
+    },
+    /// The answer to `Tool::OpenPane`: the new pane.
+    Opened { id: u64, pane: u64 },
+    /// The call was not carried out. `id` is missing only where no call
+    /// could be told: for a refused `Hello` or a line that is no message.
+    Refused {
+        id: Option<u64>,
+        code: RefusalCode,
+        message: String,
+    },
+}

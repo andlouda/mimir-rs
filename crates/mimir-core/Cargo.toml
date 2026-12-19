@@ -10,6 +10,7 @@ mimir-proto.workspace = true
 mimir-term.workspace = true
 pty-process.workspace = true
 rustix.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

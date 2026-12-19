@@ -49,6 +49,19 @@ pub struct SshJump {
     pub key_path: String,
 }
 
+impl Default for SshJump {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: SSH_PORT,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            key_path: String::new(),
+        }
+    }
+}
+
+/// Where to connect and how to log in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshProfile {
@@ -76,6 +89,56 @@ pub struct SshProfile {
     /// The source of the secrets of this profile; the local one if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_source: Option<String>,
+}
+
+impl Default for SshProfile {
+    /// A profile nobody has filled in yet: the SSH agent on port 22, the
+    /// sessions kept in tmux, everything else off.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            host: String::new(),
+            port: SSH_PORT,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            key_path: String::new(),
+            jump: None,
+            tmux: true,
+            agent_host: false,
+            layout_on_host: false,
+            shell: SshShell::Host,
+            shell_settings: String::new(),
+            clipboard_write: false,
+            secret_source: None,
+        }
+    }
+}
+
+impl SshProfile {
+    /// What to call the profile in one line: its name, or `user@host` for a
+    /// profile without a name, with the port where it is not the port of
+    /// SSH.
+    ///
+    /// A profile that is not filled in yet may have no user; then the host
+    /// stands alone. An IPv6 address gets brackets before a port, because
+    /// nobody could tell otherwise where the address ends.
+    pub fn label(&self) -> String {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+        let host = self.host.trim();
+        let host = match (self.port, host.contains(':')) {
+            (SSH_PORT, _) => host.to_owned(),
+            (port, true) => format!("[{host}]:{port}"),
+            (port, false) => format!("{host}:{port}"),
+        };
+        match self.user.trim() {
+            "" => host,
+            user => format!("{user}@{host}"),
+        }
+    }
 }
 
 /// A field of a profile, for saying what is wrong with it.
@@ -106,6 +169,12 @@ pub enum SshProblem {
     Invalid,
 }
 
+/// One thing that is wrong with a profile: `{"field": …, "problem": …}`,
+/// and `"max"` beside them for a text that is too long.
+///
+/// Unknown fields are not refused here as they are everywhere else: serde
+/// does not support that together with a flattened field. The message is
+/// meant to go from the core to its clients only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshFieldProblem {
     pub field: SshField,
@@ -121,53 +190,4 @@ pub struct SshKey {
     pub path: String,
     /// `ed25519`, `ecdsa`, `rsa`, `dsa`, `ed25519-sk`, `ecdsa-sk` or `openssh`.
     pub kind: String,
-}
-
-impl Default for SshJump {
-    fn default() -> Self {
-        Self {
-            host: String::new(),
-            port: SSH_PORT,
-            user: String::new(),
-            auth: SshAuth::Agent,
-            key_path: String::new(),
-        }
-    }
-}
-
-impl Default for SshProfile {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            host: String::new(),
-            port: SSH_PORT,
-            user: String::new(),
-            auth: SshAuth::Agent,
-            key_path: String::new(),
-            jump: None,
-            tmux: true,
-            agent_host: false,
-            layout_on_host: false,
-            shell: SshShell::Host,
-            shell_settings: String::new(),
-            clipboard_write: false,
-            secret_source: None,
-        }
-    }
-}
-
-impl SshProfile {
-    /// The name, or `user@host` (with `:port` unless it is 22) if there is
-    /// none.
-    pub fn label(&self) -> String {
-        if !self.name.trim().is_empty() {
-            return self.name.trim().to_owned();
-        }
-        if self.port == SSH_PORT {
-            format!("{}@{}", self.user, self.host)
-        } else {
-            format!("{}@{}:{}", self.user, self.host, self.port)
-        }
-    }
 }

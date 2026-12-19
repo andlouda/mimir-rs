@@ -1,0 +1,780 @@
+//! The store that keeps Mimir's data as single entries on disk.
+//!
+//! SSH profiles, settings, approval rules, notes and the list of open
+//! sessions are kept as one small file per entry, not as one large file that
+//! is overwritten as a whole. Every entry has a stable, random id, the time
+//! of its last change and the id of the device that changed it last.
+//! Deleting leaves a mark with a time instead of removing the entry without
+//! a trace. This is only the local shape that a later sync between devices
+//! can build on: there is no network code here, no encryption and no
+//! account.
+//!
+//! **Secrets never go into entries.** The store cannot tell a secret from
+//! any other text, so this is the duty of the caller: passwords, passphrases
+//! and keys go through the interface for secrets, and an entry names at most
+//! where a secret is kept.
+//!
+//! On disk:
+//!
+//! ```text
+//! <directory>/device              the id of this device and a line break
+//! <directory>/<kind>/<id>.json    one entry
+//! ```
+//!
+//! ```text
+//! {
+//!   "id": "5f0c2a9e7b3d41c8a6e2f90b1d47c3aa",
+//!   "modified": 1797681234567,
+//!   "device": "c41d8e0f6a2b4937b5d1e8f20a6c9b34",
+//!   "deleted": null,
+//!   "value": {
+//!     "host": "pi.example",
+//!     "name": "pi",
+//!     "port": 22
+//!   }
+//! }
+//! ```
+//!
+//! The value is a JSON object; in which order its fields are written is up
+//! to the JSON library. A deleted entry has the time in `deleted` and `null`
+//! as its value. A file with any other field, without one of the five, with
+//! another id inside than in its name or with more than 1 MiB is damaged: it
+//! is reported and not used.
+//!
+//! The store keeps nothing in memory but its directory and the id of the
+//! device: every call reads the disk, so that what another window, or later
+//! a sync, writes into the same directory is seen. It takes no lock either.
+//! A write goes into a file beside the target first and then over it, so a
+//! file is always one whole entry; of two writers at the same time the one
+//! that renames last wins.
+//!
+//! Kinds and ids become names of directories and files. Nothing but the
+//! check in this module stands between such a string and the file system,
+//! so it is made before any path is built.
+
+use std::fmt;
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+
+/// The largest file that is read as an entry, and the largest that is
+/// written.
+const MAX_ENTRY_BYTES: u64 = 1 << 20;
+/// The most files with the ending of an entry that one listing looks at.
+const MAX_LISTED_FILES: usize = 1_000_000;
+/// The most bytes that one listing reads in all.
+const MAX_LISTED_BYTES: u64 = 256 << 20;
+/// The file with the id of this device; for that reason no name of a kind.
+const DEVICE_FILE: &str = "device";
+/// An id and a line break.
+const DEVICE_BYTES: u64 = 33;
+/// The ending of the file of an entry.
+const ENTRY_ENDING: &str = ".json";
+/// The ending of a file beside its target, while it is being written. A
+/// file with this ending is never read.
+const BESIDE_ENDING: &str = ".new";
+/// Characters of an id: 128 bits as hex.
+const ID_LENGTH: usize = 32;
+const MAX_KIND_LENGTH: usize = 32;
+
+/// One entry as it is on disk and in memory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry<T> {
+    /// 32 lowercase hex characters; the same for the whole life of the
+    /// entry.
+    pub id: String,
+    /// Milliseconds since the Unix epoch, when it was last changed.
+    pub modified: u64,
+    /// The id of the device that changed it last.
+    pub device: String,
+    /// When it was deleted; then `value` is `None`.
+    pub deleted: Option<u64>,
+    /// What the entry holds; `None` exactly if it is deleted.
+    pub value: Option<T>,
+}
+
+/// Every entry of a kind, and the files that are no entries though they
+/// should be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listing<T> {
+    /// In the order of their ids, deleted ones included.
+    pub entries: Vec<Entry<T>>,
+    /// In the order of their names.
+    pub damaged: Vec<Damaged>,
+}
+
+/// A file that could not be read as an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Damaged {
+    pub file: PathBuf,
+    /// Why; never anything that is in the file.
+    pub reason: String,
+}
+
+impl<T> Listing<T> {
+    /// The entries that are not deleted.
+    pub fn live(&self) -> impl Iterator<Item = &Entry<T>> {
+        self.entries.iter().filter(|entry| entry.deleted.is_none())
+    }
+}
+
+/// Why the store did not do what it was asked. The messages name the path,
+/// never what is in a file.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(
+        "a kind is a lowercase letter and up to 31 more of a-z, 0-9 and _, and it is not `device`"
+    )]
+    InvalidKind,
+    #[error("an id is 32 characters of 0-9 and a-f")]
+    InvalidId,
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{path} is damaged: {reason}")]
+    Damaged { path: PathBuf, reason: String },
+    /// The value given to `put` cannot be an entry.
+    #[error("{path}: the value cannot be kept: {reason}")]
+    InvalidValue { path: PathBuf, reason: String },
+    #[error("the system gave no random bytes")]
+    Random,
+}
+
+/// The entries in one directory. Cheap to open; several may be open on the
+/// same directory, in this program or in others.
+pub struct Store {
+    /// Absolute, so that the store stays where it is when the program
+    /// changes its working directory.
+    directory: PathBuf,
+    device: String,
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("directory", &self.directory)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Opens the store in `directory`, creating it (mode 0700) if needed.
+    /// The first time it also makes the id of this device and keeps it in
+    /// the directory.
+    ///
+    /// The directory is for its owner alone: one that is there already and
+    /// open to others is closed to them, one that belongs to another user is
+    /// refused. A device file that does not hold an id is an error and is
+    /// left as it is.
+    pub fn open(directory: &Path) -> Result<Self, StoreError> {
+        Self::open_with_clock(directory, system_clock)
+    }
+
+    /// The same with a clock of the caller's, for tests. The clock gives
+    /// milliseconds since the Unix epoch.
+    pub fn open_with_clock(
+        directory: &Path,
+        clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Result<Self, StoreError> {
+        let directory = std::path::absolute(directory).map_err(|source| StoreError::Io {
+            path: directory.to_owned(),
+            source,
+        })?;
+        let failed = |source| StoreError::Io {
+            path: directory.clone(),
+            source,
+        };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)
+            .map_err(failed)?;
+        let metadata = std::fs::metadata(&directory).map_err(failed)?;
+        if metadata.uid() != rustix::process::getuid().as_raw() {
+            return Err(failed(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the directory belongs to another user",
+            )));
+        }
+        // Nobody else gets in, so nobody else reads or plants an entry,
+        // whatever the modes further down are.
+        if metadata.mode() & 0o077 != 0 {
+            std::fs::set_permissions(&directory, Permissions::from_mode(0o700)).map_err(failed)?;
+        }
+        let device = device_id(&directory)?;
+        Ok(Self {
+            directory,
+            device,
+            clock: Box::new(clock),
+        })
+    }
+
+    /// The id of this device, as read when the store was opened.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// A new random id: 128 bits from the system's random source, as hex.
+    ///
+    /// Fails if the system gives none; nothing predictable takes its place.
+    pub fn new_id() -> Result<String, StoreError> {
+        let mut bytes = [0u8; ID_LENGTH / 2];
+        File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(&mut bytes))
+            .map_err(|_| StoreError::Random)?;
+        let mut id = String::with_capacity(ID_LENGTH);
+        for byte in bytes {
+            id.push(hex_digit(byte >> 4));
+            id.push(hex_digit(byte & 0x0f));
+        }
+        Ok(id)
+    }
+
+    /// Writes an entry: creates it or replaces its value. Returns it as
+    /// written.
+    ///
+    /// The entry gets the time of now and the id of this device. An entry
+    /// that was deleted is live again. The value has to be a JSON object
+    /// when written, and the whole entry at most 1 MiB; anything else is
+    /// refused and nothing is written.
+    pub fn put<T: Serialize + Clone>(
+        &self,
+        kind: &str,
+        id: &str,
+        value: &T,
+    ) -> Result<Entry<T>, StoreError> {
+        let (directory, file) = self.place(kind, id)?;
+        let refused = |reason: &str| StoreError::InvalidValue {
+            path: file.clone(),
+            reason: reason.to_owned(),
+        };
+        let json =
+            serde_json::to_value(value).map_err(|_| refused("it cannot be written as JSON"))?;
+        // Also keeps out a value that is written as `null`, which on disk
+        // is the sign of a deleted entry.
+        if !json.is_object() {
+            return Err(refused("it is not a JSON object"));
+        }
+        let modified = (self.clock)();
+        let bytes = encode(&OnDisk {
+            id,
+            modified,
+            device: &self.device,
+            deleted: None,
+            value: Some(&json),
+        })
+        .map_err(refused)?;
+        replace(&directory, &file, &bytes)?;
+        Ok(Entry {
+            id: id.to_owned(),
+            modified,
+            device: self.device.clone(),
+            deleted: None,
+            value: Some(value.clone()),
+        })
+    }
+
+    /// Marks an entry as deleted and drops its value.
+    ///
+    /// Returns `true` if this call wrote the mark: the entry was there and
+    /// not deleted. The mark has the time of now, as `deleted` and as
+    /// `modified`, and the id of this device. A damaged file with the name
+    /// of the entry counts as an entry here: the mark takes its place.
+    ///
+    /// Returns `false` and writes nothing if the entry was deleted already
+    /// (the first mark stays, with its time and its device) or was never
+    /// there (no mark is made for it).
+    pub fn delete(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
+        let (directory, file) = self.place(kind, id)?;
+        match read_bytes(&file, MAX_ENTRY_BYTES) {
+            Ok(None) => return Ok(false),
+            Ok(Some(bytes)) => {
+                if decode(&bytes, id).is_ok_and(|entry| entry.deleted.is_some()) {
+                    return Ok(false);
+                }
+            }
+            Err(Unreadable::Damaged(_)) => {}
+            Err(cause @ Unreadable::Io(_)) => return Err(cause.at(&file)),
+        }
+        let now = (self.clock)();
+        let bytes = encode(&OnDisk {
+            id,
+            modified: now,
+            device: &self.device,
+            deleted: Some(now),
+            value: None,
+        })
+        .map_err(|reason| StoreError::InvalidValue {
+            path: file.clone(),
+            reason: reason.to_owned(),
+        })?;
+        replace(&directory, &file, &bytes)?;
+        Ok(true)
+    }
+
+    /// Reads one entry. `None` if there is none with this id; a deleted one
+    /// is returned with its mark and without a value. A file that is no
+    /// entry, or whose value is not a `T`, is `StoreError::Damaged`.
+    pub fn get<T: DeserializeOwned>(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<Entry<T>>, StoreError> {
+        let (_, file) = self.place(kind, id)?;
+        let Some(bytes) = read_bytes(&file, MAX_ENTRY_BYTES).map_err(|cause| cause.at(&file))?
+        else {
+            return Ok(None);
+        };
+        match decode(&bytes, id).and_then(|raw| typed(id, raw)) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(reason) => Err(StoreError::Damaged { path: file, reason }),
+        }
+    }
+
+    /// Every entry of a kind, deleted ones included, in a stable order (by
+    /// id), and the files that could not be read as entries, each with why.
+    /// One damaged file does not hide the others.
+    ///
+    /// Files that do not end in `.json` are not looked at; that includes
+    /// what an interrupted write left behind. A kind nobody wrote yet is an
+    /// empty listing. A directory with more files or more bytes than a
+    /// listing may take is an error, not a part of the truth.
+    pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Listing<T>, StoreError> {
+        let directory = self.kind_directory(kind)?;
+        let failed = |source| StoreError::Io {
+            path: directory.clone(),
+            source,
+        };
+        let too_much = |reason: String| StoreError::Damaged {
+            path: directory.clone(),
+            reason,
+        };
+        let mut listing = Listing {
+            entries: Vec::new(),
+            damaged: Vec::new(),
+        };
+        let found = match std::fs::read_dir(&directory) {
+            Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(listing),
+            Err(source) => return Err(failed(source)),
+        };
+        let mut names = Vec::new();
+        for item in found {
+            let name = item.map_err(failed)?.file_name();
+            if !name.as_encoded_bytes().ends_with(ENTRY_ENDING.as_bytes()) {
+                continue;
+            }
+            if names.len() >= MAX_LISTED_FILES {
+                return Err(too_much(format!(
+                    "it holds more than {MAX_LISTED_FILES} entries"
+                )));
+            }
+            names.push(name);
+        }
+        // The name of an entry is its id, so this is the order of the ids.
+        names.sort();
+
+        let mut read: u64 = 0;
+        for name in names {
+            let file = directory.join(&name);
+            let id = name
+                .as_encoded_bytes()
+                .strip_suffix(ENTRY_ENDING.as_bytes())
+                .and_then(|stem| std::str::from_utf8(stem).ok())
+                .filter(|stem| is_id(stem));
+            let Some(id) = id else {
+                listing.damaged.push(Damaged {
+                    file,
+                    reason: "the name of the file is not an id".to_owned(),
+                });
+                continue;
+            };
+            let bytes = match read_bytes(&file, MAX_ENTRY_BYTES) {
+                Ok(Some(bytes)) => bytes,
+                // Gone since the directory was read.
+                Ok(None) => continue,
+                Err(Unreadable::Io(error)) => {
+                    listing.damaged.push(Damaged {
+                        file,
+                        reason: format!("it cannot be read: {error}"),
+                    });
+                    continue;
+                }
+                Err(Unreadable::Damaged(reason)) => {
+                    listing.damaged.push(Damaged { file, reason });
+                    continue;
+                }
+            };
+            read = read.saturating_add(length(&bytes));
+            if read > MAX_LISTED_BYTES {
+                return Err(too_much(format!(
+                    "its entries have more than {MAX_LISTED_BYTES} bytes"
+                )));
+            }
+            match decode(&bytes, id).and_then(|raw| typed(id, raw)) {
+                Ok(entry) => listing.entries.push(entry),
+                Err(reason) => listing.damaged.push(Damaged { file, reason }),
+            }
+        }
+        Ok(listing)
+    }
+
+    /// The directory of a kind. The only way from the name of a kind to a
+    /// path.
+    fn kind_directory(&self, kind: &str) -> Result<PathBuf, StoreError> {
+        if !is_kind(kind) {
+            return Err(StoreError::InvalidKind);
+        }
+        Ok(self.directory.join(kind))
+    }
+
+    /// The directory and the file of an entry. The only way from an id to a
+    /// path.
+    fn place(&self, kind: &str, id: &str) -> Result<(PathBuf, PathBuf), StoreError> {
+        let directory = self.kind_directory(kind)?;
+        if !is_id(id) {
+            return Err(StoreError::InvalidId);
+        }
+        let file = directory.join(format!("{id}{ENTRY_ENDING}"));
+        Ok((directory, file))
+    }
+}
+
+/// `[a-z][a-z0-9_]{0,31}`, and not the name of the device file.
+fn is_kind(kind: &str) -> bool {
+    let bytes = kind.as_bytes();
+    bytes.len() <= MAX_KIND_LENGTH
+        && bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+        && kind != DEVICE_FILE
+}
+
+/// Exactly 32 characters of `[0-9a-f]`.
+fn is_id(id: &str) -> bool {
+    id.len() == ID_LENGTH
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The lower four bits as a hex character.
+fn hex_digit(nibble: u8) -> char {
+    char::from(b"0123456789abcdef"[usize::from(nibble & 0x0f)])
+}
+
+/// Milliseconds since the Unix epoch; zero if the clock of the system
+/// stands before it.
+fn system_clock() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn length(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
+/// Reads the id of this device, or makes it if there is none yet.
+fn device_id(directory: &Path) -> Result<String, StoreError> {
+    let file = directory.join(DEVICE_FILE);
+    if let Some(id) = read_device(&file)? {
+        return Ok(id);
+    }
+    let failed = |source| StoreError::Io {
+        path: file.clone(),
+        source,
+    };
+    let id = Store::new_id()?;
+    let beside = file_beside(&file)?;
+    write_new(&beside, format!("{id}\n").as_bytes()).map_err(failed)?;
+    // A link and not a rename: it fails if another window made the file in
+    // the meantime, instead of replacing an id that is in use. Either way
+    // the file is whole from the moment it has its name.
+    let linked = std::fs::hard_link(&beside, &file);
+    let _ = std::fs::remove_file(&beside);
+    match linked {
+        Ok(()) => {
+            sync_directory(directory);
+            Ok(id)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            read_device(&file)?.ok_or_else(|| failed(error))
+        }
+        Err(source) => Err(failed(source)),
+    }
+}
+
+/// The id in the device file; `None` if there is no such file.
+fn read_device(file: &Path) -> Result<Option<String>, StoreError> {
+    let Some(bytes) = read_bytes(file, DEVICE_BYTES).map_err(|cause| cause.at(file))? else {
+        return Ok(None);
+    };
+    let id = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| text.strip_suffix('\n'))
+        .filter(|id| is_id(id));
+    match id {
+        Some(id) => Ok(Some(id.to_owned())),
+        None => Err(StoreError::Damaged {
+            path: file.to_owned(),
+            reason: "it does not hold the id of a device".to_owned(),
+        }),
+    }
+}
+
+/// Why a file gave no bytes or no entry.
+enum Unreadable {
+    Io(io::Error),
+    /// The reason; never anything that is in the file.
+    Damaged(String),
+}
+
+impl Unreadable {
+    fn at(self, path: &Path) -> StoreError {
+        match self {
+            Self::Io(source) => StoreError::Io {
+                path: path.to_owned(),
+                source,
+            },
+            Self::Damaged(reason) => StoreError::Damaged {
+                path: path.to_owned(),
+                reason,
+            },
+        }
+    }
+}
+
+/// Reads a file of at most `limit` bytes. `None` if there is no such file.
+/// Only a regular file is opened: not a directory, not a link, and nothing
+/// that could keep the reader waiting.
+fn read_bytes(file: &Path, limit: u64) -> Result<Option<Vec<u8>>, Unreadable> {
+    let metadata = match std::fs::symlink_metadata(file) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Unreadable::Io(error)),
+    };
+    if !metadata.is_file() {
+        return Err(Unreadable::Damaged("it is not a regular file".to_owned()));
+    }
+    let size = metadata.len();
+    if size > limit {
+        return Err(Unreadable::Damaged(format!(
+            "{size} bytes are too many, {limit} is the most"
+        )));
+    }
+    let handle = match File::open(file) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Unreadable::Io(error)),
+    };
+    // The file may have grown since it was measured.
+    let mut bytes = Vec::new();
+    handle
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(Unreadable::Io)?;
+    if length(&bytes) > limit {
+        return Err(Unreadable::Damaged(format!(
+            "it has more than {limit} bytes"
+        )));
+    }
+    Ok(Some(bytes))
+}
+
+/// An entry as it is written.
+#[derive(Serialize)]
+struct OnDisk<'a> {
+    id: &'a str,
+    modified: u64,
+    device: &'a str,
+    deleted: Option<u64>,
+    value: Option<&'a Value>,
+}
+
+/// The bytes of the file of an entry, or why there are none.
+fn encode(entry: &OnDisk<'_>) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = serde_json::to_vec_pretty(entry).map_err(|_| "it cannot be written as JSON")?;
+    bytes.push(b'\n');
+    if length(&bytes) > MAX_ENTRY_BYTES {
+        return Err("it makes the entry larger than an entry may be");
+    }
+    Ok(bytes)
+}
+
+/// An entry as it was read, its value not yet in the form the caller asks
+/// for.
+struct Raw {
+    modified: u64,
+    device: String,
+    deleted: Option<u64>,
+    value: Option<Value>,
+}
+
+/// Reads the bytes of a file as the entry `id`, or says why they are none.
+/// The reasons are fixed texts: the messages of the JSON reader quote what
+/// they read, so they are not passed on.
+///
+/// A field that is written twice counts once, with what was written last.
+fn decode(bytes: &[u8], id: &str) -> Result<Raw, String> {
+    let json: Value = serde_json::from_slice(bytes).map_err(|error| {
+        format!(
+            "it is not JSON (line {}, column {})",
+            error.line(),
+            error.column()
+        )
+    })?;
+    let Value::Object(mut fields) = json else {
+        return Err("it is not a JSON object".to_owned());
+    };
+    let mut field = |name: &str| {
+        fields
+            .remove(name)
+            .ok_or_else(|| format!("the field `{name}` is missing"))
+    };
+    let inner_id = field("id")?;
+    let modified = field("modified")?;
+    let device = field("device")?;
+    let deleted = field("deleted")?;
+    let value = field("value")?;
+    if !fields.is_empty() {
+        return Err("it has a field that an entry does not have".to_owned());
+    }
+
+    if inner_id.as_str() != Some(id) {
+        return Err("the id inside is not the one in the name of the file".to_owned());
+    }
+    let Some(modified) = modified.as_u64() else {
+        return Err("the field `modified` is not a time".to_owned());
+    };
+    let device = match device {
+        Value::String(device) if is_id(&device) => device,
+        _ => return Err("the field `device` is not the id of a device".to_owned()),
+    };
+    let deleted = if deleted.is_null() {
+        None
+    } else {
+        let Some(time) = deleted.as_u64() else {
+            return Err("the field `deleted` is neither null nor a time".to_owned());
+        };
+        Some(time)
+    };
+    let value = match value {
+        Value::Null => None,
+        value @ Value::Object(_) => Some(value),
+        _ => return Err("the field `value` is neither null nor a JSON object".to_owned()),
+    };
+    match (deleted.is_some(), value.is_some()) {
+        (true, true) => Err("it is deleted and still has a value".to_owned()),
+        (false, false) => Err("it is not deleted and has no value".to_owned()),
+        _ => Ok(Raw {
+            modified,
+            device,
+            deleted,
+            value,
+        }),
+    }
+}
+
+/// The entry with its value in the form the caller asks for.
+fn typed<T: DeserializeOwned>(id: &str, raw: Raw) -> Result<Entry<T>, String> {
+    let value = match raw.value {
+        Some(value) => match serde_json::from_value::<T>(value) {
+            Ok(value) => Some(value),
+            Err(_) => return Err("the value does not have the form that was asked for".to_owned()),
+        },
+        None => None,
+    };
+    Ok(Entry {
+        id: id.to_owned(),
+        modified: raw.modified,
+        device: raw.device,
+        deleted: raw.deleted,
+        value,
+    })
+}
+
+/// A name beside `file` that no other write has: for the file that is
+/// written first and then renamed.
+fn file_beside(file: &Path) -> Result<PathBuf, StoreError> {
+    let token = Store::new_id()?;
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(".{token}{BESIDE_ENDING}"));
+    Ok(PathBuf::from(name))
+}
+
+/// Writes a new file for its owner alone and brings it to the disk. Fails
+/// if there is a file of this name already. Leaves nothing behind if it
+/// fails.
+fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut handle = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)?;
+    let mut written = handle.write_all(bytes);
+    if written.is_ok() {
+        written = handle.sync_all();
+    }
+    if written.is_err() {
+        drop(handle);
+        let _ = std::fs::remove_file(file);
+    }
+    written
+}
+
+/// Puts `bytes` in the place of `file` so that the file is the old one or
+/// the new one and never half of either: into a file beside it first, then
+/// over it.
+fn replace(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    match DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => {
+            if let Some(above) = directory.parent() {
+                sync_directory(above);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory.is_dir() => {}
+        Err(source) => {
+            return Err(StoreError::Io {
+                path: directory.to_owned(),
+                source,
+            })
+        }
+    }
+    let failed = |source| StoreError::Io {
+        path: file.to_owned(),
+        source,
+    };
+    let beside = file_beside(file)?;
+    write_new(&beside, bytes).map_err(failed)?;
+    if let Err(source) = std::fs::rename(&beside, file) {
+        let _ = std::fs::remove_file(&beside);
+        return Err(failed(source));
+    }
+    sync_directory(directory);
+    Ok(())
+}
+
+/// Brings the names in a directory to the disk, so that a new file or a
+/// deletion mark is still there after a power cut. A file system that
+/// cannot do this is no reason to fail a write that has happened.
+fn sync_directory(directory: &Path) {
+    if let Ok(handle) = File::open(directory) {
+        let _ = handle.sync_all();
+    }
+}
