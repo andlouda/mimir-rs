@@ -174,3 +174,33 @@ fn wide_character_pushed_to_the_next_row_is_copied_once() {
     term.feed(text.as_bytes());
     assert_eq!(term.all_text(), text);
 }
+
+/// A wide character that does not fit into the last cell of a row goes to
+/// the next row and leaves a padding cell behind. Copying must neither
+/// stumble over that cell nor copy anything for it.
+#[test]
+fn a_wide_character_pushed_to_the_next_row_is_copied_once() {
+    let mut term = Terminal::new(5, 4, 100);
+    term.feed("abcd日本".as_bytes());
+
+    assert_eq!(term.row_text(0), "abcd");
+    assert_eq!(term.row_text(1), "日本");
+    assert_eq!(term.all_text(), "abcd日本");
+    assert_eq!(
+        term.text_between(GridPoint::new(0, 2), GridPoint::new(1, 1)),
+        "cd日"
+    );
+}
+
+/// The same in the first row of the scrollback, where the row above the
+/// padding cell does not exist.
+#[test]
+fn a_padding_cell_in_the_oldest_row_is_copied_as_nothing() {
+    let mut term = Terminal::new(5, 2, 100);
+    term.feed("abcd日本\r\nx\r\ny\r\nz".as_bytes());
+    let top = -(term.history_size() as i32);
+    assert!(top < 0);
+
+    assert_eq!(term.row_text(top), "abcd");
+    assert_eq!(term.all_text(), "abcd日本\nx\ny\nz");
+}

@@ -11,7 +11,9 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor, Processor};
 
+use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, BACKGROUND, COLOR_COUNT};
+use crate::search::RowChar;
 use crate::selection::GridPoint;
 
 /// Longest control string (OSC) that reaches the parser; the rest of a
@@ -28,6 +30,9 @@ const HISTORY_SLACK: usize = 4096;
 const PARSE_PIECE: usize = 2048;
 /// How many commands are remembered.
 const MAX_COMMANDS: usize = 32;
+/// The distance of the tab stops. Programs can set others; that is rare,
+/// and the grid library does not tell where they are.
+const TAB_WIDTH: usize = 8;
 
 /// Widest grid a terminal can have; wider sizes are cut to this.
 pub const MAX_COLUMNS: usize = 1_000;
@@ -912,20 +917,65 @@ impl Terminal {
     /// - a row that wraps only because of the pane width continues without a
     ///   line break,
     /// - spaces at the end of every line are removed,
-    /// - line breaks written by the program are kept.
+    /// - line breaks written by the program are kept,
+    /// - a wide character counts if either of its cells is in the range,
+    /// - the cell that pads a row before a wide character on the next row
+    ///   holds nothing,
+    /// - a tab is one character again, not the blanks it moved over.
+    ///
+    /// The grid library has a function for this (`Term::bounds_to_string`),
+    /// but in version 0.26.0 it reads the row above instead of the row below
+    /// when the range ends in such a padding cell, and stops the program
+    /// when that is the first row (tests/copy_rules.rs).
     pub fn text_between(&self, a: GridPoint, b: GridPoint) -> String {
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        let raw = self
-            .term
-            .bounds_to_string(self.clamp(start), self.clamp(end));
+        let (start, end) = (self.clamp(start), self.clamp(end));
+        let grid = self.term.grid();
+        let last_column = self.columns() - 1;
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let push = |text: &mut String, cell: &Cell| {
+            text.push(cell.c);
+            text.extend(cell.zerowidth().unwrap_or_default());
+        };
 
-        let mut text = String::with_capacity(raw.len());
-        for (index, line) in raw.split('\n').enumerate() {
-            if index > 0 {
+        let mut text = String::new();
+        for line in start.line.0..=end.line.0 {
+            let row = &grid[Line(line)];
+            let is_last = line == end.line.0;
+            let mut from = if line == start.line.0 {
+                start.column.0
+            } else {
+                0
+            };
+            let to = if is_last { end.column.0 } else { last_column };
+            // The second cell of a wide character stands for the character.
+            if from > 0 && row[Column(from)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                from -= 1;
+            }
+
+            let line_start = text.len();
+            let mut after_tab = false;
+            for column in from..=to {
+                let cell = &row[Column(column)];
+                // The blanks up to the next tab stop are the tab itself.
+                if after_tab && column % TAB_WIDTH != 0 && cell.c == ' ' {
+                    continue;
+                }
+                after_tab = cell.c == '\t';
+                if !cell.flags.intersects(spacer) {
+                    push(&mut text, cell);
+                }
+            }
+
+            let wraps = row[Column(last_column)].flags.contains(Flags::WRAPLINE);
+            if !is_last && !wraps {
+                let kept = text[line_start..].trim_end_matches(' ').len();
+                text.truncate(line_start + kept);
                 text.push('\n');
             }
-            text.push_str(line.trim_end_matches(' '));
         }
+        let kept = text.trim_end_matches(' ').len();
+        text.truncate(kept);
         text
     }
 
@@ -936,6 +986,81 @@ impl Terminal {
             Line(point.line.clamp(top, bottom)),
             Column(point.column.min(self.columns() - 1)),
         )
+    }
+
+    /// The characters of a grid row from left to right, each with the cells
+    /// it takes. The search finds the cells of a place in the text with it.
+    ///
+    /// Every cell is listed, blank ones too, with these exceptions: a wide
+    /// character takes two cells and is listed once, and the cell that only
+    /// fills the row before a wide character on the next row holds nothing.
+    /// A tab is the blank it is shown as. A combining mark follows its
+    /// letter and has the same cells. A line outside the grid has no
+    /// characters.
+    pub fn row_chars(&self, line: i32) -> Vec<RowChar> {
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.bottommost_line().0;
+        if !(top..=bottom).contains(&line) {
+            return Vec::new();
+        }
+        let columns = self.columns();
+        let row = &self.term.grid()[Line(line)];
+        let mut characters = Vec::with_capacity(columns);
+        for column in 0..columns {
+            let cell = &row[Column(column)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            // A program can shift a wide character into the last column,
+            // where its second cell is cut off: no width leaves the row.
+            let wide = cell.flags.contains(Flags::WIDE_CHAR) && column + 1 < columns;
+            let width = if wide { 2 } else { 1 };
+            let character = if cell.c == '\t' { ' ' } else { cell.c };
+            characters.push(RowChar {
+                column,
+                width,
+                character,
+            });
+            for &character in cell.zerowidth().unwrap_or_default() {
+                characters.push(RowChar {
+                    column,
+                    width,
+                    character,
+                });
+            }
+        }
+        characters
+    }
+
+    /// Which mouse events the program asked for and in which encoding;
+    /// `encode_mouse` makes the reports from it.
+    pub fn mouse_modes(&self) -> MouseModes {
+        let mode = self.term.mode();
+        // The library keeps at most one of the three set, and at most one
+        // of the two encodings.
+        let reporting = if mode.contains(TermMode::MOUSE_MOTION) {
+            MouseReporting::Motion
+        } else if mode.contains(TermMode::MOUSE_DRAG) {
+            MouseReporting::Drag
+        } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+            MouseReporting::Clicks
+        } else {
+            MouseReporting::Off
+        };
+        MouseModes {
+            reporting,
+            sgr: mode.contains(TermMode::SGR_MOUSE),
+            utf8: mode.contains(TermMode::UTF8_MOUSE),
+        }
+    }
+
+    /// Whether the program switched to the alternate screen, as full-screen
+    /// programs do. That screen has no scrollback.
+    pub fn alternate_screen(&self) -> bool {
+        self.alternate_screen_active()
     }
 }
 
