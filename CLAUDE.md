@@ -75,7 +75,8 @@ Das Programm `mimir` braucht die Variable nicht: Es wählt auf der Pi-GPU von se
 
 Am 18. Dezember 2026 ist der Pi eingefroren; nur ein harter Neustart half. Es liefen rund zwölf Agenten mit mehreren Builds, und einer von ihnen hatte einen Test gestartet, der ohne Ende Speicher belegt (ein Terminal-Gitter mit einer Spalte, siehe `crates/mimir-term/tests/tiny_grid.rs`). Derselbe Test belegte am 19. Dezember allein 14 GB, bevor der Kernel ihn beendete. Der Rechner hat keine Speichergrenzen je Prozessgruppe und keinen Helfer gegen Speichermangel. Deshalb gilt auf diesem Rechner:
 
-- Höchstens zwei Unteragenten gleichzeitig, keine Workflows mit Auffächerung. Im Zweifel selbst und nacheinander arbeiten.
+- Höchstens zwei Unteragenten gleichzeitig, die etwas bauen, testen oder starten; keine Workflows mit Auffächerung. Im Zweifel selbst und nacheinander arbeiten.
+- Unteragenten, die nur Code schreiben, dürfen zu mehreren laufen (bis zu vier, Vorgabe des Nutzers vom 19. Dezember 2026): jeder in einer eigenen Arbeitskopie (Worktree), ohne `cargo`, ohne Tests, ohne Programme zu starten. Gebaut, getestet und übernommen wird ihr Code danach einzeln in der Hauptkopie.
 - Immer nur ein `cargo`- oder `rustc`-Lauf gleichzeitig, immer in das gemeinsame `target/` auf der NVMe.
 - Kein `CARGO_TARGET_DIR` und keine Ergebnisse unter `/tmp`: `/tmp` liegt auf der SD-Karte und wird beim Start geleert.
 - Vor schweren Schritten `uptime` und `free -m` prüfen; bei Last über 4 oder weniger als 4 GB verfügbarem Speicher nichts dazustarten.

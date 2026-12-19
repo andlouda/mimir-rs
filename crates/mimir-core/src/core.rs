@@ -236,6 +236,13 @@ impl State {
                 )
             }
             Request::ReadPane { pane, scope } => (pane, Command::Read { scope, reply }),
+            Request::ListPanes {} => {
+                let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+                // Ids are given in the order of opening.
+                panes.sort_unstable();
+                let _ = reply.send(Response::Panes { panes });
+                return;
+            }
         };
         match self.panes.get(&pane) {
             Some(handle) => handle.send(command),

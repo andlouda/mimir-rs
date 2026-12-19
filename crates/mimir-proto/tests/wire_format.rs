@@ -1,7 +1,10 @@
 //! The JSON form of the messages. Clients outside this repository rely on
 //! it, so a change here is a change of the interface.
 
-use mimir_proto::{Event, Exit, PaneId, ReadScope, Request, Response};
+use mimir_proto::{
+    ControlRequest, ControlResponse, Event, Exit, PaneId, ReadScope, Request, Response, UiRequest,
+    UiResponse,
+};
 use serde_json::{json, Value};
 
 fn request(value: Value) -> Request {
@@ -230,4 +233,106 @@ fn every_message_survives_a_round_trip() {
     };
     let text = serde_json::to_string(&response).unwrap();
     assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), response);
+}
+
+#[test]
+fn the_panes_can_be_listed() {
+    assert_eq!(
+        request(json!({"type": "list_panes"})),
+        Request::ListPanes {}
+    );
+    let extra: Result<Request, _> =
+        serde_json::from_value(json!({"type": "list_panes", "all": true}));
+    assert!(extra.is_err());
+    assert_eq!(
+        as_json(&Response::Panes {
+            panes: vec![PaneId(1), PaneId(4)]
+        }),
+        json!({"type": "panes", "panes": [1, 4]})
+    );
+}
+
+fn control(value: Value) -> ControlRequest {
+    serde_json::from_value(value).expect("a valid control request")
+}
+
+#[test]
+fn the_test_interface_takes_requests_for_the_core_and_for_the_window() {
+    assert_eq!(
+        control(json!({"type": "close_pane", "pane": 2})),
+        ControlRequest::Core(Request::ClosePane { pane: PaneId(2) })
+    );
+    assert_eq!(
+        control(json!({"type": "window_info"})),
+        ControlRequest::Ui(UiRequest::WindowInfo {})
+    );
+    assert_eq!(
+        control(json!({"type": "resize_window", "width": 800, "height": 600})),
+        ControlRequest::Ui(UiRequest::ResizeWindow {
+            width: 800,
+            height: 600
+        })
+    );
+    assert_eq!(
+        control(json!({"type": "pane_geometry", "pane": 2})),
+        ControlRequest::Ui(UiRequest::PaneGeometry { pane: PaneId(2) })
+    );
+    assert_eq!(
+        control(json!({"type": "read_clipboard"})),
+        ControlRequest::Ui(UiRequest::ReadClipboard { primary: false })
+    );
+    assert_eq!(
+        control(json!({"type": "read_clipboard", "primary": true})),
+        ControlRequest::Ui(UiRequest::ReadClipboard { primary: true })
+    );
+    let unknown: Result<ControlRequest, _> = serde_json::from_value(json!({"type": "reboot"}));
+    assert!(unknown.is_err());
+    let extra: Result<ControlRequest, _> =
+        serde_json::from_value(json!({"type": "window_info", "force": true}));
+    assert!(extra.is_err());
+}
+
+#[test]
+fn the_answers_of_the_window() {
+    assert_eq!(
+        as_json(&ControlResponse::Ui(UiResponse::Window {
+            x: 0.,
+            y: 0.,
+            width: 1000.,
+            height: 650.,
+            scale: 1.,
+        })),
+        json!({"type": "window", "x": 0.0, "y": 0.0, "width": 1000.0, "height": 650.0, "scale": 1.0})
+    );
+    assert_eq!(
+        as_json(&ControlResponse::Ui(UiResponse::PaneGeometry {
+            x: 0.,
+            y: 22.,
+            cell_width: 8.5,
+            line_height: 18.,
+            columns: 80,
+            rows: 24,
+            display_offset: 0,
+            history: 120,
+        })),
+        json!({
+            "type": "pane_geometry", "x": 0.0, "y": 22.0, "cell_width": 8.5, "line_height": 18.0,
+            "columns": 80, "rows": 24, "display_offset": 0, "history": 120,
+        })
+    );
+    assert_eq!(
+        as_json(&ControlResponse::Ui(UiResponse::Clipboard {
+            text: Some("copied".into())
+        })),
+        json!({"type": "clipboard", "text": "copied"})
+    );
+    assert_eq!(
+        as_json(&ControlResponse::Ui(UiResponse::Clipboard { text: None })),
+        json!({"type": "clipboard", "text": null})
+    );
+    // Answers of the core look the same on this interface as anywhere.
+    assert_eq!(
+        as_json(&ControlResponse::Core(Response::Done)),
+        json!({"type": "done"})
+    );
 }

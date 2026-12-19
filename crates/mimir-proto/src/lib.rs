@@ -76,6 +76,9 @@ pub enum Request {
     },
     /// Returns the text of the pane.
     ReadPane { pane: PaneId, scope: ReadScope },
+    /// Returns the panes there are. (Written with braces so that fields
+    /// that do not belong are refused here as everywhere.)
+    ListPanes {},
 }
 
 /// Why a request was not carried out.
@@ -110,6 +113,10 @@ pub enum Response {
         text: String,
         columns: u16,
         rows: u16,
+    },
+    /// The panes in the order they were opened.
+    Panes {
+        panes: Vec<PaneId>,
     },
     Error {
         code: ErrorCode,
@@ -152,4 +159,70 @@ pub enum Event {
     PaneClosed {
         pane: PaneId,
     },
+}
+
+/// A request to the window instead of the core. Only the test interface of
+/// the program takes these: a test has to know where things are on the
+/// screen and what the program put into the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UiRequest {
+    /// Where the window is and how large.
+    WindowInfo {},
+    /// Gives the window this size in pixels.
+    ResizeWindow { width: u32, height: u32 },
+    /// Where the grid of a pane is inside the window.
+    PaneGeometry { pane: PaneId },
+    /// What the program itself holds as the content of the clipboard or,
+    /// with `primary`, of the primary selection.
+    ReadClipboard {
+        #[serde(default)]
+        primary: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiResponse {
+    /// Position on the screen as far as the window system tells it (not
+    /// under Wayland), size and scale factor.
+    Window {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        scale: f32,
+    },
+    /// The top left corner of the grid inside the window, the size of a
+    /// cell, the size of the grid, how many rows the view is scrolled back
+    /// and how many rows of history there are.
+    PaneGeometry {
+        x: f32,
+        y: f32,
+        cell_width: f32,
+        line_height: f32,
+        columns: u16,
+        rows: u16,
+        display_offset: u32,
+        history: u32,
+    },
+    Clipboard {
+        text: Option<String>,
+    },
+}
+
+/// What the test interface of the program takes: a line of JSON that is a
+/// request for the core or for the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ControlRequest {
+    Core(Request),
+    Ui(UiRequest),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ControlResponse {
+    Core(Response),
+    Ui(UiResponse),
 }
