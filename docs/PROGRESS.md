@@ -5,7 +5,8 @@ Aktueller Meilenstein: 1
 Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen anhalten, selbst nach "Sicherheit und Stabilität zuerst" entscheiden. Meilenstein 0 ist bis auf zwei Punkte fertig, die sein Ja brauchen (Remote für die CI, Einreichen des Fehlerberichts); die Abnahme von Meilenstein 0 durch den Nutzer steht aus. Meilenstein 1 hat begonnen.
 
 ## In Arbeit
-- Meilenstein 1, nächste Schritte in dieser Reihenfolge: Steuerschnittstelle im Testmodus (Schalter `--test-socket`, Unix-Socket, JSON-Zeilen aus `mimir-proto`; Fragen an die Oberfläche wie die Zwischenablage beantwortet das Programm selbst); Gesamt-App-Test mit den Abnahmetests 1, 2 und 5 unter X11 und Wayland, Mauseingabe über einen echten virtuellen Zeiger (XTEST, `zwlr_virtual_pointer_v1`) im Python-Helfer.
+- Meilenstein 1, nächster Schritt: Gesamt-App-Test mit den Abnahmetests 1, 2 und 5 unter X11 und Wayland, mit echter Maus- und Tastatureingabe von außen (`e2e/input-helper.py`, von einem Unteragenten geschrieben, noch ungeprüft) und dem Testzugang für Abfragen. Für Wayland: labwc mit einer Fensterregel `MoveTo 0,0` ohne Rahmen, damit die Lage des Fensters bekannt ist.
+- Vier Unteragenten schreiben seit 19.12.2026 mittags Code in eigenen Arbeitskopien unter `.claude/worktrees/` (ohne zu bauen): tmux-Anbindung im Kern, Terminal-Funktionen (eine Zeile, Rahmenzeichen, Suche, Maus-Meldungen), Panes mit der Maus (umsortieren, Trenner, Fokus), Eingabe-Helfer. Ihr Code wird einzeln übernommen: lesen, bauen, Tests laufen lassen, Gegenprobe, dann committen.
 - Danach offen in Meilenstein 1: tmux-Sitzung als zweite Art von Pane im Kern (Vorlage: `crates/mimir-term/tests/tmux_control.rs`), Rechtsklick-Menü, "Ausgabe des letzten Befehls kopieren" und "Als eine Zeile kopieren", Rahmenzeichen von Agenten-Boxen beim Kopieren entfernen, Auswahl mitwandern lassen bei neuer Ausgabe, Maus-Meldungen an Programme und Shift+Ziehen, Suche im Verlauf, Panes per Ziehen umsortieren und Trenner ziehen, Tastaturprotokoll von kitty für Shift+Enter in Claude Code.
 
 ## Stand von Meilenstein 1 (Häkchen erst nach dem Gesamt-App-Test)
@@ -20,6 +21,7 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Steuerschnittstelle im Testmodus: Server in `crates/mimir-core/src/control.rs`, Antworten des Fensters in `crates/mimir-ui/src/test_interface.rs`, Schalter `--test-socket`; sauberes Beenden bei SIGTERM, SIGINT und SIGHUP.
 - 19.12.2026 Zeichenweg: Einstellung `rendering` und Schalter `--render` (`crates/mimir-ui/src/startup.rs`), Hilfe und Fehlermeldungen der Kommandozeile zweisprachig, Hinweiszeile im Fenster.
 - 19.12.2026 Programm `mimir` (`crates/mimir-ui/src/main.rs`): Fenster mit Arbeitsbereich, Kern in eigenen Threads.
 - 19.12.2026 Arbeitsbereich (`workspace.rs`) mit Panes im Split-Baum, Anbindung an den Kern über `CoreClient`; Rückfrage vor mehrzeiligem Einfügen; Übersetzungsdateien Deutsch und Englisch.
@@ -76,6 +78,7 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 
 ## Nachweise
 - CI-Prüfungen im frischen Debian-12-Container auf dem Pi (aarch64), 19.12.2026: `ci/run-in-container.sh` -> Rust 1.100.1, `fmt` und `clippy` ohne Befund, 51 Tests bestanden, 1 von Hand zu startender Test übersprungen. Baut als Nutzer nach `target/ci-container/` (3,9 GB), Docker-Image `mimir-ci:debian12` (897 MB).
+- Meilenstein 1, Steuerschnittstelle, 19.12.2026: 10 Tests in `crates/mimir-core/tests/control.rs` (25 Läufe in Folge ohne Ausfall), 6 in `crates/mimir-ui/tests/test_interface.rs`, 10 zur JSON-Form in `crates/mimir-proto/tests/wire_format.rs`. Am laufenden Programm unter eigenem Xvfb (`--test-socket`, Python-Client): `list_panes` -> `[1]`; `input` mit `echo hello-from-the-test` -> `read_pane` zeigt Befehl und Ausgabe; `pane_geometry` -> Gitter 118 x 34 bei 1000 x 650 Pixeln, Zelle 8,43 x 18; `resize_window` auf 675 x 500 -> Gitter 80 x 26, und `stty size` im Pane meldet `26 80`; `read_clipboard` -> leer; unbekannte Anfrage -> Fehler `invalid`. Socket mit Modus 0600. Nach SIGTERM: Exit-Code 0, Socket entfernt, Shell des Panes beendet.
 - Meilenstein 1, Zeichenweg, 19.12.2026: 14 Tests in `crates/mimir-ui/tests/startup.rs`. Dazu Starts unter eigenem Xvfb ohne gesetztes `VK_ICD_FILENAMES`: ohne Schalter und mit `{"rendering": "software"}` läuft die App ohne Meldung des GPU-Wegs; mit `--render gpu` und mit `{"rendering": "gpu"}` meldet Vulkan "No DRI3 support detected" (der GPU-Weg wurde genommen); eine fehlerhafte Einstellungsdatei erscheint als Hinweiszeile im Fenster. Die Shell im Pane hat `TERM=xterm-256color` und kein `VK_ICD_FILENAMES` (`/proc/<pid>/environ`).
 - Meilenstein 1, 19.12.2026, Beobachtung des Nutzers: `./target/debug/mimir` in seiner echten Wayland-Sitzung auf dem Pi, "was ich seh funktioniert". Kein Protokoll, keine Einzelheiten.
 - Meilenstein 1, erster Start, 19.12.2026: `target/debug/mimir` unter eigenem Xvfb zeigt ein Pane mit Bash-Prompt und Cursor (Bildschirmfoto geprüft).

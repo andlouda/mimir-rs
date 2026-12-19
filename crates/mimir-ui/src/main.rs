@@ -3,27 +3,37 @@
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    px, size, App, AppContext, AsyncApp, Bounds, Focusable, TitlebarOptions, WindowBounds,
+    point, px, size, App, AppContext, AsyncApp, Bounds, Focusable, TitlebarOptions, WindowBounds,
     WindowOptions,
 };
 use gpui_platform::application;
+use mimir_core::control::{ControlServer, Handler};
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::Event;
+use mimir_proto::{ControlRequest, ControlResponse, ErrorCode, Event, Response, UiRequest};
 use mimir_ui::client::CoreClient;
 use mimir_ui::startup::{
     choose_render_path, parse_arguments, settings_path, Command, Graphics, RenderPath, Settings,
 };
+use mimir_ui::test_interface::answer;
 use mimir_ui::workspace::{self, Workspace, WorkspaceEvent};
 use rust_i18n::t;
-use tokio::sync::mpsc::Receiver;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::oneshot;
 
 // The texts are the ones of the library; this makes `t!` find them here.
 rust_i18n::i18n!("locales", fallback = "en");
 
 /// Events of the core handled between two frames at most.
 const EVENT_BATCH: usize = 64;
+/// Requests of the test interface waiting for the window.
+const QUESTION_QUEUE: usize = 16;
+/// How long the test interface waits for the window to answer.
+const WINDOW_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The variable that tells the Vulkan loader which drivers to use.
 const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
@@ -101,32 +111,140 @@ fn main() -> ExitCode {
         Core::start(core_options)
     };
 
-    let client = core.clone();
+    // A signal to end the program ends it the same way as closing the
+    // window: the programs in the panes are ended and nothing is left behind.
+    let (quit, quit_receiver) = mpsc::channel(1);
+    runtime.spawn(async move {
+        let signals = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
+        );
+        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup)) = signals else {
+            return;
+        };
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+        let _ = quit.send(()).await;
+    });
+
+    // Test mode: a socket on which a test drives the program.
+    let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
+    let control = match &options.test_socket {
+        Some(path) => {
+            let _inside = runtime.enter();
+            match ControlServer::bind(path, control_handler(core.clone(), questions)) {
+                Ok(server) => Some(server),
+                Err(error) => {
+                    eprintln!(
+                        "mimir: {}",
+                        t!("cli.no_test_socket", reason = error.to_string())
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => None,
+    };
+    let start = Start {
+        core: core.clone(),
+        events,
+        notices,
+        questions: questions_receiver,
+        quit: quit_receiver,
+        test_mode: control.is_some(),
+    };
+
     application().run(move |cx: &mut App| {
         workspace::init(cx);
-        cx.spawn(async move |cx: &mut AsyncApp| run(cx, client, events, notices).await)
+        cx.spawn(async move |cx: &mut AsyncApp| run(cx, start).await)
             .detach();
     });
 
     // The window is gone. End the programs in the panes before leaving.
+    if let Some(control) = control {
+        runtime.block_on(control.close());
+    }
     runtime.block_on(core.stop());
     ExitCode::SUCCESS
 }
 
+/// A request of the test interface for the window, and where its answer goes.
+type Question = (UiRequest, oneshot::Sender<ControlResponse>);
+
+/// What the interface gets from `main` once it runs.
+struct Start {
+    core: Core,
+    events: Receiver<Event>,
+    notices: Vec<String>,
+    questions: Receiver<Question>,
+    /// Gets a message when a signal asks the program to end.
+    quit: Receiver<()>,
+    test_mode: bool,
+}
+
+/// Answers the requests of the test interface: those for the core by the
+/// core, those for the window by handing them to the interface thread.
+fn control_handler(core: Core, questions: mpsc::Sender<Question>) -> Handler {
+    Arc::new(move |request| {
+        let core = core.clone();
+        let questions = questions.clone();
+        Box::pin(async move {
+            let request = match request {
+                ControlRequest::Core(request) => {
+                    return ControlResponse::Core(core.request(request).await)
+                }
+                ControlRequest::Ui(request) => request,
+            };
+            let (reply, answer) = oneshot::channel();
+            let asked = questions.send((request, reply)).await.is_ok();
+            match tokio::time::timeout(WINDOW_PATIENCE, answer).await {
+                Ok(Ok(response)) if asked => response,
+                _ => ControlResponse::Core(Response::Error {
+                    code: ErrorCode::Busy,
+                    message: "the window did not answer".to_owned(),
+                }),
+            }
+        })
+    })
+}
+
 /// Opens the window and hands the core's events to its workspace until
 /// either is gone.
-async fn run(cx: &mut AsyncApp, core: Core, mut events: Receiver<Event>, notices: Vec<String>) {
-    let options = cx.update(|cx| WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1000.), px(650.)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Mimir".into()),
+async fn run(cx: &mut AsyncApp, start: Start) {
+    let Start {
+        core,
+        mut events,
+        notices,
+        mut questions,
+        mut quit,
+        test_mode,
+    } = start;
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        if quit.recv().await.is_some() {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+    let options = cx.update(|cx| {
+        let extent = size(px(1000.), px(650.));
+        let bounds = if test_mode {
+            // A test has to know where the window is.
+            Bounds::new(point(px(0.), px(0.)), extent)
+        } else {
+            Bounds::centered(None, extent, cx)
+        };
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Mimir".into()),
+                ..Default::default()
+            }),
             ..Default::default()
-        }),
-        ..Default::default()
+        }
     });
     let opened = cx
         .open_window(options, move |window, cx| {
@@ -168,6 +286,24 @@ async fn run(cx: &mut AsyncApp, core: Core, mut events: Receiver<Event>, notices
         })
         .detach();
     });
+
+    // Questions of the test interface; there are none outside test mode.
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Some((request, reply)) = questions.recv().await {
+            let response = cx.update(|cx| {
+                window.update(cx, |workspace, window, cx| {
+                    answer(&request, workspace, window, cx)
+                })
+            });
+            let _ = reply.send(response.unwrap_or_else(|_| {
+                ControlResponse::Core(Response::Error {
+                    code: ErrorCode::Stopped,
+                    message: "the window is gone".to_owned(),
+                })
+            }));
+        }
+    })
+    .detach();
 
     let mut batch = Vec::with_capacity(EVENT_BATCH);
     while events.recv_many(&mut batch, EVENT_BATCH).await > 0 {
