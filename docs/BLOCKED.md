@@ -1,5 +1,17 @@
 # Blockiert: Fragen an den Nutzer
 
+## Übersicht
+
+Meilenstein 0 braucht noch drei Antworten von dir; alles andere ist erledigt.
+
+| Nr. | Punkt | Was fehlt |
+| --- | --- | --- |
+| 1 | Probe 6: Versuch mit Claude Code | deine Zustimmung oder dein eigener Lauf (Abschnitt unten) |
+| 2 | Automatische Builds und Tests | ein Remote für das Repository (Abschnitt "CI") |
+| 3 | Fehlerbericht zum V3D-Scrollfehler | deine Freigabe zum Einreichen (Abschnitt "Fehlerbericht") |
+
+Drei weitere Fragen betreffen spätere Meilensteine und halten jetzt nichts auf (Abschnitt "Für später").
+
 ## Probe 6: Versuch mit Claude Code braucht deine Zustimmung
 
 **Seit:** 19. Dezember 2026
@@ -98,3 +110,39 @@ Bitte eine der drei:
 Mit derselben Zustimmung ließe sich der offene Rest von Probe 5 klären: Claude Code in einer angemeldeten Sitzung im tmux-Steuermodus (laufende Antwort, Tool-Ausgaben).
 
 Dazu zwei kurze Entscheidungen für Meilenstein 4: Wie lange soll die Einmal-Freigabe standardmäßig auf deine Antwort warten (Claude Code selbst nimmt 600 Sekunden)? Und soll Mimir die Einmal-Freigabe auf Hosts mit Claude Code vor 2.1.295 gar nicht anbieten oder mit dem Hinweis, dass sie dort nicht blockiert, wenn Mimir fehlt?
+
+## CI: Wo liegt das Repository?
+
+**Seit:** 19. Dezember 2026
+**Betrifft:** Meilenstein 0, "Automatische Builds und Tests für aarch64 und x86-64".
+
+Der Workflow liegt in `.github/workflows/ci.yml`: Format, Clippy und Tests in einem Debian-12-Container, einmal auf x86-64 und einmal auf aarch64. Er ist für GitHub Actions geschrieben und noch nie gelaufen, weil das Repository kein Remote hat. Dieselben Prüfungen laufen lokal mit `ci/run-in-container.sh` in Docker; das deckt auf dem Pi nur aarch64 ab. Am 19. Dezember 2026 lief das dort durch: Rust 1.100.1 aus `rust-toolchain.toml`, Format und Clippy ohne Befund, 51 Tests bestanden.
+
+### Frage
+
+1. Liegt das neue Repository auf GitHub? Wenn ja: öffentlich oder privat? Öffentliche Repositorys bekommen auf dem ARM-Runner 4 Kerne, private 2 und verbrauchen Minuten.
+2. Legst du das Remote an und pushst selbst, oder soll der Loop das tun? Der Arbeitsauftrag verbietet ihm bisher `git push` und Remotes.
+
+Das Häkchen kommt erst, wenn ein Lauf auf beiden Architekturen grün war.
+
+## Fehlerbericht zum V3D-Scrollfehler: Freigabe zum Einreichen
+
+**Seit:** 19. Dezember 2026
+**Betrifft:** Meilenstein 0, "Fehlerbericht zum V3D-Scrollfehler an das GPUI-Projekt".
+
+Der Entwurf liegt in `probe/v3d-bug-report.md` (Englisch): Beschreibung, Umgebung, Schritte, Minimalprogramm und was schon probiert wurde, alles aus Probe 1. Eingereicht ist nichts.
+
+### Frage
+
+1. Reichst du ihn selbst beim GPUI-Projekt ein (GitHub, `zed-industries/zed`), oder soll das der Loop über dein GitHub-Konto tun?
+2. Zwei Dinge kannst nur du am echten Bildschirm ergänzen, sie machen den Bericht deutlich besser: ein Bildschirmfoto oder kurzes Video der stehenbleibenden Zeilen, und ob der Fehler unter X11 ebenfalls auftritt (`WAYLAND_DISPLAY= cargo run --release` in `probe/`).
+
+Ohne Freigabe bleibt der Punkt offen; der Entwurf ist fertig.
+
+## Für später
+
+Diese Fragen halten Meilenstein 0 nicht auf. Sie stehen hier, damit sie vor dem jeweiligen Meilenstein beantwortet sind.
+
+1. **FIDO2 und `libudev-dev` (Meilenstein 2):** Die FIDO2-Crate braucht beim Bauen das Systempaket `libudev-dev`, das nicht in der Paketliste steht. Darf es dazu, oder kommt FIDO2 später und bleibt bis dahin hinter einem Cargo-Feature?
+2. **Gehashte Einträge in `known_hosts` (Meilenstein 2):** Die eingebaute SSH-Bibliothek liest sie nur mit einem Feature, das auch SHA-1-Verfahren in den Build holt. Braucht der Import aus der Go-Version gehashte Einträge?
+3. **Syntaxhervorhebung in Codeblöcken (Meilenstein 3):** Die Spezifikation nennt Codeblöcke mit Kopierknopf, aber keine Hervorhebung. Soll es sie geben? Sie kostet Bauzeit und Programmgröße.

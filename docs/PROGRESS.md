@@ -2,17 +2,18 @@
 
 ## Stand
 Aktueller Meilenstein: 0
-Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Alle Proben bis auf den Versuch zu Probe 6 abgeschlossen. Offen: Versionen, CI, Fehlerbericht, Versuch zu Probe 6 (wartet auf den Nutzer).
+Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Alle Proben bis auf den Versuch zu Probe 6 abgeschlossen, Versionen festgelegt. CI-Workflow und Fehlerbericht sind vorbereitet. Offen und beim Nutzer: Versuch zu Probe 6, Remote für die CI, Freigabe des Fehlerberichts.
 
 ## In Arbeit
-- (nichts; als Nächstes "Versionen aller Bausteine festlegen und pinnen", dann CI und der V3D-Fehlerbericht)
+- (nichts; die drei offenen Punkte von Meilenstein 0 warten auf Antworten des Nutzers, siehe `BLOCKED.md`)
 
-## Angefangen, noch zu prüfen und zu Ende zu führen
-- Probe 6: Dokumentation ausgewertet und in `PROBE-RESULTS.md` eingetragen, Versuchsskript in `probe/hook-probe/`. Der Versuch selbst wartet auf die Zustimmung des Nutzers (`BLOCKED.md`); das Häkchen bleibt bis dahin offen.
-- Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
-- GPUI-Schnittstelle: `recovered/gpui-element-api-research/gpui-api-brief.md` hat sich in Probe 2 bestätigt; für Probe 3 als Nachschlagewerk nutzen.
+## Vorbereitet, wartet auf den Nutzer
+- Probe 6: Dokumentation ausgewertet, Versuchsskript in `probe/hook-probe/`. Der Versuch braucht die Zustimmung des Nutzers.
+- CI: `.github/workflows/ci.yml` und `ci/run-in-container.sh` (dieselben Prüfungen lokal in Docker). Der Workflow lief noch nie; es fehlt ein Remote.
+- V3D-Fehlerbericht: Entwurf in `probe/v3d-bug-report.md`, nicht eingereicht.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Versionen: alle Bausteine in `docs/VERSIONS.md` festgelegt und gegen crates.io geprüft, Rust in `rust-toolchain.toml` gepinnt; der ganze Satz löst auf und besteht `cargo check` auf dem Pi ohne zusätzliche Systempakete.
 - 19.12.2026 Probe 3: Agenten-Antworten als Markdown mit Auswahl über Blockgrenzen; Abnahmetest 3 besteht mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/markdown-probe.sh all`: 4 von 4).
 - 19.12.2026 Probe 2: Terminal-Element mit eigener Auswahl; Abnahmetest 1 und 2 bestehen mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/terminal-probe.sh all`: 8 von 8).
 - 19.12.2026 Probe 4: Zwischenablage über GPUI trägt für Text, Primary Selection und Bild lesen, unter X11 und Wayland (`probe/clipboard-probe.sh all`: 24 bestanden, 4 Lücken beim Bild schreiben).
@@ -24,6 +25,7 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 ## Erkenntnisse
 - **Last auf dem Pi:** Am 18.12.2026 fror der Rechner mit rund zwölf parallelen Agenten ein (Last 9 bis 10, mehrere Builds zugleich), harter Neustart. Seitdem: höchstens zwei Unteragenten, ein Build gleichzeitig, nichts unter `/tmp` bauen oder ablegen (SD-Karte, wird beim Start geleert). Einzelheiten in `CLAUDE.md`, Abschnitt "Last auf dem Pi".
 - Zwischenergebnisse der abgebrochenen Agenten liegen in `recovered/` (nicht in Git, aus den Sitzungsprotokollen wiederhergestellt): je Agent ein Ordner mit `_STATE.md` und den geretteten Dateien. Ungeprüft; vor dem Übernehmen nachvollziehen.
+- `rust-toolchain.toml` pinnt Rust 1.100.1; rustup führt das als eigene Toolchain neben `stable` (auf dem Pi installiert).
 - `. "$HOME/.cargo/env"` vor jedem cargo-Aufruf. Netzwerk zu crates.io geht.
 - Cargo 1.100 warnt bei ungenutzten Abhängigkeiten (auch in `[workspace.dependencies]`); interne Crates deshalb erst eintragen, wenn sie benutzt werden.
 - `alacritty_terminal` 0.26.0: `Term::new(Config, &impl Dimensions, VoidListener)`, Parser ist `alacritty_terminal::vte::ansi::Processor` (`advance(&mut term, bytes)`). `Term::bounds_to_string(start, end)` lässt den Umbruch bei `WRAPLINE` schon weg und behandelt Tabs und breite Zeichen; Mimir entfernt danach nur noch Leerzeichen am Ende jeder Zeile. Zeilen im Verlauf haben negative Nummern (`Line(-1)` ist die zuletzt herausgescrollte).
@@ -35,6 +37,7 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - Server im Hintergrund in Skripten mit `(exec env -i ... server) &` starten. Ohne `exec` ist `$!` nur die Subshell, und der Server überlebt das Skript.
 - Terminal-Element, bewusst noch nicht gebaut (Meilenstein 1): Farben und Attribute je Zelle, breite Zeichen im Raster (`shape_line` mit `force_width` zählt Glyphen, nicht Spalten), Größe des Gitters an das Pane anpassen, Auswahl mitwandern lassen, wenn während des Markierens neue Ausgabe kommt, Shift+Ziehen bei Programmen mit Mausmodus, Einfügen.
 - Markdown-Ansicht: `TextLayout`-Abfragen brechen vor dem ersten Layout ab; nur Layouts des letzten Bildes verwenden. `div`-Maus-Listener feuern nur über dem Element, für Ziehen über den Rand fensterweite Listener in einem eigenen Element registrieren.
+- GPUI 0.3.0: Nachschlagewerk zu Element, Text, Maus, Zeitgebern, Zwischenablage, Tasten und Tests in `crates/mimir-ui/GPUI-NOTES.md` (Englisch, mit Fundstellen in den Crate-Quellen). Vor dem Raten dort nachsehen.
 - GPUI-Tests haben Platzhalter-Schriftmaße (Zeichenbreite 0,6 der Schriftgröße). Positionen immer aus `TerminalView::geometry()` ableiten. `run_until_parked` bewegt die Uhr nicht; Zeitgeber laufen mit `cx.executor().advance_clock(..)`.
 - Noch nicht umgesetzt (Meilenstein 1, nicht Probe 2): Rahmenzeichen von Agenten-Boxen entfernen, "Ausgabe des letzten Befehls kopieren" (braucht Befehlsgrenzen). In der Probe steht `Terminal::all_text()` für "per Befehl kopieren".
 - Vorhanden: `tmux`, `Xvfb`, `xsel`, `grim`, `scrot`, `labwc`, `wayfire`. Nicht gefunden: `weston`, `sway`, `cage`, `wl-copy`, `wl-paste`, `xclip`. Unsichtbarer Wayland-Server: `labwc` oder `wayfire` mit `WLR_BACKENDS=headless` und eigenem `XDG_RUNTIME_DIR`.
@@ -44,4 +47,5 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - Git-Identität ist nur lokal im Repository gesetzt (`andlouda`); der Nutzer kann sie ändern.
 
 ## Nachweise
+- CI-Prüfungen im frischen Debian-12-Container auf dem Pi (aarch64), 19.12.2026: `ci/run-in-container.sh` -> Rust 1.100.1, `fmt` und `clippy` ohne Befund, 51 Tests bestanden, 1 von Hand zu startender Test übersprungen. Baut als Nutzer nach `target/ci-container/` (3,9 GB), Docker-Image `mimir-ci:debian12` (897 MB).
 - (noch keine)

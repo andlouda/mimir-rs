@@ -1,0 +1,90 @@
+# Format check, clippy and tests on x86-64 and aarch64 Linux, inside a
+# Debian 12 container: release builds come from Debian 12, so CI uses the same
+# userland. ci/run-in-container.sh runs the same checks on a developer machine.
+#
+# The tests need no display server (docs/PROBE-RESULTS.md, probe 7). The
+# whole-app tests under Xvfb and a headless Wayland compositor join this file
+# in milestone 1.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86-64, Debian 12
+            runner: ubuntu-24.04
+            arch: x86_64
+          - name: aarch64, Debian 12
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+
+    container:
+      image: debian:12
+
+    # The default shell in a container job is sh.
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # Without git in the container the action fetches the files through the
+      # API, which is all these checks need.
+      - name: Check out
+        uses: actions/checkout@v7 # v7.0.1
+
+      - name: Install system packages
+        run: |
+          apt-get update
+          xargs -a ci/debian12-packages.txt apt-get install -y --no-install-recommends
+
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # Without arguments this installs the toolchain named in
+          # rust-toolchain.toml, including rustfmt and clippy.
+          "$HOME/.cargo/bin/rustup" toolchain install
+          "$HOME/.cargo/bin/rustc" --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2 # v2.9.3
+        with:
+          key: debian12-${{ matrix.arch }}
+          # Only the default branch writes the cache; pull requests read it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
