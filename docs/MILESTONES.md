@@ -29,8 +29,8 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [x] Auswahl: weiche Umbrüche als eine Zeile, Leerzeichen am Zeilenende entfernen, Weiterziehen in den Verlauf
 - [x] Kopieren beim Markieren, Strg+Shift+C, Rechtsklick, Primary Selection
 - [x] Einfügen immer geklammert (Strg+Shift+V, Rechtsklick, Mittelklick) (über die Einfügeregeln des Kerns; mehrzeiliger Text ohne Klammer-Unterstützung erst nach Rückfrage)
-- [ ] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren"
-- [ ] Splits als Baum, per Drag umsortieren
+- [x] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren" (beide im Rechtsklick-Menü)
+- [x] Splits als Baum, per Drag umsortieren (Pane am Kopf auf ein anderes ziehen; dazu Trenner ziehen und Fokus mit Strg+Shift+Pfeil)
 - [ ] Suche im Verlauf
 - [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [x] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen (Schalter `--test-socket`, Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage)

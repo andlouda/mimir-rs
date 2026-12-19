@@ -349,11 +349,11 @@ class Run:
         self.mimir.wait_for(
             "the live screen", lambda: self.mimir.geometry(self.pane)["display_offset"] == 0
         )
-        # The menu opens at the pointer; its third entry is this command.
+        # The menu opens at the pointer; its fourth entry is this command.
         geometry = self.mimir.geometry(self.pane)
         x = round(self.origin[0] + geometry["x"] + 80)
         y = round(self.origin[1] + geometry["y"] + 60)
-        entry = f"{x + 30},{y + 1 + 4 + 2 * 26 + 13}"
+        entry = f"{x + 30},{y + 1 + 4 + 3 * 26 + 13}"
         self.desktop.pointer(
             "move", f"{x},{y}", "press", 3, "release", 3, "wait", 300,
             "move", entry, "--steps", 5, "--step-ms", 10, "press", 1, "release", 1,

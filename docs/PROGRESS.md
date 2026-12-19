@@ -21,6 +21,9 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 "Als eine Zeile kopieren" im Menü; Auswahlen werden ohne den Rahmen einer Agenten-Box kopiert (`TerminalView::selected_text`).
+- 19.12.2026 Panes mit der Maus: Trenner ziehen, Pane am Kopf auf ein anderes ziehen, Fokus mit Strg+Shift+Pfeil (`workspace.rs`, `split.rs`; von einem Unteragenten geschrieben, hier gelesen, gebaut, getestet).
+- 19.12.2026 `mimir-term`: eine Zeile, Rahmenzeichen, Suche, Maus-Meldungen (von einem Unteragenten geschrieben); eigene Textentnahme `Terminal::text_between` statt der fehlerhaften der Bibliothek.
 - 19.12.2026 Gesamt-App-Test (`e2e/run.sh`, `e2e/acceptance.py`, `e2e/input-helper.py`): Abnahmetests 1, 2 und 5 am echten Programm unter X11 und Wayland, ohne tmux. Dabei gefunden und behoben: Ein Befehl, der Bildschirm und Verlauf löscht, ließ die gemerkte Stelle seines Anfangs falsch stehen.
 - 19.12.2026 "Ausgabe des letzten Befehls kopieren": Das Gitter merkt sich, wo Enter gedrückt wurde, und zählt die Zeilen mit, die den Verlauf verlassen (`Terminal::mark_command_submitted`, `last_command_output`); Eintrag im Rechtsklick-Menü.
 - 19.12.2026 Rechtsklick-Menü im Pane (Kopieren, Einfügen).
@@ -44,6 +47,9 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- `Term::bounds_to_string` aus `alacritty_terminal` 0.26.0 nicht benutzen: Endet der Bereich in der Füllzelle vor einem breiten Zeichen der nächsten Zeile, liest die Funktion die Zeile darüber statt der darunter (`term/mod.rs:623-630`) und bricht in der ersten Zeile ab. `Terminal::text_between` liest die Zellen selbst.
+- Unteragenten, die nur schreiben: Ihr Code baute fast ohne Nacharbeit, aber erst die Gegenprobe (Fehler einbauen, Tests müssen scheitern) zeigt, ob die Tests etwas prüfen. Ein Agent, den eine abgelaufene Anmeldung abbricht, lässt sich mit `SendMessage` an seine Kennung fortsetzen.
+- Der Scratchpad-Ordner ist `/tmp/claude-1000/s/200139580336/scratchpad`; Sicherungen für Gegenproben nur dort ablegen, nicht daneben.
 - Gesamt-App-Test: `cargo test` kann `target/debug/mimir` mit den Test-Features von GPUI neu linken. Vor `e2e/run.sh` deshalb immer `cargo build -p mimir-ui --bin mimir`.
 - Ohne Fenstermanager (Xvfb) gehen Tasten an das Fenster unter dem Zeiger: vor `x-key` den Zeiger ins Fenster setzen. Unter Wayland lebt ein virtueller Zeiger nur für einen Aufruf des Helfers; eine gehaltene Maustaste braucht deshalb einen einzigen langen Aufruf (`Desktop.hold_until` in `e2e/acceptance.py`), den ein SIGTERM beendet und der dabei loslässt.
 - Unter labwc legt eine Fensterregel (`rc.xml`: `<windowRule identifier="*" serverDecoration="no"><action name="MoveTo" .../>`) das Fenster an eine bekannte Stelle; ein Wayland-Programm kann das nicht selbst.
@@ -88,6 +94,8 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 
 ## Nachweise
 - CI-Prüfungen im frischen Debian-12-Container auf dem Pi (aarch64), 19.12.2026: `ci/run-in-container.sh` -> Rust 1.100.1, `fmt` und `clippy` ohne Befund, 51 Tests bestanden, 1 von Hand zu startender Test übersprungen. Baut als Nutzer nach `target/ci-container/` (3,9 GB), Docker-Image `mimir-ci:debian12` (897 MB).
+- Meilenstein 1, Code der Unteragenten, 19.12.2026: Jeder Teil wurde gelesen, dann gebaut und getestet; zusätzlich je drei absichtliche Fehler eingebaut, die die Tests alle fanden (Terminal-Funktionen: Tabellenzeile verliert Seiten, Suche ohne Groß-/Kleinschreibung, falscher Code für das Mausrad; Panes: abgelegtes Pane wird nicht verschoben, Trenner läuft falsch herum, linke und rechte Zone vertauscht). `ci/check.sh` danach: 410 Tests bestanden.
+- Meilenstein 1, breite Zeichen, 19.12.2026: `Terminal::new(5, 4, 100)` mit `abcd日本` und `row_text(0)` brach in `alacritty_terminal` 0.26.0 ab (`grid/storage.rs:225`, `assertion failed: positive < self.len`). Mit eigener Textentnahme bestehen `a_wide_character_pushed_to_the_next_row_is_copied_once` und `a_padding_cell_in_the_oldest_row_is_copied_as_nothing` in `crates/mimir-term/tests/copy_rules.rs`.
 - Meilenstein 1, Gesamt-App-Test, 19.12.2026: `e2e/run.sh all` (Programm frisch mit `cargo build -p mimir-ui --bin mimir` gebaut) -> je sechs Zeilen PASS unter X11 (eigener Xvfb, XTEST) und Wayland (eigenes labwc ohne Bildschirm, virtueller Zeiger und virtuelle Tastatur), 0 fehlgeschlagen:
   - Pane mit 80 x 24 Zellen (Fenster 678 x 463 Pixel).
   - Test 1: 300 Zeichen, von bash über vier Zeilen umbrochen, mit der Maus markiert -> eine Zeile, 300 Bytes, in Zwischenablage und Primary Selection (gelesen von einem zweiten Programm).

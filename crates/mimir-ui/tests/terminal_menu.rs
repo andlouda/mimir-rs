@@ -71,6 +71,11 @@ fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
 }
 
+fn primary(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| cx.read_from_primary())
+        .and_then(|item| item.text())
+}
+
 #[gpui::test]
 fn a_right_click_opens_the_menu_at_the_pointer(cx: &mut TestAppContext) {
     let (_view, cx, _events, geometry) = open(cx);
@@ -268,4 +273,92 @@ fn a_whole_output_gives_no_warning(cx: &mut TestAppContext) {
     click_entry(cx, "menu-copy-output");
 
     assert_eq!(*events.borrow(), []);
+}
+
+/// Selects from the first cell of `from_row` to `to_column` of `to_row`.
+fn select_rows(
+    cx: &mut VisualTestContext,
+    geometry: Geometry,
+    from_row: usize,
+    to_row: usize,
+    to_column: usize,
+) {
+    let end = geometry.cell_center(to_row, to_column);
+    cx.simulate_mouse_down(
+        geometry.cell_center(from_row, 0),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+}
+
+#[gpui::test]
+fn a_selection_is_copied_as_one_line_from_the_menu(cx: &mut TestAppContext) {
+    let (view, cx, _events, geometry) = open(cx);
+    // A program wrapped a long address itself and indented the rest.
+    view.update(cx, |view, cx| {
+        view.feed(
+            b"\r\n\r\nhttps://example.com/a/very/long/\r\n    path/that/goes/on",
+            cx,
+        )
+    });
+    select_rows(cx, geometry, 3, 4, 20);
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("https://example.com/a/very/long/\n    path/that/goes/on"),
+        "selecting copies the text as it stands"
+    );
+    right_click(cx, geometry.cell_center(10, 10));
+
+    click_entry(cx, "menu-copy-one-line");
+
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("https://example.com/a/very/long/path/that/goes/on")
+    );
+}
+
+#[gpui::test]
+fn one_line_without_a_selection_does_nothing(cx: &mut TestAppContext) {
+    let (_view, cx, events, geometry) = open(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+    right_click(cx, geometry.cell_center(10, 10));
+
+    click_entry(cx, "menu-copy-one-line");
+
+    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn text_selected_in_the_box_of_an_agent_is_copied_without_the_frame(cx: &mut TestAppContext) {
+    let (view, cx, _events, geometry) = open(cx);
+    let boxed = "\r\n\r\n\
+        \u{256d}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256e}\r\n\
+        \u{2502} fn main() \u{2502}\r\n\
+        \u{2502}     run() \u{2502}\r\n\
+        \u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}";
+    view.update(cx, |view, cx| view.feed(boxed.as_bytes(), cx));
+
+    select_rows(cx, geometry, 3, 6, 12);
+
+    assert_eq!(clipboard(cx).as_deref(), Some("fn main()\n    run()"));
+    assert_eq!(primary(cx).as_deref(), Some("fn main()\n    run()"));
+}
+
+#[gpui::test]
+fn lines_that_only_look_like_a_frame_on_one_side_stay_as_they_are(cx: &mut TestAppContext) {
+    let (view, cx, _events, geometry) = open(cx);
+    // What `tree` prints.
+    let tree =
+        "\r\n\r\n\u{251c}\u{2500}\u{2500} src\r\n\u{2502}   \u{2514}\u{2500}\u{2500} main.rs";
+    view.update(cx, |view, cx| view.feed(tree.as_bytes(), cx));
+
+    select_rows(cx, geometry, 3, 4, 20);
+
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("\u{251c}\u{2500}\u{2500} src\n\u{2502}   \u{2514}\u{2500}\u{2500} main.rs")
+    );
 }

@@ -15,7 +15,8 @@ use gpui::{
 use rust_i18n::t;
 
 use mimir_term::{
-    encode_key, GridPoint, KeyModifiers, Run, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
+    as_one_line, encode_key, without_box_frame, GridPoint, KeyModifiers, Run, Selection, Terminal,
+    MAX_COLUMNS, MAX_SCREEN_LINES,
 };
 
 actions!(
@@ -31,6 +32,8 @@ actions!(
         ScrollPageDown,
         /// Copies what the last command wrote.
         CopyLastOutput,
+        /// Copies the selection without its line breaks.
+        CopyAsOneLine,
     ]
 );
 
@@ -175,10 +178,11 @@ impl TerminalView {
         self.selection
     }
 
-    /// The selected text as it is copied, see `Terminal::text_between`.
+    /// The selected text as it is copied: see `Terminal::text_between`, and
+    /// without the frame of an agent's box around it.
     pub fn selected_text(&self) -> Option<String> {
         let (start, end) = self.selection?.range();
-        Some(self.terminal.text_between(start, end))
+        Some(without_box_frame(&self.terminal.text_between(start, end)))
     }
 
     /// Columns and rows the pane has room for; `None` before the first frame.
@@ -539,6 +543,24 @@ impl TerminalView {
         }
     }
 
+    fn copy_as_one_line_action(
+        &mut self,
+        _: &CopyAsOneLine,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_as_one_line(cx);
+    }
+
+    /// Copies the selection as one line: for an address or a command that
+    /// the program itself broke into lines.
+    fn copy_as_one_line(&mut self, cx: &mut Context<Self>) {
+        let line = self.selected_text().map(|text| as_one_line(&text));
+        if let Some(line) = line.filter(|line| !line.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(line));
+        }
+    }
+
     fn copy_last_output_action(
         &mut self,
         _: &CopyLastOutput,
@@ -588,6 +610,12 @@ impl TerminalView {
                 label: t!("menu.copy").into_owned(),
                 enabled: has_selection,
                 action: Self::copy_selection,
+            },
+            MenuEntry {
+                selector: "menu-copy-one-line",
+                label: t!("menu.copy_one_line").into_owned(),
+                enabled: has_selection,
+                action: Self::copy_as_one_line,
             },
             MenuEntry {
                 selector: "menu-paste",
@@ -714,6 +742,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy_last_output_action))
+            .on_action(cx.listener(Self::copy_as_one_line_action))
             .on_action(cx.listener(Self::scroll_page_up))
             .on_action(cx.listener(Self::scroll_page_down))
             .on_key_down(cx.listener(Self::key_down))
