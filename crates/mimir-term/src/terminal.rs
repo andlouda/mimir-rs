@@ -1,13 +1,65 @@
 //! Terminal state: grid, scrollback and the text extraction behind copying.
 
-use alacritty_terminal::event::VoidListener;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
+use alacritty_terminal::vte::ansi::{self, Processor};
 
+use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::selection::GridPoint;
+
+/// Longest control string (OSC) that reaches the parser; the rest of a
+/// longer one is dropped. The parser (vte 0.15.0) keeps such a string in
+/// memory without any limit until it ends.
+const MAX_CONTROL_STRING: usize = 1 << 20;
+/// Longest title that is passed on, in bytes.
+const MAX_TITLE: usize = 1024;
+
+/// Collects what the terminal library reports while it parses.
+#[derive(Clone, Default)]
+struct Requests(Arc<Mutex<Vec<Event>>>);
+
+impl Requests {
+    fn take(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl EventListener for Requests {
+    fn send_event(&self, event: Event) {
+        match event {
+            Event::PtyWrite(_)
+            | Event::Title(_)
+            | Event::ResetTitle
+            | Event::Bell
+            | Event::ClipboardStore(..)
+            | Event::ColorRequest(..)
+            | Event::TextAreaSizeRequest(_) => self
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(event),
+            // Reading the clipboard is never allowed; the rest is about
+            // redrawing, which the owner decides by itself.
+            _ => {}
+        }
+    }
+}
+
+/// Follows the byte stream to know when the parser is inside a control
+/// string and how long that string is already.
+#[derive(Default)]
+struct ControlString {
+    inside: bool,
+    length: usize,
+    /// The previous byte was an escape; `]` after it starts a string.
+    after_escape: bool,
+}
 
 struct Size {
     columns: usize,
@@ -43,47 +95,224 @@ impl Dimensions for Size {
     }
 }
 
+/// What the program asks of the owner of the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// Bytes to send to the program: the answer to one of its queries.
+    Reply(Vec<u8>),
+    /// The program set the title; `None` puts the default one back.
+    Title(Option<String>),
+    Bell,
+    /// The program wants to put text into the clipboard or, with `primary`,
+    /// into the primary selection. Only arrives if the owner allowed it.
+    ClipboardWrite {
+        primary: bool,
+        text: String,
+    },
+}
+
+/// Settings of a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalOptions {
+    /// Rows of history above the screen.
+    pub scrollback: usize,
+    /// Whether the program may write to the clipboard (OSC 52). Reading the
+    /// clipboard is never possible.
+    pub clipboard_write: bool,
+}
+
+impl Default for TerminalOptions {
+    fn default() -> Self {
+        Self {
+            scrollback: 10_000,
+            clipboard_write: false,
+        }
+    }
+}
+
 /// One terminal: parser, visible grid and scrollback.
 pub struct Terminal {
-    term: Term<VoidListener>,
+    term: Term<Requests>,
+    requests: Requests,
     parser: Processor,
     /// Start of a multi-byte character whose remaining bytes are still to come.
     partial: Vec<u8>,
+    control_string: ControlString,
+    /// Width and height of a cell in pixels.
+    cell_size: (u16, u16),
 }
 
 impl Terminal {
     /// Creates an empty terminal with room for `scrollback` rows of history.
     /// The grid is at least two columns wide and one row high.
     pub fn new(columns: usize, screen_lines: usize, scrollback: usize) -> Self {
+        let options = TerminalOptions {
+            scrollback,
+            ..TerminalOptions::default()
+        };
+        Self::with_options(columns, screen_lines, options)
+    }
+
+    pub fn with_options(columns: usize, screen_lines: usize, options: TerminalOptions) -> Self {
         let config = Config {
-            scrolling_history: scrollback,
+            scrolling_history: options.scrollback,
+            osc52: if options.clipboard_write {
+                Osc52::OnlyCopy
+            } else {
+                Osc52::Disabled
+            },
             ..Config::default()
         };
         let size = Size::at_least_minimum(columns, screen_lines);
+        let requests = Requests::default();
         Self {
-            term: Term::new(config, &size, VoidListener),
+            term: Term::new(config, &size, requests.clone()),
+            requests,
             parser: Processor::new(),
             partial: Vec::new(),
+            control_string: ControlString::default(),
+            cell_size: (0, 0),
         }
     }
 
+    /// Size of one cell in pixels, for programs that ask for it.
+    pub fn set_cell_size(&mut self, width: u16, height: u16) {
+        self.cell_size = (width, height);
+    }
+
+    /// The colour behind an index: what the program set, or the default.
+    pub fn color(&self, index: usize) -> Rgb {
+        if index >= COLOR_COUNT {
+            return default_color(index);
+        }
+        match self.term.colors()[index] {
+            Some(color) => Rgb {
+                r: color.r,
+                g: color.g,
+                b: color.b,
+            },
+            None => default_color(index),
+        }
+    }
+
+    /// Whether the program asked for pasted text to be marked as such.
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// When an open synchronized update is to be ended with
+    /// `end_sync_update`, because the program did not end it.
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    /// Shows what an open synchronized update held back.
+    pub fn end_sync_update(&mut self) -> Vec<TerminalEvent> {
+        self.parser.stop_sync(&mut self.term);
+        self.take_events()
+    }
+
     /// Feeds program output (bytes read from the PTY) into the grid. A chunk
-    /// may end anywhere, also inside a multi-byte character.
-    pub fn feed(&mut self, bytes: &[u8]) {
+    /// may end anywhere, also inside a multi-byte character. Returns what
+    /// the program asked for.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<TerminalEvent> {
         // The parser (vte 0.15.0) can drop a character when a chunk ends
         // inside a multi-byte character (tests/split_feed.rs). An incomplete
         // character therefore waits here until its remaining bytes arrive.
         if self.partial.is_empty() {
             let complete = len_without_partial_character(bytes);
-            self.parser.advance(&mut self.term, &bytes[..complete]);
+            self.advance(&bytes[..complete]);
             self.partial.extend_from_slice(&bytes[complete..]);
         } else {
             let mut joined = std::mem::take(&mut self.partial);
             joined.extend_from_slice(bytes);
             let complete = len_without_partial_character(&joined);
-            self.parser.advance(&mut self.term, &joined[..complete]);
+            self.advance(&joined[..complete]);
             self.partial.extend_from_slice(&joined[complete..]);
         }
+        self.take_events()
+    }
+
+    /// Hands bytes to the parser, without the part of a control string that
+    /// goes beyond `MAX_CONTROL_STRING`.
+    fn advance(&mut self, bytes: &[u8]) {
+        // Start of the bytes that are not handed to the parser yet.
+        let mut start = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            let state = &mut self.control_string;
+            if state.inside {
+                match byte {
+                    // The bytes that end a control string in the parser.
+                    0x07 | 0x18 | 0x1A => state.inside = false,
+                    0x1B => {
+                        state.inside = false;
+                        state.after_escape = true;
+                    }
+                    _ if state.length < MAX_CONTROL_STRING => state.length += 1,
+                    _ => {
+                        if start < index {
+                            self.parser.advance(&mut self.term, &bytes[start..index]);
+                        }
+                        start = index + 1;
+                    }
+                }
+            } else {
+                if state.after_escape && byte == b']' {
+                    state.inside = true;
+                    state.length = 0;
+                }
+                state.after_escape = byte == 0x1B;
+            }
+        }
+        if start < bytes.len() {
+            self.parser.advance(&mut self.term, &bytes[start..]);
+        }
+    }
+
+    fn take_events(&mut self) -> Vec<TerminalEvent> {
+        let requests = self.requests.take();
+        if requests.is_empty() {
+            return Vec::new();
+        }
+        requests
+            .into_iter()
+            .filter_map(|request| match request {
+                Event::PtyWrite(text) => Some(TerminalEvent::Reply(text.into_bytes())),
+                Event::Title(mut title) => {
+                    let mut end = title.len().min(MAX_TITLE);
+                    while !title.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    title.truncate(end);
+                    Some(TerminalEvent::Title(Some(title)))
+                }
+                Event::ResetTitle => Some(TerminalEvent::Title(None)),
+                Event::Bell => Some(TerminalEvent::Bell),
+                Event::ClipboardStore(kind, text) => Some(TerminalEvent::ClipboardWrite {
+                    primary: matches!(kind, ClipboardType::Selection),
+                    text,
+                }),
+                Event::ColorRequest(index, format) => {
+                    let color = self.color(index);
+                    let color = ansi::Rgb {
+                        r: color.r,
+                        g: color.g,
+                        b: color.b,
+                    };
+                    Some(TerminalEvent::Reply(format(color).into_bytes()))
+                }
+                Event::TextAreaSizeRequest(format) => {
+                    let size = WindowSize {
+                        num_lines: self.screen_lines() as u16,
+                        num_cols: self.columns() as u16,
+                        cell_width: self.cell_size.0,
+                        cell_height: self.cell_size.1,
+                    };
+                    Some(TerminalEvent::Reply(format(size).into_bytes()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the program began a synchronized update (`CSI ? 2026 h`) and
