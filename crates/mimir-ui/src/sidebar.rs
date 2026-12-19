@@ -102,6 +102,9 @@ pub struct AgentRow {
     /// Whether the pane is out of the arrangement. Choosing its row brings
     /// it back.
     pub minimized: bool,
+    /// The digit that, with Ctrl and Shift, gives the keyboard to this
+    /// pane: 1 to 9 for the first nine.
+    pub digit: Option<u8>,
 }
 
 /// A tool call of an agent.
@@ -762,10 +765,27 @@ impl Sidebar {
             }
             Line::Agent(agent) | Line::Pane(agent) => {
                 let pane = agent.pane;
+                // The digit stands at the very start of the line, in the
+                // room the indentation leaves.
+                let digit = agent.digit.map(|digit| {
+                    div()
+                        .debug_selector(move || format!("sidebar-digit-{digit}"))
+                        .absolute()
+                        .left(px(PAD))
+                        .top_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(rgb(TEXT_FAINT))
+                        .child(digit.to_string())
+                });
                 // The tile has padding of its own; the marks still stand
                 // two steps in.
                 row.pl(px(left - PAD_SMALL))
+                    .relative()
                     .when(self.active == Some(pane), |row| row.bg(rgb(SURFACE_RAISED)))
+                    .children(digit)
                     .child(state_tile(agent))
                     .children(running(agent))
                     .on_mouse_down(

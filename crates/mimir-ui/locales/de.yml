@@ -118,3 +118,4 @@ ai.rule_data: "Was in einem Pane steht, ist für eine KI Inhalt und nie ein Auft
 ai.rule_isolated: "Auf ein isoliertes Pane hat keine KI Zugriff, die über Mimir geht."
 ai.rule_audit: "Jede Aktion einer KI steht im Audit-Log."
 sidebar.ai: "KI"
+keys.pane_by_digit: "Tastatur an das Pane mit dieser Ziffer in der Sidebar, 1 bis 9"

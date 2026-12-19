@@ -2313,3 +2313,152 @@ fn the_page_about_ai_says_whether_the_test_interface_is_open(cx: &mut TestAppCon
     });
     assert_eq!(shown, Some(open_interface));
 }
+
+/// The digit of every pane in the sidebar, by pane.
+fn digits(setup: &mut Setup) -> Vec<(u64, Option<u8>)> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let sidebar = workspace.sidebar().read(cx);
+        sidebar
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .map(|row| (row.pane.0, row.digit))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn the_first_nine_panes_of_the_sidebar_have_a_digit(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    for pane in 2..=11 {
+        setup.cx.dispatch_action(SplitRight);
+        setup.announce(pane);
+    }
+
+    let digits = digits(&mut setup);
+
+    assert_eq!(digits.len(), 11);
+    for (index, (pane, digit)) in digits.iter().enumerate() {
+        assert_eq!(*pane, index as u64 + 1);
+        let expected = (index < 9).then_some(index as u8 + 1);
+        assert_eq!(*digit, expected, "pane {pane}");
+    }
+}
+
+#[gpui::test]
+fn ctrl_shift_and_a_digit_give_the_keyboard_to_the_pane_with_that_digit(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-1");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_keystrokes("ctrl-shift-3");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    // A digit without a pane does nothing, and none of this is input for a
+    // program.
+    setup.core.take();
+    setup.cx.simulate_keystrokes("ctrl-shift-7");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn ctrl_shift_and_a_digit_bring_a_minimised_pane_back(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(MinimizePane);
+    assert_eq!(minimised(&mut setup), [3]);
+    // A minimised pane keeps its digit: it is still in the sidebar.
+    assert_eq!(digits(&mut setup)[2], (3, Some(3)));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-3");
+
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+    assert_eq!(setup.shape(), "[1 {2 3}]");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+}
+
+#[gpui::test]
+fn ctrl_shift_and_a_digit_leave_a_page_and_a_zoom(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    setup.cx.dispatch_action(ZoomPane);
+    setup.cx.dispatch_action(OpenSettings);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-2");
+
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(setup.active(), Some(PaneId(2)));
+}
+
+#[test]
+fn the_digit_behind_a_shifted_key_depends_on_the_keyboard_layout() {
+    use mimir_ui::workspace::digit_of_shifted_key as digit;
+
+    // On Linux a digit key pressed with Shift arrives as the sign printed
+    // above the digit, and which sign that is, is the layout's business.
+    let german: Vec<Option<usize>> = "!\"§$%&/()"
+        .chars()
+        .map(|key| digit(&key.to_string(), "German"))
+        .collect();
+    assert_eq!(german, (1..=9).map(Some).collect::<Vec<_>>());
+    let american: Vec<Option<usize>> = "!@#$%^&*("
+        .chars()
+        .map(|key| digit(&key.to_string(), "English (US)"))
+        .collect();
+    assert_eq!(american, (1..=9).map(Some).collect::<Vec<_>>());
+    // The same sign is another digit on another layout.
+    assert_eq!(digit("&", "German"), Some(6));
+    assert_eq!(digit("&", "English (US)"), Some(7));
+    assert_eq!(digit("&", "German (no dead keys)"), Some(6));
+    // A layout that is not known gives no digit, rather than a wrong one,
+    // and neither does anything that is no single sign of the row.
+    assert_eq!(digit("!", "French"), None);
+    assert_eq!(digit("!", ""), None);
+    assert_eq!(digit("a", "German"), None);
+    assert_eq!(digit("", "German"), None);
+    assert_eq!(digit("!!", "German"), None);
+    assert_eq!(digit("=", "German"), None);
+}
+
+#[gpui::test]
+fn ctrl_shift_and_a_digit_work_as_the_keyboard_sends_them(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    setup.workspace.update(setup.cx, |workspace, _| {
+        workspace.set_keyboard_layout("German")
+    });
+
+    // Ctrl+Shift+1 on a German keyboard.
+    setup.cx.simulate_keystrokes("ctrl-!");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    // Ctrl+Shift+3.
+    setup.cx.simulate_keystrokes("ctrl-§");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    assert_eq!(setup.core.take(), [], "none of it is input for a program");
+
+    // Without Ctrl the sign is typed into the program as always.
+    setup.cx.simulate_input("!");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(3),
+            bytes: b"!".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn alt_and_a_digit_give_the_keyboard_to_that_pane_on_any_layout(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    setup.workspace.update(setup.cx, |workspace, _| {
+        workspace.set_keyboard_layout("some layout")
+    });
+
+    setup.cx.simulate_keystrokes("alt-1");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_keystrokes("alt-2");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(setup.core.take(), []);
+}

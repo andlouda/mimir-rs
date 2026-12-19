@@ -53,6 +53,8 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_and_of_the_sidebar() {
             "ctrl-shift-right",
             "ctrl-shift-up",
             "ctrl-shift-down",
+            "ctrl-shift-1",
+            "alt-1",
             "ctrl-shift-b",
             "ctrl-,",
             "escape",

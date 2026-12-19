@@ -45,6 +45,8 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-right", "keys.focus_right", Scope::Window),
     shortcut("ctrl-shift-up", "keys.focus_up", Scope::Window),
     shortcut("ctrl-shift-down", "keys.focus_down", Scope::Window),
+    shortcut("ctrl-shift-1", "keys.pane_by_digit", Scope::Window),
+    shortcut("alt-1", "keys.pane_by_digit", Scope::Window),
     shortcut("ctrl-shift-b", "keys.toggle_sidebar", Scope::Window),
     shortcut("ctrl-,", "keys.open_settings", Scope::Window),
     shortcut("escape", "keys.escape", Scope::Window),

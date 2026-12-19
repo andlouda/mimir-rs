@@ -32,7 +32,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [x] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren" (beide im Rechtsklick-Menü)
 - [x] Splits als Baum, per Drag umsortieren (Pane am Kopf auf ein anderes ziehen; dazu Trenner ziehen und Fokus mit Strg+Shift+Pfeil)
 - [x] Suche im Verlauf (Strg+Shift+F: Feld oben rechts im Pane, Treffer markiert, Eingabe und Pfeiltasten springen, Esc schließt)
-- [ ] Sidebar mit Logo, ziehbarer Breite und Ausblenden; Ziffern und Strg+Shift+Ziffer (vorgezogen am 19. Dezember 2026 auf Wunsch des Nutzers; die Agentendaten folgen in Meilenstein 3)
+- [x] Sidebar mit Logo, ziehbarer Breite und Ausblenden; Ziffern, Strg+Shift+Ziffer und Alt+Ziffer (vorgezogen am 19. Dezember 2026 auf Wunsch des Nutzers; die Agentendaten folgen in Meilenstein 3)
 - [x] Panes minimieren und zurückholen; ein Pane auf das ganze Fenster; Knöpfe in der Kopfzeile (vorgezogen aus Meilenstein 6)
 - [ ] Eingabe ohne spürbare Verzögerung: Ziel aus der Spezifikation mit `e2e/latency.sh` nachgewiesen
 - [ ] Steuerschnittstelle als Funktion des Programms: Stufen 1 bis 4 im Kern geprüft, Merkmal "isoliert" je Pane, Audit-Log (nur Metadaten), Schalter auf der KI-Seite (vorgezogen aus Meilenstein 5, Vorgabe vom 19. Dezember 2026)

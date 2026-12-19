@@ -92,7 +92,7 @@ Links die Sidebar, in der Mitte die Panes, rechts das Panel des aktiven Agenten 
 
 - **Kopf:** das Logo (die blaue Rune mit dem Cursor-Strich, aus der Go-Version übernommen) und der Name Mimir.
 - **Lampe:** die Zeile darunter sagt, wie viele Agenten auf dich warten. Ein Klick öffnet die Inbox.
-- **Liste:** alle Panes, gruppiert nach Host und Git-Verzeichnis (siehe Agentenmanagement). Ein Klick auf eine Zeile gibt dem Pane die Tastatur; ist das Pane minimiert, holt der Klick es zurück. Die ersten neun Zeilen tragen eine Ziffer; Strg+Shift+Ziffer springt dorthin.
+- **Liste:** alle Panes, gruppiert nach Host und Git-Verzeichnis (siehe Agentenmanagement). Ein Klick auf eine Zeile gibt dem Pane die Tastatur; ist das Pane minimiert, holt der Klick es zurück. Die ersten neun Zeilen tragen eine Ziffer; Strg+Shift+Ziffer springt dorthin, ebenso Alt+Ziffer. Unter Linux kommt eine Zifferntaste mit Shift als das Zeichen über der Ziffer an, und welches das ist, bestimmt die Tastaturbelegung: Strg+Shift+Ziffer gilt deshalb für die Belegungen, die Mimir kennt (Deutsch und US-Englisch), Alt+Ziffer für jede Belegung mit Ziffern ohne Shift.
 - **Breite:** Die Kante zu den Panes lässt sich mit der Maus ziehen (mindestens 96 Pixel, höchstens die halbe Fensterbreite). Strg+Shift+B blendet die Sidebar aus und wieder ein. In der Go-Version war die Breite fest.
 - Was die Go-Version in der Agenten-Liste zeigte (Zustandspunkt, laufendes Tool mit Zeit, Branch, Erlauben und Ablehnen in der Zeile, Sortierung nach Dringlichkeit), kommt mit den Agentendaten in Meilenstein 3 und 4.
 

@@ -50,6 +50,16 @@ actions!(
         ZoomPane,
         /// Shows the page with the settings in the place of the panes.
         OpenSettings,
+        /// Give the keyboard to the pane with this digit in the sidebar.
+        Pane1,
+        Pane2,
+        Pane3,
+        Pane4,
+        Pane5,
+        Pane6,
+        Pane7,
+        Pane8,
+        Pane9,
         /// Gives the keyboard to the pane left of the active one.
         FocusLeft,
         /// Gives the keyboard to the pane right of the active one.
@@ -98,6 +108,27 @@ pub fn init(cx: &mut App) {
     ai_page::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
+        // With Shift a digit key arrives on Linux as the sign above the
+        // digit; `digit_of_shifted_key` takes care of that. Alt and a digit
+        // work on every layout that has its digits without Shift.
+        KeyBinding::new("ctrl-shift-1", Pane1, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-2", Pane2, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-3", Pane3, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-4", Pane4, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-5", Pane5, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-6", Pane6, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-7", Pane7, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-8", Pane8, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-9", Pane9, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-1", Pane1, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-2", Pane2, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-3", Pane3, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-4", Pane4, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-5", Pane5, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-6", Pane6, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-7", Pane7, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-8", Pane8, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-9", Pane9, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-m", MinimizePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-o", RestorePane, Some(KEY_CONTEXT)),
@@ -280,6 +311,8 @@ pub struct Workspace {
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// What the page says about this installation.
     settings_info: SettingsInfo,
+    /// The name of the keyboard layout, for the digits behind shifted keys.
+    keyboard_layout: String,
     /// The page about AI, while it is shown in the place of the panes. Of
     /// the two pages one is shown at a time.
     ai: Option<(Entity<AiPage>, Subscription)>,
@@ -326,6 +359,7 @@ impl Workspace {
             _sidebar_events: sidebar_events,
             settings: None,
             settings_info: SettingsInfo::default(),
+            keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ai: None,
             ai_info: AiInfo::default(),
             focus_handle: cx.focus_handle(),
@@ -390,6 +424,13 @@ impl Workspace {
         if let Some((page, _)) = &self.settings {
             page.update(cx, |page, cx| page.set_info(info, cx));
         }
+    }
+
+    /// Tells the workspace which keyboard layout is in use, by the name the
+    /// system gives it. It decides which sign means which digit with Ctrl
+    /// and Shift.
+    pub fn set_keyboard_layout(&mut self, name: &str) {
+        self.keyboard_layout = name.to_owned();
     }
 
     /// Whether the page about AI is shown in the place of the panes.
@@ -1021,21 +1062,47 @@ impl Workspace {
         }
     }
 
+    /// The panes in the order the sidebar lists them: as they were opened,
+    /// minimised ones included.
+    fn panes_in_order(&self) -> Vec<PaneId> {
+        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        panes.sort_unstable();
+        panes
+    }
+
+    /// Gives the keyboard to the pane with this digit in the sidebar, and
+    /// brings it back first if it is minimised.
+    fn go_to_digit(&mut self, digit: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = digit
+            .checked_sub(1)
+            .and_then(|index| self.panes_in_order().get(index).copied())
+        else {
+            return;
+        };
+        if self.is_minimized(pane) {
+            self.restore(pane, window, cx);
+        } else {
+            self.activate(pane, window, cx);
+        }
+    }
+
     /// Tells the sidebar which panes there are, in the order they were
     /// opened, and which one has the keyboard. Which agents run in them
     /// and in which directories is not known yet.
     fn update_sidebar(&mut self, cx: &mut Context<Self>) {
-        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
-        panes.sort_unstable();
-        let rows = panes
+        let rows = self
+            .panes_in_order()
             .into_iter()
-            .map(|pane| AgentRow {
+            .enumerate()
+            .map(|(index, pane)| AgentRow {
                 pane,
                 label: self.pane_label(pane).unwrap_or_default(),
                 agent: None,
                 state: None,
                 tool: None,
                 minimized: self.is_minimized(pane),
+                // The first nine can be reached with Ctrl+Shift+digit.
+                digit: u8::try_from(index + 1).ok().filter(|digit| *digit <= 9),
             })
             .collect();
         let overview = Overview {
@@ -1512,12 +1579,23 @@ impl Workspace {
     fn cancel_on_escape(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.drag.is_some() && event.keystroke.key == "escape" {
             self.cancel_drag(cx);
             cx.stop_propagation();
+            return;
+        }
+        // Ctrl+Shift+digit: the key arrives as the sign above the digit,
+        // without the Shift. It is taken here, before a pane sends it on.
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control && !modifiers.alt && !modifiers.platform {
+            let digit = digit_of_shifted_key(&event.keystroke.key, &self.keyboard_layout);
+            if let Some(digit) = digit {
+                self.go_to_digit(digit, window, cx);
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -1706,6 +1784,24 @@ fn paint_button(
 /// The sign on the button that closes a pane: a multiplication cross.
 const CLOSE_SIGN: &str = "\u{d7}";
 
+/// The signs above the digits 1 to 9 on the keyboard layouts that are known
+/// here, by a part of the layout's name.
+const SHIFTED_DIGITS: [(&str, &str); 2] = [("German", "!\"§$%&/()"), ("English", "!@#$%^&*(")];
+
+/// The digit of a key that was pressed with Shift, from the sign it sent
+/// and the name of the keyboard layout. `None` for a layout that is not
+/// known: no digit is better than a wrong one.
+pub fn digit_of_shifted_key(key: &str, layout: &str) -> Option<usize> {
+    let mut signs = key.chars();
+    let (sign, None) = (signs.next()?, signs.next()) else {
+        return None;
+    };
+    let (_, row) = SHIFTED_DIGITS
+        .iter()
+        .find(|(name, _)| layout.contains(name))?;
+    Some(row.chars().position(|other| other == sign)? + 1)
+}
+
 /// The side across from a side.
 fn opposite(edge: Edge) -> Edge {
     match edge {
@@ -1861,6 +1957,15 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::restore_last))
             .on_action(cx.listener(Self::zoom_active))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane2, window, cx| this.go_to_digit(2, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane3, window, cx| this.go_to_digit(3, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane4, window, cx| this.go_to_digit(4, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane5, window, cx| this.go_to_digit(5, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane6, window, cx| this.go_to_digit(6, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane7, window, cx| this.go_to_digit(7, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane8, window, cx| this.go_to_digit(8, window, cx)))
+            .on_action(cx.listener(|this, _: &Pane9, window, cx| this.go_to_digit(9, window, cx)))
             .on_action(cx.listener(Self::focus_left))
             .on_action(cx.listener(Self::focus_right))
             .on_action(cx.listener(Self::focus_up))

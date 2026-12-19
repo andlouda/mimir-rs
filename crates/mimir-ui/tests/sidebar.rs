@@ -30,6 +30,7 @@ fn agent(pane: u64, label: &str, state: AgentState) -> AgentRow {
         state: Some(state),
         tool: None,
         minimized: false,
+        digit: None,
     }
 }
 
@@ -42,6 +43,7 @@ fn shell(pane: u64, title: &str) -> AgentRow {
         state: None,
         tool: None,
         minimized: false,
+        digit: None,
     }
 }
 
@@ -1120,4 +1122,38 @@ fn the_way_to_the_page_about_ai_stands_above_the_settings(cx: &mut TestAppContex
 
     click(cx, ai);
     assert_eq!(*events.borrow(), [SidebarEvent::AiRequested]);
+}
+
+#[gpui::test]
+fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext) {
+    let numbered = |pane: u64, title: &str, digit: Option<u8>| AgentRow {
+        digit,
+        ..shell(pane, title)
+    };
+    let overview = Overview {
+        hosts: vec![HostGroup {
+            host: "pi5".into(),
+            directories: vec![DirectoryGroup {
+                path: String::new(),
+                rows: vec![
+                    numbered(1, "Shell", Some(1)),
+                    numbered(2, "vim", Some(2)),
+                    numbered(3, "late", None),
+                ],
+            }],
+        }],
+    };
+    let (_sidebar, cx, _events) = open(cx, overview);
+
+    for (digit, line) in [(1, 1), (2, 2)] {
+        let selector: &'static str = Box::leak(format!("sidebar-digit-{digit}").into_boxed_str());
+        let mark = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("digit {digit} was not painted"));
+        let row = line_row(cx, line);
+        assert!(mark.top() >= row.top() && mark.bottom() <= row.bottom());
+        // Before the name, where the line is indented.
+        assert!(mark.right() <= row.left() + px(mimir_ui::theme::PAD + mimir_ui::theme::INDENT));
+    }
+    assert!(cx.debug_bounds("sidebar-digit-3").is_none());
 }
