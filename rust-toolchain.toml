@@ -1,0 +1,8 @@
+# GPUI states no minimum Rust version and follows the latest stable release,
+# so the toolchain is pinned to the exact release the project is tested with.
+# Raise it on purpose, together with `rust-version` in Cargo.toml, and not as
+# a side effect of `rustup update`.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

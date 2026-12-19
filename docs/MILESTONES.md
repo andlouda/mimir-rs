@@ -15,7 +15,7 @@ Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kr
 - [x] Probe 7: `#[gpui::test]` ohne Fenster (Ergebnis: läuft ohne Bildschirm-Server)
 - [x] Cargo-Workspace nach dem Aufbau in `CLAUDE.md` anlegen
 - [ ] Automatische Builds und Tests für aarch64 und x86-64
-- [ ] Versionen aller Bausteine festlegen und pinnen
+- [x] Versionen aller Bausteine festlegen und pinnen (siehe `VERSIONS.md` und `rust-toolchain.toml`)
 - [ ] Fehlerbericht zum V3D-Scrollfehler an das GPUI-Projekt
 
 Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung Tauri. Das ist dann zuerst eine Änderung an `SPEC.md`.

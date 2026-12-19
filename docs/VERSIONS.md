@@ -1,0 +1,105 @@
+# Versionen der Bausteine
+
+Stand: 19. Dezember 2026. Jede Version ist exakt gepinnt (`=x.y.z`). Eine Crate kommt erst dann in `[workspace.dependencies]`, wenn eine Crate des Workspace sie benutzt, weil Cargo 1.100 ungenutzte Einträge als Warnung meldet. Bis dahin gilt diese Liste. `Cargo.lock` bleibt im Repository und hält alles, was mittelbar dazukommt; die CI baut mit `--locked`.
+
+Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml` und bei Rust in `rust-toolchain.toml`.
+
+## In Gebrauch
+
+| Baustein | Crate | Version | Bemerkung |
+| --- | --- | --- | --- |
+| Rust | Toolchain | 1.100.1 | In `rust-toolchain.toml`. GPUI nennt keine Mindestversion und folgt dem jeweils neuesten stabilen Rust. |
+| Oberfläche | `gpui` | 0.3.0 | Vor Version 1.0. |
+| Oberfläche, Linux-Backend | `gpui_platform` | 0.3.0 | Features `font-kit`, `wayland`, `x11`. Bisher nur in `probe/`; das Programm braucht es für `application()`. |
+| Terminal-Zustand | `alacritty_terminal` | 0.26.0 | Nutzt `vte` 0.15.0 (Zeichenverlust bei geteilten Zeichen, in `Terminal::feed` abgefangen, siehe Probe 5). |
+| Markdown zerlegen | `pulldown-cmark` | 0.13.6 | Ohne Standard-Features, also nur der Parser. |
+
+## Festgelegt, noch nicht eingetragen
+
+| Baustein | Crate | Version | Ab | Bemerkung |
+| --- | --- | --- | --- | --- |
+| Laufzeit | `tokio` | 1.54.2 | M1 | Nur die benötigten Features. |
+| PTY für lokale Panes | `pty-process` | 0.5.4 | M1 | Feature `async`. Hält den `unsafe`-Teil des Prozessstarts in der Crate; der Workspace verbietet `unsafe`. |
+| Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | M1 | `serde` mit `derive`. |
+| Fehlerbehandlung | `thiserror`, `anyhow` | 2.0.21, 1.0.105 | M1 | `thiserror` in Bibliotheken, `anyhow` in Programmen und Tests. |
+| Diagnose-Ausgaben | `log` | 0.4.35 | M1 | GPUI, `alacritty_terminal` und `russh` schreiben ebenfalls über `log`. |
+| Link-Erkennung, Schwärzung | `regex` | 1.13.2 | M1 |  |
+| Tests | `tempfile` | 3.27.0 | M1 | Nur als Dev-Abhängigkeit. |
+| Übersetzungen | `rust-i18n` | 4.2.4 | M1 | YAML-Dateien, beim Bauen eingebunden. |
+| SSH, eingebaut | `russh` | 0.66.2 | M2 | Ohne Standard-Features, Krypto über `aws-lc-rs`. Altverfahren (AES-CBC, SHA-1-Verfahren, DSA, 3DES) werden nicht mitgebaut. |
+| System-Schlüsselbund | `oo7` | 0.7.3 | M2 | Features `async-std` und `native_crypto`, genau wie GPUI sie einschaltet. Mit `tokio` daneben bricht der Build ab (`compile_error!` in der Crate). |
+| Master-Passwort | `argon2` | 0.6.0 | M2 | Argon2id. |
+| Verschlüsselung der Vault-Datei | `chacha20poly1305` | 0.11.0 | M2 | XChaCha20-Poly1305. |
+| Geheimnisse im Speicher | `zeroize` | 1.9.2 | M2 |  |
+| Zufallszahlen | `getrandom` | 0.4.4 | M2 | Für Salz, Nonce und Schlüssel. |
+| Datenbank | `rusqlite` | 0.44.0 | M3 | Feature `bundled` ist Pflicht: Debian 12 hat SQLite 3.40.1, ohne `bundled` verlangt die Crate 3.45.3 oder neuer. |
+| Zeitstempel | `jiff` | 1.1.1 | M3 | Zeitleiste und Sitzungs-Browser. |
+| Desktop-Meldung | `notify-rust` | 4.19.0 | M3 | Standard-Feature `z` (reines Rust). |
+| Prozess- und Netzbeobachtung | `procfs` | 0.18.0 | M4 | Ohne Standard-Features. |
+| Rahmen auf dem Unix-Socket | `tokio-util` | 0.7.20 | M5 | Feature `codec`. |
+| API-Aufrufe der KI, Selbst-Update | `reqwest` | 0.13.5 | M5 | Mit `rustls`, ohne OpenSSL. |
+| SHA256 für das Selbst-Update | `sha2` | 0.11.3 | M6 |  |
+
+Die Einträge mit ihren Feature-Listen, so wie sie geprüft wurden. Sie wandern beim ersten Gebrauch nach `[workspace.dependencies]`:
+
+```toml
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
+pty-process = { version = "=0.5.4", features = ["async"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+anyhow = "=1.0.105"
+log = "=0.4.35"
+regex = "=1.13.2"
+tempfile = "=3.27.0"
+russh = { version = "=0.66.2", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
+oo7 = { version = "=0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
+zeroize = { version = "=1.9.2", features = ["derive"] }
+getrandom = "=0.4.4"
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+jiff = "=1.1.1"
+notify-rust = "=4.19.0"
+procfs = { version = "=0.18.0", default-features = false }
+tokio-util = { version = "=0.7.20", features = ["codec"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
+sha2 = "=0.11.3"
+rust-i18n = "=4.2.4"
+```
+
+## Geprüft am 19. Dezember 2026
+
+- **Aktualität:** Jede Version oben ist die neueste auf crates.io (`cargo info`, `cargo search`).
+- **Auflösen und Bauen auf dem Pi:** Eine Wegwerf-Crate mit allen Crates aus "Festgelegt" und `pulldown-cmark` löst auf (417 Pakete), und `cargo check` läuft in 2 Minuten 23 Sekunden ohne Fehler durch. `cargo check` führt alle Build-Skripte aus, also auch den C-Code von `aws-lc-sys` und das mitgelieferte SQLite; es linkt kein fertiges Programm.
+- **Systempakete:** Im Abhängigkeitsbaum stehen weder `openssl-sys` noch `libudev-sys` noch `libdbus-sys`. `libsqlite3-dev`, `libdbus-1-dev` und `libudev-dev` sind auf dem Pi nicht installiert und werden nicht gebraucht. `libssl-dev` aus der Paketliste in `CLAUDE.md` braucht dieser Satz ebenfalls nicht.
+- **Schlüsselbund und GPUI:** `gpui_platform_linux` 0.3.0 schaltet `oo7` mit `async-std` und `native_crypto` ein; `oo7` 0.7.3 verweigert den Build, wenn `tokio` und `async-std` zugleich aktiv sind (beides im Quelltext gelesen). Weil Cargo Features im Workspace zusammenführt, darf keine Crate `oo7`, `zbus`, `notify-rust` oder `secret-service` mit einem tokio-Feature einschalten.
+
+## Nicht geprüft
+
+- Ein vollständiger Build mit Linken und alles auf x86-64. Das liefert die CI, sobald das Repository ein Remote hat.
+- Ob `oo7` mit `async-std` aus dem tokio-Kern heraus sauber arbeitet. Das klärt ein Test in Meilenstein 2.
+- Ob `russh` mit der gekürzten Feature-Liste alle Hosts des Nutzers erreicht.
+- Die Begründungen im nächsten Abschnitt stammen aus der Recherche vom 18. Dezember und sind nicht erneut nachgeprüft.
+
+## Warum diese Crate und nicht eine andere
+
+| Aufgabe | Gewählt | Verworfen | Grund |
+| --- | --- | --- | --- |
+| PTY | `pty-process` | `portable-pty` 0.9.0 | Liest und schreibt blockierend, letzte Version vom Februar 2025, bringt ein altes `nix` mit. |
+| PTY | `pty-process` | PTY-Modul von `alacritty_terminal` | Hängt am eigenen Ereignis-Thread von Alacritty. Der Kern braucht die rohen Bytes für Mitschnitt und Clients. |
+| PTY | `pty-process` | `rustix-openpty` 0.2.0 | Öffnet nur das PTY. Der Start des Kindes bräuchte eigenen `unsafe`-Code. |
+| Datenbank | `rusqlite` | `sqlx` 0.9.1 | Viel größer, baut auf dem Pi deutlich länger, bringt hier keinen Vorteil. |
+| Schlüsselbund | `oo7` | `keyring`, `secret-service` | GPUI bringt `oo7` schon mit; die anderen wären ein zweiter Weg zum selben Dienst. |
+| SSH-Krypto | `aws-lc-rs` | `ring` | Mit `ring` gingen RSA-Schlüssel alter Hosts nicht. |
+
+## Noch nicht festgelegt
+
+| Aufgabe | Kandidaten | Wann | Stand |
+| --- | --- | --- | --- |
+| Panels und Andocken | `gpui-component` 1.0.0 oder eigener Code | M1 (Splits), M3 (Agent-Panel) | Version 1.0.0 verlangt genau `gpui = "=0.3.0"` von crates.io, also ohne Git-Abhängigkeit. Für Markdown mit Textauswahl wird sie nicht gebraucht (Probe 3). Ihre eingebauten Texte gibt es nicht auf Deutsch. |
+| FIDO2 | `ctap-hid-fido2` 3.6.1 | M2 | Braucht über `hidapi` 2.6.7 beim Bauen `libudev-dev` (Build-Skript sucht `libudev`). Frage an den Nutzer in `BLOCKED.md`. |
+| Telemetrie-Empfänger (OTLP über HTTP) | `hyper` | M4 |  |
+| Startschalter | ohne Crate, solange es wenige sind | M1 |  |
+| Syntaxhervorhebung in Codeblöcken | offen | M3 | Die Spezifikation nennt sie nicht. Frage an den Nutzer in `BLOCKED.md`. |
+| Bilder in die Zwischenablage schreiben | nicht nötig | | GPUI kann es nicht (Probe 4), die Spezifikation verlangt es nicht. |
