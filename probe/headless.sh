@@ -123,7 +123,7 @@ start_x11() {
   [ -n "$display" ] || { record FAIL "start Xvfb" "no free display between :91 and :99"; return 1; }
   # XVFB_ARGS: more arguments for the server, such as -fbdir for a test
   # that reads the screen from a file.
-  spawn_server "$W" "$W/xvfb.log" Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp -noreset \
+  spawn_server "$W" "$W/xvfb.log" Xvfb "$display" -screen 0 "${SCREEN:-1280x800x24}" -nolisten tcp -noreset \
     "${XVFB_ARGS[@]}"
   ENVV=(DISPLAY="$display")
   for i in $(seq 50); do

@@ -71,6 +71,28 @@ fn a_test_can_say_where_the_window_goes() {
 }
 
 #[test]
+fn a_test_can_say_how_large_the_window_is() {
+    // A page arranges itself by the room it has: a test has to see it wide
+    // and narrow.
+    assert_eq!(
+        arguments(&["--test-size", "1280,800"]),
+        Ok(Command::Run(Options {
+            test_size: Some((1280, 800)),
+            ..Options::default()
+        }))
+    );
+    for wrong in [
+        "1280", "a,b", "1,2,3", "-5,10", "", "1, 2", "0,600", "800,0",
+    ] {
+        assert_eq!(
+            arguments(&["--test-size", wrong]),
+            Err(format!("--test-size {wrong}")),
+            "{wrong:?}"
+        );
+    }
+}
+
+#[test]
 fn help_and_version_win_over_everything_else() {
     assert_eq!(arguments(&["--help"]), Ok(Command::Help));
     assert_eq!(arguments(&["-h"]), Ok(Command::Help));

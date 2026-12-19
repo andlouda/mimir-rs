@@ -27,6 +27,8 @@ pub struct Options {
     /// Test mode: where on the screen the window opens, as far as the
     /// window system lets a program decide (X11 does, Wayland does not).
     pub test_position: Option<(u32, u32)>,
+    /// Test mode: how wide and how high the window opens.
+    pub test_size: Option<(u32, u32)>,
     /// Test mode: the configuration file `ssh` reads in the place of the
     /// user's own, so that a test touches nothing of the user's SSH files.
     pub test_ssh_config: Option<PathBuf>,
@@ -96,6 +98,17 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 });
                 options.test_position =
                     Some(position.ok_or_else(|| format!("--test-position {value}"))?);
+            }
+            "--test-size" => {
+                let value = value_of(name)?;
+                let size = value.split_once(',').and_then(|(width, height)| {
+                    let plain = |number: &str| number.bytes().all(|byte| byte.is_ascii_digit());
+                    let both: Option<(u32, u32)> = (plain(width) && plain(height))
+                        .then(|| Some((width.parse().ok()?, height.parse().ok()?)))?;
+                    // A window without room is no window.
+                    both.filter(|(width, height)| *width > 0 && *height > 0)
+                });
+                options.test_size = Some(size.ok_or_else(|| format!("--test-size {value}"))?);
             }
             _ => return Err(argument),
         }

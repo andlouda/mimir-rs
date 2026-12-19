@@ -255,6 +255,7 @@ fn main() -> ExitCode {
         test_position: control
             .as_ref()
             .map(|_| options.test_position.unwrap_or((0, 0))),
+        test_size: control.as_ref().and(options.test_size),
         persistence: settings.persistence,
         software,
         settings_info: SettingsInfo {
@@ -305,6 +306,8 @@ struct Start {
     quit: Receiver<()>,
     /// In test mode: where the window opens.
     test_position: Option<(u32, u32)>,
+    /// In test mode: how large the window opens, if the test says so.
+    test_size: Option<(u32, u32)>,
     /// What keeps the programs of the panes alive.
     persistence: Persistence,
     /// Whether the window is drawn by the processor.
@@ -426,6 +429,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         ai_unavailable,
         mut quit,
         test_position,
+        test_size,
         persistence,
         software,
         settings_info,
@@ -446,7 +450,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     })
     .detach();
     let options = cx.update(|cx| {
-        let extent = size(px(1000.), px(650.));
+        let extent = match test_size {
+            Some((width, height)) => size(px(width as f32), px(height as f32)),
+            None => size(px(1000.), px(650.)),
+        };
         let bounds = match test_position {
             // A test has to know where the window is.
             Some((x, y)) => Bounds::new(point(px(x as f32), px(y as f32)), extent),
