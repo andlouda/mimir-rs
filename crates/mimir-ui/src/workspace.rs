@@ -1,21 +1,27 @@
 //! The workspace of a window: terminal panes in splits, wired to the core.
 //!
 //! The core owns the programs. The workspace asks it for panes, hands it
-//! what the user types and pastes, and shows what its events report.
+//! what the user types and pastes, and shows what its events report. How the
+//! panes share the window is the workspace's own business: keys move the
+//! keyboard between them, the pointer drags their borders and the panes
+//! themselves, and the core hears of none of it.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    actions, div, prelude::*, px, rgb, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, KeyBinding, MouseButton, Subscription, Window,
+    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size, AnyElement, App, Bounds,
+    Context, CursorStyle, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
+    Style, Subscription, Window,
 };
 use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
 use crate::client::CoreClient;
-use crate::split::{Axis, Edge, Node, SplitTree};
+use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 
 actions!(
@@ -27,6 +33,14 @@ actions!(
         SplitDown,
         /// Ends the program of the active pane and closes the pane.
         ClosePane,
+        /// Gives the keyboard to the pane left of the active one.
+        FocusLeft,
+        /// Gives the keyboard to the pane right of the active one.
+        FocusRight,
+        /// Gives the keyboard to the pane above the active one.
+        FocusUp,
+        /// Gives the keyboard to the pane below the active one.
+        FocusDown,
     ]
 );
 
@@ -42,7 +56,19 @@ const HEADER_TEXT_ACTIVE: u32 = 0xd0d4dc;
 const HEADER_TEXT_INACTIVE: u32 = 0x7a808c;
 const NOTICE_BACKGROUND: u32 = 0x40181c;
 const NOTICE_TEXT: u32 = 0xf0d0d0;
+/// Laid over the half of a pane on whose side a dragged pane would go, with
+/// transparency so that the pane under it stays readable.
+pub const DROP_ZONE: u32 = 0x6cb6ff40;
 const HEADER_HEIGHT: f32 = 22.;
+/// The gap between neighbouring panes. The background shows through it as
+/// the divider.
+const GAP: f32 = 1.;
+/// How wide the area is in which the pointer takes hold of a divider; the
+/// line itself is too thin to hit.
+const GRIP_WIDTH: f32 = 6.;
+/// How far the pointer moves with a header held before the pane follows it.
+/// Less than that is a click with an unsteady hand.
+const DRAG_DISTANCE: f32 = 4.;
 
 /// Registers the key bindings of the workspace and of its panes.
 pub fn init(cx: &mut App) {
@@ -51,6 +77,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", SplitRight, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-e", SplitDown, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ClosePane, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-left", FocusLeft, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-right", FocusRight, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-up", FocusUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-down", FocusDown, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -68,6 +98,34 @@ struct Pane {
     _subscriptions: [Subscription; 2],
 }
 
+/// What the pointer does to the arrangement while its left button is held.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    /// A border between panes follows the pointer.
+    Border {
+        /// The border as `SplitTree::move_divider` knows it.
+        pane: PaneId,
+        edge: Edge,
+        /// How far the pointer is ahead of the border in the direction the
+        /// border moves in, so that the border does not jump to the pointer.
+        grab: f32,
+        /// Where the border was when the pointer took hold of it.
+        start: f32,
+    },
+    /// The header of a pane is held.
+    Pane {
+        pane: PaneId,
+        /// Where the button went down.
+        pressed: Point<Pixels>,
+        /// Whether the pointer has moved far enough for the pane to follow
+        /// it. Until then a release is a click.
+        moved: bool,
+        /// The pane under the pointer and the side of it the dragged pane
+        /// would take.
+        target: Option<(PaneId, Edge)>,
+    },
+}
+
 pub struct Workspace {
     client: Rc<dyn CoreClient>,
     panes: HashMap<PaneId, Pane>,
@@ -78,6 +136,10 @@ pub struct Workspace {
     placements: HashMap<PaneId, (PaneId, Edge)>,
     /// Something went wrong that the user has to know about.
     notice: Option<String>,
+    /// The room all panes share, as painted in the last frame. Where each
+    /// pane, header and border is follows from it and the tree.
+    room: Option<Bounds<Pixels>>,
+    drag: Option<Drag>,
     focus_handle: FocusHandle,
 }
 
@@ -93,6 +155,8 @@ impl Workspace {
             active: None,
             placements: HashMap::new(),
             notice: None,
+            room: None,
+            drag: None,
             focus_handle: cx.focus_handle(),
         };
         workspace.open_pane(None, cx);
@@ -113,6 +177,18 @@ impl Workspace {
 
     pub fn pane_title(&self, pane: PaneId) -> Option<&str> {
         self.panes.get(&pane)?.title.as_deref()
+    }
+
+    /// Where a pane is in the window, its header included; `None` before
+    /// the first frame.
+    pub fn pane_bounds(&self, pane: PaneId) -> Option<Bounds<Pixels>> {
+        self.pane_rect(pane).map(to_bounds)
+    }
+
+    /// Where the header of a pane is in the window.
+    pub fn header_bounds(&self, pane: PaneId) -> Option<Bounds<Pixels>> {
+        let rect = self.pane_rect(pane)?;
+        Some(to_bounds(header_of(rect)))
     }
 
     /// What went wrong last; it stays until the user clicks it away.
@@ -198,6 +274,8 @@ impl Workspace {
         };
         if self.tree.contains(pane) {
             self.tree.move_to(pane, neighbour, edge);
+            // What the pointer held is no longer where it was.
+            self.drag = None;
             cx.notify();
         } else {
             self.placements.insert(pane, (neighbour, edge));
@@ -252,6 +330,9 @@ impl Workspace {
             Some((neighbour, edge)) => self.tree.insert(id, Some(neighbour), edge),
             None => self.tree.insert(id, None, Edge::Right),
         };
+        // A border or a pane the pointer holds is no longer where it was,
+        // and its name may now mean another one.
+        self.drag = None;
         self.activate(id, window, cx);
     }
 
@@ -265,6 +346,9 @@ impl Workspace {
         self.tree.remove(id);
         self.placements.remove(&id);
         self.placements.retain(|_, (neighbour, _)| *neighbour != id);
+        // The pane the pointer holds may be this one, and a border it holds
+        // may be gone or have its name passed on to another one.
+        self.drag = None;
         if self.active == Some(id) {
             self.active = None;
             if let Some(next) = next.or_else(|| self.tree.panes().first().copied()) {
@@ -362,6 +446,264 @@ impl Workspace {
         }
     }
 
+    fn focus_left(&mut self, _: &FocusLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_neighbour(Edge::Left, window, cx);
+    }
+
+    fn focus_right(&mut self, _: &FocusRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_neighbour(Edge::Right, window, cx);
+    }
+
+    fn focus_up(&mut self, _: &FocusUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_neighbour(Edge::Top, window, cx);
+    }
+
+    fn focus_down(&mut self, _: &FocusDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_neighbour(Edge::Bottom, window, cx);
+    }
+
+    /// Gives the keyboard to the pane on the given side of the active one.
+    /// Without a pane there, it stays where it is.
+    fn focus_neighbour(&mut self, edge: Edge, window: &mut Window, cx: &mut Context<Self>) {
+        let neighbour = self
+            .active
+            .and_then(|active| self.tree.neighbour(active, edge));
+        if let Some(neighbour) = neighbour {
+            self.activate(neighbour, window, cx);
+        }
+    }
+
+    /// Where every pane is in the window; nothing before the first frame.
+    fn layout(&self) -> Vec<(PaneId, Rect)> {
+        match self.room {
+            Some(room) => self.tree.layout(to_rect(room), GAP),
+            None => Vec::new(),
+        }
+    }
+
+    fn pane_rect(&self, pane: PaneId) -> Option<Rect> {
+        let layout = self.layout();
+        let (_, rect) = layout.into_iter().find(|(other, _)| *other == pane)?;
+        Some(rect)
+    }
+
+    /// The header of every pane, in the window.
+    fn headers(&self) -> Vec<(PaneId, Bounds<Pixels>)> {
+        self.layout()
+            .into_iter()
+            .map(|(pane, rect)| (pane, to_bounds(header_of(rect))))
+            .collect()
+    }
+
+    /// The borders between panes, in the window.
+    fn borders(&self) -> Vec<Border<PaneId>> {
+        match self.room {
+            Some(room) => self.tree.borders(to_rect(room), GAP),
+            None => Vec::new(),
+        }
+    }
+
+    /// The border on the given side of a pane, where it is now.
+    fn border(&self, pane: PaneId, edge: Edge) -> Option<Border<PaneId>> {
+        self.borders()
+            .into_iter()
+            .find(|border| border.pane == pane && border.edge == edge)
+    }
+
+    /// Moves a border to a position in the direction of its split, as far
+    /// as the panes beside it allow. Returns whether there is such a border.
+    fn move_border(&mut self, pane: PaneId, edge: Edge, to: f32) -> bool {
+        let Some(border) = self.border(pane, edge) else {
+            return false;
+        };
+        let amount = border.amount(to - border.position());
+        self.tree.move_divider(pane, edge, amount)
+    }
+
+    /// The pane under the pointer and the side of it a dragged pane would
+    /// take there. Nothing over the dragged pane itself, in a gap and
+    /// outside all panes.
+    fn drop_target(&self, dragged: PaneId, position: Point<Pixels>) -> Option<(PaneId, Edge)> {
+        let room = to_rect(self.room?);
+        let (x, y) = (f32::from(position.x), f32::from(position.y));
+        let (pane, rect) = self.tree.pane_at(room, GAP, x, y)?;
+        if pane == dragged {
+            return None;
+        }
+        Some((pane, rect.side_at(x, y)?))
+    }
+
+    /// The half of the pane under a dragged pane on whose side the dragged
+    /// one would go. It marks the side, not the room the pane gets.
+    fn drop_zone(&self) -> Option<Bounds<Pixels>> {
+        let target = match self.drag? {
+            Drag::Pane { target, .. } => target,
+            Drag::Border { .. } => None,
+        };
+        let (pane, edge) = target?;
+        Some(to_bounds(self.pane_rect(pane)?.half(edge)))
+    }
+
+    /// The pointer shape that says what a drag does, wherever the pointer is.
+    fn drag_cursor(&self) -> Option<CursorStyle> {
+        match self.drag? {
+            Drag::Border { edge, .. } => Some(resize_cursor(edge.axis())),
+            Drag::Pane { moved: true, .. } => Some(CursorStyle::ClosedHand),
+            Drag::Pane { .. } => None,
+        }
+    }
+
+    /// The left button went down on a border: it follows the pointer from
+    /// now on.
+    fn grab_border(
+        &mut self,
+        pane: PaneId,
+        edge: Edge,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        // The listener that calls this is as old as the last frame; the
+        // border may be gone since.
+        let Some(border) = self.border(pane, edge) else {
+            return;
+        };
+        let start = border.position();
+        self.drag = Some(Drag::Border {
+            pane,
+            edge,
+            grab: along(edge.axis(), position) - start,
+            start,
+        });
+        cx.notify();
+    }
+
+    /// The left button went down on the header of a pane: the pane gets the
+    /// keyboard, and it follows the pointer once that moves away.
+    fn press_header(
+        &mut self,
+        pane: PaneId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // As old as the last frame, like the border above.
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        self.activate(pane, window, cx);
+        self.drag = Some(Drag::Pane {
+            pane,
+            pressed: position,
+            moved: false,
+            target: None,
+        });
+    }
+
+    /// The pointer moved with the left button held.
+    fn pointer_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        match drag {
+            Drag::Border {
+                pane, edge, grab, ..
+            } => {
+                let to = along(edge.axis(), position) - grab;
+                if !self.move_border(pane, edge, to) {
+                    self.drag = None;
+                }
+                cx.notify();
+            }
+            Drag::Pane {
+                pane,
+                pressed,
+                moved,
+                ..
+            } => {
+                let moved = moved || has_left(pressed, position);
+                let target = if moved {
+                    self.drop_target(pane, position)
+                } else {
+                    None
+                };
+                let next = Drag::Pane {
+                    pane,
+                    pressed,
+                    moved,
+                    target,
+                };
+                // Only a new side to mark or a new pointer shape is worth a
+                // frame.
+                if drag != next {
+                    self.drag = Some(next);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// The left button was released: a border stays where it is, and a pane
+    /// that was dragged onto another one goes to the side the pointer is on.
+    fn pointer_released(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if let Drag::Pane {
+            pane, moved: true, ..
+        } = drag
+        {
+            if let Some((target, edge)) = self.drop_target(pane, position) {
+                if self.tree.move_to(pane, target, edge) {
+                    self.activate(pane, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The button was released where the window did not see it. A border
+    /// stays where it was dragged to. A pane stays where it was: nobody
+    /// knows where it was dropped.
+    fn release_missed(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Gives up what the pointer is doing: a dragged pane stays where it
+    /// was, and a dragged border goes back to where it was.
+    fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if let Drag::Border {
+            pane, edge, start, ..
+        } = drag
+        {
+            self.move_border(pane, edge, start);
+        }
+        cx.notify();
+    }
+
+    /// Escape gives up a drag. The workspace takes the key before the pane
+    /// sees it, so that it is not input for the program.
+    fn cancel_on_escape(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_some() && event.keystroke.key == "escape" {
+            self.cancel_drag(cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn render_node(&self, node: &Node<PaneId>) -> AnyElement {
         match node {
             Node::Pane(id) => match self.panes.get(id) {
@@ -374,7 +716,7 @@ impl Workspace {
                 shares,
             } => {
                 // The gap lets the background through as the divider.
-                let split = div().size_full().flex().gap(px(1.));
+                let split = div().size_full().flex().gap(px(GAP));
                 let mut split = match axis {
                     Axis::Row => split.flex_row(),
                     Axis::Column => split.flex_col(),
@@ -425,6 +767,55 @@ impl Workspace {
     }
 }
 
+/// The header at the top of a pane.
+fn header_of(pane: Rect) -> Rect {
+    Rect {
+        height: pane.height.min(HEADER_HEIGHT),
+        ..pane
+    }
+}
+
+/// A position in the direction of a split: from the left for panes side by
+/// side, from the top for panes above each other.
+fn along(axis: Axis, position: Point<Pixels>) -> f32 {
+    match axis {
+        Axis::Row => position.x.into(),
+        Axis::Column => position.y.into(),
+    }
+}
+
+/// Whether the pointer has left the place where the button went down by
+/// more than a click allows.
+fn has_left(pressed: Point<Pixels>, position: Point<Pixels>) -> bool {
+    let across = f32::from(position.x - pressed.x);
+    let down = f32::from(position.y - pressed.y);
+    across.hypot(down) > DRAG_DISTANCE
+}
+
+/// The pointer shape over the border between the children of a split.
+fn resize_cursor(axis: Axis) -> CursorStyle {
+    match axis {
+        Axis::Row => CursorStyle::ResizeColumn,
+        Axis::Column => CursorStyle::ResizeRow,
+    }
+}
+
+fn to_rect(bounds: Bounds<Pixels>) -> Rect {
+    Rect {
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+    }
+}
+
+fn to_bounds(rect: Rect) -> Bounds<Pixels> {
+    Bounds::new(
+        point(px(rect.x), px(rect.y)),
+        size(px(rect.width), px(rect.height)),
+    )
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -437,6 +828,13 @@ impl Render for Workspace {
             Some(root) => self.render_node(root),
             None => div().into_any_element(),
         };
+        // The arranger comes after the panes, so that it lies over them.
+        let arrangement = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(panes)
+            .child(Arranger { view: cx.entity() });
         div()
             .size_full()
             .flex()
@@ -446,8 +844,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::split_right))
             .on_action(cx.listener(Self::split_down))
             .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(Self::focus_left))
+            .on_action(cx.listener(Self::focus_right))
+            .on_action(cx.listener(Self::focus_up))
+            .on_action(cx.listener(Self::focus_down))
+            .capture_key_down(cx.listener(Self::cancel_on_escape))
             .bg(rgb(DIVIDER))
-            .child(div().flex_1().min_h_0().child(panes))
+            .child(arrangement)
             .children(self.notice.clone().map(|notice| {
                 div()
                     .debug_selector(|| "notice".into())
@@ -466,5 +869,174 @@ impl Render for Workspace {
                     )
                     .child(notice)
             }))
+    }
+}
+
+/// Lies over the panes and takes the pointer for what arranges them: the
+/// borders between panes and their headers. It paints nothing but the mark
+/// where a dragged pane would go. Its listeners are window-wide, so a drag
+/// goes on wherever the pointer is.
+struct Arranger {
+    view: Entity<Workspace>,
+}
+
+/// What a press of the left button takes hold of.
+#[derive(Clone, Copy)]
+enum Grip {
+    /// A pane, by its header.
+    Pane(PaneId),
+    Border(Border<PaneId>),
+}
+
+struct ArrangerPrepaint {
+    /// Where the pointer takes hold of what.
+    grips: Vec<(Grip, Hitbox)>,
+}
+
+impl Element for Arranger {
+    type RequestLayoutState = ();
+    type PrepaintState = ArrangerPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        // Covers the room of the panes and takes none of it.
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
+        style.inset.top = px(0.).into();
+        style.inset.left = px(0.).into();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        // Hands the room to the workspace without `cx.notify()`: this
+        // records where the panes are, it does not change what is shown.
+        let (headers, borders) = self.view.update(cx, |workspace, _| {
+            workspace.room = Some(bounds);
+            (workspace.headers(), workspace.borders())
+        });
+        let mut grips = Vec::with_capacity(headers.len() + borders.len());
+        for (pane, header) in headers {
+            let hitbox = window.insert_hitbox(header, HitboxBehavior::Normal);
+            grips.push((Grip::Pane(pane), hitbox));
+        }
+        // A later hitbox lies over an earlier one: a border takes the
+        // pointer from a header it crosses.
+        for border in borders {
+            let area = to_bounds(border.grip(GRIP_WIDTH));
+            // The area reaches into the panes on both sides. There it keeps
+            // a press from them, but the wheel still scrolls them.
+            let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
+            grips.push((Grip::Border(border), hitbox));
+        }
+        ArrangerPrepaint { grips }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (drop_zone, drag_cursor) = {
+            let workspace = self.view.read(cx);
+            (workspace.drop_zone(), workspace.drag_cursor())
+        };
+        if let Some(drop_zone) = drop_zone {
+            window.paint_quad(fill(drop_zone, rgba(DROP_ZONE)));
+        }
+        for (grip, hitbox) in &prepaint.grips {
+            if let Grip::Border(border) = grip {
+                window.set_cursor_style(resize_cursor(border.edge.axis()), hitbox);
+            }
+        }
+        // During a drag the pointer leaves the border or the header it
+        // started on and still shows what it is doing.
+        if let Some(drag_cursor) = drag_cursor {
+            window.set_window_cursor_style(drag_cursor);
+        }
+
+        // Mouse listeners are window-wide and live for one frame. This
+        // element is painted last, so it hears of a press first.
+        window.on_mouse_event({
+            let view = self.view.clone();
+            let grips = prepaint.grips.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                    return;
+                }
+                // At most one is hovered: a border keeps the pointer from
+                // everything under it.
+                let pressed = grips.iter().find(|(_, hitbox)| hitbox.is_hovered(window));
+                let Some((grip, _)) = pressed else {
+                    return;
+                };
+                view.update(cx, |workspace, cx| match *grip {
+                    Grip::Pane(pane) => workspace.press_header(pane, event.position, window, cx),
+                    Grip::Border(border) => {
+                        workspace.grab_border(border.pane, border.edge, event.position, cx)
+                    }
+                });
+                // The press is taken: no pane starts to select, and the
+                // workspace does not take the keyboard from the active pane.
+                cx.stop_propagation();
+            }
+        });
+        window.on_mouse_event({
+            let view = self.view.clone();
+            move |event: &MouseMoveEvent, phase, _window, cx| {
+                // No hitbox test: a drag goes on outside the panes and the
+                // window. Pointer capture does not help, the hitboxes are
+                // new in every frame.
+                if phase != DispatchPhase::Bubble || view.read(cx).drag.is_none() {
+                    return;
+                }
+                view.update(cx, |workspace, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        workspace.pointer_moved(event.position, cx);
+                    } else {
+                        workspace.release_missed(cx);
+                    }
+                });
+            }
+        });
+        window.on_mouse_event({
+            let view = self.view.clone();
+            move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    view.update(cx, |workspace, cx| {
+                        workspace.pointer_released(event.position, window, cx)
+                    });
+                }
+            }
+        });
     }
 }

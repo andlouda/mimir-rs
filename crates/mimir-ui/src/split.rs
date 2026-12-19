@@ -28,6 +28,20 @@ pub struct Rect {
     pub height: f32,
 }
 
+/// A border between two neighbours of a split, as the pointer finds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Border<P> {
+    /// A pane that ends at the border, and the side of that pane the border
+    /// is on: the name `SplitTree::move_divider` knows the border by.
+    pub pane: P,
+    pub edge: Edge,
+    /// The gap between the two neighbours.
+    pub rect: Rect,
+    /// The room the children of the split share in its direction, the gaps
+    /// between them left out. A share of one is this long.
+    pub extent: f32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node<P> {
     Pane(P),
@@ -57,7 +71,7 @@ const MIN_SHARE: f32 = 0.05;
 
 impl Edge {
     /// The direction of a split that has panes on this side of each other.
-    fn axis(self) -> Axis {
+    pub fn axis(self) -> Axis {
         match self {
             Edge::Left | Edge::Right => Axis::Row,
             Edge::Top | Edge::Bottom => Axis::Column,
@@ -68,6 +82,144 @@ impl Edge {
     fn is_after(self) -> bool {
         matches!(self, Edge::Right | Edge::Bottom)
     }
+}
+
+impl Rect {
+    /// Whether a point lies in the rectangle. The left and the top border
+    /// belong to it, the right and the bottom one do not, so that rectangles
+    /// side by side never share a point.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    /// The side of the rectangle that a point in it belongs to. The diagonals
+    /// cut the rectangle into four triangles, one along each side, so every
+    /// side gets a quarter of the room whatever the shape. On a diagonal,
+    /// left and right come before top and bottom. `None` outside.
+    pub fn side_at(&self, x: f32, y: f32) -> Option<Edge> {
+        if !self.contains(x, y) {
+            return None;
+        }
+        // How far the point is from each side, in parts of the width or the
+        // height: measured like that, the diagonals are where two sides are
+        // equally far.
+        let across = (x - self.x) / self.width;
+        let down = (y - self.y) / self.height;
+        [
+            (Edge::Left, across),
+            (Edge::Right, 1. - across),
+            (Edge::Top, down),
+            (Edge::Bottom, 1. - down),
+        ]
+        .into_iter()
+        .min_by(|(_, one), (_, other)| one.total_cmp(other))
+        .map(|(edge, _)| edge)
+    }
+
+    /// The half of the rectangle on the given side.
+    pub fn half(&self, edge: Edge) -> Rect {
+        match edge {
+            Edge::Left => Rect {
+                width: self.width / 2.,
+                ..*self
+            },
+            Edge::Right => Rect {
+                x: self.x + self.width / 2.,
+                width: self.width / 2.,
+                ..*self
+            },
+            Edge::Top => Rect {
+                height: self.height / 2.,
+                ..*self
+            },
+            Edge::Bottom => Rect {
+                y: self.y + self.height / 2.,
+                height: self.height / 2.,
+                ..*self
+            },
+        }
+    }
+}
+
+impl<P> Border<P> {
+    /// Where the border is along the direction of its split: the start of
+    /// its gap, from the left or from the top.
+    pub fn position(&self) -> f32 {
+        match self.edge.axis() {
+            Axis::Row => self.rect.x,
+            Axis::Column => self.rect.y,
+        }
+    }
+
+    /// Where the pointer takes hold of the border: the gap, widened evenly
+    /// to `width` across the border if it is narrower than that.
+    pub fn grip(&self, width: f32) -> Rect {
+        match self.edge.axis() {
+            Axis::Row => {
+                let more = (width - self.rect.width).max(0.);
+                Rect {
+                    x: self.rect.x - more / 2.,
+                    width: self.rect.width + more,
+                    ..self.rect
+                }
+            }
+            Axis::Column => {
+                let more = (width - self.rect.height).max(0.);
+                Rect {
+                    y: self.rect.y - more / 2.,
+                    height: self.rect.height + more,
+                    ..self.rect
+                }
+            }
+        }
+    }
+
+    /// The amount for `SplitTree::move_divider` that moves the border by
+    /// `distance`. Nothing in a split without room: there is nowhere to go.
+    pub fn amount(&self, distance: f32) -> f32 {
+        if self.extent > 0. {
+            distance / self.extent
+        } else {
+            0.
+        }
+    }
+}
+
+/// The room the children of a split share in its direction: what is left of
+/// `room` without the gaps between `count` children.
+fn shared_room(axis: Axis, room: Rect, count: usize, gap: f32) -> f32 {
+    let length = match axis {
+        Axis::Row => room.width,
+        Axis::Column => room.height,
+    };
+    (length - gap * count.saturating_sub(1) as f32).max(0.)
+}
+
+/// Where the children of a split with these shares go inside `room`, with
+/// `gap` between neighbours.
+fn parts(axis: Axis, shares: &[f32], room: Rect, gap: f32) -> Vec<Rect> {
+    let shared = shared_room(axis, room, shares.len(), gap);
+    let mut offset = 0.;
+    shares
+        .iter()
+        .map(|share| {
+            let length = shared * share;
+            let part = match axis {
+                Axis::Row => Rect {
+                    x: room.x + offset,
+                    width: length,
+                    ..room
+                },
+                Axis::Column => Rect {
+                    y: room.y + offset,
+                    height: length,
+                    ..room
+                },
+            };
+            offset += length + gap;
+            part
+        })
+        .collect()
 }
 
 impl<P: Copy + PartialEq> Node<P> {
@@ -173,33 +325,71 @@ impl<P: Copy + PartialEq> Node<P> {
                 children,
                 shares,
             } => {
-                let gaps = gap * (children.len() - 1) as f32;
-                let mut offset = 0.;
-                for (child, share) in children.iter().zip(shares) {
-                    let part = match axis {
-                        Axis::Row => {
-                            let width = (room.width - gaps).max(0.) * share;
-                            let part = Rect {
-                                x: room.x + offset,
-                                width,
-                                ..room
-                            };
-                            offset += width + gap;
-                            part
-                        }
-                        Axis::Column => {
-                            let height = (room.height - gaps).max(0.) * share;
-                            let part = Rect {
-                                y: room.y + offset,
-                                height,
-                                ..room
-                            };
-                            offset += height + gap;
-                            part
-                        }
-                    };
+                for (child, part) in children.iter().zip(parts(*axis, shares, room, gap)) {
                     child.layout(part, gap, placed);
                 }
+            }
+        }
+    }
+
+    /// The borders between the children of every split below this node, a
+    /// split's own before those inside its children.
+    fn borders(&self, room: Rect, gap: f32, found: &mut Vec<Border<P>>) {
+        let Node::Split {
+            axis,
+            children,
+            shares,
+        } = self
+        else {
+            return;
+        };
+        let edge = match axis {
+            Axis::Row => Edge::Right,
+            Axis::Column => Edge::Bottom,
+        };
+        let extent = shared_room(*axis, room, children.len(), gap);
+        let rooms = parts(*axis, shares, room, gap);
+        for (index, (child, part)) in children.iter().zip(rooms).enumerate() {
+            // The gap after every child but the last one.
+            if index + 1 < children.len() {
+                if let Some(pane) = child.pane_on(edge) {
+                    let rect = match axis {
+                        Axis::Row => Rect {
+                            x: part.x + part.width,
+                            width: gap,
+                            ..room
+                        },
+                        Axis::Column => Rect {
+                            y: part.y + part.height,
+                            height: gap,
+                            ..room
+                        },
+                    };
+                    found.push(Border {
+                        pane,
+                        edge,
+                        rect,
+                        extent,
+                    });
+                }
+            }
+            child.borders(part, gap, found);
+        }
+    }
+
+    /// A pane below this node that reaches the given side of the node's room.
+    fn pane_on(&self, edge: Edge) -> Option<P> {
+        match self {
+            Node::Pane(pane) => Some(*pane),
+            Node::Split { axis, children, .. } => {
+                // Across the direction of a split every child reaches the
+                // side; along it only the outermost one does.
+                let child = if *axis == edge.axis() && edge.is_after() {
+                    children.last()
+                } else {
+                    children.first()
+                };
+                child?.pane_on(edge)
             }
         }
     }
@@ -414,5 +604,23 @@ impl<P: Copy + PartialEq> SplitTree<P> {
             root.layout(room, gap, &mut placed);
         }
         placed
+    }
+
+    /// The pane at a point of `room` and where `layout` puts it; nothing in
+    /// a gap and outside the room.
+    pub fn pane_at(&self, room: Rect, gap: f32, x: f32, y: f32) -> Option<(P, Rect)> {
+        self.layout(room, gap)
+            .into_iter()
+            .find(|(_, rect)| rect.contains(x, y))
+    }
+
+    /// The borders between neighbours, each where `layout` leaves the gap
+    /// for it. There is one less than there are panes.
+    pub fn borders(&self, room: Rect, gap: f32) -> Vec<Border<P>> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            root.borders(room, gap, &mut found);
+        }
+        found
     }
 }

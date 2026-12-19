@@ -7,11 +7,16 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, Pixels, Point,
+    TestAppContext, VisualTestContext,
+};
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
-use mimir_ui::split::{Axis, Node};
-use mimir_ui::workspace::{self, ClosePane, SplitDown, SplitRight, Workspace, WorkspaceEvent};
+use mimir_ui::split::{Axis, Edge, Node};
+use mimir_ui::workspace::{
+    self, ClosePane, SplitDown, SplitRight, Workspace, WorkspaceEvent, DROP_ZONE,
+};
 
 #[derive(Default)]
 struct FakeCore {
@@ -110,6 +115,168 @@ impl Setup<'_> {
             view.read(cx).terminal().row_text(row)
         })
     }
+
+    /// Opens a pane to the right of the active one; the new pane is active.
+    fn split_right(&mut self, pane: u64) {
+        self.cx.dispatch_action(SplitRight);
+        self.announce(pane);
+        self.core.take();
+    }
+
+    /// Opens a pane below the active one; the new pane is active.
+    fn split_down(&mut self, pane: u64) {
+        self.cx.dispatch_action(SplitDown);
+        self.announce(pane);
+        self.core.take();
+    }
+
+    /// Where the workspace says a pane is, its header included.
+    fn pane_bounds(&mut self, pane: u64) -> Bounds<Pixels> {
+        self.workspace
+            .read_with(self.cx, |workspace, _| workspace.pane_bounds(PaneId(pane)))
+            .expect("the pane was painted")
+    }
+
+    fn header_bounds(&mut self, pane: u64) -> Bounds<Pixels> {
+        self.workspace
+            .read_with(self.cx, |workspace, _| {
+                workspace.header_bounds(PaneId(pane))
+            })
+            .expect("the pane was painted")
+    }
+
+    /// The middle of the header of a pane.
+    fn header(&mut self, pane: u64) -> Point<Pixels> {
+        self.header_bounds(pane).center()
+    }
+
+    /// A point well inside the part of a pane that belongs to one side.
+    fn zone(&mut self, pane: u64, edge: Edge) -> Point<Pixels> {
+        let bounds = self.pane_bounds(pane);
+        let center = bounds.center();
+        match edge {
+            Edge::Left => point(bounds.left() + bounds.size.width * 0.1, center.y),
+            Edge::Right => point(bounds.right() - bounds.size.width * 0.1, center.y),
+            Edge::Top => point(center.x, bounds.top() + bounds.size.height * 0.1),
+            Edge::Bottom => point(center.x, bounds.bottom() - bounds.size.height * 0.1),
+        }
+    }
+
+    /// Where the grid of a pane was painted.
+    fn grid(&mut self, pane: u64) -> Bounds<Pixels> {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let view = workspace.pane_view(PaneId(pane)).expect("the pane exists");
+            let geometry = view.read(cx).geometry().expect("the pane was painted");
+            geometry.bounds
+        })
+    }
+
+    fn has_selection(&mut self, pane: u64) -> bool {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let view = workspace.pane_view(PaneId(pane)).expect("the pane exists");
+            view.read(cx).selection().is_some()
+        })
+    }
+
+    /// The shares of every split, the outermost first.
+    fn shares(&mut self) -> Vec<Vec<f32>> {
+        fn collect(node: &Node<PaneId>, all: &mut Vec<Vec<f32>>) {
+            if let Node::Split {
+                children, shares, ..
+            } = node
+            {
+                all.push(shares.clone());
+                for child in children {
+                    collect(child, all);
+                }
+            }
+        }
+        self.workspace.read_with(self.cx, |workspace, _| {
+            let mut all = Vec::new();
+            if let Some(root) = workspace.tree().root() {
+                collect(root, &mut all);
+            }
+            all
+        })
+    }
+
+    /// The marks where a dragged pane would go, in logical pixels.
+    fn drop_zones(&mut self) -> Vec<Bounds<Pixels>> {
+        let color: Hsla = gpui::rgba(DROP_ZONE).into();
+        self.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(color))
+                .map(|quad| quad.bounds.map(|value| Pixels::from(value.0 / scale)))
+                .collect()
+        })
+    }
+
+    fn press(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    }
+
+    /// Moves the pointer with the left button held.
+    fn drag_to(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+    }
+
+    fn release(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    }
+
+    /// Moves the pointer with no button held.
+    fn move_to(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_move(position, None, Modifiers::none());
+    }
+}
+
+/// Whether two positions are the same but for rounding to device pixels.
+fn near(a: Pixels, b: Pixels) -> bool {
+    (f32::from(a) - f32::from(b)).abs() < 1.
+}
+
+/// Whether two rectangles are the same but for rounding to device pixels.
+fn same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    near(a.left(), b.left())
+        && near(a.top(), b.top())
+        && near(a.right(), b.right())
+        && near(a.bottom(), b.bottom())
+}
+
+fn input(pane: u64, bytes: &[u8]) -> Request {
+    Request::Input {
+        pane: PaneId(pane),
+        bytes: bytes.to_vec(),
+    }
+}
+
+/// Panes 1 and 2 side by side; pane 2 has the keyboard.
+fn open_two(cx: &mut TestAppContext) -> Setup<'_> {
+    let mut setup = open(cx);
+    setup.split_right(2);
+    setup
+}
+
+/// Panes 1, 2 and 3 side by side; pane 3 has the keyboard.
+fn open_three(cx: &mut TestAppContext) -> Setup<'_> {
+    let mut setup = open_two(cx);
+    setup.split_right(3);
+    setup
+}
+
+/// Pane 1 on the left, panes 2 and 3 above each other on the right; pane 3
+/// has the keyboard.
+fn open_one_beside_two(cx: &mut TestAppContext) -> Setup<'_> {
+    let mut setup = open_two(cx);
+    setup.split_down(3);
+    setup
 }
 
 /// A workspace whose first pane, pane 1, is open.
@@ -498,4 +665,368 @@ fn a_notice_stays_until_it_is_clicked_away(cx: &mut TestAppContext) {
             .map(str::to_owned)),
         None
     );
+}
+
+#[gpui::test]
+fn the_focus_keys_move_the_keyboard_to_the_pane_on_that_side(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    assert_eq!(setup.shape(), "[1 {2 3}]");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [input(1, b"x")],
+        "typing goes to that pane, and the focus key was not typed"
+    );
+
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(setup.active(), Some(PaneId(2)), "the upper of the two");
+    setup.cx.simulate_keystrokes("ctrl-shift-down");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    setup.cx.simulate_keystrokes("ctrl-shift-up");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.cx.simulate_keystrokes("y");
+    assert_eq!(setup.core.take(), [input(2, b"y")]);
+}
+
+#[gpui::test]
+fn a_focus_key_without_a_pane_on_that_side_does_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    setup.cx.simulate_keystrokes("ctrl-shift-up");
+    setup.cx.simulate_keystrokes("ctrl-shift-down");
+
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(setup.core.take(), [], "nor is the key typed");
+}
+
+#[gpui::test]
+fn the_workspace_knows_where_its_panes_and_headers_are(cx: &mut TestAppContext) {
+    // What the pointer does goes by these places, so they have to be the
+    // places the panes are painted at.
+    let mut setup = open_one_beside_two(cx);
+
+    for pane in [1, 2, 3] {
+        let bounds = setup.pane_bounds(pane);
+        let header = setup.header_bounds(pane);
+        let grid = setup.grid(pane);
+
+        // The header lies across the top of the pane.
+        let top = Bounds::from_corners(bounds.origin, point(bounds.right(), header.bottom()));
+        assert!(same(header, top), "pane {pane}: {header:?} in {bounds:?}");
+        assert!(header.size.height > px(10.), "pane {pane}: {header:?}");
+        // The grid is all of the pane below the header.
+        let rest = Bounds::from_corners(header.bottom_left(), bounds.bottom_right());
+        assert!(same(grid, rest), "pane {pane}: {grid:?} is not {rest:?}");
+    }
+}
+
+#[gpui::test]
+fn dragging_a_divider_gives_one_pane_room_from_the_other(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let left = setup.pane_bounds(1);
+    let right = setup.pane_bounds(2);
+    let shared = f32::from(left.size.width + right.size.width);
+    // Two pixels inside pane 1: the divider is easier to take hold of than
+    // its one pixel would be.
+    let grip = point(left.right() - px(2.), left.center().y);
+
+    setup.press(grip);
+    setup.drag_to(point(grip.x + px(100.), grip.y));
+
+    let shares = setup.shares();
+    assert!(
+        (shares[0][0] - (0.5 + 100. / shared)).abs() < 1e-3,
+        "{shares:?}"
+    );
+    assert!((shares[0][0] + shares[0][1] - 1.).abs() < 1e-4);
+    assert!(near(setup.pane_bounds(1).right(), left.right() + px(100.)));
+
+    // Far outside the window the drag goes on, and pane 1 keeps a minimum.
+    setup.drag_to(point(px(-500.), px(-500.)));
+    let shares = setup.shares();
+    assert!((shares[0][0] - 0.05).abs() < 1e-4, "{shares:?}");
+    assert!(!setup.has_selection(1), "the press was not for the pane");
+
+    // The divider follows the pointer back to where it was.
+    setup.drag_to(grip);
+    let shares = setup.shares();
+    assert!((shares[0][0] - 0.5).abs() < 1e-3, "{shares:?}");
+
+    setup.release(grip);
+    setup.drag_to(point(grip.x + px(200.), grip.y));
+    assert_eq!(setup.shares(), shares, "released is released");
+    assert_eq!(setup.core.take(), [], "the core is not asked");
+}
+
+#[gpui::test]
+fn a_divider_between_stacked_panes_moves_up_and_down(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    let upper = setup.pane_bounds(2);
+    let lower = setup.pane_bounds(3);
+    let shared = f32::from(upper.size.height + lower.size.height);
+    // Two pixels below pane 2, which is on the header of pane 3: the divider
+    // comes before a header it crosses.
+    let grip = point(upper.center().x, upper.bottom() + px(2.));
+    let higher = point(grip.x + px(300.), grip.y - px(60.));
+
+    setup.press(grip);
+    setup.drag_to(higher);
+    setup.release(higher);
+
+    let shares = setup.shares();
+    assert_eq!(shares[0], [0.5, 0.5], "the split around it is as it was");
+    assert!(
+        (shares[1][0] - (0.5 - 60. / shared)).abs() < 1e-3,
+        "{shares:?}"
+    );
+    assert_eq!(setup.shape(), "[1 {2 3}]", "and no pane was moved");
+    assert_eq!(setup.active(), Some(PaneId(3)), "the keyboard stayed");
+}
+
+#[gpui::test]
+fn a_divider_drag_ends_when_the_release_was_missed(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let left = setup.pane_bounds(1);
+    let grip = point(left.right(), left.center().y);
+    setup.press(grip);
+    setup.drag_to(point(grip.x + px(100.), grip.y));
+    let dragged = setup.shares();
+    assert!(dragged[0][0] > 0.54, "{dragged:?}");
+
+    // A move without a button: it was released outside the window.
+    setup.move_to(point(grip.x + px(150.), grip.y));
+    setup.drag_to(point(grip.x + px(300.), grip.y));
+
+    assert_eq!(setup.shares(), dragged, "the divider stays where it was");
+}
+
+#[gpui::test]
+fn escape_puts_a_dragged_divider_back(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let before = setup.shares();
+    let left = setup.pane_bounds(1);
+    let grip = point(left.right(), left.center().y);
+    setup.press(grip);
+    setup.drag_to(point(grip.x - px(200.), grip.y));
+    assert!(setup.shares()[0][0] < 0.45);
+
+    setup.cx.simulate_keystrokes("escape");
+
+    let shares = setup.shares();
+    assert!((shares[0][0] - before[0][0]).abs() < 1e-3, "{shares:?}");
+    setup.drag_to(point(grip.x + px(200.), grip.y));
+    assert_eq!(setup.shares(), shares, "the drag is over");
+    assert_eq!(setup.core.take(), [], "Escape was not typed");
+}
+
+/// Drags pane 1 of three panes side by side onto a side of pane 3 and
+/// returns the arrangement that comes of it.
+fn drop_pane_1_on_pane_3(cx: &mut TestAppContext, edge: Edge) -> String {
+    let mut setup = open_three(cx);
+    assert_eq!(setup.shape(), "[1 2 3]");
+    let header = setup.header(1);
+    let zone = setup.zone(3, edge);
+
+    setup.press(header);
+    setup.drag_to(zone);
+    setup.release(zone);
+
+    assert_eq!(setup.active(), Some(PaneId(1)), "it is active");
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [input(1, b"x")],
+        "it has the keyboard, and the core was not asked about the move"
+    );
+    setup.shape()
+}
+
+#[gpui::test]
+fn a_pane_dropped_on_the_left_of_another_goes_there(cx: &mut TestAppContext) {
+    assert_eq!(drop_pane_1_on_pane_3(cx, Edge::Left), "[2 1 3]");
+}
+
+#[gpui::test]
+fn a_pane_dropped_on_the_right_of_another_goes_there(cx: &mut TestAppContext) {
+    assert_eq!(drop_pane_1_on_pane_3(cx, Edge::Right), "[2 3 1]");
+}
+
+#[gpui::test]
+fn a_pane_dropped_on_the_top_of_another_goes_above_it(cx: &mut TestAppContext) {
+    assert_eq!(drop_pane_1_on_pane_3(cx, Edge::Top), "[2 {1 3}]");
+}
+
+#[gpui::test]
+fn a_pane_dropped_on_the_bottom_of_another_goes_below_it(cx: &mut TestAppContext) {
+    assert_eq!(drop_pane_1_on_pane_3(cx, Edge::Bottom), "[2 {3 1}]");
+}
+
+#[gpui::test]
+fn the_side_a_dragged_pane_would_take_is_marked(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let target = setup.pane_bounds(2);
+    let middle = target.center();
+    let header = setup.header(1);
+    let right = setup.zone(2, Edge::Right);
+    let top = setup.zone(2, Edge::Top);
+    let own = setup.zone(1, Edge::Left);
+
+    setup.press(header);
+    assert!(setup.drop_zones().is_empty(), "not before the pane moves");
+
+    setup.drag_to(right);
+    let zones = setup.drop_zones();
+    assert_eq!(zones.len(), 1);
+    let half = Bounds::from_corners(point(middle.x, target.top()), target.bottom_right());
+    assert!(same(zones[0], half), "{:?} is not {half:?}", zones[0]);
+
+    setup.drag_to(top);
+    let zones = setup.drop_zones();
+    assert_eq!(zones.len(), 1);
+    let half = Bounds::from_corners(target.origin, point(target.right(), middle.y));
+    assert!(same(zones[0], half), "{:?} is not {half:?}", zones[0]);
+
+    // Over the dragged pane itself there is nowhere to go.
+    setup.drag_to(own);
+    assert!(setup.drop_zones().is_empty());
+
+    setup.release(own);
+    assert_eq!(setup.shape(), "[1 2]", "dropped on itself, a pane stays");
+    assert!(setup.drop_zones().is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_a_header_only_gives_that_pane_the_keyboard(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    let header = setup.header(1);
+    // A hand is never quite still.
+    let nearby = point(header.x + px(2.), header.y + px(1.));
+
+    setup.press(header);
+    setup.drag_to(nearby);
+    assert!(setup.drop_zones().is_empty());
+    setup.release(nearby);
+
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(setup.core.take(), [input(1, b"x")]);
+}
+
+#[gpui::test]
+fn a_pane_dropped_outside_all_panes_stays_where_it_is(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let header = setup.header(1);
+    let outside = point(px(-40.), px(-40.));
+
+    setup.press(header);
+    setup.drag_to(outside);
+    assert!(setup.drop_zones().is_empty());
+    setup.release(outside);
+
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_pane_is_not_dropped_when_the_release_was_missed(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let header = setup.header(1);
+    let zone = setup.zone(2, Edge::Right);
+    setup.press(header);
+    setup.drag_to(zone);
+    assert_eq!(setup.drop_zones().len(), 1);
+
+    // A move without a button: it was released outside the window.
+    setup.move_to(zone);
+
+    assert!(setup.drop_zones().is_empty());
+    setup.release(zone);
+    assert_eq!(setup.shape(), "[1 2]", "it was not dropped");
+}
+
+#[gpui::test]
+fn escape_gives_up_dragging_a_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let header = setup.header(1);
+    let zone = setup.zone(2, Edge::Right);
+    setup.press(header);
+    setup.drag_to(zone);
+    assert_eq!(setup.drop_zones().len(), 1);
+
+    setup.cx.simulate_keystrokes("escape");
+
+    assert!(setup.drop_zones().is_empty());
+    setup.drag_to(zone);
+    setup.release(zone);
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(setup.core.take(), [], "Escape was not typed");
+}
+
+#[gpui::test]
+fn escape_without_a_drag_is_input_for_the_program(cx: &mut TestAppContext) {
+    let setup = open(cx);
+
+    setup.cx.simulate_keystrokes("escape");
+
+    assert_eq!(setup.core.take(), [input(1, b"\x1b")]);
+}
+
+#[gpui::test]
+fn closing_the_dragged_pane_ends_the_drag(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let header = setup.header(1);
+    let zone = setup.zone(2, Edge::Right);
+    setup.press(header);
+    setup.drag_to(zone);
+    assert_eq!(setup.drop_zones().len(), 1);
+
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    assert_eq!(setup.shape(), "2");
+    assert!(setup.drop_zones().is_empty());
+    setup.drag_to(zone);
+    setup.release(zone);
+    assert_eq!(setup.shape(), "2");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+}
+
+#[gpui::test]
+fn closing_a_pane_ends_the_drag_of_a_divider(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    let left = setup.pane_bounds(1);
+    let grip = point(left.right(), left.center().y);
+    setup.press(grip);
+    setup.drag_to(point(grip.x + px(50.), grip.y));
+
+    // Pane 1 now ends at a border to pane 3. It is not the border that was
+    // taken hold of, so it must not go on where that one stopped.
+    setup.event(Event::PaneClosed { pane: PaneId(2) });
+
+    assert_eq!(setup.shape(), "[1 3]");
+    let shares = setup.shares();
+    setup.drag_to(point(grip.x + px(300.), grip.y));
+    setup.release(point(grip.x + px(300.), grip.y));
+    assert_eq!(setup.shares(), shares);
+}
+
+#[gpui::test]
+fn closing_the_last_pane_but_one_ends_the_drag_of_the_last_divider(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let left = setup.pane_bounds(1);
+    let grip = point(left.right(), left.center().y);
+    setup.press(grip);
+    setup.drag_to(point(grip.x + px(50.), grip.y));
+
+    setup.event(Event::PaneClosed { pane: PaneId(2) });
+
+    setup.drag_to(point(grip.x + px(300.), grip.y));
+    setup.release(point(grip.x + px(300.), grip.y));
+    assert_eq!(setup.shape(), "1");
 }

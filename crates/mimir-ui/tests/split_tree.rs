@@ -1,6 +1,6 @@
 //! The arrangement of panes: a tree of splits. Pure data, no window.
 
-use mimir_ui::split::{Axis, Edge, Node, Rect, SplitTree};
+use mimir_ui::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 
 fn tree_of(first: u32) -> SplitTree<u32> {
     let mut tree = SplitTree::new();
@@ -355,5 +355,353 @@ fn many_random_changes_keep_the_tree_well_formed() {
         after.sort_unstable();
         after.dedup();
         assert_eq!(after.len(), tree.panes().len(), "a pane appears twice");
+
+        let borders = tree.borders(ROOM, 1.);
+        assert_eq!(
+            borders.len(),
+            tree.panes().len() - 1,
+            "one border less than there are panes"
+        );
+        for border in borders {
+            assert!(
+                tree.clone().move_divider(border.pane, border.edge, 0.),
+                "{border:?} names no border of {}",
+                shape_of(&tree)
+            );
+        }
     }
+}
+
+const ROOM: Rect = Rect {
+    x: 0.,
+    y: 0.,
+    width: 1001.,
+    height: 601.,
+};
+
+/// `[1 {2 3}]`: pane 1 on the left, panes 2 and 3 above each other on the
+/// right.
+fn one_beside_two() -> SplitTree<u32> {
+    let mut tree = tree_of(1);
+    tree.insert(2, Some(1), Edge::Right);
+    tree.insert(3, Some(2), Edge::Bottom);
+    tree
+}
+
+/// `[{[1 2] 3} 4]`: three levels of splits.
+fn three_levels() -> SplitTree<u32> {
+    let mut tree = tree_of(1);
+    tree.insert(4, Some(1), Edge::Right);
+    tree.insert(3, Some(1), Edge::Bottom);
+    tree.insert(2, Some(1), Edge::Right);
+    assert_eq!(shape_of(&tree), "[{[1 2] 3} 4]");
+    tree
+}
+
+#[test]
+fn the_borders_lie_in_the_gaps_between_neighbours() {
+    let tree = one_beside_two();
+
+    assert_eq!(
+        tree.borders(ROOM, 1.),
+        [
+            Border {
+                pane: 1,
+                edge: Edge::Right,
+                rect: Rect {
+                    x: 500.,
+                    y: 0.,
+                    width: 1.,
+                    height: 601.
+                },
+                extent: 1000.,
+            },
+            Border {
+                pane: 2,
+                edge: Edge::Bottom,
+                rect: Rect {
+                    x: 501.,
+                    y: 300.,
+                    width: 500.,
+                    height: 1.
+                },
+                extent: 600.,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_tree_without_a_split_has_no_borders() {
+    assert!(SplitTree::<u32>::new().borders(ROOM, 1.).is_empty());
+    assert!(tree_of(1).borders(ROOM, 1.).is_empty());
+}
+
+#[test]
+fn a_border_is_named_by_a_pane_that_reaches_it() {
+    // The border between `{[1 2] 3}` and 4 is on the right of pane 2, not of
+    // pane 1: the right side of pane 1 is the border to pane 2.
+    let names: Vec<(u32, Edge)> = three_levels()
+        .borders(ROOM, 1.)
+        .iter()
+        .map(|border| (border.pane, border.edge))
+        .collect();
+
+    assert_eq!(
+        names,
+        [(2, Edge::Right), (1, Edge::Bottom), (1, Edge::Right)]
+    );
+}
+
+#[test]
+fn moving_a_border_by_its_name_moves_that_border_and_none_before_it() {
+    let tree = three_levels();
+    let before = tree.borders(ROOM, 1.);
+
+    for (index, border) in before.iter().enumerate() {
+        let mut moved = tree.clone();
+        assert!(moved.move_divider(border.pane, border.edge, border.amount(10.)));
+
+        let after = moved.borders(ROOM, 1.);
+        assert_eq!(
+            (after[index].pane, after[index].edge),
+            (border.pane, border.edge)
+        );
+        let distance = after[index].position() - border.position();
+        assert!(
+            (distance - 10.).abs() < 1e-2,
+            "border {index} moved by {distance}"
+        );
+        assert_eq!(after[..index], before[..index], "those before it stay");
+    }
+}
+
+#[test]
+fn the_position_of_a_border_is_where_its_gap_starts() {
+    let borders = one_beside_two().borders(ROOM, 1.);
+
+    assert_eq!(borders[0].position(), 500., "from the left");
+    assert_eq!(borders[1].position(), 300., "from the top");
+}
+
+#[test]
+fn the_grip_of_a_border_is_wider_than_its_gap() {
+    let borders = one_beside_two().borders(ROOM, 1.);
+
+    assert_eq!(
+        borders[0].grip(6.),
+        Rect {
+            x: 497.5,
+            y: 0.,
+            width: 6.,
+            height: 601.
+        }
+    );
+    assert_eq!(
+        borders[1].grip(6.),
+        Rect {
+            x: 501.,
+            y: 297.5,
+            width: 500.,
+            height: 6.
+        }
+    );
+    assert_eq!(
+        borders[0].grip(0.5),
+        borders[0].rect,
+        "never narrower than the gap"
+    );
+}
+
+#[test]
+fn a_distance_is_a_part_of_the_room_the_neighbours_share() {
+    let borders = one_beside_two().borders(ROOM, 1.);
+
+    assert_eq!(borders[0].amount(100.), 0.1, "of 1000 across");
+    assert_eq!(borders[1].amount(-150.), -0.25, "of 600 down");
+}
+
+#[test]
+fn in_a_room_without_size_no_border_moves() {
+    let mut tree = one_beside_two();
+    let unchanged = tree.clone();
+    let nothing = Rect {
+        x: 0.,
+        y: 0.,
+        width: 0.,
+        height: 0.,
+    };
+
+    let borders = tree.borders(nothing, 1.);
+
+    assert_eq!(borders.len(), 2);
+    for border in borders {
+        assert_eq!(border.extent, 0.);
+        assert_eq!(border.amount(10.), 0., "nothing is divided by nothing");
+        assert!(tree.move_divider(border.pane, border.edge, border.amount(10.)));
+    }
+    assert_eq!(tree, unchanged);
+    assert_eq!(tree.pane_at(nothing, 1., 0., 0.), None);
+    assert_eq!(nothing.side_at(0., 0.), None);
+}
+
+#[test]
+fn the_pane_at_a_point_is_the_one_laid_out_there() {
+    let tree = one_beside_two();
+    let at = |x: f32, y: f32| tree.pane_at(ROOM, 1., x, y);
+
+    assert_eq!(at(10., 10.).map(|(pane, _)| pane), Some(1));
+    assert_eq!(at(600., 10.).map(|(pane, _)| pane), Some(2));
+    assert_eq!(
+        at(600., 400.),
+        Some((
+            3,
+            Rect {
+                x: 501.,
+                y: 301.,
+                width: 500.,
+                height: 300.
+            }
+        ))
+    );
+    assert_eq!(at(500.5, 10.), None, "a gap belongs to no pane");
+    assert_eq!(at(600., 300.5), None);
+    assert_eq!(at(2000., 10.), None, "outside the room");
+    assert_eq!(at(-1., 10.), None);
+}
+
+#[test]
+fn a_rectangle_holds_its_left_and_top_border_only() {
+    let rect = Rect {
+        x: 100.,
+        y: 50.,
+        width: 400.,
+        height: 200.,
+    };
+
+    assert!(rect.contains(100., 50.));
+    assert!(rect.contains(499.9, 249.9));
+    assert!(!rect.contains(500., 150.), "the right border is outside");
+    assert!(!rect.contains(300., 250.), "the bottom border is outside");
+    assert!(!rect.contains(99.9, 150.));
+    assert!(!rect.contains(300., 49.9));
+}
+
+#[test]
+fn a_point_in_a_rectangle_belongs_to_the_side_its_triangle_is_on() {
+    let rect = Rect {
+        x: 100.,
+        y: 50.,
+        width: 400.,
+        height: 200.,
+    };
+
+    assert_eq!(rect.side_at(110., 150.), Some(Edge::Left));
+    assert_eq!(rect.side_at(490., 150.), Some(Edge::Right));
+    assert_eq!(rect.side_at(300., 60.), Some(Edge::Top));
+    assert_eq!(rect.side_at(300., 240.), Some(Edge::Bottom));
+    // The diagonals decide, not the distance in pixels: this point is 100
+    // from the left and 90 from the top, but a quarter of the width against
+    // nearly half of the height.
+    assert_eq!(rect.side_at(200., 140.), Some(Edge::Left));
+    assert_eq!(rect.side_at(400., 160.), Some(Edge::Right));
+    assert_eq!(rect.side_at(280., 90.), Some(Edge::Top));
+    assert_eq!(rect.side_at(320., 210.), Some(Edge::Bottom));
+}
+
+#[test]
+fn on_a_diagonal_left_and_right_come_before_top_and_bottom() {
+    let rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: 400.,
+        height: 200.,
+    };
+
+    assert_eq!(rect.side_at(200., 100.), Some(Edge::Left), "the middle");
+    assert_eq!(rect.side_at(0., 0.), Some(Edge::Left), "a corner");
+    assert_eq!(rect.side_at(100., 50.), Some(Edge::Left));
+    assert_eq!(rect.side_at(300., 50.), Some(Edge::Right));
+}
+
+#[test]
+fn a_point_outside_a_rectangle_belongs_to_no_side() {
+    let rect = Rect {
+        x: 100.,
+        y: 50.,
+        width: 400.,
+        height: 200.,
+    };
+
+    assert_eq!(rect.side_at(99., 150.), None);
+    assert_eq!(rect.side_at(500., 150.), None);
+    assert_eq!(rect.side_at(300., 49.), None);
+    assert_eq!(rect.side_at(300., 250.), None);
+    assert_eq!(rect.side_at(f32::NAN, 150.), None);
+}
+
+#[test]
+fn a_rectangle_without_room_has_no_sides() {
+    let flat = Rect {
+        x: 100.,
+        y: 50.,
+        width: 400.,
+        height: 0.,
+    };
+    let thin = Rect {
+        x: 100.,
+        y: 50.,
+        width: 0.,
+        height: 200.,
+    };
+
+    assert_eq!(flat.side_at(300., 50.), None);
+    assert_eq!(thin.side_at(100., 150.), None);
+}
+
+#[test]
+fn the_half_on_a_side_is_where_a_dropped_pane_goes() {
+    let rect = Rect {
+        x: 100.,
+        y: 50.,
+        width: 400.,
+        height: 200.,
+    };
+
+    assert_eq!(
+        rect.half(Edge::Left),
+        Rect {
+            x: 100.,
+            y: 50.,
+            width: 200.,
+            height: 200.
+        }
+    );
+    assert_eq!(
+        rect.half(Edge::Right),
+        Rect {
+            x: 300.,
+            y: 50.,
+            width: 200.,
+            height: 200.
+        }
+    );
+    assert_eq!(
+        rect.half(Edge::Top),
+        Rect {
+            x: 100.,
+            y: 50.,
+            width: 400.,
+            height: 100.
+        }
+    );
+    assert_eq!(
+        rect.half(Edge::Bottom),
+        Rect {
+            x: 100.,
+            y: 150.,
+            width: 400.,
+            height: 100.
+        }
+    );
 }
