@@ -32,6 +32,10 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [x] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren" (beide im Rechtsklick-Menü)
 - [x] Splits als Baum, per Drag umsortieren (Pane am Kopf auf ein anderes ziehen; dazu Trenner ziehen und Fokus mit Strg+Shift+Pfeil)
 - [ ] Suche im Verlauf
+- [ ] Sidebar mit Logo, ziehbarer Breite und Ausblenden; Ziffern und Strg+Shift+Ziffer (vorgezogen am 19. Dezember 2026 auf Wunsch des Nutzers; die Agentendaten folgen in Meilenstein 3)
+- [ ] Panes minimieren und zurückholen; ein Pane auf das ganze Fenster; Knöpfe in der Kopfzeile (vorgezogen aus Meilenstein 6)
+- [ ] Eingabe ohne spürbare Verzögerung: Ziel aus der Spezifikation mit `e2e/latency.sh` nachgewiesen
+- [ ] Anordnung der Panes, minimierte Panes und Breite der Sidebar überstehen einen Neustart von Mimir
 - [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [x] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen (Schalter `--test-socket`, Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage)
 - [x] Gesamt-App-Test unter unsichtbarem Bildschirm-Server (`e2e/run.sh`: Abnahmetests 1, 2 und 5 unter X11 und Wayland; jeweils ohne und mit tmux, dazu: Die Sitzung überlebt das Beenden und ist nach dem Neustart wieder da.)
@@ -41,10 +45,13 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 **Fertig, wenn:** Abnahmetests 1 bis 5 über SSH bestehen und eine Sitzung App-Neustart und Verbindungsabbruch übersteht.
 
 - [ ] SSH-Profile (Datei), Import von `ssh_profiles.json` und `known_hosts` der Go-Version
+- [ ] SSH-Profile anlegen und bearbeiten als ganze Seite im Platz der Panes, nicht als Dialog (Wunsch des Nutzers vom 19. Dezember 2026; SSH war die meistgenutzte Funktion der Go-Version)
 - [ ] Weg 1: System-OpenSSH im PTY, ControlMaster als Seitenkanal
 - [ ] Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort, Host-Schlüssel-Bestätigung
 - [ ] Jump Hosts, lokale und entfernte Port-Weiterleitung (Kern; Oberfläche in Meilenstein 6)
 - [ ] Persistenz-Modus je Profil: tmux (Standard) oder nackt
+- [ ] Lokale Panes nach einem Neustart des Rechners: gemerkte Panes am alten Platz im alten Verzeichnis neu öffnen, deutlich als neu gekennzeichnet; Arbeitsverzeichnis je Pane verfolgen (lokal und über tmux)
+- [ ] Keine verlorenen Sitzungen: Sitzungen ohne Pane je Host in der Sidebar, öffnen oder beenden; Rückfrage beim Schließen eines Panes mit laufendem Programm; Pane trennen (lokal und über SSH)
 - [ ] tmux fehlt: erkennen, Paketbefehl anzeigen, nur nach Bestätigung ausführen
 - [ ] Verlauf mit tmux nach dem Ergebnis von Probe 5
 - [ ] Shell-Einstellungen ohne Dateien (bash)
@@ -92,6 +99,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Anbieter: OpenAI-kompatibler Endpunkt und Claude-API; Verbindungstest
 - [ ] Maskierte Brücke für ausgehende Aufrufe
 - [ ] Terminal-Inhalt als Daten übergeben, nie als Anweisung
+- [ ] Isolierte Panes: Der Kern lehnt jeden Zugriff der Steuerschnittstelle auf ein isoliertes Pane ab; Schalter nur im Fenster; Anzeige in Kopfzeile und Sidebar (das Merkmal im Kern kommt schon mit Meilenstein 2, damit nichts dagegen gebaut wird)
 - [ ] Audit-Log jeder KI-Aktion
 - [ ] Notizen-Panel mit "An Agent senden"
 
@@ -103,7 +111,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Hintergrundbilder je Pane
 - [ ] Deutsch und Englisch
 - [ ] Audit-Log-Ansicht
-- [ ] Terminal-Mitschnitt mit einstellbarer Größe und Aufbewahrung
+- [ ] Terminal-Mitschnitt mit einstellbarer Größe und Aufbewahrung, verschlüsselt; Verlauf eines neu gestarteten Panes daraus zeigen, getrennt vom neuen Inhalt
 - [ ] Port-Weiterleitung in der Oberfläche
 - [ ] Selbst-Update mit SHA256-Prüfung
 - [ ] Release-Builds auf Debian 12 für aarch64 und x86-64

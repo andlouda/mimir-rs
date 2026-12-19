@@ -21,6 +21,9 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Eingabeverzögerung gemessen und halbiert (Probe 8): schwarzer Terminalhintergrund, der mit Software-Rendering nicht gemalt wird; kein Neuzeichnen für den Tastendruck allein; Trenner als Linien statt Fensterhintergrund; Messwerkzeug `e2e/latency.sh`.
+- 19.12.2026 Panes minimieren (Strg+Shift+M), zurückholen (Strg+Shift+O, Klick in der Sidebar) und auf das ganze Fenster schalten (Strg+Shift+Z). Sidebar mit Logo aus der Go-Version, schmaler, Kante ziehbar.
+- 19.12.2026 Spezifikation ergänzt nach Rückmeldungen des Nutzers: Fenster und Bedienung, Seiten statt Dialoge, keine verlorenen Sitzungen, lokale Panes nach einem Neustart des Rechners, isolierte Panes, zentraler Agent.
 - 19.12.2026 Sidebar im Fenster (von einem Unteragenten geschrieben, 38 Tests): listet die Panes unter dem Rechnernamen, Klick wechselt das Pane, Strg+Shift+B blendet sie aus. Agenten, Verzeichnisse und die Lampe "wartet auf dich" bekommen ihre Daten in Meilenstein 3.
 - 19.12.2026 Einfügen in tmux-Sitzungen über tmux selbst (`set-buffer`, Größenprüfung, `paste-buffer -p`, von einem Unteragenten geschrieben): tmux setzt die Klammern, wenn das Programm sie verlangt hat, auch nach Wiederanhängen und nach einer Pause. Der Kern fragt bei mehrzeiligem Text nach, solange er selbst den Modus nicht gesehen hat.
 - 19.12.2026 Terminal, Menü, Pane-Kopf und Hinweiszeile nutzen die gemeinsame Gestaltung; der Pane-Kopf nennt den Titel des Programms oder "Shell". Die Sitzungen werden vor dem Öffnen des Fensters erfragt.

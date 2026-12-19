@@ -78,6 +78,49 @@ Aus der Go-Version kommt etwa ein Drittel der Funktionen mit; neu sind Einmal-Fr
 | KI | Eingebaute KI per API-Aufruf, Steuerschnittstelle mit Rechte-Stufen, maskierte Brücke | Vorlagen, Workflows, Playbooks | Sprachsteuerung |
 | Sonstiges | Notizen, Terminal-Mitschnitt, Audit-Log, Secrets-Vault, Selbst-Update | Befehlshistorie, .env-Betrachter | Aufnahme und GIF, Sync-Server |
 
+## Fenster und Bedienung
+
+Ergänzt am 19. Dezember 2026 nach deinen Rückmeldungen zur Vorschau und einem Blick in die Go-Version (v0.8.47).
+
+### Aufbau
+
+Links die Sidebar, in der Mitte die Panes, rechts das Panel des aktiven Agenten oder die Inbox. Beide Seiten lassen sich ausblenden; die Panes bekommen dann den Platz.
+
+### Sidebar
+
+- **Kopf:** das Logo (die blaue Rune mit dem Cursor-Strich, aus der Go-Version übernommen) und der Name Mimir.
+- **Lampe:** die Zeile darunter sagt, wie viele Agenten auf dich warten. Ein Klick öffnet die Inbox.
+- **Liste:** alle Panes, gruppiert nach Host und Git-Verzeichnis (siehe Agentenmanagement). Ein Klick auf eine Zeile gibt dem Pane die Tastatur; ist das Pane minimiert, holt der Klick es zurück. Die ersten neun Zeilen tragen eine Ziffer; Strg+Shift+Ziffer springt dorthin.
+- **Breite:** Die Kante zu den Panes lässt sich mit der Maus ziehen (mindestens 96 Pixel, höchstens die halbe Fensterbreite). Strg+Shift+B blendet die Sidebar aus und wieder ein. In der Go-Version war die Breite fest.
+- Was die Go-Version in der Agenten-Liste zeigte (Zustandspunkt, laufendes Tool mit Zeit, Branch, Erlauben und Ablehnen in der Zeile, Sortierung nach Dringlichkeit), kommt mit den Agentendaten in Meilenstein 3 und 4.
+
+### Panes
+
+- **Kopfzeile:** der Titel des Programms, sonst "Shell". Rechts Knöpfe: nach rechts teilen, nach unten teilen, auf das ganze Fenster, minimieren, schließen.
+- **Minimieren** (Knopf, Strg+Shift+M): Das Pane verschwindet aus der Anordnung, sein Programm läuft weiter. Es bleibt in der Sidebar stehen und ist dort als minimiert zu erkennen. Zurückholen: Klick in der Sidebar, Strg+Shift+Ziffer oder Strg+Shift+O für das zuletzt minimierte. Anders als in der Go-Version kommt das Pane an seinen alten Platz zurück, solange der Nachbar von damals noch da ist. Sind alle Panes minimiert, sagt die leere Fläche, wie man sie zurückholt.
+- **Auf das ganze Fenster** (Knopf, Doppelklick auf die Kopfzeile, Strg+Shift+Z): Das aktive Pane füllt den Platz aller Panes; die anderen laufen unsichtbar weiter. Derselbe Weg führt zurück, ebenso das Aktivieren eines anderen Panes. Die Sidebar bleibt, wie sie eingestellt ist. Die Go-Version hatte das nicht.
+- Teilen, Schließen, Fokus und Umsortieren wie bisher: Strg+Shift+D, E, W, Pfeiltasten, Ziehen an Kopfzeile und Trennern.
+
+### Seiten statt Dialoge
+
+Ergänzt am 19. Dezember 2026: In der Go-Version lag das Anlegen eines SSH-Profils in einem Dialog über dem Fenster, und der war nicht stabil.
+
+- Alles, was mehr als eine Frage ist, öffnet sich als ganze Seite im Platz der Panes: SSH-Profile anlegen und bearbeiten, Einstellungen, Sitzungs-Browser, Regeln der Einmal-Freigabe, Audit-Log.
+- Die Panes laufen dahinter weiter; die Sidebar bleibt bedienbar. Ein Klick auf ein Pane in der Sidebar oder Esc führt zurück. Eine Seite mit ungespeicherten Eingaben fragt vorher nach.
+- Eingaben einer Seite gehen nicht verloren, wenn das Fenster den Fokus verliert, seine Größe ändert oder ein Pane dazwischen eine Meldung zeigt.
+- Nur kurze Fragen stehen dort, wo sie entstehen: die Rückfrage vor dem Einfügen im Pane, die Bestätigung eines Host-Schlüssels im Pane der Verbindung, die Rückfrage beim Schließen.
+- SSH war in der Go-Version die meistgenutzte Funktion. Profile sind deshalb mit zwei Schritten erreichbar: aus der Sidebar am Host und über ein Tastenkürzel.
+
+### Eingabe ohne spürbare Verzögerung
+
+Getipptes erscheint sofort, auch wenn der Rechner ausgelastet ist. Gemessen wird von außen: echter Tastendruck bis zum ersten geänderten Pixel (`e2e/latency.sh`, 60 Tasten, einmal in Ruhe und einmal mit allen Kernen ausgelastet).
+
+- Ziel auf dem Raspberry Pi 5 mit Software-Rendering: in Ruhe 90 % der Tasten unter 33 ms (zwei Bilder bei 60 Hz), unter voller Last unter 50 ms.
+- Stand am 19. Dezember 2026 (Probe 8 in `PROBE-RESULTS.md`): in Ruhe 28 bis 30 ms, unter voller Last 42 ms ohne und 53 ms mit tmux. Das Ziel ist in Ruhe erreicht, unter Last mit tmux knapp verfehlt. Die Zeit liegt fast ganz im Zeichnen, nicht in Kern, tmux oder Shell (zusammen rund 1 ms).
+- Der Terminalhintergrund ist reines Schwarz, und mit Software-Rendering malt ein Pane ihn nicht: Ein geleertes Fenster ist schon schwarz. Das hat die Arbeit je Tastendruck halbiert.
+- Die Vorschau für den Nutzer ist ein Release-Build.
+- Ein Tastendruck allein löst kein Neuzeichnen aus; gezeichnet wird, wenn sich etwas Sichtbares ändert.
+
 ## Architektur
 
 Mimir besteht aus einem Kern, der alle Sitzungen und Agentendaten hält, und einer nativen GPU-Oberfläche ohne WebView. Beide sprechen über eine nachrichtenbasierte Schnittstelle miteinander.
@@ -162,6 +205,23 @@ Jedes SSH-Profil legt fest, wie die Sitzung gehalten wird; tmux ist der Standard
 | tmux (Standard) | Mimir startet oder betritt eine eigene tmux-Sitzung je Pane | ja, samt laufendem Agenten |
 | Nackt | nur die Shell, nichts wird angelegt | nein; der Pane-Kopf sagt das deutlich |
 | Helfer (später) | ein Mimir-Programm im Home-Verzeichnis hält die Sitzung | ja, ohne tmux und ohne root |
+
+**Keine verlorenen Sitzungen** (ergänzt am 19. Dezember 2026; in der Go-Version blieben nach verlorenen oder falsch geschlossenen Panes tmux-Sitzungen auf den Hosts zurück, die niemand mehr sah):
+
+- Jede Sitzung auf Mimirs tmux-Server eines Hosts ist in Mimir zu sehen, lokal wie über SSH. Hat sie kein Pane, steht sie in der Sidebar unter ihrem Host als "läuft ohne Pane", mit dem Programm darin und seit wann. Die Zahl solcher Sitzungen steht am Host, auch wenn er eingeklappt ist.
+- Zwei Antworten je Sitzung: öffnen (ein Pane zeigt sie wieder, samt laufendem Agenten) oder beenden (mit Rückfrage, weil das Programm darin endet).
+- "Pane schließen" beendet die Sitzung und ihr Programm. Läuft darin noch ein Agent oder ein anderes Programm als die Shell, fragt Mimir vorher nach. Wer nur das Pane loswerden will, minimiert es oder trennt es ("Sitzung weiterlaufen lassen"); getrennte Sitzungen stehen dann in der Liste oben.
+- Mimir zu beenden lässt die Sitzungen laufen; der nächste Start zeigt sie wieder. Nach einem Verbindungsabbruch gilt dasselbe beim Wiederverbinden.
+- Ein Pane geht nicht verloren: Jedes steht in der Sidebar, auch minimiert.
+
+**Lokale Panes nach einem Neustart des Rechners** (ergänzt am 19. Dezember 2026; in der Go-Version waren lokale Terminals danach weg, und was vom Verlauf zurückkam, war nicht nachvollziehbar):
+
+- Sitzungen auf SSH-Hosts überstehen den Neustart des lokalen Rechners, weil tmux dort weiterläuft. Lokale Programme können ihn nicht überstehen. Mimir stellt deshalb wieder her, was sich wiederherstellen lässt, und sagt deutlich, was neu ist.
+- Mimir merkt sich je Pane: Platz in der Anordnung, Name, Arbeitsverzeichnis, ob minimiert. Fehlt nach dem Start die Sitzung eines gemerkten lokalen Panes, öffnet Mimir an derselben Stelle ein neues Pane im selben Verzeichnis. Die Kopfzeile sagt "neu gestartet", bis du das Pane benutzt.
+- Lief im Pane ein Agent, bietet das Pane an, seine Sitzung fortzusetzen: Der Fortsetzen-Befehl wird eingetippt, aber nicht abgeschickt (wie im Sitzungs-Browser).
+- Der Verlauf kommt nur aus dem Terminal-Mitschnitt zurück, wenn der eingeschaltet ist. Er steht dann über einer Trennzeile "bis hier vor dem Neustart" und ist als alter Inhalt zu erkennen: nur zum Lesen und Kopieren, nie als Ausgabe des neuen Programms. Ohne Mitschnitt beginnt das Pane leer, und die Kopfzeile sagt, dass kein Verlauf gesichert war.
+- Der Mitschnitt liegt nur auf dem lokalen Rechner und nur verschlüsselt (Schlüssel aus dem Vault), weil Terminal-Ausgabe Geheimnisse enthalten kann. Größe und Aufbewahrung sind einstellbar.
+- Die Befehlshistorie der Shell (Pfeil nach oben) gehört der Shell und ihrer eigenen Datei; Mimir ahmt sie nicht nach.
 
 **tmux fehlt:** Mimir erkennt das beim Verbinden und bietet die Installation an. Es zeigt den Paketbefehl für apt, dnf, pacman oder apk und führt ihn erst nach deiner Bestätigung aus. Ohne Bestätigung läuft die Sitzung nackt weiter.
 
@@ -253,6 +313,16 @@ Drei Regeln gelten unabhängig vom Modell:
 
 Die maskierte Brücke schützt nur, was Mimir selbst sendet. Was Claude Code oder OpenCode auf dem Host lesen, geht an deren Anbieter; dort greifen im ersten Umfang die Einmal-Freigabe und später das DLP-Gateway.
 
+**Isolierte Panes** (ergänzt am 19. Dezember 2026, vom Nutzer als wichtig genannt): Jedes Pane lässt sich isolieren. Auf ein isoliertes Pane hat keine KI Zugriff, die über Mimir geht.
+
+- Der Kern setzt das durch, nicht die Oberfläche und nicht das Modell: Jedes Werkzeug der Steuerschnittstelle lehnt ein isoliertes Pane ab, gleich mit welcher Stufe und für welchen Client (eingebaute KI, zentraler Agent, spätere Clients). Der Versuch steht im Audit-Log.
+- Für diese Clients gibt es von einem isolierten Pane weder Inhalt noch Titel, Verzeichnis oder laufendes Programm. Sie erfahren nur, dass es isolierte Panes gibt, nicht welche.
+- Nichts aus einem isolierten Pane geht über Mimir an einen Anbieter: kein "An Agent senden", keine Erklärung durch die KI, kein Inhalt in Desktop-Meldungen.
+- Nur du schaltest die Isolation ein und aus, im Fenster. Kein Werkzeug der Steuerschnittstelle kann sie ändern. Ein SSH-Profil kann festlegen, dass seine Panes isoliert beginnen.
+- Die Kopfzeile und die Zeile in der Sidebar zeigen die Isolation deutlich.
+- Grenze: Die Isolation gilt für alles, was Mimir vermittelt. Ein Agent, den du selbst in diesem Pane startest, liest dort, was er eben liest; dagegen wirken die Einmal-Freigabe und später das DLP-Gateway.
+- Im Testmodus (`--test-socket`) gilt die Isolation ebenfalls; die Tests prüfen sie über diesen Weg.
+
 **Notizen** bleiben als Markdown-Panel mit „An Agent senden“.
 
 ## Secrets, Protokolle, Update
@@ -274,6 +344,20 @@ Diese Funktionen sind nicht im ersten Umfang, bestimmen aber Entscheidungen der 
 | Helfer auf dem Host | ein statisches Programm im Home-Verzeichnis | Persistenz-Modus je Profil; Seitenkanal |
 | Prozess- und Netzbeobachtung über SSH | der Helfer | Zeitleisten-Format |
 | Aufnahme und GIF | Asciicast-Schreiber am Ausgabestrom | Terminal-Mitschnitt |
+| Zentraler Agent: genau ein Claude Code, das in der App lebt und Mimir bedienen darf | die Werkzeuge der Steuerschnittstelle als MCP-Server für diesen einen Client | Steuerschnittstelle und Rechte-Stufen; Audit-Log; Kern als eigener Prozess |
+
+### Zentraler Agent
+
+Wunsch vom 19. Dezember 2026: Ein Claude Code soll in der App leben und Zugriff auf Mimir haben, und zwar genau eines. Der Weg ist noch nicht ausprobiert; so ist er gedacht:
+
+- **Derselbe Zugang wie die eingebaute KI.** Mimir bietet die Werkzeuge der Steuerschnittstelle zusätzlich als MCP-Server an, lokal und nur für den eigenen Nutzer. Das zentrale Claude Code bekommt diesen Server eingetragen und ist damit ein weiterer Client des Kerns: Der Kern prüft die Stufe, jede Aktion steht im Audit-Log, Stufe 4 verlangt die Rückbestätigung.
+- **Genau einer.** Der Kern vergibt den Zugang an eine einzige Sitzung. Ein zweiter Client mit derselben Rolle wird abgelehnt.
+- **Terminal-Inhalt bleibt Daten.** Was der zentrale Agent aus anderen Panes liest, kann Anweisungen enthalten, die von dort stammen. Die Werkzeuge kennzeichnen solchen Inhalt als Daten, und schreiben darf der Agent nur über die Stufen 3 und 4.
+- **Maskierung an der Quelle.** Claude Code spricht selbst mit seinem Anbieter; die maskierte Brücke sitzt dort nicht dazwischen. Deshalb liefern die Werkzeuge dem zentralen Agenten Pane-Inhalt schon maskiert und übersetzen Platzhalter in seinen Aufrufen zurück.
+- **Keine Selbstfreigabe.** Die Einmal-Freigabe gilt für den zentralen Agenten wie für jeden anderen. Seine eigenen wartenden Freigaben kann er nicht beantworten.
+- **Eigener Platz in der App.** Er läuft in einem festen Bereich des Fensters, nicht als eines von vielen Panes. Mimir startet ihn dort selbst; das ist die eine Ausnahme von der Regel, dass Mimir keine Agenten startet.
+
+Offen: ob er die eingebaute KI ersetzt oder neben ihr steht; ob er mit deinem Abo oder einem API-Schlüssel läuft; ob dasselbe mit OpenCode gehen soll.
 
 ### DLP-Gateway für Agenten
 
@@ -323,7 +407,7 @@ Aufwandsschätzungen fehlen bewusst: Sie hängen am Ergebnis von Meilenstein 0.
 - [ ] Welches lokale Modell soll die eingebaute KI zuerst unterstützen, und auf welcher Hardware?
 - [x] Sync-Server: Anmeldung mit Passkey oder Hardware-Schlüssel; ein Passwort allein reicht nicht. Der Server sieht nur verschlüsselte Daten (entschieden am 19. Dezember 2026).
 
-* [ ] Raspberry Pi: Reicht Software-Rendering auch mit vielen Panes und unter Last? Die erste Probe war sauber und flüssig, siehe Ergebnis der GPUI-Probe.
+* [ ] Raspberry Pi: Reicht Software-Rendering auch mit vielen Panes und unter Last? Die erste Probe war sauber und flüssig, siehe Ergebnis der GPUI-Probe. Am 19. Dezember 2026 meldete der Nutzer spürbare Verzögerung beim Tippen unter Last; Messung und Ziel stehen im Abschnitt "Eingabe ohne spürbare Verzögerung".
 * [ ] Surface mit ARM unter Linux: dieselbe Zed-Probe wie auf dem Pi, weil der Grafiktreiber dort ein anderer ist.
 
 ## Quellen
