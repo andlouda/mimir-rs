@@ -24,6 +24,7 @@ use crate::client::CoreClient;
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
+use crate::theme;
 
 actions!(
     workspace,
@@ -50,17 +51,18 @@ const KEY_CONTEXT: &str = "Workspace";
 const FIRST_COLUMNS: u16 = 80;
 const FIRST_ROWS: u16 = 24;
 // Colours become a theme with the settings.
-const DIVIDER: u32 = 0x2a2e38;
-const HEADER_ACTIVE: u32 = 0x1f2430;
-const HEADER_INACTIVE: u32 = 0x14171e;
-const HEADER_TEXT_ACTIVE: u32 = 0xd0d4dc;
-const HEADER_TEXT_INACTIVE: u32 = 0x7a808c;
-const NOTICE_BACKGROUND: u32 = 0x40181c;
-const NOTICE_TEXT: u32 = 0xf0d0d0;
+const DIVIDER: u32 = theme::LINE;
+const HEADER_ACTIVE: u32 = theme::SURFACE_RAISED;
+const HEADER_INACTIVE: u32 = theme::SURFACE;
+const HEADER_TEXT_ACTIVE: u32 = theme::TEXT;
+const HEADER_TEXT_INACTIVE: u32 = theme::TEXT_MUTED;
+// Every notice so far says that something did not work: the red lamp.
+const NOTICE_BACKGROUND: u32 = theme::FAILED_SURFACE;
+const NOTICE_TEXT: u32 = theme::TEXT;
 /// Laid over the half of a pane on whose side a dragged pane would go, with
 /// transparency so that the pane under it stays readable.
-pub const DROP_ZONE: u32 = 0x6cb6ff40;
-const HEADER_HEIGHT: f32 = 22.;
+pub const DROP_ZONE: u32 = theme::DROP_VEIL;
+const HEADER_HEIGHT: f32 = theme::ROW_HEIGHT;
 /// What the names of the tmux sessions of panes begin with.
 const SESSION_PREFIX: &str = "pane-";
 /// The gap between neighbouring panes. The background shows through it as
@@ -85,6 +87,19 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-up", FocusUp, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-down", FocusDown, Some(KEY_CONTEXT)),
     ]);
+}
+
+/// What a workspace starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstPanes {
+    /// One pane. The programs of this workspace end with Mimir.
+    Plain,
+    /// Panes in tmux sessions: one for each of these sessions that Mimir
+    /// made in an earlier run, or one in a new session if there is none.
+    /// The sessions are asked for before the window opens; a workspace
+    /// that asked by itself would wait for its answer behind the first
+    /// frame, and that takes seconds with software rendering.
+    Sessions(Vec<String>),
 }
 
 /// What the workspace tells its window.
@@ -154,14 +169,12 @@ pub struct Workspace {
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
-    /// A workspace that asks the core for its panes right away: with
-    /// `Persistence::Tmux` for those whose sessions are still there from the
-    /// last run, otherwise or without any for a first one.
-    pub fn new(
-        client: Rc<dyn CoreClient>,
-        persistence: Persistence,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// A workspace that asks the core for its first panes right away.
+    pub fn new(client: Rc<dyn CoreClient>, first: FirstPanes, cx: &mut Context<Self>) -> Self {
+        let persistence = match &first {
+            FirstPanes::Plain => Persistence::None,
+            FirstPanes::Sessions(_) => Persistence::Tmux,
+        };
         let mut workspace = Self {
             client,
             panes: HashMap::new(),
@@ -175,42 +188,32 @@ impl Workspace {
             next_session: 1,
             focus_handle: cx.focus_handle(),
         };
-        match persistence {
-            Persistence::None => workspace.open_pane(None, cx),
-            Persistence::Tmux => workspace.reopen_sessions(cx),
+        match first {
+            FirstPanes::Plain => workspace.open_pane(None, cx),
+            FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, cx),
         }
         workspace
     }
 
     /// Shows the sessions that are left from the last run, oldest first, or
-    /// opens a first pane if there are none.
-    fn reopen_sessions(&mut self, cx: &mut Context<Self>) {
-        let response = self.client.send(Request::ListSessions {});
-        cx.spawn(async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, cx| {
-                let mut numbers: Vec<u64> = match &response {
-                    Response::Sessions { sessions } => sessions
-                        .iter()
-                        .filter_map(|name| session_number(name))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                numbers.sort_unstable();
-                match numbers.last() {
-                    Some(last) => {
-                        // A name is never used twice, so that a session that
-                        // is still ending cannot be mistaken for a new one.
-                        this.next_session = last.saturating_add(1);
-                        for number in numbers {
-                            this.request_pane(None, Some(session_name(number)), cx);
-                        }
-                    }
-                    None => this.open_pane(None, cx),
+    /// opens a first pane if there are none of Mimir's making.
+    fn reopen_sessions(&mut self, sessions: &[String], cx: &mut Context<Self>) {
+        let mut numbers: Vec<u64> = sessions
+            .iter()
+            .filter_map(|name| session_number(name))
+            .collect();
+        numbers.sort_unstable();
+        match numbers.last() {
+            Some(last) => {
+                // A name is never used twice, so that a session that is
+                // still ending cannot be mistaken for a new one.
+                self.next_session = last.saturating_add(1);
+                for number in numbers {
+                    self.request_pane(None, Some(session_name(number)), cx);
                 }
-            });
-        })
-        .detach();
+            }
+            None => self.open_pane(None, cx),
+        }
     }
 
     pub fn tree(&self) -> &SplitTree<PaneId> {
@@ -223,6 +226,16 @@ impl Workspace {
 
     pub fn pane_view(&self, pane: PaneId) -> Option<&Entity<TerminalView>> {
         self.panes.get(&pane).map(|pane| &pane.view)
+    }
+
+    /// What the header of the pane says: the title its program set, or what
+    /// the pane is if the program set none.
+    pub fn pane_label(&self, pane: PaneId) -> Option<String> {
+        let title = self.panes.get(&pane)?.title.as_deref().map(str::trim);
+        Some(match title {
+            Some(title) if !title.is_empty() => title.to_owned(),
+            _ => t!("pane.shell").into_owned(),
+        })
     }
 
     pub fn pane_title(&self, pane: PaneId) -> Option<&str> {
@@ -831,14 +844,17 @@ impl Workspace {
                 div()
                     .h(px(HEADER_HEIGHT))
                     .flex_shrink_0()
-                    .px_2()
+                    .px(px(theme::PAD))
                     .flex()
                     .items_center()
                     .overflow_hidden()
+                    .whitespace_nowrap()
                     .bg(rgb(background))
                     .text_color(rgb(text))
-                    .text_size(px(12.))
-                    .child(pane.title.clone().unwrap_or_default()),
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(theme::TEXT_SIZE))
+                    .line_height(px(theme::TEXT_LINE))
+                    .child(self.pane_label(id).unwrap_or_default()),
             )
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
@@ -945,11 +961,13 @@ impl Render for Workspace {
                 div()
                     .debug_selector(|| "notice".into())
                     .flex_shrink_0()
-                    .px_2()
-                    .py_1()
+                    .px(px(theme::PAD))
+                    .py(px(theme::PAD_SMALL))
                     .bg(rgb(NOTICE_BACKGROUND))
                     .text_color(rgb(NOTICE_TEXT))
-                    .text_size(px(12.))
+                    .font_family(theme::PROSE_FONT)
+                    .text_size(px(theme::PROSE_SIZE))
+                    .line_height(px(theme::PROSE_LINE))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {

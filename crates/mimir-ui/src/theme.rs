@@ -73,10 +73,10 @@
 /// colours are chosen against it.
 pub const GROUND: u32 = 0x0c0e14;
 /// Chrome at rest: the header of a pane without the keyboard, the sidebar,
-/// the panel.
+/// the panel, an open menu.
 pub const SURFACE: u32 = 0x151a22;
 /// Chrome that is picked out: the header of the pane with the keyboard, a
-/// row under the pointer, the chosen row of a list, an open menu.
+/// row under the pointer, the chosen row of a list or a menu.
 pub const SURFACE_RAISED: u32 = 0x1f2630;
 /// Hairlines: dividers between panes, between sidebar, panes and panel,
 /// the border of a menu.

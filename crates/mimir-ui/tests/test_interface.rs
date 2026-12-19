@@ -9,9 +9,8 @@ use mimir_proto::{
     ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest, UiResponse,
 };
 use mimir_ui::client::CoreClient;
-use mimir_ui::startup::Persistence;
 use mimir_ui::test_interface::answer;
-use mimir_ui::workspace::{self, Workspace};
+use mimir_ui::workspace::{self, FirstPanes, Workspace};
 
 /// A core that opens pane 1 and agrees to everything.
 struct AgreeingCore;
@@ -30,7 +29,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) 
     cx.update(workspace::init);
     let client: Rc<dyn CoreClient> = Rc::new(AgreeingCore);
     let (workspace, cx) =
-        cx.add_window_view(|_window, cx| Workspace::new(client, Persistence::None, cx));
+        cx.add_window_view(|_window, cx| Workspace::new(client, FirstPanes::Plain, cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.handle_event(
             Event::PaneOpened {

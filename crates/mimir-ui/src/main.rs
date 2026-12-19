@@ -13,14 +13,16 @@ use gpui::{
 use gpui_platform::application;
 use mimir_core::control::{ControlServer, Handler};
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::{ControlRequest, ControlResponse, ErrorCode, Event, Response, UiRequest};
+use mimir_proto::{
+    ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
+};
 use mimir_ui::client::CoreClient;
 use mimir_ui::startup::{
     choose_render_path, parse_arguments, settings_path, Command, Graphics, Persistence, RenderPath,
     Settings,
 };
 use mimir_ui::test_interface::answer;
-use mimir_ui::workspace::{self, Workspace, WorkspaceEvent};
+use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
 use rust_i18n::t;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc::{self, Receiver};
@@ -253,10 +255,19 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             ..Default::default()
         }
     });
+    // Asked here and not by the workspace: the core answers at once, while
+    // the window is busy with its first frame for a while.
+    let first = match persistence {
+        Persistence::None => FirstPanes::Plain,
+        Persistence::Tmux => match core.send(Request::ListSessions {}).await {
+            Response::Sessions { sessions } => FirstPanes::Sessions(sessions),
+            _ => FirstPanes::Sessions(Vec::new()),
+        },
+    };
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
-            let workspace = cx.new(|cx| Workspace::new(client, persistence, cx));
+            let workspace = cx.new(|cx| Workspace::new(client, first, cx));
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)

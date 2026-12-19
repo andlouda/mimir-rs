@@ -14,9 +14,8 @@ use gpui::{
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::split::{Axis, Edge, Node};
-use mimir_ui::startup::Persistence;
 use mimir_ui::workspace::{
-    self, ClosePane, SplitDown, SplitRight, Workspace, WorkspaceEvent, DROP_ZONE,
+    self, ClosePane, FirstPanes, SplitDown, SplitRight, Workspace, WorkspaceEvent, DROP_ZONE,
 };
 
 #[derive(Default)]
@@ -25,8 +24,6 @@ struct FakeCore {
     panes_opened: Cell<u64>,
     paste_needs_confirmation: Cell<bool>,
     opening_fails: Cell<bool>,
-    /// The tmux sessions that exist when the workspace starts.
-    sessions: RefCell<Vec<String>>,
     /// Whether a pane in a tmux session can be opened.
     tmux_missing: Cell<bool>,
 }
@@ -55,9 +52,6 @@ impl CoreClient for FakeCore {
             } if self.tmux_missing.get() => Response::Error {
                 code: ErrorCode::Spawn,
                 message: "tmux is not installed: tmux was not found".into(),
-            },
-            Request::ListSessions {} => Response::Sessions {
-                sessions: self.sessions.borrow().clone(),
             },
             Request::OpenPane { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
@@ -306,7 +300,7 @@ fn open_without_pane(cx: &mut TestAppContext) -> Setup<'_> {
     let core = Rc::new(FakeCore::default());
     let client: Rc<dyn CoreClient> = core.clone();
     let (workspace, cx) =
-        cx.add_window_view(|_window, cx| Workspace::new(client, Persistence::None, cx));
+        cx.add_window_view(|_window, cx| Workspace::new(client, FirstPanes::Plain, cx));
     cx.run_until_parked();
     Setup {
         core,
@@ -315,8 +309,8 @@ fn open_without_pane(cx: &mut TestAppContext) -> Setup<'_> {
     }
 }
 
-/// A workspace that keeps its panes in tmux sessions, on a core that has
-/// the given sessions already.
+/// A workspace that keeps its panes in tmux sessions, started when the
+/// given sessions were there already.
 fn open_with_sessions<'a>(
     cx: &'a mut TestAppContext,
     sessions: &[&str],
@@ -324,11 +318,11 @@ fn open_with_sessions<'a>(
 ) -> Setup<'a> {
     cx.update(workspace::init);
     let core = Rc::new(FakeCore::default());
-    *core.sessions.borrow_mut() = sessions.iter().map(|name| name.to_string()).collect();
     core.tmux_missing.set(tmux_missing);
     let client: Rc<dyn CoreClient> = core.clone();
-    let (workspace, cx) =
-        cx.add_window_view(|_window, cx| Workspace::new(client, Persistence::Tmux, cx));
+    let sessions = sessions.iter().map(|name| name.to_string()).collect();
+    let (workspace, cx) = cx
+        .add_window_view(|_window, cx| Workspace::new(client, FirstPanes::Sessions(sessions), cx));
     cx.run_until_parked();
     Setup {
         core,
@@ -1081,17 +1075,15 @@ fn closing_the_last_pane_but_one_ends_the_drag_of_the_last_divider(cx: &mut Test
 }
 
 #[gpui::test]
-fn with_sessions_a_new_workspace_first_asks_which_ones_there_are(cx: &mut TestAppContext) {
+fn with_no_session_left_the_first_pane_gets_a_new_one(cx: &mut TestAppContext) {
     let setup = open_with_sessions(cx, &[], false);
 
     let requests = setup.core.take();
 
-    assert_eq!(requests.first(), Some(&Request::ListSessions {}));
-    assert_eq!(
-        sessions_asked_for(&requests),
-        [Some("pane-1".to_owned())],
-        "no session yet: a first pane in a new one"
-    );
+    assert_eq!(sessions_asked_for(&requests), [Some("pane-1".to_owned())]);
+    // Which sessions there are was asked before the window opened: the
+    // workspace asks for its panes right away, without a question first.
+    assert!(matches!(requests.first(), Some(Request::OpenPane { .. })));
 }
 
 #[gpui::test]
@@ -1159,4 +1151,36 @@ fn without_tmux_panes_open_all_the_same_and_the_user_is_told_once(cx: &mut TestA
     setup.announce(1);
     setup.cx.dispatch_action(SplitRight);
     assert_eq!(sessions_asked_for(&setup.core.take()), [None]);
+}
+
+#[gpui::test]
+fn a_pane_is_called_by_its_programs_title_and_by_what_it_is_without_one(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let label = |setup: &mut Setup, pane: u64| {
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.pane_label(PaneId(pane)))
+    };
+
+    assert_eq!(label(&mut setup, 1).as_deref(), Some("Shell"));
+
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("vim notes.txt".into()),
+    });
+    assert_eq!(label(&mut setup, 1).as_deref(), Some("vim notes.txt"));
+
+    // A title of nothing but blanks would leave the header empty.
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("  ".into()),
+    });
+    assert_eq!(label(&mut setup, 1).as_deref(), Some("Shell"));
+
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: None,
+    });
+    assert_eq!(label(&mut setup, 1).as_deref(), Some("Shell"));
+    assert_eq!(label(&mut setup, 9), None, "no such pane");
 }

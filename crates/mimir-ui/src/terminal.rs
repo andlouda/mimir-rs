@@ -2,6 +2,7 @@
 //! scrolling and copying. The program in the pane never draws a selection
 //! and never sees the mouse (docs/SPEC.md, section "Terminal und Copy/Paste").
 
+use crate::theme;
 use std::time::Duration;
 
 use gpui::{
@@ -60,26 +61,27 @@ pub enum TerminalViewEvent {
 }
 
 const KEY_CONTEXT: &str = "Terminal";
-// Font and colours become settings and a theme in milestone 1.
-const FONT_FAMILY: &str = "DejaVu Sans Mono";
-const FONT_SIZE: f32 = 14.;
-const LINE_HEIGHT: f32 = 18.;
-const BACKGROUND: u32 = 0x0c0e14;
-const FOREGROUND: u32 = 0xd0d4dc;
+// Typeface and size become settings later; the colours are the theme's.
+const FONT_FAMILY: &str = theme::MONO_FONT;
+const FONT_SIZE: f32 = theme::TEXT_SIZE;
+const LINE_HEIGHT: f32 = theme::TEXT_LINE;
+const BACKGROUND: u32 = theme::GROUND;
+const FOREGROUND: u32 = theme::TEXT;
 /// Colour of the cursor, with transparency so that the character under it
 /// stays readable.
-pub const CURSOR_COLOR: u32 = 0xd0d4dc80;
+pub const CURSOR_COLOR: u32 = theme::CURSOR_VEIL;
 /// Background of selected cells.
-pub const SELECTION_BACKGROUND: u32 = 0x264f78;
-const MENU_BACKGROUND: u32 = 0x1f2430;
-const MENU_BORDER: u32 = 0x3a4050;
-const MENU_HOVER: u32 = 0x2d3444;
-const MENU_TEXT_DISABLED: u32 = 0x6a7080;
-const MENU_WIDTH: f32 = 260.;
-const MENU_ENTRY_HEIGHT: f32 = 26.;
-const MENU_PADDING: f32 = 4.;
-const QUESTION_BACKGROUND: u32 = 0x2a2210;
-const QUESTION_BORDER: u32 = 0xd0a040;
+pub const SELECTION_BACKGROUND: u32 = theme::SELECTION;
+const MENU_BACKGROUND: u32 = theme::SURFACE;
+const MENU_BORDER: u32 = theme::LINE;
+const MENU_HOVER: u32 = theme::SURFACE_RAISED;
+const MENU_TEXT_DISABLED: u32 = theme::TEXT_FAINT;
+const MENU_WIDTH: f32 = 280.;
+const MENU_ENTRY_HEIGHT: f32 = theme::ROW_HEIGHT;
+const MENU_PADDING: f32 = theme::PAD_SMALL;
+// The question before a paste waits for the user: the amber lamp.
+const QUESTION_BACKGROUND: u32 = theme::WAITING_SURFACE;
+const QUESTION_BORDER: u32 = theme::WAITING;
 /// How often the view scrolls while a drag is held outside the pane.
 const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
