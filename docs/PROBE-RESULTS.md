@@ -129,6 +129,13 @@ Das Element zeichnet die Zeilen aus dem Gitter von `mimir-term`, dazu Auswahl un
 - Breite Zeichen (CJK, Emoji) im Raster, Farben und Attribute, Anpassen des Gitters an die Pane-Größe, Auswahl bei laufender Ausgabe, Shift+Ziehen bei Programmen mit Mausmodus. Alles Meilenstein 1.
 - Geschwindigkeit bei viel Ausgabe und mit vielen Panes unter Software-Rendering: nicht gemessen.
 
+### Nachtrag: Gitter mit einer Spalte
+
+Beim Durchgehen von Unicode-Randfällen am 19. Dezember 2026 zeigte sich: `alacritty_terminal` 0.26.0 verträgt kein Gitter, das nur eine Spalte breit ist. Ein breites Zeichen (zum Beispiel `日`) bricht dort mit einem Indexfehler ab. Wird ein Gitter mit breiten Zeichen auf eine Spalte verkleinert, belegt der Umbruch Speicher ohne Ende: 14 GB in rund drei Minuten, bis der Kernel den Prozess beendete. Ab zwei Spalten bleibt der Text beim Verkleinern und Vergrößern erhalten.
+
+- `mimir_term::Terminal` hält deshalb mindestens zwei Spalten und eine Zeile (`crates/mimir-term/tests/tiny_grid.rs`). Meilenstein 1 muss das beim Anpassen des Gitters an sehr schmale Panes berücksichtigen.
+- Alle von cargo gestarteten Programme bekommen höchstens 4 GB Adressraum (`.cargo/config.toml`). Ein Gegenversuch, der bis zu 6 GB anfordert, wurde bei 3.840 MB abgewiesen.
+
 ## Probe 3: Textauswahl über Markdown
 
 **Datum:** 19. Dezember 2026

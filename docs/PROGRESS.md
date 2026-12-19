@@ -13,6 +13,7 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - V3D-Fehlerbericht: Entwurf in `probe/v3d-bug-report.md`, nicht eingereicht.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Mindestgröße des Gitters (zwei Spalten, eine Zeile) in `mimir-term`, Speichergrenze für alle von cargo gestarteten Programme.
 - 19.12.2026 Versionen: alle Bausteine in `docs/VERSIONS.md` festgelegt und gegen crates.io geprüft, Rust in `rust-toolchain.toml` gepinnt; der ganze Satz löst auf und besteht `cargo check` auf dem Pi ohne zusätzliche Systempakete.
 - 19.12.2026 Probe 3: Agenten-Antworten als Markdown mit Auswahl über Blockgrenzen; Abnahmetest 3 besteht mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/markdown-probe.sh all`: 4 von 4).
 - 19.12.2026 Probe 2: Terminal-Element mit eigener Auswahl; Abnahmetest 1 und 2 bestehen mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/terminal-probe.sh all`: 8 von 8).
@@ -23,7 +24,8 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
-- **Last auf dem Pi:** Am 18.12.2026 fror der Rechner mit rund zwölf parallelen Agenten ein (Last 9 bis 10, mehrere Builds zugleich), harter Neustart. Seitdem: höchstens zwei Unteragenten, ein Build gleichzeitig, nichts unter `/tmp` bauen oder ablegen (SD-Karte, wird beim Start geleert). Einzelheiten in `CLAUDE.md`, Abschnitt "Last auf dem Pi".
+- **Last auf dem Pi:** Am 18.12.2026 fror der Rechner ein, harter Neustart. Es liefen rund zwölf Agenten (Last 9 bis 10, mehrere Builds zugleich), und 75 Sekunden vor dem Einfrieren startete einer einen Test, der ohne Ende Speicher belegt. Am 19.12. belegte derselbe Test allein 14 GB, bis der Kernel ihn beendete. Seitdem: höchstens zwei Unteragenten, ein Build gleichzeitig, nichts unter `/tmp`, Tests nur über `cargo` (Grenze 4 GB je Programm aus `.cargo/config.toml`), fremden Code erst lesen. Einzelheiten in `CLAUDE.md`, Abschnitt "Last auf dem Pi".
+- `alacritty_terminal` 0.26.0 verträgt kein Gitter mit einer Spalte: Ein breites Zeichen bricht ab (`grid/mod.rs:439`), und ein Verkleinern auf eine Spalte mit breiten Zeichen im Gitter belegt Speicher ohne Ende. `Terminal::new` und `Terminal::resize` halten deshalb mindestens zwei Spalten und eine Zeile.
 - Zwischenergebnisse der abgebrochenen Agenten liegen in `recovered/` (nicht in Git, aus den Sitzungsprotokollen wiederhergestellt): je Agent ein Ordner mit `_STATE.md` und den geretteten Dateien. Ungeprüft; vor dem Übernehmen nachvollziehen.
 - `rust-toolchain.toml` pinnt Rust 1.100.1; rustup führt das als eigene Toolchain neben `stable` (auf dem Pi installiert).
 - `. "$HOME/.cargo/env"` vor jedem cargo-Aufruf. Netzwerk zu crates.io geht.

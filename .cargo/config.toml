@@ -1,0 +1,8 @@
+# Programs that cargo starts (tests, benches, `cargo run`) get at most 4 GB of
+# address space. A test that allocates without end then fails with an
+# allocation error instead of taking the machine down: the development
+# machine has no memory cgroups and no out-of-memory helper, and such a test
+# froze it once (docs/PROGRESS.md). Build scripts and the compiler are not
+# affected.
+[target.'cfg(unix)']
+runner = ["sh", "-c", "ulimit -v 4194304 && exec \"$0\" \"$@\""]

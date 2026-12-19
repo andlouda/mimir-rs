@@ -14,6 +14,21 @@ struct Size {
     screen_lines: usize,
 }
 
+impl Size {
+    /// The grid of alacritty_terminal 0.26.0 breaks at one column: a wide
+    /// character panics, and a resize with wide characters in the grid
+    /// allocates memory without end (tests/tiny_grid.rs).
+    const MIN_COLUMNS: usize = 2;
+    const MIN_SCREEN_LINES: usize = 1;
+
+    fn at_least_minimum(columns: usize, screen_lines: usize) -> Self {
+        Self {
+            columns: columns.max(Self::MIN_COLUMNS),
+            screen_lines: screen_lines.max(Self::MIN_SCREEN_LINES),
+        }
+    }
+}
+
 impl Dimensions for Size {
     fn total_lines(&self) -> usize {
         self.screen_lines
@@ -38,15 +53,13 @@ pub struct Terminal {
 
 impl Terminal {
     /// Creates an empty terminal with room for `scrollback` rows of history.
+    /// The grid is at least two columns wide and one row high.
     pub fn new(columns: usize, screen_lines: usize, scrollback: usize) -> Self {
         let config = Config {
             scrolling_history: scrollback,
             ..Config::default()
         };
-        let size = Size {
-            columns,
-            screen_lines,
-        };
+        let size = Size::at_least_minimum(columns, screen_lines);
         Self {
             term: Term::new(config, &size, VoidListener),
             parser: Processor::new(),
@@ -80,12 +93,11 @@ impl Terminal {
         self.parser.sync_timeout().sync_timeout().is_some()
     }
 
-    /// Changes the grid size; soft-wrapped lines reflow.
+    /// Changes the grid size; soft-wrapped lines reflow. The grid stays at
+    /// least two columns wide and one row high.
     pub fn resize(&mut self, columns: usize, screen_lines: usize) {
-        self.term.resize(Size {
-            columns,
-            screen_lines,
-        });
+        self.term
+            .resize(Size::at_least_minimum(columns, screen_lines));
     }
 
     pub fn columns(&self) -> usize {

@@ -72,12 +72,14 @@ Mimir selbst bekommt dafür eine Einstellung und einen Startschalter; auf der Pi
 
 ### Wichtig: Last auf dem Pi
 
-Am 18. Dezember 2026 haben rund zwölf gleichzeitige Agenten mit mehreren Builds den Pi eingefroren; nur ein harter Neustart half. Deshalb gilt auf diesem Rechner:
+Am 18. Dezember 2026 ist der Pi eingefroren; nur ein harter Neustart half. Es liefen rund zwölf Agenten mit mehreren Builds, und einer von ihnen hatte einen Test gestartet, der ohne Ende Speicher belegt (ein Terminal-Gitter mit einer Spalte, siehe `crates/mimir-term/tests/tiny_grid.rs`). Derselbe Test belegte am 19. Dezember allein 14 GB, bevor der Kernel ihn beendete. Der Rechner hat keine Speichergrenzen je Prozessgruppe und keinen Helfer gegen Speichermangel. Deshalb gilt auf diesem Rechner:
 
 - Höchstens zwei Unteragenten gleichzeitig, keine Workflows mit Auffächerung. Im Zweifel selbst und nacheinander arbeiten.
 - Immer nur ein `cargo`- oder `rustc`-Lauf gleichzeitig, immer in das gemeinsame `target/` auf der NVMe.
 - Kein `CARGO_TARGET_DIR` und keine Ergebnisse unter `/tmp`: `/tmp` liegt auf der SD-Karte und wird beim Start geleert.
 - Vor schweren Schritten `uptime` und `free -m` prüfen; bei Last über 4 oder weniger als 4 GB verfügbarem Speicher nichts dazustarten.
+- Tests laufen nur über `cargo`: `.cargo/config.toml` gibt jedem so gestarteten Programm höchstens 4 GB Adressraum. Ein Testprogramm direkt zu starten braucht dieselbe Grenze davor (`ulimit -v 4194304`).
+- Fremden oder wiederhergestellten Code erst lesen, dann mit Speichergrenze starten.
 
 ### Systempakete zum Bauen
 

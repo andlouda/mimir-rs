@@ -11,7 +11,7 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Rust | Toolchain | 1.100.1 | In `rust-toolchain.toml`. GPUI nennt keine Mindestversion und folgt dem jeweils neuesten stabilen Rust. |
 | Oberfläche | `gpui` | 0.3.0 | Vor Version 1.0. |
 | Oberfläche, Linux-Backend | `gpui_platform` | 0.3.0 | Features `font-kit`, `wayland`, `x11`. Bisher nur in `probe/`; das Programm braucht es für `application()`. |
-| Terminal-Zustand | `alacritty_terminal` | 0.26.0 | Nutzt `vte` 0.15.0 (Zeichenverlust bei geteilten Zeichen, in `Terminal::feed` abgefangen, siehe Probe 5). |
+| Terminal-Zustand | `alacritty_terminal` | 0.26.0 | Nutzt `vte` 0.15.0 (Zeichenverlust bei geteilten Zeichen, in `Terminal::feed` abgefangen, siehe Probe 5). Verträgt kein Gitter mit einer Spalte; `Terminal` hält mindestens zwei (siehe Probe 2, Nachtrag). |
 | Markdown zerlegen | `pulldown-cmark` | 0.13.6 | Ohne Standard-Features, also nur der Parser. |
 
 ## Festgelegt, noch nicht eingetragen
