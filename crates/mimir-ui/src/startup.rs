@@ -24,6 +24,9 @@ pub struct Options {
     pub rendering: Option<Rendering>,
     /// Test mode: the socket of the control interface.
     pub test_socket: Option<PathBuf>,
+    /// Test mode: where on the screen the window opens, as far as the
+    /// window system lets a program decide (X11 does, Wayland does not).
+    pub test_position: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +67,15 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 });
             }
             "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
+            "--test-position" => {
+                let value = value_of(name)?;
+                let position = value.split_once(',').and_then(|(x, y)| {
+                    let plain = |number: &str| number.bytes().all(|byte| byte.is_ascii_digit());
+                    (plain(x) && plain(y)).then(|| Some((x.parse().ok()?, y.parse().ok()?)))?
+                });
+                options.test_position =
+                    Some(position.ok_or_else(|| format!("--test-position {value}"))?);
+            }
             _ => return Err(argument),
         }
     }

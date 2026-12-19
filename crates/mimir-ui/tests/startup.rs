@@ -52,6 +52,25 @@ fn the_test_socket_is_an_argument() {
 }
 
 #[test]
+fn a_test_can_say_where_the_window_goes() {
+    // A test that drags the pointer above the window needs room there.
+    assert_eq!(
+        arguments(&["--test-position", "0,240"]),
+        Ok(Command::Run(Options {
+            test_position: Some((0, 240)),
+            ..Options::default()
+        }))
+    );
+    for wrong in ["240", "a,b", "1,2,3", "-5,10", "", "1, 2"] {
+        assert_eq!(
+            arguments(&["--test-position", wrong]),
+            Err(format!("--test-position {wrong}")),
+            "{wrong:?}"
+        );
+    }
+}
+
+#[test]
 fn help_and_version_win_over_everything_else() {
     assert_eq!(arguments(&["--help"]), Ok(Command::Help));
     assert_eq!(arguments(&["-h"]), Ok(Command::Help));

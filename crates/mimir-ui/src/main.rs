@@ -155,7 +155,9 @@ fn main() -> ExitCode {
         notices,
         questions: questions_receiver,
         quit: quit_receiver,
-        test_mode: control.is_some(),
+        test_position: control
+            .as_ref()
+            .map(|_| options.test_position.unwrap_or((0, 0))),
     };
 
     application().run(move |cx: &mut App| {
@@ -183,7 +185,8 @@ struct Start {
     questions: Receiver<Question>,
     /// Gets a message when a signal asks the program to end.
     quit: Receiver<()>,
-    test_mode: bool,
+    /// In test mode: where the window opens.
+    test_position: Option<(u32, u32)>,
 }
 
 /// Answers the requests of the test interface: those for the core by the
@@ -221,7 +224,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         notices,
         mut questions,
         mut quit,
-        test_mode,
+        test_position,
     } = start;
     cx.spawn(async move |cx: &mut AsyncApp| {
         if quit.recv().await.is_some() {
@@ -231,11 +234,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     .detach();
     let options = cx.update(|cx| {
         let extent = size(px(1000.), px(650.));
-        let bounds = if test_mode {
+        let bounds = match test_position {
             // A test has to know where the window is.
-            Bounds::new(point(px(0.), px(0.)), extent)
-        } else {
-            Bounds::centered(None, extent, cx)
+            Some((x, y)) => Bounds::new(point(px(x as f32), px(y as f32)), extent),
+            None => Bounds::centered(None, extent, cx),
         };
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
