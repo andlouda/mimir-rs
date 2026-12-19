@@ -4005,3 +4005,126 @@ fn while_a_file_is_on_its_way_the_pane_says_so(cx: &mut TestAppContext) {
     // The other panes say nothing of the kind.
     assert!(!rows[0].1.contains("uploading"));
 }
+
+// ---------------------------------------------------------------------------
+// The page "Log": the audit log in full, read by whoever owns it.
+
+fn audit_shown(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.audit_shown())
+}
+
+fn one_entry() -> mimir_ui::audit_page::AuditState {
+    mimir_ui::audit_page::AuditState {
+        directory: Some("/home/dev/.local/state/mimir-rs/audit".into()),
+        entries: vec![mimir_ui::ai_page::LogRow {
+            time: 1_766_160_000_000,
+            role: "mcp".into(),
+            client: "claude-code".into(),
+            tool: "read_pane".into(),
+            level: Some(1),
+            pane: Some(3),
+            outcome: mimir_ui::ai_page::LogOutcome::Done,
+        }],
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn the_log_row_of_the_sidebar_shows_the_log_and_asks_for_it_to_be_read(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let events = told(&mut setup);
+    assert!(!audit_shown(&mut setup));
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+
+    assert!(audit_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("audit-page").is_some());
+    // The log is on the disk and not the window's to read: its owner is
+    // asked, every time the page is opened.
+    assert_eq!(*events.borrow(), [WorkspaceEvent::AuditRequested]);
+    // The panes are behind the page, and nothing was said to a program.
+    let hidden = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)));
+    assert_eq!(hidden, None);
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_log_page_shows_what_its_owner_read(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_audit_state(one_entry(), 1_766_160_060_000, cx)
+    });
+
+    let shown = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .audit_page()
+            .map(|page| page.read(cx).state().clone())
+    });
+    assert_eq!(shown, Some(one_entry()));
+    assert!(setup.cx.debug_bounds("audit-row-0").is_some());
+}
+
+#[gpui::test]
+fn reading_the_log_again_is_asked_of_its_owner(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_audit_state(one_entry(), 1_766_160_060_000, cx)
+    });
+    let events = told(&mut setup);
+
+    press(&mut setup, "audit-again");
+
+    assert_eq!(*events.borrow(), [WorkspaceEvent::AuditRequested]);
+}
+
+#[gpui::test]
+fn the_key_for_the_log_opens_it_and_escape_goes_back_to_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-l");
+    assert!(audit_shown(&mut setup));
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!audit_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(
+        setup.core.take(),
+        [],
+        "the keys were not input for a program"
+    );
+}
+
+#[gpui::test]
+fn of_all_pages_one_stands_in_the_place_of_the_panes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let shown = |setup: &mut Setup| {
+        (
+            settings_shown(setup),
+            ai_shown(setup),
+            ssh_shown(setup),
+            audit_shown(setup),
+        )
+    };
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+    assert_eq!(shown(&mut setup), (false, false, false, true));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    assert_eq!(shown(&mut setup), (false, false, true, false));
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    assert_eq!(shown(&mut setup), (false, true, false, false));
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+    assert_eq!(shown(&mut setup), (false, false, false, true));
+    choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
+    assert_eq!(shown(&mut setup), (true, false, false, false));
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+    assert_eq!(shown(&mut setup), (false, false, false, false));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+}

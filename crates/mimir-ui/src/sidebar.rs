@@ -372,6 +372,8 @@ pub enum SidebarEvent {
     AiRequested,
     /// The user wants the page with the SSH profiles.
     SshRequested,
+    /// The user wants the page with the log.
+    AuditRequested,
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
@@ -1009,6 +1011,12 @@ impl Render for Sidebar {
                 "sidebar-ai",
                 self.ai_label(),
                 SidebarEvent::AiRequested,
+                cx,
+            ))
+            .child(Self::page_row(
+                "sidebar-audit",
+                t!("sidebar.audit").into_owned(),
+                SidebarEvent::AuditRequested,
                 cx,
             ))
             .child(Self::page_row(

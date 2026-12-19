@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod ai_page;
+pub mod audit_page;
 pub mod client;
 pub mod layout;
 pub mod markdown;

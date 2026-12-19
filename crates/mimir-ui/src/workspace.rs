@@ -25,6 +25,7 @@ use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
 use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
+use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
@@ -60,6 +61,8 @@ actions!(
         OpenSettings,
         /// Shows the page with the SSH profiles in the place of the panes.
         OpenSsh,
+        /// Shows the page with the log in the place of the panes.
+        OpenAudit,
         /// Isolates the active pane from AI clients, or ends its isolation.
         ToggleIsolation,
         /// Says yes to what an AI client asks to do.
@@ -122,10 +125,12 @@ pub fn init(cx: &mut App) {
     sidebar::init(cx);
     settings_page::init(cx);
     ai_page::init(cx);
+    audit_page::init(cx);
     ssh_page::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
@@ -188,6 +193,10 @@ pub enum WorkspaceEvent {
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect, a fresh log.
     Ai(AiPageEvent),
+    /// The page with the log wants the log read: it was opened, or the
+    /// user asked for it. The log is on the disk and not the window's to
+    /// read.
+    AuditRequested,
 }
 
 struct Pane {
@@ -352,6 +361,14 @@ pub struct Workspace {
     /// place of the panes right now.
     ssh: Option<(Entity<SshPage>, Subscription)>,
     ssh_shown: bool,
+    /// The page with the log. Like the page with the profiles it lives on
+    /// once opened, so that a filter set there stays.
+    audit: Option<(Entity<AuditPage>, Subscription)>,
+    audit_shown: bool,
+    /// What that page shows, as its owner read it last, and the time that
+    /// state is of.
+    audit_state: AuditState,
+    audit_now: Option<u64>,
     /// The profiles as the core listed them last, for what a host is
     /// called.
     profiles: Vec<mimir_proto::ssh::SshProfile>,
@@ -416,6 +433,10 @@ impl Workspace {
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
             ssh_shown: false,
+            audit: None,
+            audit_shown: false,
+            audit_state: AuditState::default(),
+            audit_now: None,
             profiles: Vec::new(),
             pane_hosts: HashMap::new(),
             ended: HashMap::new(),
@@ -516,6 +537,30 @@ impl Workspace {
     /// The page with the SSH profiles, once it was opened.
     pub fn ssh_page(&self) -> Option<&Entity<SshPage>> {
         self.ssh.as_ref().map(|(page, _)| page)
+    }
+
+    /// Whether the page with the log is shown in the place of the panes.
+    pub fn audit_shown(&self) -> bool {
+        self.audit_shown
+    }
+
+    /// The page with the log, once it was opened.
+    pub fn audit_page(&self) -> Option<&Entity<AuditPage>> {
+        self.audit.as_ref().map(|(page, _)| page)
+    }
+
+    /// Tells the workspace what the log holds, as its owner just read it.
+    /// `now` is the time of that reading, in milliseconds since the Unix
+    /// epoch.
+    pub fn set_audit_state(&mut self, state: AuditState, now: u64, cx: &mut Context<Self>) {
+        self.audit_state = state.clone();
+        self.audit_now = Some(now);
+        if let Some((page, _)) = &self.audit {
+            page.update(cx, |page, cx| {
+                page.set_state(state, cx);
+                page.set_now(now, cx);
+            });
+        }
     }
 
     /// Whether the page about AI is shown in the place of the panes.
@@ -1045,6 +1090,7 @@ impl Workspace {
             self.settings = None;
             self.ai = None;
             self.ssh_shown = false;
+            self.audit_shown = false;
             // Another pane than the zoomed one is to be seen.
             if self.zoomed.is_some_and(|zoomed| zoomed != id) {
                 self.zoomed = None;
@@ -1061,6 +1107,7 @@ impl Workspace {
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai = None;
         self.ssh_shown = false;
+        self.audit_shown = false;
         if self.settings.is_none() {
             let info = self.settings_info.clone();
             let page = cx.new(|cx| SettingsPage::new(info, cx));
@@ -1086,6 +1133,7 @@ impl Workspace {
     fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.ssh_shown = false;
+        self.audit_shown = false;
         if self.ai.is_none() {
             let state = self.ai_state.clone();
             let now = self.ai_now;
@@ -1127,7 +1175,8 @@ impl Workspace {
     /// has it again.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ssh = std::mem::take(&mut self.ssh_shown);
-        if self.settings.take().is_none() && self.ai.take().is_none() && !ssh {
+        let audit = std::mem::take(&mut self.audit_shown);
+        if self.settings.take().is_none() && self.ai.take().is_none() && !ssh && !audit {
             return;
         }
         self.ai = None;
@@ -1146,11 +1195,53 @@ impl Workspace {
         self.show_ssh(window, cx);
     }
 
+    fn open_audit(&mut self, _: &OpenAudit, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_audit(window, cx);
+    }
+
+    /// Shows the page with the log in the place of the panes and asks its
+    /// owner to read the log.
+    fn show_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.ai = None;
+        self.ssh_shown = false;
+        if self.audit.is_none() {
+            let state = self.audit_state.clone();
+            let now = self.audit_now;
+            let page = cx.new(|cx| {
+                let mut page = AuditPage::new(state, cx);
+                if let Some(now) = now {
+                    page.set_now(now, cx);
+                }
+                page
+            });
+            let events = cx.subscribe_in(
+                &page,
+                window,
+                |this, _, event: &AuditPageEvent, window, cx| match event {
+                    AuditPageEvent::Closed => this.close_settings(window, cx),
+                    AuditPageEvent::RefreshRequested => cx.emit(WorkspaceEvent::AuditRequested),
+                },
+            );
+            self.audit = Some((page, events));
+        }
+        self.audit_shown = true;
+        self.drag = None;
+        self.hovered = None;
+        if let Some((page, _)) = &self.audit {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        // What the page shows may be old.
+        cx.emit(WorkspaceEvent::AuditRequested);
+        cx.notify();
+    }
+
     /// Shows the page with the SSH profiles in the place of the panes and
     /// asks the core for them: the list is the core's.
     fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.ai = None;
+        self.audit_shown = false;
         if self.ssh.is_none() {
             let page = cx.new(SshPage::new);
             let events = cx.subscribe_in(&page, window, Self::handle_ssh_event);
@@ -1672,6 +1763,7 @@ impl Workspace {
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::SshRequested => self.show_ssh(window, cx),
+            SidebarEvent::AuditRequested => self.show_audit(window, cx),
         }
     }
 
@@ -1797,7 +1889,7 @@ impl Workspace {
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
         // Behind a page no pane is shown.
-        if self.settings.is_some() || self.ai.is_some() || self.ssh_shown {
+        if self.settings.is_some() || self.ai.is_some() || self.ssh_shown || self.audit_shown {
             return Vec::new();
         }
         match (self.room, self.zoomed) {
@@ -2461,13 +2553,22 @@ impl Render for Workspace {
             .child(panes)
             .child(Arranger { view: cx.entity() });
         // A page takes the place of the panes while it is shown.
-        let page = match (&self.settings, &self.ai, &self.ssh) {
-            (Some((page, _)), _, _) => Some(page.clone().into_any_element()),
-            (None, Some((page, _)), _) => Some(page.clone().into_any_element()),
-            (None, None, Some((page, _))) if self.ssh_shown => {
-                Some(page.clone().into_any_element())
-            }
-            (None, None, _) => None,
+        let kept = |page: &Option<(Entity<SshPage>, Subscription)>| {
+            page.as_ref()
+                .map(|(page, _)| page.clone().into_any_element())
+        };
+        let page = if let Some((page, _)) = &self.settings {
+            Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.ai {
+            Some(page.clone().into_any_element())
+        } else if self.ssh_shown {
+            kept(&self.ssh)
+        } else if self.audit_shown {
+            self.audit
+                .as_ref()
+                .map(|(page, _)| page.clone().into_any_element())
+        } else {
+            None
         };
         let main = match page {
             Some(page) => div()
@@ -2502,6 +2603,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::zoom_active))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_ssh))
+            .on_action(cx.listener(Self::open_audit))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

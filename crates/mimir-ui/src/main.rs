@@ -19,7 +19,7 @@ use mimir_proto::control::Levels;
 use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
-use mimir_ui::access::{ai_state, mcp_command, with_level, Access};
+use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::layout::{layout_path, Layout};
@@ -552,6 +552,35 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     })
     .detach();
+    // The page with the log: whenever it asks, the log is read away from
+    // the interface and handed to the window.
+    let (audit_refresh, mut audit_refreshes) = mpsc::channel::<()>(1);
+    cx.spawn({
+        let access = access.clone();
+        let unavailable = ai_unavailable.clone();
+        async move |cx: &mut AsyncApp| {
+            while audit_refreshes.recv().await.is_some() {
+                let (access, unavailable) = (access.clone(), unavailable.clone());
+                let state = cx
+                    .background_spawn(async move {
+                        audit_state(access.as_deref().ok_or(unavailable.as_str()))
+                    })
+                    .await;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as u64);
+                let shown = cx.update(|cx| {
+                    window.update(cx, |workspace, _, cx| {
+                        workspace.set_audit_state(state, now, cx)
+                    })
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }
+    })
+    .detach();
     // Clients come and go without the user doing anything in the window.
     if let Some(mut clients) = access.as_ref().and_then(|access| access.watch_clients()) {
         let refresh = refresh.clone();
@@ -568,6 +597,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         if let Ok(workspace) = window.entity(cx) {
             let access = access.clone();
             let refresh = refresh.clone();
+            let audit_refresh = audit_refresh.clone();
             cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
@@ -576,6 +606,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         if let Some(access) = &access {
                             access.gate.set_isolated(pane.0, *isolated);
                         }
+                    }
+                    // The log is read from the disk for its page.
+                    WorkspaceEvent::AuditRequested => {
+                        let _ = audit_refresh.try_send(());
+                        return;
                     }
                     // What the user switches on the page about AI. The gate
                     // is told first; a client that is connected when access

@@ -1117,7 +1117,12 @@ fn the_way_to_the_page_about_ai_stands_above_the_settings(cx: &mut TestAppContex
         .debug_bounds("sidebar-settings")
         .expect("the row for the settings was painted");
 
-    assert!(near(ai.bottom(), settings.top()));
+    // Above the settings, with the row for the log between the two (the
+    // user asked for that row on 19 December 2026).
+    assert!(near(
+        ai.bottom() + px(mimir_ui::theme::ROW_HEIGHT),
+        settings.top()
+    ));
     assert_eq!(ai.size.height, px(mimir_ui::theme::ROW_HEIGHT));
 
     click(cx, ai);
@@ -1174,4 +1179,23 @@ fn the_way_to_the_ssh_profiles_stands_above_the_page_about_ai(cx: &mut TestAppCo
 
     click(cx, ssh);
     assert_eq!(*events.borrow(), [SidebarEvent::SshRequested]);
+}
+
+#[gpui::test]
+fn the_way_to_the_log_stands_between_ai_and_the_settings(cx: &mut TestAppContext) {
+    let (_sidebar, cx, events) = open(cx, overview());
+
+    let ai = cx.debug_bounds("sidebar-ai").expect("the row for AI");
+    let log = cx
+        .debug_bounds("sidebar-audit")
+        .expect("the row for the log was painted");
+    let settings = cx
+        .debug_bounds("sidebar-settings")
+        .expect("the row for the settings");
+
+    assert!(near(ai.bottom(), log.top()));
+    assert!(near(log.bottom(), settings.top()));
+
+    click(cx, log);
+    assert_eq!(*events.borrow(), [SidebarEvent::AuditRequested]);
 }

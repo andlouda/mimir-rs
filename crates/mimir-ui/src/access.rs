@@ -22,6 +22,7 @@ use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::ai_page::{AiState, ClientRow, LogOutcome, LogRow};
+use crate::audit_page::AuditState;
 use crate::workspace::Ask;
 
 /// How long the window gets to name its panes or to carry out a tool.
@@ -260,31 +261,7 @@ pub fn ai_state(
             since: connected.since,
         })
         .collect();
-    // A log that cannot be read is said as lines that could not be read:
-    // the page shows no entries it does not have.
-    let (log, log_damaged) = match access.log.recent(LOG_ENTRIES) {
-        Ok(recent) => {
-            let rows = recent
-                .entries
-                .into_iter()
-                .map(|entry| LogRow {
-                    time: entry.time,
-                    role: entry.role,
-                    client: entry.client,
-                    tool: entry.tool,
-                    level: entry.level,
-                    pane: entry.pane,
-                    outcome: match entry.outcome {
-                        ReadOutcome::Allowed => LogOutcome::Allowed,
-                        ReadOutcome::Done => LogOutcome::Done,
-                        ReadOutcome::Refused(code) => LogOutcome::Refused(code),
-                    },
-                })
-                .collect();
-            (rows, recent.damaged)
-        }
-        Err(_) => (Vec::new(), 1),
-    };
+    let (log, log_damaged) = read_log(access, LOG_ENTRIES);
     AiState {
         unavailable: None,
         enabled: settings.enabled,
@@ -328,4 +305,56 @@ pub fn mcp_command(program: &Path) -> String {
         format!("'{}'", path.replace('\'', r"'\''"))
     };
     format!("claude mcp add mimir -- {word} mcp")
+}
+
+/// The newest entries of the log as rows for a page, the newest last, and
+/// how many lines could not be read. A log that cannot be read at all is
+/// said as one line that could not be read: a page shows no entries it
+/// does not have.
+fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
+    match access.log.recent(count) {
+        Ok(recent) => {
+            let rows = recent
+                .entries
+                .into_iter()
+                .map(|entry| LogRow {
+                    time: entry.time,
+                    role: entry.role,
+                    client: entry.client,
+                    tool: entry.tool,
+                    level: entry.level,
+                    pane: entry.pane,
+                    outcome: match entry.outcome {
+                        ReadOutcome::Allowed => LogOutcome::Allowed,
+                        ReadOutcome::Done => LogOutcome::Done,
+                        ReadOutcome::Refused(code) => LogOutcome::Refused(code),
+                    },
+                })
+                .collect();
+            (rows, recent.damaged)
+        }
+        Err(_) => (Vec::new(), 1),
+    }
+}
+
+/// What the page "Log" shows: the log as far as it is read at once, and
+/// where it is. Without access there is no log in this run, and the reason
+/// says why. It reads the disk, so it is not for a thread that must not
+/// wait.
+pub fn audit_state(access: Result<&Access, &str>) -> AuditState {
+    match access {
+        Ok(access) => {
+            let (entries, damaged) = read_log(access, mimir_core::audit::MAX_READ);
+            AuditState {
+                unavailable: None,
+                directory: Some(access.log.directory().to_owned()),
+                entries,
+                damaged,
+            }
+        }
+        Err(reason) => AuditState {
+            unavailable: Some(reason.to_owned()),
+            ..AuditState::default()
+        },
+    }
 }

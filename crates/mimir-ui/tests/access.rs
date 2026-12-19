@@ -11,7 +11,9 @@ use mimir_core::mcp::{Connection, SocketConnection};
 use mimir_proto::control::Level;
 use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
 use mimir_proto::control::{PaneInfo, RefusalCode, Tool};
-use mimir_ui::access::{ai_state, claim_socket, mcp_command, with_level, Access, WindowExecutor};
+use mimir_ui::access::{
+    ai_state, audit_state, claim_socket, mcp_command, with_level, Access, WindowExecutor,
+};
 use mimir_ui::ai_page::LogOutcome;
 use mimir_ui::workspace::Ask;
 use tokio::sync::mpsc;
@@ -480,4 +482,33 @@ fn the_command_for_claude_code_names_this_program_as_one_word() {
         mcp_command(std::path::Path::new("/home/dev/my tools/it's/mimir")),
         r"claude mcp add mimir -- '/home/dev/my tools/it'\''s/mimir' mcp"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_log_page_is_given_the_whole_log_and_where_it_is() {
+    let places = Places::new();
+    let (asks, _window) = mpsc::channel(8);
+    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
+    // Two attempts to connect while access is off: two refused entries.
+    for _ in 0..2 {
+        let (_, refused) = hello(places.socket()).await;
+        assert!(matches!(refused, ServerMessage::Refused { .. }));
+    }
+
+    let state = audit_state(Ok(&access));
+
+    assert_eq!(state.unavailable, None);
+    assert_eq!(state.directory.as_deref(), Some(places.log().as_path()));
+    assert_eq!(state.entries.len(), 2);
+    assert!(state
+        .entries
+        .iter()
+        .all(|entry| entry.tool == "hello"
+            && entry.outcome == LogOutcome::Refused("disabled".into())));
+    assert_eq!(state.damaged, 0);
+
+    // A run without the log says why and shows no entries.
+    let none = audit_state(Err("no place for it"));
+    assert_eq!(none.unavailable.as_deref(), Some("no place for it"));
+    assert!(none.entries.is_empty() && none.directory.is_none());
 }
