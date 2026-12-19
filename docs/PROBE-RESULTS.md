@@ -125,7 +125,7 @@ Das Element zeichnet die Zeilen aus dem Gitter von `mimir-term`, dazu Auswahl un
 
 ### Noch offen
 
-- Echte Zeigerereignisse vom Bildschirm-Server, vor allem außerhalb des Fensters bei gehaltener Taste. Das gehört in den Gesamt-App-Test von Meilenstein 1 und braucht dort eine Quelle für echte Mauseingabe.
+- Echte Zeigerereignisse vom Bildschirm-Server, vor allem außerhalb des Fensters bei gehaltener Taste: erledigt am 19. Dezember 2026 im Gesamt-App-Test von Meilenstein 1 (`e2e/run.sh`). Unter Xvfb (XTEST) und unter labwc ohne Bildschirm (virtueller Zeiger) kommen die Bewegungen bei gehaltener Taste auch außerhalb des Fensters an; die Ansicht scrollt dabei von selbst durch 8.772 Zeilen in rund 29 Sekunden. Ein echter Bildschirm mit echter Maus ist damit nicht gemessen.
 - Breite Zeichen (CJK, Emoji) im Raster, Farben und Attribute, Anpassen des Gitters an die Pane-Größe, Auswahl bei laufender Ausgabe, Shift+Ziehen bei Programmen mit Mausmodus. Alles Meilenstein 1.
 - Geschwindigkeit bei viel Ausgabe und mit vielen Panes unter Software-Rendering: nicht gemessen.
 

@@ -26,15 +26,15 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 
 - [x] Lokale Panes über PTY (Kern mit eigenem Gitter je Pane; die tmux-Anbindung folgt als zweite Art von Pane)
 - [x] Terminal-Gitter und Verlauf in `mimir-term`, ohne Fenster testbar
-- [ ] Auswahl: weiche Umbrüche als eine Zeile, Leerzeichen am Zeilenende entfernen, Weiterziehen in den Verlauf
-- [ ] Kopieren beim Markieren, Strg+Shift+C, Rechtsklick, Primary Selection
-- [ ] Einfügen immer geklammert (Strg+Shift+V, Rechtsklick, Mittelklick)
+- [x] Auswahl: weiche Umbrüche als eine Zeile, Leerzeichen am Zeilenende entfernen, Weiterziehen in den Verlauf
+- [x] Kopieren beim Markieren, Strg+Shift+C, Rechtsklick, Primary Selection
+- [x] Einfügen immer geklammert (Strg+Shift+V, Rechtsklick, Mittelklick) (über die Einfügeregeln des Kerns; mehrzeiliger Text ohne Klammer-Unterstützung erst nach Rückfrage)
 - [ ] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren"
 - [ ] Splits als Baum, per Drag umsortieren
 - [ ] Suche im Verlauf
 - [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [x] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen (Schalter `--test-socket`, Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage)
-- [ ] Gesamt-App-Test unter unsichtbarem Bildschirm-Server
+- [x] Gesamt-App-Test unter unsichtbarem Bildschirm-Server (`e2e/run.sh`: Abnahmetests 1, 2 und 5 unter X11 und Wayland; mit tmux steht noch aus)
 
 ## Meilenstein 2: SSH
 
