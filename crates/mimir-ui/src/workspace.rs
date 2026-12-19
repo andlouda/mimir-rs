@@ -21,6 +21,7 @@ use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
 use crate::client::CoreClient;
+use crate::sidebar::{self, AgentRow, DirectoryGroup, HostGroup, Overview, Sidebar, SidebarEvent};
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
@@ -35,6 +36,8 @@ actions!(
         SplitDown,
         /// Ends the program of the active pane and closes the pane.
         ClosePane,
+        /// Puts the sidebar away or brings it back.
+        ToggleSidebar,
         /// Gives the keyboard to the pane left of the active one.
         FocusLeft,
         /// Gives the keyboard to the pane right of the active one.
@@ -78,7 +81,9 @@ const DRAG_DISTANCE: f32 = 4.;
 /// Registers the key bindings of the workspace and of its panes.
 pub fn init(cx: &mut App) {
     terminal::init(cx);
+    sidebar::init(cx);
     cx.bind_keys([
+        KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-d", SplitRight, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-e", SplitDown, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ClosePane, Some(KEY_CONTEXT)),
@@ -163,6 +168,12 @@ pub struct Workspace {
     persistence: Persistence,
     /// The number in the name of the next new session.
     next_session: u64,
+    /// The list of all panes at the left of the window.
+    sidebar: Entity<Sidebar>,
+    sidebar_shown: bool,
+    /// What the sidebar calls this machine.
+    host: String,
+    _sidebar_events: Subscription,
     focus_handle: FocusHandle,
 }
 
@@ -170,11 +181,18 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
     /// A workspace that asks the core for its first panes right away.
-    pub fn new(client: Rc<dyn CoreClient>, first: FirstPanes, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        client: Rc<dyn CoreClient>,
+        first: FirstPanes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let persistence = match &first {
             FirstPanes::Plain => Persistence::None,
             FirstPanes::Sessions(_) => Persistence::Tmux,
         };
+        let sidebar = cx.new(Sidebar::new);
+        let sidebar_events = cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event);
         let mut workspace = Self {
             client,
             panes: HashMap::new(),
@@ -186,6 +204,10 @@ impl Workspace {
             drag: None,
             persistence,
             next_session: 1,
+            sidebar,
+            sidebar_shown: true,
+            host: local_host(),
+            _sidebar_events: sidebar_events,
             focus_handle: cx.focus_handle(),
         };
         match first {
@@ -214,6 +236,15 @@ impl Workspace {
             }
             None => self.open_pane(None, cx),
         }
+    }
+
+    /// The list of all panes.
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    pub fn sidebar_shown(&self) -> bool {
+        self.sidebar_shown
     }
 
     pub fn tree(&self) -> &SplitTree<PaneId> {
@@ -291,6 +322,7 @@ impl Workspace {
             Event::Title { pane, title } => {
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.title = title;
+                    self.update_sidebar(cx);
                     cx.notify();
                 }
             }
@@ -395,6 +427,7 @@ impl Workspace {
         let focus = cx.on_focus_in(&view.focus_handle(cx), window, move |this, _, cx| {
             if this.active != Some(id) {
                 this.active = Some(id);
+                this.update_sidebar(cx);
                 cx.notify();
             }
         });
@@ -449,6 +482,7 @@ impl Workspace {
         if self.tree.root().is_none() {
             cx.emit(WorkspaceEvent::Empty);
         }
+        self.update_sidebar(cx);
         cx.notify();
     }
 
@@ -457,8 +491,67 @@ impl Workspace {
         if let Some(pane) = self.panes.get(&id) {
             self.active = Some(id);
             pane.view.focus_handle(cx).focus(window, cx);
+            self.update_sidebar(cx);
             cx.notify();
         }
+    }
+
+    /// Tells the sidebar which panes there are, in the order they were
+    /// opened, and which one has the keyboard. Which agents run in them
+    /// and in which directories is not known yet.
+    fn update_sidebar(&mut self, cx: &mut Context<Self>) {
+        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        panes.sort_unstable();
+        let rows = panes
+            .into_iter()
+            .map(|pane| AgentRow {
+                pane,
+                label: self.pane_label(pane).unwrap_or_default(),
+                agent: None,
+                state: None,
+                tool: None,
+            })
+            .collect();
+        let overview = Overview {
+            hosts: vec![HostGroup {
+                host: self.host.clone(),
+                directories: vec![DirectoryGroup {
+                    path: String::new(),
+                    rows,
+                }],
+            }],
+        };
+        let active = self.active;
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_overview(overview, cx);
+            sidebar.set_active(active, cx);
+        });
+    }
+
+    fn handle_sidebar_event(
+        &mut self,
+        _sidebar: &Entity<Sidebar>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
+            // There is no inbox yet.
+            SidebarEvent::InboxRequested => {}
+        }
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_shown = !self.sidebar_shown;
+        // A sidebar that is put away cannot keep the keyboard.
+        if !self.sidebar_shown && self.sidebar.focus_handle(cx).contains_focused(window, cx) {
+            match self.active {
+                Some(active) => self.activate(active, window, cx),
+                None => self.focus_handle.focus(window, cx),
+            }
+        }
+        cx.notify();
     }
 
     /// Takes what a pane asks for and hands it to the core.
@@ -861,6 +954,15 @@ impl Workspace {
     }
 }
 
+/// What this machine calls itself, or a word for it if it does not say.
+fn local_host() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| t!("sidebar.this_machine").into_owned())
+}
+
 /// The name of the tmux session of the pane with this number.
 fn session_name(number: u64) -> String {
     format!("{SESSION_PREFIX}{number}")
@@ -937,10 +1039,20 @@ impl Render for Workspace {
         // The arranger comes after the panes, so that it lies over them.
         let arrangement = div()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             .relative()
             .child(panes)
             .child(Arranger { view: cx.entity() });
+        // The sidebar stands left of the panes; put away, it leaves them
+        // its room.
+        let beside = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .children(self.sidebar_shown.then(|| self.sidebar.clone()))
+            .child(arrangement);
         div()
             .size_full()
             .flex()
@@ -950,13 +1062,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::split_right))
             .on_action(cx.listener(Self::split_down))
             .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::focus_left))
             .on_action(cx.listener(Self::focus_right))
             .on_action(cx.listener(Self::focus_up))
             .on_action(cx.listener(Self::focus_down))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
             .bg(rgb(DIVIDER))
-            .child(arrangement)
+            .child(beside)
             .children(self.notice.clone().map(|notice| {
                 div()
                     .debug_selector(|| "notice".into())

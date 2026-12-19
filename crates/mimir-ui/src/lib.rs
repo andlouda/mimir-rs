@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod markdown;
+pub mod sidebar;
 pub mod split;
 pub mod startup;
 pub mod terminal;

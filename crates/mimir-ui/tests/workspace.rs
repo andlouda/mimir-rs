@@ -13,9 +13,11 @@ use gpui::{
 };
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
+use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::workspace::{
-    self, ClosePane, FirstPanes, SplitDown, SplitRight, Workspace, WorkspaceEvent, DROP_ZONE,
+    self, ClosePane, FirstPanes, SplitDown, SplitRight, ToggleSidebar, Workspace, WorkspaceEvent,
+    DROP_ZONE,
 };
 
 #[derive(Default)]
@@ -300,7 +302,7 @@ fn open_without_pane(cx: &mut TestAppContext) -> Setup<'_> {
     let core = Rc::new(FakeCore::default());
     let client: Rc<dyn CoreClient> = core.clone();
     let (workspace, cx) =
-        cx.add_window_view(|_window, cx| Workspace::new(client, FirstPanes::Plain, cx));
+        cx.add_window_view(|window, cx| Workspace::new(client, FirstPanes::Plain, window, cx));
     cx.run_until_parked();
     Setup {
         core,
@@ -321,8 +323,9 @@ fn open_with_sessions<'a>(
     core.tmux_missing.set(tmux_missing);
     let client: Rc<dyn CoreClient> = core.clone();
     let sessions = sessions.iter().map(|name| name.to_string()).collect();
-    let (workspace, cx) = cx
-        .add_window_view(|_window, cx| Workspace::new(client, FirstPanes::Sessions(sessions), cx));
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        Workspace::new(client, FirstPanes::Sessions(sessions), window, cx)
+    });
     cx.run_until_parked();
     Setup {
         core,
@@ -1183,4 +1186,123 @@ fn a_pane_is_called_by_its_programs_title_and_by_what_it_is_without_one(cx: &mut
     });
     assert_eq!(label(&mut setup, 1).as_deref(), Some("Shell"));
     assert_eq!(label(&mut setup, 9), None, "no such pane");
+}
+
+/// The panes the sidebar lists, with what it calls them, and the one it
+/// picks out.
+fn sidebar_of(setup: &mut Setup) -> (Vec<(u64, String)>, Option<PaneId>) {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let sidebar = workspace.sidebar().read(cx);
+        let rows = sidebar
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .map(|row| (row.pane.0, row.label.clone()))
+            .collect();
+        (rows, sidebar.active())
+    })
+}
+
+#[gpui::test]
+fn the_sidebar_lists_the_panes_by_what_their_headers_say(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    assert_eq!(sidebar_of(&mut setup).0, [(1, "Shell".to_owned())]);
+
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("vim notes.txt".into()),
+    });
+
+    assert_eq!(
+        sidebar_of(&mut setup).0,
+        [(1, "vim notes.txt".to_owned()), (2, "Shell".to_owned())]
+    );
+    // All of them under one machine: this one.
+    let hosts = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).overview().hosts.len()
+    });
+    assert_eq!(hosts, 1);
+}
+
+#[gpui::test]
+fn the_sidebar_picks_out_the_pane_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+    assert_eq!(sidebar_of(&mut setup).1, Some(PaneId(2)));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+
+    assert_eq!(sidebar_of(&mut setup).1, Some(PaneId(1)));
+}
+
+#[gpui::test]
+fn a_pane_chosen_in_the_sidebar_gets_the_keyboard(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+    setup.core.take();
+
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+    sidebar.update(setup.cx, |_, cx| {
+        cx.emit(SidebarEvent::PaneChosen(PaneId(1)))
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    // What is typed now goes to that pane.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(1),
+            bytes: b"x".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_pane_that_is_gone_leaves_the_sidebar(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    assert_eq!(
+        sidebar_of(&mut setup),
+        (vec![(2, "Shell".to_owned())], Some(PaneId(2)))
+    );
+}
+
+#[gpui::test]
+fn the_sidebar_can_be_put_away_and_the_panes_take_its_room(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let shown = |setup: &mut Setup| {
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.sidebar_shown())
+    };
+    assert!(shown(&mut setup), "the sidebar is there from the start");
+    let beside = setup.pane_bounds(1);
+    assert_eq!(beside.left(), px(mimir_ui::theme::SIDEBAR_WIDTH));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-b");
+    assert!(!shown(&mut setup));
+    assert_eq!(setup.pane_bounds(1).left(), px(0.));
+    assert!(setup.pane_bounds(1).size.width > beside.size.width);
+    // The keyboard stays with the pane.
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(setup.core.take().len(), 1);
+
+    setup.cx.dispatch_action(ToggleSidebar);
+    assert!(shown(&mut setup));
+    assert_eq!(setup.pane_bounds(1), beside);
 }

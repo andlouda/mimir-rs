@@ -267,7 +267,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
-            let workspace = cx.new(|cx| Workspace::new(client, first, cx));
+            let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)

@@ -21,6 +21,8 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Sidebar im Fenster (von einem Unteragenten geschrieben, 38 Tests): listet die Panes unter dem Rechnernamen, Klick wechselt das Pane, Strg+Shift+B blendet sie aus. Agenten, Verzeichnisse und die Lampe "wartet auf dich" bekommen ihre Daten in Meilenstein 3.
+- 19.12.2026 Einfügen in tmux-Sitzungen über tmux selbst (`set-buffer`, Größenprüfung, `paste-buffer -p`, von einem Unteragenten geschrieben): tmux setzt die Klammern, wenn das Programm sie verlangt hat, auch nach Wiederanhängen und nach einer Pause. Der Kern fragt bei mehrzeiligem Text nach, solange er selbst den Modus nicht gesehen hat.
 - 19.12.2026 Terminal, Menü, Pane-Kopf und Hinweiszeile nutzen die gemeinsame Gestaltung; der Pane-Kopf nennt den Titel des Programms oder "Shell". Die Sitzungen werden vor dem Öffnen des Fensters erfragt.
 - 19.12.2026 tmux-Sitzungen für lokale Panes: `mimir-core/src/tmux.rs` (von einem Unteragenten geschrieben), als zweite Art von Pane im Kern (`pane.rs`: `Backend`), `OpenPane` mit `session`, `ListSessions`; die Oberfläche öffnet Panes in Sitzungen `pane-N`, zeigt beim Start die vorhandenen wieder und fällt ohne tmux mit Hinweis auf einfache Panes zurück (Einstellung `persistence`).
 - 19.12.2026 Gestaltungsgrundlage `crates/mimir-ui/src/theme.rs` (Farben, Schrift, Maße, Zustände der Agenten).
@@ -50,6 +52,8 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- Testskripte beenden nur den Prozess, den sie selbst gestartet haben (`spawn_app` in `probe/headless.sh`, Prozessnummer statt Name): Der Nutzer hatte am 19.12. die Vorschau offen, während Tests liefen, und `pgrep -n -x mimir` hätte sein Fenster treffen können.
+- Rückmeldung des Nutzers vom 19.12.2026: Getipptes muss sofort erscheinen, auch bei 90 % CPU-Last. Auf dem Pi konkurriert das Software-Zeichnen mit allem anderen um die Kerne. Messung und Abhilfe stehen aus; Builds und Tests laufen deshalb mit `nice -n 19` und zwei Jobs, solange der Nutzer die Vorschau benutzt.
 - Eine Anfrage an den Kern, deren Antwort die Oberfläche erst nach dem Öffnen des Fensters verarbeitet, wartet hinter dem ersten Bild: mit Software-Rendering 1,5 bis 2,5 s (gemessen an `ListSessions`: tmux antwortet in unter 10 ms, die Antwort wurde 1,5 s später verarbeitet). Was für das erste Bild nötig ist, wird deshalb vor `open_window` erfragt. Erstes Pane mit tmux danach nach rund 1 s statt 4,8 bis 5,5 s.
 - Ein Test, der an einem Zeitablauf in einem fremden Programm hängt, muss einzeln und mehrfach laufen, bevor er als Nachweis gilt: Der Flut-Test bestand im Gesamtlauf und scheiterte allein. Aus einem einzigen Fehlschlag folgt auch keine Aussage über das fremde Programm; erst die Gegenprobe (Einstellung abschalten, messen) hat gezeigt, was tmux wirklich tut.
 - Offen bei tmux-Panes: Nach Wiederanhängen oder einer Pause ist unbekannt, ob das Programm geklammertes Einfügen eingeschaltet hat. Lösung: über `paste-buffer -p` einfügen lassen. Das betrifft jeden Neustart von Mimir mit laufendem Claude Code.

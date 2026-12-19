@@ -258,7 +258,8 @@ class Run:
     def prepare(self):
         """A pane of exactly 80 by 24 cells with a prompt."""
         geometry = self.mimir.geometry(self.pane)
-        width = int(COLUMNS * geometry["cell_width"] + geometry["cell_width"] / 2)
+        # The pane begins right of the sidebar and below its header.
+        width = int(geometry["x"] + COLUMNS * geometry["cell_width"] + geometry["cell_width"] / 2)
         height = int(geometry["y"] + ROWS * geometry["line_height"] + geometry["line_height"] / 2)
         self.mimir.must(type="resize_window", width=width, height=height)
 

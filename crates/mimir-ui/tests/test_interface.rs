@@ -29,7 +29,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) 
     cx.update(workspace::init);
     let client: Rc<dyn CoreClient> = Rc::new(AgreeingCore);
     let (workspace, cx) =
-        cx.add_window_view(|_window, cx| Workspace::new(client, FirstPanes::Plain, cx));
+        cx.add_window_view(|window, cx| Workspace::new(client, FirstPanes::Plain, window, cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.handle_event(
             Event::PaneOpened {
