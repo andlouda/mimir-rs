@@ -38,6 +38,12 @@ actions!(
         ClosePane,
         /// Puts the sidebar away or brings it back.
         ToggleSidebar,
+        /// Takes the active pane out of the arrangement; its program runs on.
+        MinimizePane,
+        /// Brings back the pane that was minimised last.
+        RestorePane,
+        /// Gives the active pane the room of all panes, or takes it back.
+        ZoomPane,
         /// Gives the keyboard to the pane left of the active one.
         FocusLeft,
         /// Gives the keyboard to the pane right of the active one.
@@ -84,6 +90,9 @@ pub fn init(cx: &mut App) {
     sidebar::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-m", MinimizePane, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-o", RestorePane, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-z", ZoomPane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-d", SplitRight, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-e", SplitDown, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ClosePane, Some(KEY_CONTEXT)),
@@ -147,6 +156,26 @@ enum Drag {
         /// would take.
         target: Option<(PaneId, Edge)>,
     },
+    /// The edge between the sidebar and the panes follows the pointer.
+    Sidebar {
+        /// How far the pointer is right of the edge.
+        grab: f32,
+        /// How wide the sidebar was when the pointer took hold of its edge.
+        start: f32,
+    },
+}
+
+/// A pane that is out of the arrangement. Its view and its program go on.
+struct Minimized {
+    pane: PaneId,
+    /// The arrangement with the pane in it, and what was left without it.
+    /// If nothing has changed since, the pane goes back exactly where it
+    /// was, with the sizes of that time.
+    before: SplitTree<PaneId>,
+    after: SplitTree<PaneId>,
+    /// Otherwise it goes beside this pane, on this side of it, if that pane
+    /// is still shown.
+    beside: Option<(PaneId, Edge)>,
 }
 
 pub struct Workspace {
@@ -168,6 +197,11 @@ pub struct Workspace {
     persistence: Persistence,
     /// The number in the name of the next new session.
     next_session: u64,
+    /// The panes that are out of the arrangement, the one minimised last at
+    /// the end.
+    minimized: Vec<Minimized>,
+    /// The pane that has the room of all panes for now.
+    zoomed: Option<PaneId>,
     /// The list of all panes at the left of the window.
     sidebar: Entity<Sidebar>,
     sidebar_shown: bool,
@@ -204,6 +238,8 @@ impl Workspace {
             drag: None,
             persistence,
             next_session: 1,
+            minimized: Vec::new(),
+            zoomed: None,
             sidebar,
             sidebar_shown: true,
             host: local_host(),
@@ -245,6 +281,20 @@ impl Workspace {
 
     pub fn sidebar_shown(&self) -> bool {
         self.sidebar_shown
+    }
+
+    /// The panes that are minimised, the one minimised last at the end.
+    pub fn minimized_panes(&self) -> Vec<PaneId> {
+        self.minimized.iter().map(|entry| entry.pane).collect()
+    }
+
+    /// The pane that has the room of all panes, if one has.
+    pub fn zoomed_pane(&self) -> Option<PaneId> {
+        self.zoomed
+    }
+
+    fn is_minimized(&self, pane: PaneId) -> bool {
+        self.minimized.iter().any(|entry| entry.pane == pane)
     }
 
     pub fn tree(&self) -> &SplitTree<PaneId> {
@@ -464,6 +514,10 @@ impl Workspace {
         if self.panes.remove(&id).is_none() {
             return;
         }
+        self.minimized.retain(|entry| entry.pane != id);
+        if self.zoomed == Some(id) {
+            self.zoomed = None;
+        }
         let next = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]
             .into_iter()
             .find_map(|edge| self.tree.neighbour(id, edge));
@@ -475,11 +529,15 @@ impl Workspace {
         self.drag = None;
         if self.active == Some(id) {
             self.active = None;
-            if let Some(next) = next.or_else(|| self.tree.panes().first().copied()) {
-                self.activate(next, window, cx);
+            match next.or_else(|| self.tree.panes().first().copied()) {
+                Some(next) => self.activate(next, window, cx),
+                // Only minimised panes are left: the keys that bring one
+                // back still have to work.
+                None => self.focus_handle.focus(window, cx),
             }
         }
-        if self.tree.root().is_none() {
+        // Minimised panes are not gone: the window stays for them.
+        if self.panes.is_empty() {
             cx.emit(WorkspaceEvent::Empty);
         }
         self.update_sidebar(cx);
@@ -489,11 +547,121 @@ impl Workspace {
     /// Gives a pane the keyboard.
     fn activate(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.get(&id) {
+            // Another pane than the zoomed one is to be seen.
+            if self.zoomed.is_some_and(|zoomed| zoomed != id) {
+                self.zoomed = None;
+            }
             self.active = Some(id);
             pane.view.focus_handle(cx).focus(window, cx);
             self.update_sidebar(cx);
             cx.notify();
         }
+    }
+
+    /// Takes a pane out of the arrangement. Its program runs on and its
+    /// view keeps taking what the program writes; the sidebar still lists
+    /// it.
+    fn minimize(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tree.contains(pane) {
+            return;
+        }
+        let beside = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]
+            .into_iter()
+            .find_map(|edge| Some((self.tree.neighbour(pane, edge)?, opposite(edge))));
+        if self.zoomed == Some(pane) {
+            self.zoomed = None;
+        }
+        // The middle of the pane as it is shown now: whoever gets that
+        // place gets the keyboard.
+        let middle = self
+            .pane_rect(pane)
+            .map(|rect| (rect.x + rect.width / 2., rect.y + rect.height / 2.));
+        let before = self.tree.clone();
+        self.tree.remove(pane);
+        self.minimized.push(Minimized {
+            pane,
+            before,
+            after: self.tree.clone(),
+            beside,
+        });
+        self.drag = None;
+        if self.active == Some(pane) {
+            self.active = None;
+            let heir = self
+                .room
+                .zip(middle)
+                .and_then(|(room, (x, y))| self.tree.pane_at(to_rect(room), GAP, x, y))
+                .map(|(heir, _)| heir)
+                .or_else(|| beside.map(|(neighbour, _)| neighbour))
+                .or_else(|| self.tree.panes().first().copied());
+            match heir {
+                Some(heir) => self.activate(heir, window, cx),
+                // Nothing is shown: the keys of the workspace still have to
+                // work, so that a pane can be brought back.
+                None => self.focus_handle.focus(window, cx),
+            }
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+    }
+
+    /// Brings a minimised pane back: exactly where it was if the
+    /// arrangement is as it was left, otherwise beside the pane it stood
+    /// beside, otherwise beside the active pane.
+    fn restore(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.minimized.iter().position(|entry| entry.pane == pane) else {
+            return;
+        };
+        let entry = self.minimized.remove(index);
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        if self.tree == entry.after {
+            self.tree = entry.before;
+        } else {
+            let beside = entry
+                .beside
+                .filter(|(neighbour, _)| self.tree.contains(*neighbour))
+                .or_else(|| {
+                    let active = self.active.filter(|active| self.tree.contains(*active));
+                    active
+                        .or_else(|| self.tree.panes().last().copied())
+                        .map(|neighbour| (neighbour, Edge::Right))
+                });
+            match beside {
+                Some((neighbour, edge)) => self.tree.insert(pane, Some(neighbour), edge),
+                None => self.tree.insert(pane, None, Edge::Right),
+            };
+        }
+        self.drag = None;
+        self.activate(pane, window, cx);
+    }
+
+    fn minimize_active(&mut self, _: &MinimizePane, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active {
+            self.minimize(pane, window, cx);
+        }
+    }
+
+    fn restore_last(&mut self, _: &RestorePane, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.minimized.last().map(|entry| entry.pane) {
+            self.restore(pane, window, cx);
+        }
+    }
+
+    /// Gives the active pane the room of all panes, or takes it back.
+    fn zoom_active(&mut self, _: &ZoomPane, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.active.filter(|pane| self.tree.contains(*pane)) else {
+            return;
+        };
+        self.zoomed = if self.zoomed == Some(pane) {
+            None
+        } else {
+            Some(pane)
+        };
+        // A border or a pane the pointer holds is no longer where it was.
+        self.drag = None;
+        cx.notify();
     }
 
     /// Tells the sidebar which panes there are, in the order they were
@@ -510,6 +678,7 @@ impl Workspace {
                 agent: None,
                 state: None,
                 tool: None,
+                minimized: self.is_minimized(pane),
             })
             .collect();
         let overview = Overview {
@@ -536,6 +705,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            SidebarEvent::PaneChosen(pane) if self.is_minimized(*pane) => {
+                self.restore(*pane, window, cx)
+            }
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
             // There is no inbox yet.
             SidebarEvent::InboxRequested => {}
@@ -659,9 +831,11 @@ impl Workspace {
 
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
-        match self.room {
-            Some(room) => self.tree.layout(to_rect(room), GAP),
-            None => Vec::new(),
+        match (self.room, self.zoomed) {
+            // A zoomed pane has the room to itself; the others are not shown.
+            (Some(room), Some(zoomed)) => vec![(zoomed, to_rect(room))],
+            (Some(room), None) => self.tree.layout(to_rect(room), GAP),
+            (None, _) => Vec::new(),
         }
     }
 
@@ -682,8 +856,8 @@ impl Workspace {
     /// The borders between panes, in the window.
     fn borders(&self) -> Vec<Border<PaneId>> {
         match self.room {
-            Some(room) => self.tree.borders(to_rect(room), GAP),
-            None => Vec::new(),
+            Some(room) if self.zoomed.is_none() => self.tree.borders(to_rect(room), GAP),
+            _ => Vec::new(),
         }
     }
 
@@ -708,6 +882,10 @@ impl Workspace {
     /// take there. Nothing over the dragged pane itself, in a gap and
     /// outside all panes.
     fn drop_target(&self, dragged: PaneId, position: Point<Pixels>) -> Option<(PaneId, Edge)> {
+        // Beside a zoomed pane there is nothing to drop it on.
+        if self.zoomed.is_some() {
+            return None;
+        }
         let room = to_rect(self.room?);
         let (x, y) = (f32::from(position.x), f32::from(position.y));
         let (pane, rect) = self.tree.pane_at(room, GAP, x, y)?;
@@ -722,7 +900,7 @@ impl Workspace {
     fn drop_zone(&self) -> Option<Bounds<Pixels>> {
         let target = match self.drag? {
             Drag::Pane { target, .. } => target,
-            Drag::Border { .. } => None,
+            Drag::Border { .. } | Drag::Sidebar { .. } => None,
         };
         let (pane, edge) = target?;
         Some(to_bounds(self.pane_rect(pane)?.half(edge)))
@@ -734,7 +912,37 @@ impl Workspace {
             Drag::Border { edge, .. } => Some(resize_cursor(edge.axis())),
             Drag::Pane { moved: true, .. } => Some(CursorStyle::ClosedHand),
             Drag::Pane { .. } => None,
+            Drag::Sidebar { .. } => Some(resize_cursor(Axis::Row)),
         }
+    }
+
+    /// The left button went down on the edge of the sidebar: the edge
+    /// follows the pointer from now on.
+    fn grab_sidebar(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(room) = self.room.filter(|_| self.sidebar_shown) else {
+            return;
+        };
+        self.drag = Some(Drag::Sidebar {
+            grab: f32::from(position.x - room.left()),
+            start: self.sidebar.read(cx).width(),
+        });
+        cx.notify();
+    }
+
+    /// Puts the edge of the sidebar as near to `edge`, a distance from the
+    /// left of the window, as its limits allow: wide enough to show
+    /// something, and no wider than half the window.
+    fn set_sidebar_width(&mut self, edge: f32, cx: &mut Context<Self>) {
+        let Some(room) = self.room else {
+            return;
+        };
+        let now = self.sidebar.read(cx).width();
+        let window = now + f32::from(room.size.width);
+        let most = (window / 2.).max(theme::SIDEBAR_MIN_WIDTH);
+        let width = edge.clamp(theme::SIDEBAR_MIN_WIDTH, most);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_width(width, cx));
+        cx.notify();
     }
 
     /// The left button went down on a border: it follows the pointer from
@@ -797,6 +1005,14 @@ impl Workspace {
                     self.drag = None;
                 }
                 cx.notify();
+            }
+            Drag::Sidebar { grab, .. } => {
+                // The room of the panes begins where the sidebar ends.
+                let Some(room) = self.room else {
+                    return;
+                };
+                let window_left = f32::from(room.left()) - self.sidebar.read(cx).width();
+                self.set_sidebar_width(f32::from(position.x) - grab - window_left, cx);
             }
             Drag::Pane {
                 pane,
@@ -865,11 +1081,17 @@ impl Workspace {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        if let Drag::Border {
-            pane, edge, start, ..
-        } = drag
-        {
-            self.move_border(pane, edge, start);
+        match drag {
+            Drag::Border {
+                pane, edge, start, ..
+            } => {
+                self.move_border(pane, edge, start);
+            }
+            Drag::Sidebar { start, .. } => {
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.set_width(start, cx));
+            }
+            Drag::Pane { .. } => {}
         }
         cx.notify();
     }
@@ -963,6 +1185,16 @@ impl Workspace {
     }
 }
 
+/// The side across from a side.
+fn opposite(edge: Edge) -> Edge {
+    match edge {
+        Edge::Left => Edge::Right,
+        Edge::Right => Edge::Left,
+        Edge::Top => Edge::Bottom,
+        Edge::Bottom => Edge::Top,
+    }
+}
+
 /// What this machine calls itself, or a word for it if it does not say.
 fn local_host() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -1041,9 +1273,26 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panes = match self.tree.root() {
-            Some(root) => self.render_node(root),
-            None => div().into_any_element(),
+        let zoomed = self.zoomed.and_then(|id| Some((id, self.panes.get(&id)?)));
+        let panes = match (zoomed, self.tree.root()) {
+            (Some((id, pane)), _) => self.render_pane(id, pane),
+            (None, Some(root)) => self.render_node(root),
+            // Every pane is put away: say where they are.
+            (None, None) if !self.minimized.is_empty() => div()
+                .debug_selector(|| "all-minimised".into())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(theme::PAD))
+                .bg(rgb(theme::GROUND))
+                .text_color(rgb(theme::TEXT_FAINT))
+                .font_family(theme::PROSE_FONT)
+                .text_size(px(theme::PROSE_SIZE))
+                .line_height(px(theme::PROSE_LINE))
+                .child(t!("workspace.all_minimised").into_owned())
+                .into_any_element(),
+            (None, None) => div().into_any_element(),
         };
         // The arranger comes after the panes, so that it lies over them.
         let arrangement = div()
@@ -1072,6 +1321,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::split_down))
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::minimize_active))
+            .on_action(cx.listener(Self::restore_last))
+            .on_action(cx.listener(Self::zoom_active))
             .on_action(cx.listener(Self::focus_left))
             .on_action(cx.listener(Self::focus_right))
             .on_action(cx.listener(Self::focus_up))
@@ -1115,6 +1367,8 @@ enum Grip {
     /// A pane, by its header.
     Pane(PaneId),
     Border(Border<PaneId>),
+    /// The edge between the sidebar and the panes.
+    Sidebar,
 }
 
 struct ArrangerPrepaint {
@@ -1164,9 +1418,13 @@ impl Element for Arranger {
     ) -> Self::PrepaintState {
         // Hands the room to the workspace without `cx.notify()`: this
         // records where the panes are, it does not change what is shown.
-        let (headers, borders) = self.view.update(cx, |workspace, _| {
+        let (headers, borders, sidebar) = self.view.update(cx, |workspace, _| {
             workspace.room = Some(bounds);
-            (workspace.headers(), workspace.borders())
+            (
+                workspace.headers(),
+                workspace.borders(),
+                workspace.sidebar_shown,
+            )
         });
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
         for (pane, header) in headers {
@@ -1181,6 +1439,16 @@ impl Element for Arranger {
             // a press from them, but the wheel still scrolls them.
             let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
             grips.push((Grip::Border(border), hitbox));
+        }
+        // The edge of the sidebar is the left edge of this room. Its area
+        // reaches into the sidebar and into the panes like a border's.
+        if sidebar {
+            let area = Bounds::new(
+                point(bounds.left() - px(GRIP_WIDTH / 2.), bounds.top()),
+                size(px(GRIP_WIDTH), bounds.size.height),
+            );
+            let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
+            grips.push((Grip::Sidebar, hitbox));
         }
         ArrangerPrepaint { grips }
     }
@@ -1203,8 +1471,12 @@ impl Element for Arranger {
             window.paint_quad(fill(drop_zone, rgba(DROP_ZONE)));
         }
         for (grip, hitbox) in &prepaint.grips {
-            if let Grip::Border(border) = grip {
-                window.set_cursor_style(resize_cursor(border.edge.axis()), hitbox);
+            match grip {
+                Grip::Border(border) => {
+                    window.set_cursor_style(resize_cursor(border.edge.axis()), hitbox)
+                }
+                Grip::Sidebar => window.set_cursor_style(resize_cursor(Axis::Row), hitbox),
+                Grip::Pane(_) => {}
             }
         }
         // During a drag the pointer leaves the border or the header it
@@ -1233,6 +1505,7 @@ impl Element for Arranger {
                     Grip::Border(border) => {
                         workspace.grab_border(border.pane, border.edge, event.position, cx)
                     }
+                    Grip::Sidebar => workspace.grab_sidebar(event.position, cx),
                 });
                 // The press is taken: no pane starts to select, and the
                 // workspace does not take the keyboard from the active pane.

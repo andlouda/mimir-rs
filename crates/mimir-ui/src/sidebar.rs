@@ -17,11 +17,13 @@
 //! cursor can only be on something that is shown.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::{
-    actions, div, prelude::*, px, rgb, transparent_black, App, Context, Div, EventEmitter,
-    FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, ScrollHandle, Stateful, Window,
+    actions, div, img, prelude::*, px, rgb, transparent_black, App, Context, Div, EventEmitter,
+    FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, MouseButton, ScrollHandle,
+    Stateful, Window,
 };
 use mimir_proto::PaneId;
 use rust_i18n::t;
@@ -97,6 +99,9 @@ pub struct AgentRow {
     pub state: Option<AgentState>,
     /// The tool call that runs right now.
     pub tool: Option<ToolCall>,
+    /// Whether the pane is out of the arrangement. Choosing its row brings
+    /// it back.
+    pub minimized: bool,
 }
 
 /// A tool call of an agent.
@@ -356,6 +361,44 @@ pub enum SidebarEvent {
     InboxRequested,
 }
 
+/// The mark of a pane that is minimised: a stroke on the ground line.
+const MINIMIZED_MARK: &str = "\u{2581}";
+/// The name of the program, the same in every language.
+const NAME: &str = "Mimir";
+/// How large the mark is drawn in its row, in pixels.
+const LOGO_SIZE: f32 = 16.;
+
+/// The mark of Mimir, as it is built into the program: the rune with the
+/// cursor stroke, taken over from the Go version.
+fn logo() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        let bytes = include_bytes!("../assets/logo-64.png").to_vec();
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+    })
+    .clone()
+}
+
+/// The first row of the sidebar: the mark and the name. It is as high as
+/// the header of the pane beside it.
+fn brand_row() -> Div {
+    div()
+        .debug_selector(|| "sidebar-brand".into())
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .px(px(PAD))
+        .flex()
+        .items_center()
+        .gap(px(PAD))
+        .child(
+            img(logo())
+                .debug_selector(|| "sidebar-logo".into())
+                .size(px(LOGO_SIZE))
+                .flex_none(),
+        )
+        .child(NAME)
+}
+
 pub struct Sidebar {
     overview: Overview,
     folded: Folded,
@@ -366,6 +409,8 @@ pub struct Sidebar {
     cursor: Option<Target>,
     /// Whether the sidebar had the keyboard in the last frame.
     had_keyboard: bool,
+    /// How wide the sidebar is, in pixels.
+    width: f32,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -381,6 +426,7 @@ impl Sidebar {
             active: None,
             cursor: None,
             had_keyboard: false,
+            width: SIDEBAR_WIDTH,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
@@ -392,6 +438,19 @@ impl Sidebar {
         // nothing in it is new.
         if self.overview != overview {
             self.overview = overview;
+            cx.notify();
+        }
+    }
+
+    /// How wide the sidebar is, in pixels.
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Makes the sidebar this wide. Its owner knows how much room there is.
+    pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.width != width {
+            self.width = width;
             cx.notify();
         }
     }
@@ -704,7 +763,10 @@ fn state_tile(agent: &AgentRow) -> Div {
     let colour = match (agent.state, lamp) {
         (_, Some(_)) => ON_LAMP,
         (Some(state), None) => state.text(),
-        (None, None) => TEXT_FAINT,
+        // A pane without an agent is read like any other row; one that is
+        // put away steps back.
+        (None, None) if agent.minimized => TEXT_FAINT,
+        (None, None) => TEXT_MUTED,
     };
     let mark = match agent.state {
         Some(state) => div().flex_none().child(state.mark()),
@@ -730,6 +792,18 @@ fn state_tile(agent: &AgentRow) -> Div {
 /// of its line. The two are set apart by room, not by a sign, and are never
 /// cut short.
 fn running(agent: &AgentRow) -> Option<Div> {
+    if agent.minimized {
+        // A stroke on the ground line: the pane is put away. It stands where
+        // the running tool would, because a pane that is not shown has to
+        // be told apart first.
+        return Some(
+            div()
+                .debug_selector(|| "sidebar-minimized".into())
+                .flex_none()
+                .text_color(rgb(TEXT_FAINT))
+                .child(MINIMIZED_MARK),
+        );
+    }
     if agent.state != Some(AgentState::Working) {
         return None;
     }
@@ -811,7 +885,7 @@ impl Render for Sidebar {
 
         div()
             .debug_selector(|| "sidebar".into())
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.width))
             .h_full()
             .flex_none()
             .flex()
@@ -830,6 +904,7 @@ impl Render for Sidebar {
             .text_size(px(TEXT_SIZE))
             .line_height(px(TEXT_LINE))
             .text_color(rgb(TEXT))
+            .child(brand_row())
             .child(lamp)
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
             .child(

@@ -16,8 +16,8 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::workspace::{
-    self, ClosePane, FirstPanes, SplitDown, SplitRight, ToggleSidebar, Workspace, WorkspaceEvent,
-    DROP_ZONE,
+    self, ClosePane, FirstPanes, MinimizePane, RestorePane, SplitDown, SplitRight, ToggleSidebar,
+    Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
 };
 
 #[derive(Default)]
@@ -1305,4 +1305,399 @@ fn the_sidebar_can_be_put_away_and_the_panes_take_its_room(cx: &mut TestAppConte
     setup.cx.dispatch_action(ToggleSidebar);
     assert!(shown(&mut setup));
     assert_eq!(setup.pane_bounds(1), beside);
+}
+
+/// How wide the sidebar is: where the panes begin.
+fn sidebar_width(setup: &mut Setup) -> Pixels {
+    setup.pane_bounds(1).left()
+}
+
+/// A point on the edge between the sidebar and the panes.
+fn sidebar_edge(setup: &mut Setup) -> Point<Pixels> {
+    let pane = setup.pane_bounds(1);
+    point(pane.left(), pane.top() + px(200.))
+}
+
+#[gpui::test]
+fn the_edge_of_the_sidebar_follows_the_pointer(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let start = sidebar_width(&mut setup);
+    assert_eq!(start, px(mimir_ui::theme::SIDEBAR_WIDTH));
+    let edge = sidebar_edge(&mut setup);
+
+    setup.press(edge);
+    setup.drag_to(point(edge.x + px(60.), edge.y));
+    assert!(near(sidebar_width(&mut setup), start + px(60.)));
+
+    setup.drag_to(point(edge.x - px(40.), edge.y + px(90.)));
+    setup.release(point(edge.x - px(40.), edge.y + px(90.)));
+    assert!(near(sidebar_width(&mut setup), start - px(40.)));
+
+    // Released, it stays where it is.
+    setup.move_to(point(edge.x + px(200.), edge.y));
+    assert!(near(sidebar_width(&mut setup), start - px(40.)));
+    // The press on the edge was no click into the pane or the sidebar: the
+    // keyboard is where it was.
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(1),
+            bytes: b"x".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn the_sidebar_keeps_a_least_width_and_leaves_the_panes_half_the_window(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let edge = sidebar_edge(&mut setup);
+    let window = setup.pane_bounds(1).right();
+
+    setup.press(edge);
+    setup.drag_to(point(px(3.), edge.y));
+    assert_eq!(
+        sidebar_width(&mut setup),
+        px(mimir_ui::theme::SIDEBAR_MIN_WIDTH)
+    );
+
+    setup.drag_to(point(window - px(5.), edge.y));
+    assert!(near(sidebar_width(&mut setup), window / 2.));
+    setup.release(point(window - px(5.), edge.y));
+}
+
+#[gpui::test]
+fn escape_puts_the_edge_of_the_sidebar_back(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let start = sidebar_width(&mut setup);
+    let edge = sidebar_edge(&mut setup);
+    setup.press(edge);
+    setup.drag_to(point(edge.x + px(80.), edge.y));
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("escape");
+
+    assert_eq!(sidebar_width(&mut setup), start);
+    assert_eq!(
+        setup.core.take(),
+        [],
+        "the key was not input for the program"
+    );
+    setup.drag_to(point(edge.x + px(120.), edge.y));
+    assert_eq!(sidebar_width(&mut setup), start);
+}
+
+#[gpui::test]
+fn a_sidebar_that_was_put_away_comes_back_as_wide_as_it_was(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let edge = sidebar_edge(&mut setup);
+    setup.press(edge);
+    setup.drag_to(point(edge.x - px(30.), edge.y));
+    setup.release(point(edge.x - px(30.), edge.y));
+    let narrow = sidebar_width(&mut setup);
+
+    setup.cx.dispatch_action(ToggleSidebar);
+    assert_eq!(sidebar_width(&mut setup), px(0.));
+    // Nothing to take hold of where the edge was.
+    setup.press(point(px(0.), edge.y));
+    setup.drag_to(point(px(100.), edge.y));
+    setup.release(point(px(100.), edge.y));
+    assert_eq!(sidebar_width(&mut setup), px(0.));
+
+    setup.cx.dispatch_action(ToggleSidebar);
+    assert_eq!(sidebar_width(&mut setup), narrow);
+}
+
+/// The panes that are minimised, the one minimised last at the end.
+fn minimised(setup: &mut Setup) -> Vec<u64> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .minimized_panes()
+            .iter()
+            .map(|pane| pane.0)
+            .collect()
+    })
+}
+
+/// The pane that has the room of all panes, if one has.
+fn zoomed(setup: &mut Setup) -> Option<PaneId> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.zoomed_pane())
+}
+
+/// The panes the sidebar marks as minimised.
+fn minimised_in_the_sidebar(setup: &mut Setup) -> Vec<u64> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let sidebar = workspace.sidebar().read(cx);
+        sidebar
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .filter(|row| row.minimized)
+            .map(|row| row.pane.0)
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn a_minimised_pane_leaves_the_arrangement_and_its_program_runs_on(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-m");
+
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(minimised(&mut setup), [3]);
+    // Nothing is said to the core: the program is not ended.
+    assert_eq!(setup.core.take(), []);
+    // The keyboard goes to a pane that is still shown.
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    // The pane still takes what its program writes, and the sidebar still
+    // lists it, as minimised.
+    setup.event(Event::Output {
+        pane: PaneId(3),
+        bytes: b"while away".to_vec(),
+    });
+    assert_eq!(sidebar_of(&mut setup).0.len(), 3);
+    assert_eq!(minimised_in_the_sidebar(&mut setup), [3]);
+}
+
+#[gpui::test]
+fn a_minimised_pane_comes_back_to_where_it_was(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.simulate_keystrokes("ctrl-shift-up");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.cx.dispatch_action(MinimizePane);
+    assert_eq!(setup.shape(), "[1 3]");
+
+    setup.cx.simulate_keystrokes("ctrl-shift-o");
+
+    assert_eq!(setup.shape(), "[1 {2 3}]");
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+    assert_eq!(minimised_in_the_sidebar(&mut setup), [] as [u64; 0]);
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    // It shows what its program wrote in the meantime: the view is the one
+    // from before.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(2),
+            bytes: b"x".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_pane_whose_neighbours_are_gone_comes_back_beside_the_active_one(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(MinimizePane);
+    assert_eq!(setup.shape(), "[1 2]");
+    setup.event(Event::PaneClosed { pane: PaneId(2) });
+    assert_eq!(setup.shape(), "1");
+
+    setup.cx.dispatch_action(RestorePane);
+
+    assert_eq!(setup.shape(), "[1 3]");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+}
+
+#[gpui::test]
+fn the_pane_minimised_last_comes_back_first(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(MinimizePane); // 3
+    setup.cx.dispatch_action(MinimizePane); // 2, the active one after that
+    assert_eq!(minimised(&mut setup), [3, 2]);
+
+    setup.cx.dispatch_action(RestorePane);
+    assert_eq!(minimised(&mut setup), [3]);
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    setup.cx.dispatch_action(RestorePane);
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    // With nothing minimised the key does nothing.
+    setup.cx.dispatch_action(RestorePane);
+    assert_eq!(setup.active(), Some(PaneId(3)));
+}
+
+#[gpui::test]
+fn choosing_a_minimised_pane_in_the_sidebar_brings_it_back(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(MinimizePane);
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+
+    sidebar.update(setup.cx, |_, cx| {
+        cx.emit(SidebarEvent::PaneChosen(PaneId(3)))
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.shape(), "[1 {2 3}]");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+}
+
+#[gpui::test]
+fn with_every_pane_minimised_the_window_stays_and_says_how_to_get_them_back(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    let empty = Rc::new(Cell::new(0));
+    setup.cx.update(|_, cx| {
+        let empty = empty.clone();
+        cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
+            let WorkspaceEvent::Empty = event;
+            empty.set(empty.get() + 1);
+        })
+        .detach();
+    });
+
+    setup.cx.simulate_keystrokes("ctrl-shift-m");
+
+    assert_eq!(setup.shape(), "");
+    assert_eq!(empty.get(), 0, "a minimised pane is not a closed one");
+    assert_eq!(setup.active(), None);
+    assert!(
+        setup.cx.debug_bounds("all-minimised").is_some(),
+        "the empty room says where the panes are"
+    );
+    // Nothing typed now reaches a program.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(setup.core.take(), []);
+
+    // The key still works without a pane that has the keyboard.
+    setup.cx.simulate_keystrokes("ctrl-shift-o");
+    assert_eq!(setup.shape(), "1");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert!(setup.cx.debug_bounds("all-minimised").is_none());
+}
+
+#[gpui::test]
+fn a_minimised_pane_that_ends_is_gone_for_good(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(MinimizePane);
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+    assert_eq!(sidebar_of(&mut setup).0.len(), 2);
+    setup.cx.dispatch_action(RestorePane);
+    assert_eq!(setup.shape(), "[1 2]");
+}
+
+#[gpui::test]
+fn the_last_pane_closing_while_others_are_minimised_does_not_end_the_window(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+    setup.cx.dispatch_action(MinimizePane);
+    let empty = Rc::new(Cell::new(0));
+    setup.cx.update(|_, cx| {
+        let empty = empty.clone();
+        cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
+            let WorkspaceEvent::Empty = event;
+            empty.set(empty.get() + 1);
+        })
+        .detach();
+    });
+
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+    assert_eq!(empty.get(), 0);
+    assert_eq!(minimised(&mut setup), [2]);
+
+    // The minimised pane closing as well leaves nothing.
+    setup.event(Event::PaneClosed { pane: PaneId(2) });
+    assert_eq!(empty.get(), 1);
+}
+
+#[gpui::test]
+fn a_zoomed_pane_takes_the_room_of_all_panes(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    let left = setup.pane_bounds(1);
+    let before = setup.pane_bounds(3);
+    let top_right = setup.pane_bounds(2);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-z");
+
+    assert_eq!(zoomed(&mut setup), Some(PaneId(3)));
+    let now = setup.pane_bounds(3);
+    assert_eq!(now.origin, left.origin);
+    assert_eq!(now.right(), before.right());
+    assert_eq!(now.bottom(), before.bottom());
+    assert_eq!(now.top(), top_right.top());
+    // The others are not shown, and still there.
+    let hidden = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)));
+    assert_eq!(hidden, None);
+    assert_eq!(setup.shape(), "[1 {2 3}]");
+    assert_eq!(setup.core.take(), [], "nothing is closed or opened");
+
+    // The same key puts everything back.
+    setup.cx.dispatch_action(ZoomPane);
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(setup.pane_bounds(3), before);
+    assert_eq!(setup.pane_bounds(1), left);
+}
+
+#[gpui::test]
+fn giving_the_keyboard_to_another_pane_ends_the_zoom(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(ZoomPane);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert!(setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(3)))
+        .is_some());
+}
+
+#[gpui::test]
+fn a_new_pane_a_closed_pane_and_a_minimised_pane_end_the_zoom(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+
+    setup.cx.dispatch_action(ZoomPane);
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(4);
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(setup.active(), Some(PaneId(4)));
+
+    setup.cx.dispatch_action(ZoomPane);
+    assert_eq!(zoomed(&mut setup), Some(PaneId(4)));
+    setup.event(Event::PaneClosed { pane: PaneId(4) });
+    assert_eq!(zoomed(&mut setup), None);
+
+    let active = setup.active().expect("a pane has the keyboard");
+    setup.cx.dispatch_action(ZoomPane);
+    assert_eq!(zoomed(&mut setup), Some(active));
+    setup.cx.dispatch_action(MinimizePane);
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(minimised(&mut setup), [active.0]);
+}
+
+#[gpui::test]
+fn a_pane_chosen_in_the_sidebar_while_another_is_zoomed_is_shown(cx: &mut TestAppContext) {
+    let mut setup = open_one_beside_two(cx);
+    setup.cx.dispatch_action(ZoomPane);
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+
+    sidebar.update(setup.cx, |_, cx| {
+        cx.emit(SidebarEvent::PaneChosen(PaneId(1)))
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(zoomed(&mut setup), None);
+    assert_eq!(setup.active(), Some(PaneId(1)));
 }

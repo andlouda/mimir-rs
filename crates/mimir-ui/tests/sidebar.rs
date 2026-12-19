@@ -29,6 +29,7 @@ fn agent(pane: u64, label: &str, state: AgentState) -> AgentRow {
         agent: Some(AgentKind::ClaudeCode),
         state: Some(state),
         tool: None,
+        minimized: false,
     }
 }
 
@@ -40,6 +41,7 @@ fn shell(pane: u64, title: &str) -> AgentRow {
         agent: None,
         state: None,
         tool: None,
+        minimized: false,
     }
 }
 
@@ -976,6 +978,8 @@ fn a_list_longer_than_the_room_scrolls_with_the_wheel(cx: &mut TestAppContext) {
     );
     // A line that is in view before and after.
     let before = line_row(cx, 10);
+    let lamp_before = lamp_row(cx);
+    let brand_before = cx.debug_bounds("sidebar-brand").expect("the first row");
 
     cx.simulate_event(ScrollEvent {
         position: before.center(),
@@ -988,11 +992,11 @@ fn a_list_longer_than_the_room_scrolls_with_the_wheel(cx: &mut TestAppContext) {
         after.top() < before.top(),
         "the lines moved up: from {before:?} to {after:?}"
     );
-    let lamp = lamp_row(cx);
-    assert!(
-        near(lamp.top(), room.top()),
-        "the lamp row stays where it is"
-    );
+    // Only the list scrolls: the mark and the lamp stay at the top.
+    assert_eq!(lamp_row(cx), lamp_before, "the lamp row stays where it is");
+    assert_eq!(cx.debug_bounds("sidebar-brand"), Some(brand_before));
+    assert!(near(brand_before.top(), room.top()));
+    assert!(near(lamp_before.top(), brand_before.bottom()));
 }
 
 #[gpui::test]
@@ -1023,4 +1027,55 @@ fn the_list_scrolls_to_keep_the_cursor_in_view(cx: &mut TestAppContext) {
         first.top() >= lamp.bottom() - px(1.),
         "the first line is under the lamp row again: {first:?}"
     );
+}
+
+#[gpui::test]
+fn the_sidebar_begins_with_the_mark_and_the_name_of_mimir(cx: &mut TestAppContext) {
+    let (_sidebar, cx, _events) = open(cx, overview());
+
+    let brand = cx
+        .debug_bounds("sidebar-brand")
+        .expect("the row with the mark was painted");
+    let mark = cx
+        .debug_bounds("sidebar-logo")
+        .expect("the mark was painted");
+
+    // The first row of the sidebar, as high as the header of a pane beside
+    // it, with the lamp right below.
+    assert_eq!(brand.top(), room(cx).top());
+    assert_eq!(brand.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+    assert_eq!(lamp_row(cx).top(), brand.bottom());
+    // The mark is a square inside that row.
+    assert_eq!(mark.size.width, mark.size.height);
+    assert!(mark.top() >= brand.top() && mark.bottom() <= brand.bottom());
+    assert!(mark.size.height >= px(14.));
+}
+
+#[gpui::test]
+fn a_minimised_pane_is_marked_and_a_click_away(cx: &mut TestAppContext) {
+    let away = AgentRow {
+        minimized: true,
+        ..shell(2, "vim")
+    };
+    let overview = Overview {
+        hosts: vec![HostGroup {
+            host: "pi5".into(),
+            directories: vec![DirectoryGroup {
+                path: String::new(),
+                rows: vec![shell(1, "Shell"), away],
+            }],
+        }],
+    };
+    let (_sidebar, cx, events) = open(cx, overview);
+
+    // One mark, in the line of the pane that is put away.
+    let mark = cx
+        .debug_bounds("sidebar-minimized")
+        .expect("the mark of a minimised pane was painted");
+    let line = line_row(cx, 2);
+    assert!(mark.top() >= line.top() && mark.bottom() <= line.bottom());
+    assert!(mark.right() <= line.right());
+
+    click_line(cx, 2);
+    assert_eq!(*events.borrow(), [SidebarEvent::PaneChosen(PaneId(2))]);
 }
