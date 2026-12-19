@@ -24,6 +24,7 @@ fn layout() -> Layout {
             shares: vec![0.5, 0.5],
         }),
         minimized: vec!["pane-3".to_owned()],
+        isolated: vec!["pane-2".to_owned()],
         sidebar_width: 150.,
         sidebar_shown: false,
     }
@@ -148,4 +149,22 @@ fn the_file_lies_with_the_state_of_programs() {
         Some("/home/someone/.local/state/mimir-rs/layout.json".into())
     );
     assert_eq!(layout_path(variables(&[])), None);
+}
+
+#[test]
+fn a_layout_written_before_there_was_isolation_is_read_with_no_pane_isolated() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("layout.json");
+    layout().save(&path).unwrap();
+    // The file as an older Mimir wrote it: without the list.
+    let whole = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&whole).unwrap();
+    assert_eq!(value["isolated"], serde_json::json!(["pane-2"]));
+    value.as_object_mut().unwrap().remove("isolated");
+    std::fs::write(&path, value.to_string()).unwrap();
+
+    let read = Layout::load(&path).unwrap().expect("a layout");
+
+    assert_eq!(read.isolated, Vec::<String>::new());
+    assert_eq!(read.minimized, ["pane-3"]);
 }

@@ -6,7 +6,7 @@
 //! keyboard between them, the pointer drags their borders and the panes
 //! themselves, and the core hears of none of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -17,6 +17,8 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, SharedString, Style, Subscription,
     TextAlign, TextRun, Window,
 };
+use mimir_core::access::{Carried, Refusal};
+use mimir_proto::control::RefusalCode;
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
@@ -31,6 +33,10 @@ use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
 use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::theme;
+
+mod access;
+
+pub use access::Ask;
 
 actions!(
     workspace,
@@ -53,6 +59,8 @@ actions!(
         OpenSettings,
         /// Shows the page with the SSH profiles in the place of the panes.
         OpenSsh,
+        /// Isolates the active pane from AI clients, or ends its isolation.
+        ToggleIsolation,
         /// Give the keyboard to the pane with this digit in the sidebar.
         Pane1,
         Pane2,
@@ -113,6 +121,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
         // With Shift a digit key arrives on Linux as the sign above the
         // digit; `digit_of_shifted_key` takes care of that. Alt and a digit
         // work on every layout that has its digits without Shift.
@@ -166,6 +175,9 @@ pub enum FirstPanes {
 pub enum WorkspaceEvent {
     /// The last pane is gone.
     Empty,
+    /// The user isolated a pane or ended its isolation. Whoever lets AI
+    /// clients in has to know before the next call.
+    Isolated { pane: PaneId, isolated: bool },
 }
 
 struct Pane {
@@ -336,6 +348,9 @@ pub struct Workspace {
     /// The panes that stay although their program has ended, and how it
     /// ended.
     ended: HashMap<PaneId, Exit>,
+    /// The panes no AI client is told about. Only the user changes this,
+    /// here in the window.
+    isolated: HashSet<PaneId>,
     focus_handle: FocusHandle,
 }
 
@@ -386,6 +401,7 @@ impl Workspace {
             profiles: Vec::new(),
             pane_hosts: HashMap::new(),
             ended: HashMap::new(),
+            isolated: HashSet::new(),
             ai: None,
             ai_info: AiInfo::default(),
             focus_handle: cx.focus_handle(),
@@ -416,7 +432,7 @@ impl Workspace {
                 // still ending cannot be mistaken for a new one.
                 self.next_session = last.saturating_add(1);
                 for number in numbers {
-                    self.request_pane(None, Some(session_name(number)), window, cx);
+                    self.request_pane(None, Some(session_name(number)), None, window, cx);
                 }
             }
             None => self.open_pane(None, window, cx),
@@ -544,6 +560,43 @@ impl Workspace {
             Some(Exit::Unknown) => t!("pane.ended", title = label).into_owned(),
             None => label,
         })
+        .map(|label| {
+            // An isolated pane says so wherever it is named.
+            if self.isolated.contains(&pane) {
+                t!("pane.isolated", title = label).into_owned()
+            } else {
+                label
+            }
+        })
+    }
+
+    /// The panes no AI client is told about, in the order they were
+    /// opened.
+    pub fn isolated_panes(&self) -> Vec<PaneId> {
+        let mut panes: Vec<PaneId> = self.isolated.iter().copied().collect();
+        panes.sort_unstable();
+        panes
+    }
+
+    /// Isolates a pane from AI clients or ends its isolation, and says so
+    /// to whoever lets clients in.
+    fn set_isolated(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
+        let changed = if isolated {
+            self.isolated.insert(pane)
+        } else {
+            self.isolated.remove(&pane)
+        };
+        if changed {
+            cx.emit(WorkspaceEvent::Isolated { pane, isolated });
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_isolation(&mut self, _: &ToggleIsolation, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active {
+            self.set_isolated(pane, !self.isolated.contains(&pane), cx);
+        }
     }
 
     pub fn pane_title(&self, pane: PaneId) -> Option<&str> {
@@ -647,12 +700,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_pane_for(placement, None, window, cx);
+    }
+
+    /// The same, and `opened` hears which pane it became, or that none
+    /// did.
+    fn open_pane_for(
+        &mut self,
+        placement: Option<(PaneId, Edge)>,
+        opened: Option<access::Answer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let session = (self.persistence == Persistence::Tmux).then(|| {
             let name = session_name(self.next_session);
             self.next_session = self.next_session.saturating_add(1);
             name
         });
-        self.request_pane(placement, session, window, cx);
+        self.request_pane(placement, session, opened, window, cx);
     }
 
     /// Asks the core for a pane, in the given tmux session if there is one.
@@ -660,6 +725,7 @@ impl Workspace {
         &mut self,
         placement: Option<(PaneId, Edge)>,
         session: Option<String>,
+        opened: Option<access::Answer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -679,9 +745,22 @@ impl Workspace {
                 match response {
                     Response::PaneOpened { pane } => {
                         if let Some(name) = name {
+                            // A pane that was isolated in the last run is
+                            // isolated from the moment it is known, before
+                            // anybody can ask for it.
+                            let was_isolated = this
+                                .saved
+                                .as_ref()
+                                .is_some_and(|saved| saved.isolated.contains(&name));
                             this.sessions.insert(pane, name);
+                            if was_isolated {
+                                this.set_isolated(pane, true, cx);
+                            }
                         }
                         this.place(pane, placement, cx);
+                        if let Some(opened) = opened {
+                            let _ = opened.send(Ok(Carried::Opened { pane: pane.0 }));
+                        }
                     }
                     Response::Error {
                         code: ErrorCode::Spawn,
@@ -693,11 +772,17 @@ impl Workspace {
                         this.persistence = Persistence::None;
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
-                        this.request_pane(placement, None, window, cx);
+                        this.request_pane(placement, None, opened, window, cx);
                         cx.notify();
                     }
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                        if let Some(opened) = opened {
+                            let _ = opened.send(Err(Refusal {
+                                code: RefusalCode::Busy,
+                                message: "The pane could not be opened.".to_owned(),
+                            }));
+                        }
                         cx.notify();
                     }
                     _ => {}
@@ -789,6 +874,7 @@ impl Workspace {
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
         self.ended.remove(&id);
+        self.isolated.remove(&id);
         if self.zoomed == Some(id) {
             self.zoomed = None;
         }
@@ -1185,6 +1271,11 @@ impl Workspace {
                 .minimized
                 .iter()
                 .filter_map(|entry| self.sessions.get(&entry.pane).cloned())
+                .collect(),
+            isolated: self
+                .isolated_panes()
+                .iter()
+                .filter_map(|pane| self.sessions.get(pane).cloned())
                 .collect(),
             sidebar_width: self.sidebar.read(cx).width(),
             sidebar_shown: self.sidebar_shown,
@@ -2245,6 +2336,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::zoom_active))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_ssh))
+            .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
             .on_action(cx.listener(|this, _: &Pane2, window, cx| this.go_to_digit(2, window, cx)))
             .on_action(cx.listener(|this, _: &Pane3, window, cx| this.go_to_digit(3, window, cx)))

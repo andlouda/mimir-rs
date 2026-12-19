@@ -28,6 +28,10 @@ pub struct Layout {
     /// The sessions whose panes are minimised, the one minimised last at
     /// the end.
     pub minimized: Vec<String>,
+    /// The sessions whose panes are isolated: no AI client is told about
+    /// them. A file written before there was isolation has none.
+    #[serde(default)]
+    pub isolated: Vec<String>,
     pub sidebar_width: f32,
     pub sidebar_shown: bool,
 }

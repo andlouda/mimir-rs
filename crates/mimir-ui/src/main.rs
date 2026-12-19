@@ -414,8 +414,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     cx.update(|cx| {
         if let Ok(workspace) = window.entity(cx) {
             cx.subscribe(&workspace, |_, event: &WorkspaceEvent, cx| {
-                let WorkspaceEvent::Empty = event;
-                cx.quit();
+                if let WorkspaceEvent::Empty = event {
+                    cx.quit();
+                }
             })
             .detach();
         }

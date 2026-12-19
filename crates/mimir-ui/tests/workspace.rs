@@ -11,15 +11,18 @@ use gpui::{
     point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
 };
+use mimir_core::access::{Carried, Refusal};
+use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::ssh_page::SshView;
 use mimir_ui::workspace::{
-    self, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane, SplitDown,
-    SplitRight, ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
+    self, Ask, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane,
+    SplitDown, SplitRight, ToggleIsolation, ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane,
+    DROP_ZONE,
 };
 
 #[derive(Default)]
@@ -38,6 +41,8 @@ struct FakeCore {
     profile_problems: RefCell<Vec<SshFieldProblem>>,
     /// The private keys the core finds on this machine.
     keys: RefCell<Vec<SshKey>>,
+    /// What a pane shows when it is read.
+    content: RefCell<String>,
 }
 
 impl FakeCore {
@@ -105,6 +110,11 @@ impl CoreClient for FakeCore {
             }
             Request::ListKeys {} => Response::Keys {
                 keys: self.keys.borrow().clone(),
+            },
+            Request::ReadPane { .. } => Response::PaneContent {
+                text: self.content.borrow().clone(),
+                columns: 80,
+                rows: 24,
             },
             _ => Response::Done,
         };
@@ -623,7 +633,7 @@ fn the_workspace_says_when_its_last_pane_is_gone(cx: &mut TestAppContext) {
     setup.cx.update(|_, cx| {
         let empty = empty.clone();
         cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
-            let WorkspaceEvent::Empty = event;
+            assert_eq!(*event, WorkspaceEvent::Empty);
             empty.set(empty.get() + 1);
         })
         .detach();
@@ -1593,7 +1603,7 @@ fn with_every_pane_minimised_the_window_stays_and_says_how_to_get_them_back(
     setup.cx.update(|_, cx| {
         let empty = empty.clone();
         cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
-            let WorkspaceEvent::Empty = event;
+            assert_eq!(*event, WorkspaceEvent::Empty);
             empty.set(empty.get() + 1);
         })
         .detach();
@@ -1644,7 +1654,7 @@ fn the_last_pane_closing_while_others_are_minimised_does_not_end_the_window(
     setup.cx.update(|_, cx| {
         let empty = empty.clone();
         cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
-            let WorkspaceEvent::Empty = event;
+            assert_eq!(*event, WorkspaceEvent::Empty);
             empty.set(empty.get() + 1);
         })
         .detach();
@@ -2167,6 +2177,7 @@ fn saved_layout() -> mimir_ui::layout::Layout {
             shares: vec![0.25, 0.75],
         }),
         minimized: vec!["pane-3".to_owned()],
+        isolated: Vec::new(),
         sidebar_width: 140.,
         sidebar_shown: false,
     }
@@ -3012,4 +3023,438 @@ fn a_profile_without_tmux_connects_without_a_word(cx: &mut TestAppContext) {
         workspace.notice().map(str::to_owned)
     });
     assert_eq!(notice, None);
+}
+
+// ---------------------------------------------------------------------------
+// The window as the gate of the control interface sees it. The gate has
+// decided already; the window carries out and never widens.
+
+/// Lets the window carry out a tool and gives back its answer.
+fn carry(setup: &mut Setup, tool: Tool) -> Result<Carried, Refusal> {
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    answer.try_recv().expect("the window answered")
+}
+
+fn panes_for_the_gate(setup: &mut Setup) -> Vec<PaneInfo> {
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::Panes(reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    answer.try_recv().expect("the window answered")
+}
+
+fn isolated(setup: &mut Setup) -> Vec<u64> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.isolated_panes())
+        .into_iter()
+        .map(|pane| pane.0)
+        .collect()
+}
+
+fn refused_as_unknown(answer: &Result<Carried, Refusal>) -> bool {
+    matches!(answer, Err(refusal) if refusal.code == RefusalCode::UnknownPane)
+}
+
+#[gpui::test]
+fn the_gate_is_told_every_pane_and_what_a_client_may_know_of_it(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("vim notes.txt".into()),
+    });
+    setup.cx.dispatch_action(MinimizePane);
+
+    let panes = panes_for_the_gate(&mut setup);
+
+    let host = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).overview().hosts[0]
+            .host
+            .clone()
+    });
+    assert_eq!(panes.len(), 3);
+    assert_eq!(
+        panes[0],
+        PaneInfo {
+            pane: 1,
+            title: "vim notes.txt".into(),
+            host: host.clone(),
+            active: false,
+            minimized: false,
+            zoomed: false,
+        }
+    );
+    assert!(panes[1].active, "pane 2 got the keyboard when 3 went");
+    assert!(panes[2].minimized && !panes[2].active);
+    assert_eq!(panes[2].pane, 3);
+}
+
+#[gpui::test]
+fn a_pane_is_isolated_in_the_window_and_the_window_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    setup.cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&setup.workspace, move |_, event: &WorkspaceEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+        .detach();
+    });
+
+    setup.cx.dispatch_action(ToggleIsolation);
+
+    assert_eq!(isolated(&mut setup), [2]);
+    assert_eq!(
+        *events.borrow(),
+        [WorkspaceEvent::Isolated {
+            pane: PaneId(2),
+            isolated: true
+        }]
+    );
+    // Header and sidebar say it; the other pane is as it was.
+    let (rows, _) = sidebar_of(&mut setup);
+    assert!(rows[1].1.contains("isolated"), "{rows:?}");
+    assert!(!rows[0].1.contains("isolated"), "{rows:?}");
+    // The gate is still told that the pane exists: it has to count it.
+    assert_eq!(panes_for_the_gate(&mut setup).len(), 2);
+
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    assert_eq!(
+        events.borrow().last(),
+        Some(&WorkspaceEvent::Isolated {
+            pane: PaneId(2),
+            isolated: false
+        })
+    );
+    // None of this is anything for a program.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_isolation_of_a_pane_is_there_again_after_a_restart(cx: &mut TestAppContext) {
+    // The first run: pane 2 is isolated, and the layout says so by the
+    // name of its session.
+    let saved = {
+        let mut setup = open_with_sessions(cx, &[], false);
+        setup.announce(1);
+        setup.split_right(2);
+        setup.cx.dispatch_action(ToggleIsolation);
+        layout_of(&mut setup)
+    };
+    assert_eq!(saved.isolated, ["pane-2"]);
+}
+
+#[gpui::test]
+fn a_restored_pane_is_isolated_before_anybody_can_ask_for_it(cx: &mut TestAppContext) {
+    let layout = mimir_ui::layout::Layout {
+        version: mimir_ui::layout::VERSION,
+        tree: None,
+        minimized: Vec::new(),
+        isolated: vec!["pane-2".to_owned()],
+        sidebar_width: 186.,
+        sidebar_shown: true,
+    };
+    let mut setup = open_with_layout(cx, &["pane-1", "pane-2"], layout);
+
+    // The core has answered for both sessions; only the first pane has
+    // been announced. The second is isolated already.
+    setup.announce(1);
+    assert_eq!(isolated(&mut setup), [2]);
+    setup.announce(2);
+    assert_eq!(isolated(&mut setup), [2]);
+    // And a client that got past the gate by a mistake there is refused
+    // here once more, as if the pane did not exist.
+    let answer = carry(&mut setup, Tool::FocusPane { pane: 2 });
+    assert!(refused_as_unknown(&answer), "{answer:?}");
+}
+
+#[gpui::test]
+fn the_window_arranges_panes_for_a_client(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+
+    assert_eq!(
+        carry(&mut setup, Tool::FocusPane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(setup.active(), Some(PaneId(1)));
+
+    assert_eq!(
+        carry(&mut setup, Tool::MinimizePane { pane: 2 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(setup.shape(), "[1 3]");
+    // Doing it twice is no failure: the pane is as asked.
+    assert_eq!(
+        carry(&mut setup, Tool::MinimizePane { pane: 2 }),
+        Ok(Carried::Done)
+    );
+
+    // Giving the keyboard to a minimised pane brings it back.
+    assert_eq!(
+        carry(&mut setup, Tool::FocusPane { pane: 2 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(setup.shape(), "[1 2 3]");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    assert_eq!(
+        carry(&mut setup, Tool::MinimizePane { pane: 3 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(
+        carry(&mut setup, Tool::RestorePane { pane: 3 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(setup.shape(), "[1 2 3]");
+
+    assert_eq!(
+        carry(&mut setup, Tool::ZoomPane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    let zoomed = panes_for_the_gate(&mut setup);
+    assert!(zoomed[0].zoomed && !zoomed[1].zoomed);
+    assert_eq!(
+        carry(&mut setup, Tool::ZoomPane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    assert!(!panes_for_the_gate(&mut setup)[0].zoomed);
+    // Nothing of this reached a program.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_pane_opened_for_a_client_is_reported_with_its_number(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::OpenPane {
+        beside: Some(1),
+        side: Some(Side::Below),
+    };
+
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.announce(3);
+
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 3 })
+    );
+    assert_eq!(setup.shape(), "[{1 3} 2]");
+    let asked = setup.core.take();
+    assert!(
+        matches!(asked.as_slice(), [Request::OpenPane { .. }]),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn a_pane_that_cannot_be_opened_for_a_client_is_an_answer(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.opening_fails.set(true);
+
+    let answer = carry(
+        &mut setup,
+        Tool::OpenPane {
+            beside: None,
+            side: None,
+        },
+    );
+
+    assert!(
+        matches!(&answer, Err(refusal) if refusal.code == RefusalCode::Busy),
+        "{answer:?}"
+    );
+}
+
+#[gpui::test]
+fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.content.borrow_mut() = "$ ls\nCargo.toml".to_owned();
+
+    let screen = carry(
+        &mut setup,
+        Tool::ReadPane {
+            pane: 1,
+            what: ReadWhat::Screen,
+        },
+    );
+    let all = carry(
+        &mut setup,
+        Tool::ReadPane {
+            pane: 1,
+            what: ReadWhat::Scrollback,
+        },
+    );
+
+    let content = Ok(Carried::Content {
+        pane: 1,
+        text: "$ ls\nCargo.toml".to_owned(),
+        complete: true,
+    });
+    assert_eq!(screen, content);
+    assert_eq!(all, content);
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::ReadPane {
+                pane: PaneId(1),
+                scope: ReadScope::Screen
+            },
+            Request::ReadPane {
+                pane: PaneId(1),
+                scope: ReadScope::All
+            },
+        ]
+    );
+    // A pane in which no command has finished has no last output to give.
+    let last = carry(
+        &mut setup,
+        Tool::ReadPane {
+            pane: 1,
+            what: ReadWhat::LastOutput,
+        },
+    );
+    assert!(
+        matches!(&last, Err(refusal) if refusal.code == RefusalCode::Busy),
+        "{last:?}"
+    );
+}
+
+#[gpui::test]
+fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    let written = carry(
+        &mut setup,
+        Tool::WriteText {
+            pane: 1,
+            text: "cargo test".into(),
+        },
+    );
+    assert_eq!(written, Ok(Carried::Done));
+    assert_eq!(
+        setup.core.take(),
+        [Request::Paste {
+            pane: PaneId(1),
+            text: "cargo test".into(),
+            confirmed: true,
+        }]
+    );
+    // The window says that a client wrote, and where: never what.
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    let notice = notice.expect("the user sees it");
+    assert!(
+        notice.contains('1') && !notice.contains("cargo test"),
+        "{notice}"
+    );
+
+    assert_eq!(
+        carry(&mut setup, Tool::SendEnter { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(1),
+            bytes: b"\r".to_vec(),
+        }]
+    );
+
+    // Text with keys in it (the gate has asked the user for it) is sent as
+    // the keys it is.
+    let keys = carry(
+        &mut setup,
+        Tool::WriteText {
+            pane: 2,
+            text: "q\u{3}".into(),
+        },
+    );
+    assert_eq!(keys, Ok(Carried::Done));
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(2),
+            bytes: b"q\x03".to_vec(),
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_pane_is_closed_for_a_client_by_the_core(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    assert_eq!(
+        carry(&mut setup, Tool::ClosePane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
+}
+
+#[gpui::test]
+fn a_pane_that_is_isolated_or_not_there_is_refused_alike_and_nothing_happens(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.core.take();
+    let tools = |pane: u64| {
+        vec![
+            Tool::ReadPane {
+                pane,
+                what: ReadWhat::Screen,
+            },
+            Tool::FocusPane { pane },
+            Tool::MinimizePane { pane },
+            Tool::RestorePane { pane },
+            Tool::ZoomPane { pane },
+            Tool::WriteText {
+                pane,
+                text: "x".into(),
+            },
+            Tool::SendEnter { pane },
+            Tool::ClosePane { pane },
+            Tool::OpenPane {
+                beside: Some(pane),
+                side: None,
+            },
+        ]
+    };
+
+    // Pane 2 is isolated, pane 9 does not exist.
+    for (isolated_tool, missing_tool) in tools(2).into_iter().zip(tools(9)) {
+        let isolated = carry(&mut setup, isolated_tool.clone());
+        let missing = carry(&mut setup, missing_tool);
+        assert!(
+            refused_as_unknown(&isolated),
+            "{isolated_tool:?}: {isolated:?}"
+        );
+        assert_eq!(isolated, missing, "{isolated_tool:?}");
+    }
+    assert_eq!(setup.core.take(), [], "nothing reached a program");
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    // The list of panes is the gate's to answer, not the window's to act on.
+    let list = carry(&mut setup, Tool::ListPanes {});
+    assert!(
+        matches!(&list, Err(refusal) if refusal.code == RefusalCode::Invalid),
+        "{list:?}"
+    );
 }
