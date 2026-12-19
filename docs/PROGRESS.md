@@ -2,18 +2,18 @@
 
 ## Stand
 Aktueller Meilenstein: 0
-Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Proben 2, 4 und 5 abgeschlossen, Probe 6 bis auf den Versuch. Offen: Probe 3, Versionen, CI, Fehlerbericht.
+Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Alle Proben bis auf den Versuch zu Probe 6 abgeschlossen. Offen: Versionen, CI, Fehlerbericht, Versuch zu Probe 6 (wartet auf den Nutzer).
 
 ## In Arbeit
-- (nichts; als Nächstes Probe 3: Textauswahl über Markdown)
+- (nichts; als Nächstes "Versionen aller Bausteine festlegen und pinnen", dann CI und der V3D-Fehlerbericht)
 
 ## Angefangen, noch zu prüfen und zu Ende zu führen
 - Probe 6: Dokumentation ausgewertet und in `PROBE-RESULTS.md` eingetragen, Versuchsskript in `probe/hook-probe/`. Der Versuch selbst wartet auf die Zustimmung des Nutzers (`BLOCKED.md`); das Häkchen bleibt bis dahin offen.
 - Versionen und CI: Entwürfe in `recovered/pin-versions-and-draft-ci/`.
 - GPUI-Schnittstelle: `recovered/gpui-element-api-research/gpui-api-brief.md` hat sich in Probe 2 bestätigt; für Probe 3 als Nachschlagewerk nutzen.
-- Probe 3: Von den abgebrochenen Agenten liegt dazu nichts Verwertbares vor (nur angefangene Recherche in den Protokollen).
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Probe 3: Agenten-Antworten als Markdown mit Auswahl über Blockgrenzen; Abnahmetest 3 besteht mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/markdown-probe.sh all`: 4 von 4).
 - 19.12.2026 Probe 2: Terminal-Element mit eigener Auswahl; Abnahmetest 1 und 2 bestehen mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/terminal-probe.sh all`: 8 von 8).
 - 19.12.2026 Probe 4: Zwischenablage über GPUI trägt für Text, Primary Selection und Bild lesen, unter X11 und Wayland (`probe/clipboard-probe.sh all`: 24 bestanden, 4 Lücken beim Bild schreiben).
 - 19.12.2026 Probe 6, Teil Dokumentation: Ablehnung durch einen `PreToolUse`-Hook blockiert laut Dokumentation in jedem Rechte-Modus; "blockiert bei fehlendem Mimir" braucht `onFailure: "block"` (Claude Code ab 2.1.295). Alle 50 Zitate gegen die Quelle geprüft.
@@ -34,6 +34,7 @@ Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners;
 - Probe-Skripte teilen sich `probe/headless.sh` (eigener Xvfb, eigenes labwc, leere Umgebung). Im echten Fenster lassen sich Mausereignisse über `Window::dispatch_event` einspeisen; unter Wayland braucht das Kopieren davor einen echten Tastendruck (`clipboard-helper.py wl-key`).
 - Server im Hintergrund in Skripten mit `(exec env -i ... server) &` starten. Ohne `exec` ist `$!` nur die Subshell, und der Server überlebt das Skript.
 - Terminal-Element, bewusst noch nicht gebaut (Meilenstein 1): Farben und Attribute je Zelle, breite Zeichen im Raster (`shape_line` mit `force_width` zählt Glyphen, nicht Spalten), Größe des Gitters an das Pane anpassen, Auswahl mitwandern lassen, wenn während des Markierens neue Ausgabe kommt, Shift+Ziehen bei Programmen mit Mausmodus, Einfügen.
+- Markdown-Ansicht: `TextLayout`-Abfragen brechen vor dem ersten Layout ab; nur Layouts des letzten Bildes verwenden. `div`-Maus-Listener feuern nur über dem Element, für Ziehen über den Rand fensterweite Listener in einem eigenen Element registrieren.
 - GPUI-Tests haben Platzhalter-Schriftmaße (Zeichenbreite 0,6 der Schriftgröße). Positionen immer aus `TerminalView::geometry()` ableiten. `run_until_parked` bewegt die Uhr nicht; Zeitgeber laufen mit `cx.executor().advance_clock(..)`.
 - Noch nicht umgesetzt (Meilenstein 1, nicht Probe 2): Rahmenzeichen von Agenten-Boxen entfernen, "Ausgabe des letzten Befehls kopieren" (braucht Befehlsgrenzen). In der Probe steht `Terminal::all_text()` für "per Befehl kopieren".
 - Vorhanden: `tmux`, `Xvfb`, `xsel`, `grim`, `scrot`, `labwc`, `wayfire`. Nicht gefunden: `weston`, `sway`, `cage`, `wl-copy`, `wl-paste`, `xclip`. Unsichtbarer Wayland-Server: `labwc` oder `wayfire` mit `WLR_BACKENDS=headless` und eigenem `XDG_RUNTIME_DIR`.

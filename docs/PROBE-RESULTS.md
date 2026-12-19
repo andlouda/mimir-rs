@@ -129,6 +129,53 @@ Das Element zeichnet die Zeilen aus dem Gitter von `mimir-term`, dazu Auswahl un
 - Breite Zeichen (CJK, Emoji) im Raster, Farben und Attribute, Anpassen des Gitters an die Pane-Größe, Auswahl bei laufender Ausgabe, Shift+Ziehen bei Programmen mit Mausmodus. Alles Meilenstein 1.
 - Geschwindigkeit bei viel Ausgabe und mit vielen Panes unter Software-Rendering: nicht gemessen.
 
+## Probe 3: Textauswahl über Markdown
+
+**Datum:** 19. Dezember 2026
+**Programme:** GPUI 0.3.0, `pulldown-cmark` 0.13.6, Xvfb, labwc 0.8.4 ohne Bildschirm, Software-Rendering (llvmpipe)
+**Code:** Dokumentmodell in `crates/mimir-ui/src/markdown/document.rs`, Ansicht in `crates/mimir-ui/src/markdown/view.rs`, Tests in `crates/mimir-ui/tests/markdown_selection.rs`, Prototyp mit Fenster in `probe/src/bin/markdown.rs`
+
+### Befehl
+
+```sh
+cargo test -p mimir-ui                      # 6 Tests am Dokumentmodell, 9 mit simulierter Maus
+cd probe && CARGO_TARGET_DIR=../target cargo build --bin markdown && cd ..
+probe/markdown-probe.sh all                 # echtes Fenster unter Xvfb und unter labwc
+```
+
+### Beobachtung
+
+Der Weg: Die Antwort wird in Blöcke zerlegt (Absatz, Überschrift, Codeblock, Listenpunkt, Zitat, Tabellenzeile). Jeder Block hält den angezeigten Text ohne Markdown-Zeichen und die formatierten Bereiche darin. GPUIs eigenes Textelement (`StyledText`) setzt und umbricht den Text; sein `TextLayout` bildet eine Zeigerposition auf eine Stelle im Text ab. Die Auswahl gehört der Ansicht und läuft über Blockgrenzen. Kopiert wird aus dem Dokument, nicht vom Bildschirm.
+
+| Prüfung | Ohne Fenster (`#[gpui::test]`) | Fenster unter X11 | Fenster unter Wayland |
+| --- | --- | --- | --- |
+| Abnahmetest 3: Codeblock mit Einrückung, Leerzeile, Tabulator und einer Zeile, die im Block umbricht, mit der Maus ausgewählt | byte-gleich zur Quelle | Zwischenablage und Primary: 465 Bytes gleich | ebenso |
+
+Im Fenster hat ein fremdes Programm (`probe/clipboard-helper.py`) die Zwischenablage gelesen; die Vergleichsdatei schneidet ein Python-Einzeiler ohne Markdown-Parser aus der Quelle.
+
+Weitere Tests ohne Fenster: Formatierung (fett, kursiv, Code, Link) bringt keine Zeichen in die Kopie; ein weicher Umbruch im Absatz bringt keinen Zeilenumbruch; Auswahl über mehrere Blöcke in beide Richtungen; die Einfügemarke springt ab der Mitte eines Zeichens hinter das Zeichen; Hervorhebung; Klick ohne Bewegung wählt nichts; Strg+C und Strg+Shift+C; Ziehen über den Rand der Ansicht hinaus.
+
+Was beim Bauen auffiel:
+
+- `TextLayout::index_for_position` liefert das Zeichen unter dem Zeiger (oder das nächste, wenn der Zeiger daneben liegt), keine Einfügemarke. Das Runden auf die nächste Marke macht die Ansicht selbst.
+- Die Maus-Listener eines `div` feuern nur, solange der Zeiger darüber steht. Für das Ziehen über den Rand registriert ein kleines eigenes Element fensterweite Listener, wie beim Terminal-Element.
+- Die Abfragen an `TextLayout` brechen ab, wenn der Block noch nie gesetzt wurde. Die Ansicht fragt deshalb nur Layouts des letzten gezeichneten Bildes.
+- Hervorhebung der Auswahl und Formatierung laufen über dieselbe Liste von Bereichen (`with_highlights`); sie dürfen sich nicht überlappen und werden vorher zerlegt.
+- Bildschirmfoto (`target/probe3/`): Überschrift, Fettdruck, Code im Text, Link, Codeblock mit Festbreitenschrift und Einrückung, Liste und Tabellenzeilen sind lesbar. Kursiv erscheint aufrecht, weil das Paket `fonts-dejavu-core` keinen kursiven Schnitt enthält. Ein Tabulator wird schmaler gezeichnet als acht Spalten; die Kopie enthält ihn unverändert.
+
+### Entscheidung
+
+- GPUI bleibt die Oberfläche. Textauswahl über formatiertem Text ist mit Bordmitteln lösbar; es braucht weder eine fremde Komponentenbibliothek noch die Notlösung Tauri.
+- Agenten-Antworten werden mit `pulldown-cmark` zerlegt (Version fest gepinnt) und über das eigene Dokumentmodell angezeigt, ausgewählt und kopiert.
+- Markieren kopiert auch hier sofort in Zwischenablage und Primary Selection, wie im Terminal.
+
+### Noch offen
+
+- Für das Agent-Panel in Meilenstein 3: Kopierknopf am Codeblock, Scrollen beim Ziehen über den Rand einer langen Antwort, Links anklickbar, Tabellen als Tabellen, Doppelklick wählt ein Wort.
+- Sehr lange Antworten: Jeder Block wird in jedem Bild neu gesetzt. Nicht gemessen.
+- Echte Zeigerereignisse vom Bildschirm-Server: dieselbe Grenze wie in Probe 2.
+- Eine Schrift mit kursivem Schnitt als Standard oder Abhängigkeit des Pakets.
+
 ## Probe 4: Zwischenablage unter Wayland und X11
 
 **Datum:** 19. Dezember 2026
@@ -583,5 +630,4 @@ Kernserie: die ersten sieben Zeilen in beiden Modi, 14 Läufe. Zu beobachten je 
 
 | Nr. | Frage | Fertig, wenn |
 | --- | --- | --- |
-| 3 | Textauswahl und Kopieren über formatierten Markdown-Text (Agent-Panel) | ein Codeblock lässt sich mit der Maus auswählen und byte-gleich kopieren |
 | 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus: Die Dokumentation ist ausgewertet (siehe oben), der Versuch steht aus | der Versuch aus `probe/hook-probe/` bestätigt oder widerlegt die Dokumentation am installierten Claude Code (wartet auf Zustimmung, `docs/BLOCKED.md`) |
