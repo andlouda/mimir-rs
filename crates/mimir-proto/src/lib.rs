@@ -31,6 +31,10 @@ pub enum Exit {
     Signal(i32),
     /// The system did not say how it ended.
     Unknown,
+    /// Mimir did not get to the program or lost its way to it. Nothing
+    /// says that the program has ended: in a session it may run on. The
+    /// pane says what happened.
+    Lost,
 }
 
 /// Which part of a pane `Request::ReadPane` returns.

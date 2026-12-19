@@ -205,6 +205,20 @@ fn events() {
         json!({"type": "pane_exited", "pane": 1, "exit": "unknown"})
     );
     assert_eq!(
+        as_json(&Event::PaneExited {
+            pane: PaneId(1),
+            exit: Exit::Lost,
+        }),
+        json!({"type": "pane_exited", "pane": 1, "exit": "lost"})
+    );
+    assert_eq!(
+        as_json(&Event::PaneKept {
+            pane: PaneId(1),
+            kept: true,
+        }),
+        json!({"type": "pane_kept", "pane": 1, "kept": true})
+    );
+    assert_eq!(
         as_json(&Event::PaneClosed { pane: PaneId(1) }),
         json!({"type": "pane_closed", "pane": 1})
     );

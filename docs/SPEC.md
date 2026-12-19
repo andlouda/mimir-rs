@@ -113,6 +113,14 @@ Ergänzt am 19. Dezember 2026: In der Go-Version lag das Anlegen eines SSH-Profi
 - Nur kurze Fragen stehen dort, wo sie entstehen: die Rückfrage vor dem Einfügen im Pane, die Bestätigung eines Host-Schlüssels im Pane der Verbindung, die Rückfrage beim Schließen.
 - SSH war in der Go-Version die meistgenutzte Funktion. Profile sind deshalb mit zwei Schritten erreichbar: aus der Sidebar am Host und über ein Tastenkürzel.
 - Unten in der Sidebar stehen die Seiten in dieser Reihenfolge: SSH (Profile anlegen, bearbeiten, verbinden), KI, Protokoll, Einstellungen (Wünsche des Nutzers vom 19. Dezember 2026). Strg+Shift+S öffnet die Seite SSH, Strg+Shift+L das Protokoll.
+- Aufbau der Seiten (Wunsch des Nutzers vom 19. Dezember 2026: Protokoll, Einstellungen und SSH gestalterisch überarbeiten). Eine Seite steht im Platz der Panes und ist gebaut wie ein Pane:
+  - Oben die Kopfzeile eines Panes: links der Name der Seite, rechts, was sich mit ihr tun lässt, zuletzt der Weg zurück zu den Panes.
+  - Der Inhalt beginnt in der ersten Zeile darunter: die Liste, die Tabelle, das Formular. Sätze, die erklären (was das Protokoll enthält und was nie, wo etwas liegt, was eine Einstellung bedeutet), stehen in einer Randspalte rechts daneben und schieben den Inhalt nicht nach unten. Ist das Fenster zu schmal für beides, folgen sie unter dem Inhalt.
+  - Tabellen haben Spaltenköpfe und feste Spaltenbreiten im Raster des Terminals, damit sich eine Spalte von oben nach unten lesen lässt. Ein Eintrag des Protokolls ist eine Zeile.
+  - Ein Abschnitt beginnt mit seinem Namen auf einer Linie bis zum Rand.
+  - Jede Aktion sieht aus wie ein Knopf: mit Rahmen; der nächste Schritt ist gefüllt, der Knopf mit der Tastatur hat den Rahmen in der Farbe von Text. Kein Knopf ist ein bloßes Wort.
+  - Ein Tastenkürzel steht als die Tasten, die zu drücken sind, jede in einer eigenen Kappe.
+  - Form vor Farbe: Die beiden Lampen (Bernstein für "wartet", Rot für "fehlgeschlagen") bleiben, was sie sind. Auf einer Seite sagt ein Zeichen und das Gewicht der Schrift, was mit einem Eintrag war (ausgeführt, abgelehnt).
 - Die Seite Protokoll (Wunsch des Nutzers vom 19. Dezember 2026: "Logs/Audit" als eigener Eintrag) zeigt das Audit-Log vollständig, die neuesten Einträge zuerst: wer, was, wo, mit welchem Ergebnis; dazu, wo es auf der Platte liegt, wie viele Zeilen sich nicht lesen ließen und was nie darin steht. Sie sagt auch, dass Mimir kein weiteres Log führt. Die Seite KI zeigt weiterhin nur die jüngsten Einträge.
 - Die Seite SSH bleibt bestehen, wenn eine andere Seite oder ein Pane nach vorn kommt: Was in ein Profil getippt wurde, steht beim Zurückkommen noch da.
 - Panes auf einem SSH-Host stehen in der Sidebar unter dem Namen ihres Profils, nach den Panes dieses Rechners; die Ziffern laufen in dieser Reihenfolge durch.
@@ -222,6 +230,7 @@ Jedes SSH-Profil legt fest, wie die Sitzung gehalten wird; tmux ist der Standard
 - Was beim Verbinden im Pane stand, rückt beim Wechsel in den Verlauf und bleibt dort lesbar; die Sitzung beginnt auf einem leeren Bildschirm, so wie tmux ihn sieht.
 - Mimir hält Sitzungen nur in einem tmux ab Version 3.2 (dem ersten, das die Ausgabe für einen langsamen Client anhalten kann, siehe Probe 5). Ein älteres tmux, eine nicht lesbare Versionsangabe und ein fehlendes tmux gelten gleich: Das Pane bekommt eine Shell ohne Sitzung, und Mimir sagt das, mit dem Namen des Hosts.
 - Ohne die Verbindung öffnet, listet und beendet Mimir keine Sitzung auf dem Host und fragt dabei nie im Hintergrund nach einem Passwort.
+- Wie ein Pane endet, sagt der Kern genau (festgelegt am 19. Dezember 2026). Ist die Sitzung vorbei (das Programm darin hat geendet, oder sie wurde beendet), schließt sich das Pane wie jedes andere; tmux sagt nicht, mit welchem Ergebnis das Programm endete. Hat Mimir die Sitzung dagegen nicht erreicht oder den Weg zu ihr verloren (die Verbindung ist abgerissen, der tmux-Client wurde von außen beendet, tmux hat nicht geantwortet), bleibt das Pane stehen, nennt den Grund und heißt in Kopfzeile und Sidebar "nicht erreichbar": Nichts sagt dann, dass das Programm geendet hat, und in einer Sitzung läuft es weiter. Ein solches Pane zu schließen beendet die Sitzung nicht. Das gilt für lokale Panes genauso.
 
 **Keine verlorenen Sitzungen** (ergänzt am 19. Dezember 2026; in der Go-Version blieben nach verlorenen oder falsch geschlossenen Panes tmux-Sitzungen auf den Hosts zurück, die niemand mehr sah):
 

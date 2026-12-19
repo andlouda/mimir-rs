@@ -378,6 +378,8 @@ pub struct Workspace {
     /// The panes whose profile asks for a session on the host that
     /// outlives the connection.
     wants_session: HashSet<PaneId>,
+    /// The panes that are kept in a session on their host.
+    kept: HashSet<PaneId>,
     /// The panes whose host said that it keeps no session, before the
     /// window knew what their profile asks for.
     not_kept: HashSet<PaneId>,
@@ -446,6 +448,7 @@ impl Workspace {
             profiles: Vec::new(),
             pane_hosts: HashMap::new(),
             wants_session: HashSet::new(),
+            kept: HashSet::new(),
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
@@ -642,6 +645,7 @@ impl Workspace {
                 t!("pane.ended_signal", title = label, signal = signal).into_owned()
             }
             Some(Exit::Unknown) => t!("pane.ended", title = label).into_owned(),
+            Some(Exit::Lost) => t!("pane.unreachable", title = label).into_owned(),
             None => label,
         })
         .map(|label| {
@@ -859,7 +863,9 @@ impl Workspace {
             Event::Bell { .. } => {}
             // A pane that is kept in a session is what the profile asked
             // for and needs no word.
-            Event::PaneKept { kept: true, .. } => {}
+            Event::PaneKept { pane, kept: true } => {
+                self.kept.insert(pane);
+            }
             Event::PaneKept { pane, kept: false } => {
                 if self.wants_session.contains(&pane) {
                     self.say_not_kept(pane);
@@ -877,7 +883,17 @@ impl Workspace {
                 // A connection that ended badly leaves its pane: what ssh
                 // said there is the only place that says why, and it must
                 // not vanish with the pane. The user closes it.
-                if self.pane_hosts.contains_key(&pane) && exit != Exit::Code(0) {
+                let stays = match exit {
+                    // Nothing says that the program has ended, and what
+                    // happened is written in the pane and nowhere else.
+                    Exit::Lost => true,
+                    Exit::Code(0) => false,
+                    // Of a session all that is ever known is that it is
+                    // over.
+                    Exit::Unknown if self.kept.contains(&pane) => false,
+                    _ => self.pane_hosts.contains_key(&pane),
+                };
+                if stays {
                     self.ended.insert(pane, exit);
                     self.update_sidebar(cx);
                     cx.notify();
@@ -1073,6 +1089,7 @@ impl Workspace {
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
         self.wants_session.remove(&id);
+        self.kept.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
         self.uploads.remove(&id);

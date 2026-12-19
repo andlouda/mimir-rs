@@ -917,7 +917,42 @@ async fn a_session_that_cannot_start_says_why() {
         output.contains("/nonexistent/mimir-test-directory is not a directory"),
         "output: {output:?}"
     );
-    assert_eq!(exit, Exit::Unknown);
+    // Not the end of a program: nothing got into a session.
+    assert_eq!(exit, Exit::Lost);
+}
+
+#[tokio::test]
+async fn a_client_that_is_cut_off_ends_as_lost_and_its_session_runs_on() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let command = server.sh("cut", "stty -echo; printf ready; cat");
+    let (_tmux, mut events) = Tmux::spawn(command, SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    // The client of this test is ended from outside, the way a connection
+    // that breaks ends it: tmux has no chance to say goodbye.
+    let client = server.tmux(&["list-clients", "-F", "#{client_pid}"]);
+    let client = client.trim();
+    assert!(
+        !client.is_empty() && client.bytes().all(|byte| byte.is_ascii_digit()),
+        "one client is expected, tmux has: {client:?}"
+    );
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", client])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success());
+
+    let (output, exit) = run_to_end(&mut events).await;
+
+    assert_eq!(exit, Exit::Lost);
+    assert!(
+        output.contains("lost the tmux session"),
+        "output: {output:?}"
+    );
+    // The program was not ended, and nobody may think it was.
+    assert!(server.has_session("cut"));
 }
 
 #[tokio::test]

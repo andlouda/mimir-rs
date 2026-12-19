@@ -1283,8 +1283,11 @@ async fn a_session_on_the_host_outlives_the_connection_and_is_taken_up_again() {
     // The connection goes away altogether. The pane ends; the program on
     // the host does not.
     host.disconnect().await;
-    let (_, exit) = to_the_end(&mut session).await;
-    assert_ne!(exit, Exit::Code(0));
+    let (output, exit) = to_the_end(&mut session).await;
+    // Not the end of the program: the way to it is gone, and the pane
+    // says so.
+    assert_eq!(exit, Exit::Lost);
+    assert!(output.contains("lost the tmux session"), "{output}");
 
     // Connected again, the session is taken up: its program is the one
     // that ran, not a new one, and what stood on its screen stands there.
@@ -1349,7 +1352,7 @@ async fn without_the_connection_no_session_is_opened_listed_or_ended() {
         .open(in_session("mimir-t-3", "echo never"))
         .expect("ssh itself starts");
     let (output, exit) = to_the_end(&mut session).await;
-    assert_ne!(exit, Exit::Code(0), "{output}");
+    assert_eq!(exit, Exit::Lost, "{output}");
     assert!(!output.contains("never"));
 
     assert_eq!(host.sessions().await, Vec::<String>::new());
@@ -1595,5 +1598,66 @@ async fn a_pane_closed_before_its_session_is_made_leaves_none_behind() {
     // Long enough for a session that was on its way to show up.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(host.sessions().await, Vec::<String>::new());
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// Reads the events of the core until this pane has ended, and gives back
+/// how.
+async fn ended(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId) -> Exit {
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => return exit,
+            Ok(Some(_)) => {}
+            other => panic!("the pane never ended: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pane_says_whether_its_session_ended_or_the_way_to_it_was_cut() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane: first } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert!(kept(&mut events, first).await);
+    let Response::PaneOpened { pane: second } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert!(kept(&mut events, second).await);
+    let host = SshHost::new(profile, server.client()).unwrap();
+    let both = async {
+        while host.sessions().await.len() != 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, both)
+        .await
+        .expect("two sessions are made");
+
+    // The shell of the first session is left: its session is over. tmux
+    // does not say how a program ended.
+    core.request(Request::Input {
+        pane: first,
+        bytes: b"exit\n".to_vec(),
+    })
+    .await;
+    assert_eq!(ended(&mut events, first).await, Exit::Unknown);
+
+    // The connection is cut: the second session runs on, and its pane
+    // says that the way to it is gone, not that it has ended.
+    host.disconnect().await;
+    assert_eq!(ended(&mut events, second).await, Exit::Lost);
+    connect(&host).await;
+    let left = host.sessions().await;
+    assert_eq!(left.len(), 1, "{left:?}");
+    host.end_session(&left[0]).await.unwrap();
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }

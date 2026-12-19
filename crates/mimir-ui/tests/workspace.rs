@@ -3111,6 +3111,88 @@ fn a_pane_on_a_host_that_was_left_in_good_order_closes_like_any_other(cx: &mut T
 }
 
 #[gpui::test]
+fn a_pane_whose_session_on_the_host_is_over_closes_like_any_other(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: true,
+    });
+
+    // tmux does not say how the program of a session ended; that it has
+    // ended is all there is to know.
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Unknown,
+    });
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+}
+
+#[gpui::test]
+fn a_pane_that_lost_the_way_to_its_session_stays_and_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: true,
+    });
+    setup.event(Event::Output {
+        pane: PaneId(3),
+        bytes: b"\r\nlost the tmux session: its client ended\r\n".to_vec(),
+    });
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Lost,
+    });
+
+    // Nothing is closed: closing would end a session that still runs.
+    assert_eq!(setup.core.take(), []);
+    assert!(setup.pane_bounds(3).size.width > px(0.));
+    let (rows, _) = sidebar_of(&mut setup);
+    let label = &rows.iter().find(|(pane, _)| *pane == 3).expect("listed").1;
+    let plain = &rows.iter().find(|(pane, _)| *pane == 1).expect("listed").1;
+    assert_ne!(label, plain, "the sidebar says that this pane is cut off");
+    assert!(!label.contains("ended"), "{label}");
+}
+
+#[gpui::test]
+fn a_pane_without_a_session_stays_when_nobody_says_how_it_ended(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: false,
+    });
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Unknown,
+    });
+
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_local_pane_that_did_not_get_into_its_session_stays_with_the_reason(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Output {
+        pane: PaneId(2),
+        bytes: b"cannot start the tmux session: no server\r\n".to_vec(),
+    });
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(2),
+        exit: Exit::Lost,
+    });
+
+    // The reason is in the pane and nowhere else.
+    assert_eq!(setup.core.take(), []);
+    assert!(setup.row(2, 0).contains("cannot start"));
+}
+
+#[gpui::test]
 fn a_local_pane_whose_program_failed_still_closes(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
 

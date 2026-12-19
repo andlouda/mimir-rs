@@ -435,9 +435,13 @@ pub enum PasteError {
 /// The events are those of a PTY and end with `PtyEvent::Exited`, so that a
 /// consumer written for `Pty` works unchanged. tmux does not say how a
 /// program ended, and after a detach it has not ended at all, so the event
-/// carries `Exit::Unknown` in every case: the program ended by itself, the
-/// session was killed, the handle was detached or dropped, or the session
-/// could not be entered. In the last case one line of output says why first.
+/// carries `Exit::Unknown` whenever the session is over or was left: the
+/// program ended by itself, the session was killed, the handle was
+/// detached or dropped. It carries `Exit::Lost` when nothing says that the
+/// session is over: it could not be entered, tmux said something that
+/// makes no sense, or the client ended without tmux sending it away, as
+/// it does when the connection to a host breaks. One line of output says
+/// why first.
 ///
 /// The output is what the program wrote, byte for byte, as long as the
 /// consumer keeps up. A consumer that stands still for about a second while
@@ -642,6 +646,9 @@ impl Client {
 enum Served {
     /// The session was entered, and it has ended or was left.
     Over,
+    /// The session was entered, and the client ended without tmux having
+    /// sent it away: the way to the session is gone, the session is not.
+    Cut,
     /// This client did not get into the session.
     NotStarted(String),
     /// tmux said something in the session that makes no sense here.
@@ -687,6 +694,16 @@ async fn run(command: TmuxCommand, first: Client, start: Start, size: PtySize, m
     };
     let trouble = match served {
         Served::Over => None,
+        Served::Cut => {
+            let how = if command.transport.is_some() {
+                "the connection to it ended"
+            } else {
+                "its client ended"
+            };
+            Some(format!(
+                "\r\nlost the tmux session: {how}; the session may run on\r\n"
+            ))
+        }
         Served::NotStarted(reason) => {
             failures.push(reason);
             let reasons = failures.join("; ");
@@ -694,6 +711,11 @@ async fn run(command: TmuxCommand, first: Client, start: Start, size: PtySize, m
         }
         Served::Confused(reason) => Some(format!("\r\nlost the tmux session: {reason}\r\n")),
         Served::Unheard => return,
+    };
+    // With trouble, nothing says that the session is over.
+    let exit = match trouble {
+        Some(_) => Exit::Lost,
+        None => Exit::Unknown,
     };
     if let Some(trouble) = trouble {
         // The consumer only has output to learn from why its pane is empty.
@@ -703,7 +725,7 @@ async fn run(command: TmuxCommand, first: Client, start: Start, size: PtySize, m
             return;
         }
     }
-    let _ = links.events.send(PtyEvent::Exited(Exit::Unknown)).await;
+    let _ = links.events.send(PtyEvent::Exited(exit)).await;
 }
 
 /// Works with one client until it has ended, whichever side ends it.
@@ -987,7 +1009,14 @@ async fn serve(
             if !heard {
                 Served::Unheard
             } else if stream.identity.is_some() || stream.entered() {
-                Served::Over
+                // tmux says so before it ends a client. A client that ends
+                // without that, and without the owner wanting it, was cut
+                // off from a session that goes on.
+                if stream.exit.is_none() && links.wish.is_none() {
+                    Served::Cut
+                } else {
+                    Served::Over
+                }
             } else {
                 if complaining {
                     if let Ok(Ok(count)) = timeout(DRAIN_IDLE, stderr.read(&mut note)).await {

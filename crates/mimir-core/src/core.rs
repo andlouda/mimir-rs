@@ -712,7 +712,7 @@ async fn relay(
 async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
     let line = format!("{failure}\r\n").into_bytes();
     let _ = pane.send(PtyEvent::Output(line)).await;
-    let _ = pane.send(PtyEvent::Exited(Exit::Unknown)).await;
+    let _ = pane.send(PtyEvent::Exited(Exit::Lost)).await;
 }
 
 /// The two steps of a pane on a host whose profile asks for a session:
@@ -876,5 +876,32 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
                  not {columns} by {rows}"
             ),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_step_that_cannot_start_says_why_and_ends_as_lost() {
+        let (pane, mut heard) = mpsc::channel(4);
+
+        fail(&pane, &HostError::Spawn("ssh was not found".to_owned())).await;
+
+        // The reason is written into the pane, and the pane does not claim
+        // that a program has ended: none was reached.
+        match heard.recv().await {
+            Some(PtyEvent::Output(line)) => {
+                let line = String::from_utf8_lossy(&line).into_owned();
+                assert!(line.contains("ssh was not found"), "{line}");
+                assert!(line.ends_with("\r\n"), "{line:?}");
+            }
+            other => panic!("no reason: {other:?}"),
+        }
+        assert!(matches!(
+            heard.recv().await,
+            Some(PtyEvent::Exited(Exit::Lost))
+        ));
     }
 }
