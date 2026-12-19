@@ -6,13 +6,16 @@ use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
 use std::time::Duration;
 
+use std::path::PathBuf;
+
 use gpui::{
     actions, div, fill, outline, point, prelude::*, px, relative, rgb, rgba, size, App,
-    BorderStyle, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Global, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
-    StrikethroughStyle, Style, Subscription, Task, TextAlign, TextRun, UnderlineStyle, Window,
+    BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, DispatchPhase,
+    ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontStyle, FontWeight,
+    Global, GlobalElementId, Hitbox, HitboxBehavior, ImageFormat, InspectorElementId, KeyBinding,
+    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollEvent, SharedString, StrikethroughStyle, Style, Subscription, Task, TextAlign,
+    TextRun, UnderlineStyle, Window,
 };
 use rust_i18n::t;
 
@@ -54,6 +57,12 @@ pub enum TerminalViewEvent {
     /// Text the user wants to paste; the owner applies the paste rules.
     /// `confirmed` is the user's yes to a question from `ask_to_paste`.
     Paste { text: String, confirmed: bool },
+    /// The clipboard holds a picture and no text, and the user pasted. The
+    /// owner knows whether the pane is on a host, where a picture is put
+    /// as a file.
+    PasteImage { bytes: Vec<u8>, format: ImageFormat },
+    /// Files of another program were dropped onto the pane.
+    FilesDropped(Vec<PathBuf>),
     /// The output that was just copied is not whole: its start has left
     /// the scrollback. The owner tells the user.
     OutputIncomplete,
@@ -577,7 +586,28 @@ impl TerminalView {
     }
 
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        let item = cx.read_from_clipboard();
+        let text = item
+            .as_ref()
+            .and_then(|item| item.text())
+            .filter(|text| !text.is_empty());
+        // A picture and no text: a screenshot. Text comes first, because a
+        // program that copies text may offer a picture of it as well.
+        if text.is_none() {
+            let image = item.as_ref().and_then(|item| {
+                item.entries().iter().find_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some(image),
+                    _ => None,
+                })
+            });
+            if let Some(image) = image {
+                cx.emit(TerminalViewEvent::PasteImage {
+                    bytes: image.bytes.clone(),
+                    format: image.format,
+                });
+                return;
+            }
+        }
         self.request_paste(text, cx);
     }
 
@@ -1021,6 +1051,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::scroll_page_up))
             .on_action(cx.listener(Self::scroll_page_down))
             .on_action(cx.listener(Self::open_search))
+            .on_drop(cx.listener(|_, files: &ExternalPaths, _, cx| {
+                cx.emit(TerminalViewEvent::FilesDropped(files.paths().to_vec()));
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .font_family(FONT_FAMILY)
             .text_size(px(FONT_SIZE))

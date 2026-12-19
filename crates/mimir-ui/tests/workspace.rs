@@ -14,7 +14,7 @@ use gpui::{
 use mimir_core::access::{Carried, ClientInfo, Confirmation, Refusal, Role};
 use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response, UploadSource};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
@@ -43,6 +43,10 @@ struct FakeCore {
     keys: RefCell<Vec<SshKey>>,
     /// What a pane shows when it is read.
     content: RefCell<String>,
+    /// Why the host does not take a file, if it does not.
+    upload_fails: RefCell<Option<String>>,
+    /// Whether an upload never comes to an end.
+    upload_hangs: Cell<bool>,
 }
 
 impl FakeCore {
@@ -59,7 +63,20 @@ impl FakeCore {
 
 impl CoreClient for FakeCore {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        if matches!(request, Request::UploadToPane { .. }) && self.upload_hangs.get() {
+            self.requests.borrow_mut().push(request);
+            return Box::pin(std::future::pending());
+        }
         let response = match &request {
+            Request::UploadToPane { .. } => match self.upload_fails.borrow().clone() {
+                Some(message) => Response::Error {
+                    code: ErrorCode::Unavailable,
+                    message,
+                },
+                None => Response::Uploaded {
+                    path: "/home/dev/.cache/mimir/paste/drop-1-ab-shot.png".into(),
+                },
+            },
             Request::OpenPane { .. } if self.opening_fails.get() => Response::Error {
                 code: ErrorCode::Spawn,
                 message: "no such program".into(),
@@ -3789,4 +3806,202 @@ fn a_question_about_a_pane_that_is_isolated_or_gone_is_answered_with_no(cx: &mut
     assert_eq!(answered(&mut isolated), Some(false));
     assert_eq!(answered(&mut missing), Some(false));
     assert_eq!(question(&mut setup), None);
+}
+
+// ---------------------------------------------------------------------------
+// Files and pictures for a pane: on a host they are put there, on this
+// machine a file has a path already.
+
+/// Drops files from another program onto a pane.
+fn drop_files(setup: &mut Setup, pane: u64, paths: &[&str]) {
+    let position = setup.pane_bounds(pane).center();
+    let paths: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
+    setup.cx.simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths(paths.into()),
+    });
+    setup
+        .cx
+        .simulate_event(gpui::FileDropEvent::Submit { position });
+    setup.cx.run_until_parked();
+}
+
+fn picture() -> Vec<u8> {
+    b"\x89PNG not a real picture".to_vec()
+}
+
+fn put_picture_into_the_clipboard(setup: &mut Setup, format: gpui::ImageFormat) {
+    let image = gpui::Image::from_bytes(format, picture());
+    setup
+        .cx
+        .write_to_clipboard(ClipboardItem::new_image(&image));
+}
+
+fn notice_of(setup: &mut Setup) -> Option<String> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    })
+}
+
+fn file(pane: u64, path: &str) -> Request {
+    Request::UploadToPane {
+        pane: PaneId(pane),
+        source: UploadSource::File { path: path.into() },
+    }
+}
+
+#[gpui::test]
+fn files_dropped_on_a_pane_on_a_host_are_put_on_that_host(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+
+    drop_files(
+        &mut setup,
+        3,
+        &["/home/dev/shot one.png", "/home/dev/notes.txt"],
+    );
+
+    // One after the other, each as it is: the core gives the names on the
+    // host and types the paths into the pane.
+    assert_eq!(
+        setup.core.take(),
+        [
+            file(3, "/home/dev/shot one.png"),
+            file(3, "/home/dev/notes.txt")
+        ]
+    );
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn files_dropped_on_a_pane_of_this_machine_only_get_their_paths_typed(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    drop_files(
+        &mut setup,
+        1,
+        &[
+            "/home/dev/shot one.png",
+            "/home/dev/it's.txt",
+            "/srv/a-b_c.d",
+        ],
+    );
+
+    // Each path is one word for a shell; nothing is copied anywhere.
+    assert_eq!(
+        setup.core.take(),
+        [Request::Paste {
+            pane: PaneId(1),
+            text: r"'/home/dev/shot one.png' '/home/dev/it'\''s.txt' /srv/a-b_c.d".to_owned(),
+            confirmed: true,
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_picture_in_the_clipboard_is_pasted_into_a_pane_on_a_host_as_a_file_there(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    put_picture_into_the_clipboard(&mut setup, gpui::ImageFormat::Png);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-v");
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::UploadToPane {
+            pane: PaneId(3),
+            source: UploadSource::Image {
+                bytes: picture(),
+                extension: "png".to_owned(),
+            },
+        }]
+    );
+}
+
+#[gpui::test]
+fn text_in_the_clipboard_is_pasted_as_text_on_a_host_as_everywhere(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("ls -la".to_owned()));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-v");
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::Paste {
+            pane: PaneId(3),
+            text: "ls -la".to_owned(),
+            confirmed: false,
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_picture_for_a_pane_of_this_machine_goes_nowhere_and_the_window_says_why(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    put_picture_into_the_clipboard(&mut setup, gpui::ImageFormat::Png);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-v");
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), []);
+    assert!(notice_of(&mut setup).is_some());
+}
+
+#[gpui::test]
+fn a_kind_of_picture_that_is_not_put_on_hosts_is_said_and_not_sent(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+    put_picture_into_the_clipboard(&mut setup, gpui::ImageFormat::Svg);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-v");
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), []);
+    assert!(notice_of(&mut setup).is_some());
+}
+
+#[gpui::test]
+fn an_upload_that_fails_is_said_with_its_reason(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    *setup.core.upload_fails.borrow_mut() = Some("the host is not connected".to_owned());
+
+    drop_files(&mut setup, 3, &["/home/dev/shot.png"]);
+
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("the host is not connected"), "{notice}");
+    // The pane no longer says that something is on its way.
+    let (rows, _) = sidebar_of(&mut setup);
+    let label = &rows.iter().find(|(pane, _)| *pane == 3).expect("listed").1;
+    assert!(!label.contains("uploading"), "{label}");
+}
+
+#[gpui::test]
+fn while_a_file_is_on_its_way_the_pane_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.core.upload_hangs.set(true);
+
+    drop_files(&mut setup, 3, &["/home/dev/large.bin"]);
+
+    let (rows, _) = sidebar_of(&mut setup);
+    let label = &rows.iter().find(|(pane, _)| *pane == 3).expect("listed").1;
+    assert!(label.contains("uploading"), "{label}");
+    // The other panes say nothing of the kind.
+    assert!(!rows[0].1.contains("uploading"));
 }

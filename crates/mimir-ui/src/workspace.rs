@@ -7,19 +7,20 @@
 //! themselves, and the core hears of none of it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     actions, div, fill, font, outline, point, prelude::*, px, relative, rgb, rgba, size,
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, SharedString, Style,
-    Subscription, TextAlign, TextRun, Window,
+    HitboxBehavior, ImageFormat, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
+    SharedString, Style, Subscription, TextAlign, TextRun, Window,
 };
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response, UploadSource};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
@@ -363,6 +364,8 @@ pub struct Workspace {
     /// The panes no AI client is told about. Only the user changes this,
     /// here in the window.
     isolated: HashSet<PaneId>,
+    /// How many files are on their way to the host of a pane.
+    uploads: HashMap<PaneId, usize>,
     /// What AI clients ask to do and the user has not answered yet, the
     /// oldest first.
     questions: VecDeque<access::Question>,
@@ -417,6 +420,7 @@ impl Workspace {
             pane_hosts: HashMap::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
+            uploads: HashMap::new(),
             questions: VecDeque::new(),
             ai: None,
             ai_state: AiState::default(),
@@ -595,6 +599,14 @@ impl Workspace {
                 label
             }
         })
+        .map(|label| {
+            // So does a pane that something is being put on the host of.
+            if self.uploads.contains_key(&pane) {
+                t!("pane.uploading", title = label).into_owned()
+            } else {
+                label
+            }
+        })
     }
 
     /// The panes no AI client is told about, in the order they were
@@ -603,6 +615,99 @@ impl Workspace {
         let mut panes: Vec<PaneId> = self.isolated.iter().copied().collect();
         panes.sort_unstable();
         panes
+    }
+
+    /// Takes the notice away, as a click on it does.
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Files that were dropped onto a pane. On a host each is put there
+    /// and the core types its path into the pane. On this machine a file
+    /// has a path already: the paths are typed, each as one word for a
+    /// shell, and nothing is copied.
+    fn take_files(&mut self, pane: PaneId, files: &[PathBuf], cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        if self.pane_hosts.contains_key(&pane) {
+            for file in files {
+                let source = UploadSource::File {
+                    path: file.to_string_lossy().into_owned(),
+                };
+                self.upload(pane, source, cx);
+            }
+            return;
+        }
+        let words: Vec<String> = files
+            .iter()
+            .map(|file| shell_word(&file.to_string_lossy()))
+            .collect();
+        drop(self.client.send(Request::Paste {
+            pane,
+            text: words.join(" "),
+            confirmed: true,
+        }));
+    }
+
+    /// A picture the user pasted. On a host it becomes a file there; on
+    /// this machine Mimir writes no file for it, and says so.
+    fn take_picture(
+        &mut self,
+        pane: PaneId,
+        bytes: &[u8],
+        format: ImageFormat,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pane_hosts.contains_key(&pane) {
+            self.notice = Some(t!("notice.picture_local").into_owned());
+            cx.notify();
+            return;
+        }
+        let extension = match format {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::Webp => "webp",
+            ImageFormat::Gif => "gif",
+            ImageFormat::Bmp => "bmp",
+            _ => {
+                self.notice = Some(t!("notice.picture_kind").into_owned());
+                cx.notify();
+                return;
+            }
+        };
+        let source = UploadSource::Image {
+            bytes: bytes.to_vec(),
+            extension: extension.to_owned(),
+        };
+        self.upload(pane, source, cx);
+    }
+
+    /// Asks the core to put something on the host of a pane. While it is
+    /// on its way the pane says so; a failure is said with its reason.
+    fn upload(&mut self, pane: PaneId, source: UploadSource, cx: &mut Context<Self>) {
+        *self.uploads.entry(pane).or_default() += 1;
+        self.update_sidebar(cx);
+        cx.notify();
+        let response = self.client.send(Request::UploadToPane { pane, source });
+        cx.spawn(async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(count) = this.uploads.get_mut(&pane) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        this.uploads.remove(&pane);
+                    }
+                }
+                if let Response::Error { message, .. } = response {
+                    this.notice = Some(t!("notice.upload_failed", reason = message).into_owned());
+                }
+                this.update_sidebar(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Isolates a pane from AI clients or ends its isolation, and says so
@@ -902,6 +1007,7 @@ impl Workspace {
         self.pane_hosts.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
+        self.uploads.remove(&id);
         if self.zoomed == Some(id) {
             self.zoomed = None;
         }
@@ -1613,6 +1719,10 @@ impl Workspace {
                 self.notice = Some(t!("notice.output_incomplete").into_owned());
                 cx.notify();
             }
+            TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
+            TerminalViewEvent::PasteImage { bytes, format } => {
+                self.take_picture(pane, bytes, *format, cx)
+            }
             TerminalViewEvent::Paste { text, confirmed } => {
                 let response = self.client.send(Request::Paste {
                     pane,
@@ -2229,6 +2339,17 @@ pub fn digit_of_shifted_key(key: &str, layout: &str) -> Option<usize> {
         .iter()
         .find(|(name, _)| layout.contains(name))?;
     Some(row.chars().position(|other| other == sign)? + 1)
+}
+
+/// A path as one word for a shell: as it is if it has only plain
+/// characters, in single quotes otherwise.
+fn shell_word(text: &str) -> String {
+    let plain = |character: char| character.is_ascii_alphanumeric() || "/._-+".contains(character);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// The side across from a side.
