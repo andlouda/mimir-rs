@@ -823,6 +823,38 @@ Entscheidung:
 
 **Noch offen:** Hosts mit tmux zwischen 3.2 und 3.3a (geprüft ist nur 3.3a); wie sich ein Abbruch der Verbindung im Client zeigt und wie das Pane danach wieder in seine Sitzung kommt.
 
+## Probe 10: tmux stürzt ab, wenn es einem Client etwas mitteilt, der sich gerade anmeldet (20. Dezember 2026)
+
+**Anlass:** Ein Test, der mehrere Sitzungen gleichzeitig auf einem "Host" anlegte, scheiterte mit `server exited unexpectedly`. Die Frage war, ob das ein Wettlauf in Mimir ist oder in tmux.
+
+**Rechner:** der Raspberry Pi 5 aus Probe 1, tmux 3.3a (Debian 12, Paket `3.3a-3`).
+
+**Befehle:** alle gegen einen Wegwerf-Server mit eigenem Socket in einem temporären Verzeichnis (`tmux -S <dir>/sock -f /dev/null`), nie gegen den Server des Nutzers.
+
+- Vier Clients im Steuermodus zugleich, jeder mit `new-session` auf einem Server, der noch nicht läuft: alle vier bekommen `%exit server exited unexpectedly`, der Server ist danach weg.
+- Dasselbe auf einem Server, der schon mit einer Sitzung läuft: in zwei von drei Versuchen ist der Server danach weg, **mit der Sitzung, die vorher lief**.
+- Der Server im Vordergrund (`tmux -D`) unter denselben Bedingungen: Ende mit Status 139, also ein Speicherzugriffsfehler. Unter `gdb` bestätigt (`SIGSEGV`); das Paket hat keine Symbole.
+- Gegenproben, die den Server nicht beenden: vier gewöhnliche `new-session -d` zugleich; vier Steuermodus-Clients, die zugleich bestehende Sitzungen betreten; vier Steuermodus-Clients, die zugleich `new-session` unter einem schon vergebenen Namen verlangen (dreimal); vier Steuermodus-Clients mit 0,3 Sekunden Abstand.
+- Quelltext von tmux gelesen (über einen Unteragenten, die Dateien von `github.com/tmux/tmux`): In 3.3a, 3.4, 3.5a und 3.6 beginnt `control_write` mit `cs = c->control_state` und greift ohne Prüfung darauf zu; `CONTROL_SHOULD_NOTIFY_CLIENT` prüft in 3.3a nur das Kennzeichen "Steuermodus". Im Entwicklungsstand vom Dezember 2026 steht in `control_write` `if (cs == NULL) return;`, und das Makro prüft `control_state != NULL`. In welcher Version das zuerst erschien, steht in den gelesenen Dateien nicht.
+
+**Beobachtung:** tmux teilt jedem Steuermodus-Client mit, wenn eine Sitzung, ein Fenster oder ein Client kommt, geht oder seine Größe ändert. Ein Client trägt das Kennzeichen "Steuermodus" schon, bevor sein Zustand dafür angelegt ist. Trifft eine Mitteilung in diese Lücke, greift tmux auf einen Nullzeiger zu, und der Server endet mit allen seinen Sitzungen. Die Lücke ist kurz, wird aber sicher getroffen, wenn mehrere Clients im selben Augenblick ankommen.
+
+Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Mitteilungen löst Mimir selbst ständig aus (Pane öffnen, schließen, Größe ändern, einfügen). Ohne Gegenmaßnahme kann das Öffnen eines Panes, während ein Nachbar seine Größe ändert, oder das gleichzeitige Öffnen zweier Panes alle Sitzungen dieses tmux-Servers beenden, lokal wie auf einem Host. Bemerkt hat das bisher niemand, weil das Zeitfenster im gewöhnlichen Gebrauch selten getroffen wird; der Stresstest traf es in zwei von drei Läufen.
+
+**Entscheidung:**
+
+- Die Clients, die Mimir an einem tmux-Server hat, gehen einander aus dem Weg (`crates/mimir-core/src/tmux.rs`, `Server` und `Turn`): Es meldet sich immer nur ein Client an oder ab. Solange sich einer anmeldet, schreibt kein anderer etwas an den Server; was er zu sagen hat, wartet. Vor dem Start des neuen Clients bekommt tmux 30 Millisekunden, um zu verarbeiten, was vorher geschrieben wurde. Ein Client, der nach dem Schließen seiner Leitungen nicht binnen 300 Millisekunden endet, wird beendet (vorher blieb er bis zu fünf Sekunden unbemerkt stehen).
+- Neue Sitzungen schalten `automatic-rename` und `allow-rename` ab: Das Umbenennen von Fenstern nach dem laufenden Programm war die häufigste Mitteilung, die tmux von sich aus verschickt, und Mimir braucht die Namen nicht.
+- Reißt ein Server einem Client trotzdem weg (`server exited unexpectedly`), versucht die neue Sitzung es nach einer Pause wieder, bis zu viermal.
+- Tests: `sessions_started_at_the_same_moment_on_a_server_that_does_not_run_yet_all_start` (sechs Runden zu vier) und `sessions_that_run_survive_new_ones_that_are_started_at_the_same_moment` (vier Runden zu fünf, die laufende Sitzung antwortet danach noch), zehnmal hintereinander bestanden; vor der Änderung scheiterte der erste in drei von drei Läufen.
+
+**Was bleibt:**
+
+- Mitteilungen, die Mimir nicht auslöst, kann es nicht zurückhalten: ein Programm, das in genau dem Augenblick endet, in dem sich ein anderes Pane anmeldet, oder ein zweites Mimir (ein anderes Gerät) am selben Server. Das Zeitfenster ist wenige Millisekunden lang.
+- Die Pause von 30 Millisekunden ist eine Annahme über die Geschwindigkeit des Hosts, kein Beweis. Sauberer wäre, vor einer Anmeldung zu warten, bis tmux alles beantwortet hat, was Mimirs Clients geschrieben haben.
+- Betroffen ist jeder Host mit tmux bis mindestens 3.6. Die Mindestversion 3.2 bleibt; eine Version, ab der die Maßnahmen entfallen können, ist nicht bestimmt.
+- Ein Fehlerbericht an Debian (das Paket 3.3a-3 enthält die Korrektur nicht) wäre sinnvoll; er wartet wie der zu V3D auf das Ja des Nutzers.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |

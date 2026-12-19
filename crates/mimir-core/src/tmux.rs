@@ -30,7 +30,7 @@
 //! [`Tmux`] has the shape of [`crate::pty::Pty`], with the same events, sizes
 //! and errors, so that a pane can use either.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::future::pending;
 use std::io;
@@ -38,11 +38,12 @@ use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, OwnedMutexGuard};
 use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::pty::{Exit, PtyError, PtyEvent, PtySize};
@@ -81,6 +82,28 @@ const START_PATIENCE: Duration = Duration::from_secs(30);
 const ASK_PATIENCE: Duration = Duration::from_secs(2);
 /// How long tmux gets to take the input that is left and to end a client.
 const LEAVE_PATIENCE: Duration = Duration::from_secs(5);
+/// How long a client gets to end by itself once its pipes are closed.
+const EXIT_PATIENCE: Duration = Duration::from_millis(300);
+/// How long tmux gets to take what the clients wrote before they heard
+/// that another client signs on.
+const SETTLE: Duration = Duration::from_millis(30);
+/// How often a new session is tried when the server went away under its
+/// client, and how long the first pause before another try is; each later
+/// pause is longer by as much.
+const START_TRIES: u32 = 4;
+const START_PAUSE: Duration = Duration::from_millis(150);
+
+/// Whether tmux turned a client away because its server went away at that
+/// moment. The words are tmux's own.
+fn met_a_starting_server(reason: &str) -> bool {
+    [
+        "server exited unexpectedly",
+        "no server running",
+        "lost server",
+    ]
+    .iter()
+    .any(|words| reason.contains(words))
+}
 /// After the client has ended: how long to wait for more of what it wrote,
 /// and how much of it to take at most. What a client that has ended wrote
 /// is in the pipe already, and a pipe does not hold much.
@@ -256,6 +279,34 @@ impl TmuxCommand {
                 .is_none_or(|directory| directory.is_dir())
     }
 
+    /// Whether the program that is to be started is there: tmux, or with a
+    /// transport the program that reaches the other machine. A program
+    /// without a directory in its name is looked for where the system
+    /// looks for programs.
+    fn find_program(&self) -> Result<(), TmuxError> {
+        let program: &OsStr = match &self.transport {
+            Some(transport) => transport
+                .first()
+                .map_or(OsStr::new(""), OsString::as_os_str),
+            None => &self.tmux,
+        };
+        let named = Path::new(program);
+        let found = if named.components().count() > 1 {
+            named.is_file()
+        } else {
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|directory| directory.join(named).is_file())
+            })
+        };
+        if found {
+            Ok(())
+        } else {
+            Err(TmuxError::NotFound {
+                program: program.to_string_lossy().into_owned(),
+            })
+        }
+    }
+
     /// The changes to the environment with the last word on every variable.
     fn environment(&self) -> Vec<(&OsString, Option<&OsString>)> {
         let mut changes: Vec<(&OsString, Option<&OsString>)> = Vec::new();
@@ -273,8 +324,8 @@ impl TmuxCommand {
             Start::Create => {
                 let environment = self.environment();
                 let removed = environment.iter().filter(|(_, value)| value.is_none());
-                // The three settings and the new session.
-                4 + removed.count()
+                // The five settings and the new session.
+                6 + removed.count()
             }
         }
     }
@@ -307,7 +358,13 @@ impl TmuxCommand {
                 command.arg(self.history_limit.to_string());
                 // tmux only keeps the session; it shows and handles nothing.
                 command.args([";", "set-option", "-g", "status", "off"]);
-                command.args([";", "set-option", "-g", "mouse", "off", ";"]);
+                command.args([";", "set-option", "-g", "mouse", "off"]);
+                // tmux tells every control client when it renames a window
+                // after the program in it, which is all the time. Mimir
+                // has no use for the names, and news at the wrong moment
+                // can end the server (see `Server`).
+                command.args([";", "set-option", "-wg", "automatic-rename", "off"]);
+                command.args([";", "set-option", "-wg", "allow-rename", "off", ";"]);
                 for (name, _) in environment.iter().filter(|(_, value)| value.is_none()) {
                     command.args(["set-environment", "-g", "-u"]);
                     command.arg(name).arg(";");
@@ -484,7 +541,9 @@ impl Tmux {
         } else {
             Start::Attach
         };
-        let client = Client::start(&command, start, size)?;
+        // The client waits for its turn to sign on (see `Server`); here it
+        // is only made sure that the program to start is there at all.
+        command.find_program()?;
 
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
         let (input, input_receiver) = mpsc::channel(INPUT_QUEUE);
@@ -496,8 +555,9 @@ impl Tmux {
             end: end_receiver,
             events,
             wish: None,
+            turn: None,
         };
-        tokio::spawn(run(command, client, start, size, links));
+        tokio::spawn(run(command, start, size, links));
         Ok((
             Self {
                 input,
@@ -610,6 +670,105 @@ struct Links {
     events: mpsc::Sender<PtyEvent>,
     /// `None` as long as the owner holds the handle.
     wish: Option<Wish>,
+    /// Held while this client signs on, until tmux has named its session:
+    /// see [`Server`].
+    turn: Option<Turn>,
+}
+
+/// What the clients this program has on one tmux server share.
+///
+/// tmux can crash when it tells a control client something at the moment
+/// that client is still signing on: between saying that it is a control
+/// client and being set up as one. Every session of the server ends with
+/// such a crash (probe 10; seen with tmux 3.3a). tmux tells its control
+/// clients whenever a session, a window or a client comes, goes or changes
+/// its size, so the news that one client of Mimir causes can hit another
+/// client of Mimir that is just signing on: a pane that is opened while
+/// its neighbour gets a new size, two panes that are opened at once, a
+/// pane that is closed while another comes back.
+///
+/// So the clients of one server keep out of each other's way:
+///
+/// - One client at a time signs on or ends ([`Turn`]).
+/// - While one signs on, no other client writes anything to the server.
+///   What they have to say waits a moment.
+///
+/// What other programs do to the server at that moment is not Mimir's to
+/// hold back. A new session also turns off the news tmux makes by itself
+/// most often: renaming windows after the program that runs in them.
+struct Server {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// Whether a client is signing on right now.
+    signing_on: watch::Sender<bool>,
+}
+
+/// The server of this command: the way to its machine and its socket.
+fn server_of(command: &TmuxCommand) -> Arc<Server> {
+    static SERVERS: OnceLock<std::sync::Mutex<HashMap<String, Arc<Server>>>> = OnceLock::new();
+    let name = format!(
+        "{:?}\0{:?}\0{}",
+        command.transport, command.socket_path, command.socket_name
+    );
+    let mut servers = SERVERS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let server = servers.entry(name).or_insert_with(|| {
+        Arc::new(Server {
+            turn: Arc::default(),
+            signing_on: watch::channel(false).0,
+        })
+    });
+    Arc::clone(server)
+}
+
+/// The turn to sign on to a server or to end a client there. While it is
+/// held nobody else of this program does either.
+struct Turn {
+    server: Arc<Server>,
+    /// Whether this turn is one to sign on: then the others are silent
+    /// until it is given back.
+    signs_on: bool,
+    _held: OwnedMutexGuard<()>,
+}
+
+impl Turn {
+    /// Waits for the turn. One that signs on also tells the other clients
+    /// to be silent and gives tmux a moment to take what they wrote before
+    /// they heard.
+    async fn take(server: &Arc<Server>, signs_on: bool) -> Self {
+        let held = Arc::clone(&server.turn).lock_owned().await;
+        let turn = Self {
+            server: Arc::clone(server),
+            signs_on,
+            _held: held,
+        };
+        if signs_on {
+            server.signing_on.send_replace(true);
+            tokio::time::sleep(SETTLE).await;
+        }
+        turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.signs_on {
+            self.server.signing_on.send_replace(false);
+        }
+    }
+}
+
+/// Starts a client when it is its turn, and works with it until it has
+/// ended.
+async fn begin(command: &TmuxCommand, start: Start, size: PtySize, links: &mut Links) -> Served {
+    links.turn = Some(Turn::take(&server_of(command), true).await);
+    let served = match Client::start(command, start, size) {
+        Ok(client) => serve(command, client, start, size, links).await,
+        Err(error) => Served::NotStarted(error.to_string()),
+    };
+    links.turn = None;
+    served
 }
 
 /// A running tmux client in control mode and its three pipes.
@@ -668,7 +827,7 @@ enum End {
     Unheard,
 }
 
-async fn run(command: TmuxCommand, first: Client, start: Start, size: PtySize, mut links: Links) {
+async fn run(command: TmuxCommand, start: Start, size: PtySize, mut links: Links) {
     let mut failures = Vec::new();
     if start == Start::Attach {
         // Only a missing directory makes `Tmux::spawn` skip the new session.
@@ -676,21 +835,30 @@ async fn run(command: TmuxCommand, first: Client, start: Start, size: PtySize, m
             failures.push(format!("{} is not a directory", directory.display()));
         }
     }
-    let served = match (start, serve(&command, first, start, size, &mut links).await) {
-        (Start::Create, Served::NotStarted(reason)) => {
-            failures.push(reason);
-            if links.wish == Some(Wish::Detach) {
-                // The owner has left; there is nothing to leave running.
-                Served::Over
-            } else {
-                // Most of the time the session is there already.
-                match Client::start(&command, Start::Attach, size) {
-                    Ok(client) => serve(&command, client, Start::Attach, size, &mut links).await,
-                    Err(error) => Served::NotStarted(error.to_string()),
-                }
-            }
+    let mut served = begin(&command, start, size, &mut links).await;
+    let mut tries = 1;
+    let served = loop {
+        let reason = match (start, served) {
+            (Start::Create, Served::NotStarted(reason)) => reason,
+            (_, served) => break served,
+        };
+        if links.wish == Some(Wish::Detach) {
+            // The owner has left; there is nothing to leave running.
+            break Served::Over;
         }
-        (_, served) => served,
+        // The server went away under this client: something told it news
+        // while the client signed on (see `Server`; the turns keep the
+        // clients of this program apart, not those of another). The
+        // session is not there, and after a moment a server takes it.
+        if tries < START_TRIES && met_a_starting_server(&reason) && links.wish.is_none() {
+            tokio::time::sleep(START_PAUSE * tries).await;
+            tries += 1;
+            served = begin(&command, Start::Create, size, &mut links).await;
+            continue;
+        }
+        failures.push(reason);
+        // Most of the time the session is there already.
+        break begin(&command, Start::Attach, size, &mut links).await;
     };
     let trouble = match served {
         Served::Over => None,
@@ -774,6 +942,9 @@ async fn serve(
     let start_deadline = Instant::now() + START_PATIENCE;
     let ask_deadline = Instant::now() + ASK_PATIENCE;
     let mut leave_deadline: Option<Instant> = None;
+    let server = server_of(command);
+    let mut silence = server.signing_on.subscribe();
+    let mut silence_open = true;
 
     let end = loop {
         if let Some(reason) = stream.failure.take() {
@@ -786,6 +957,13 @@ async fn serve(
         // The wish to end waits until tmux has named the session: before
         // that there is nothing to kill, and nothing left half started.
         let identity = stream.identity;
+        if identity.is_some() {
+            // tmux has named the session: this client has signed on, and
+            // the others may speak again.
+            links.turn = None;
+        }
+        // While another client signs on, this one writes nothing.
+        let may_write = links.turn.is_some() || !*silence.borrow();
         match (identity, links.wish) {
             (None, _) => {
                 let now = Instant::now();
@@ -913,8 +1091,10 @@ async fn serve(
             _ = child.wait() => break End::Gone,
             () = alarm => {}
             changed = links.size.changed(), if size_open => size_open = changed.is_ok(),
+            // Only to look again at whether this client may write.
+            changed = silence.changed(), if silence_open => silence_open = changed.is_ok(),
             result = stdin.write(&commands[written..]),
-                if stdin_open && written < commands.len() =>
+                if stdin_open && may_write && written < commands.len() =>
             {
                 match result {
                     Ok(count) if count > 0 => written += count,
@@ -968,6 +1148,15 @@ async fn serve(
                 _ => complaining = false,
             },
         }
+    };
+
+    // A client that ends is news for every other client of the server. It
+    // ends when no client is signing on, and none signs on until it has
+    // gone. A client that has ended by itself is past that.
+    let _turn = match (links.turn.take(), &end) {
+        (Some(own), _) => Some(own),
+        (None, End::Gone) => None,
+        (None, _) => Some(Turn::take(&server, false).await),
     };
 
     // A paste that did not get to its end may have left its buffer on the
@@ -1058,10 +1247,13 @@ async fn serve(
     };
 
     // Without its pipes the client leaves. A session goes on without it.
+    // A client that does not leave at once is ended: nothing it could
+    // still do is of use, and while it is there no other client of the
+    // server signs on.
     drop(stdin);
     drop(stdout);
     drop(stderr);
-    if timeout(LEAVE_PATIENCE, child.wait()).await.is_err() {
+    if timeout(EXIT_PATIENCE, child.wait()).await.is_err() {
         let _ = child.start_kill();
         let _ = child.wait().await;
     }
@@ -2543,6 +2735,18 @@ mod tests {
                 "set-option",
                 "-g",
                 "mouse",
+                "off",
+                // No news about windows that are renamed by themselves
+                // (probe 10).
+                ";",
+                "set-option",
+                "-wg",
+                "automatic-rename",
+                "off",
+                ";",
+                "set-option",
+                "-wg",
+                "allow-rename",
                 "off",
                 ";",
                 "set-environment",

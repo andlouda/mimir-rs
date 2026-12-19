@@ -902,6 +902,63 @@ async fn the_end_of_the_program_is_reported() {
 }
 
 #[tokio::test]
+async fn sessions_started_at_the_same_moment_on_a_server_that_does_not_run_yet_all_start() {
+    // Several panes of one host come back at once after a restart, and the
+    // first of them starts the tmux server. A client that meets a server
+    // which is just starting may be turned away; its session has to start
+    // all the same.
+    for round in 0..6 {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let spawned: Vec<_> = (0..4)
+            .map(|number| {
+                let name = format!("at-once-{number}");
+                let command = server.sh(&name, "stty -echo; printf ready; cat");
+                Tmux::spawn(command, SIZE).unwrap()
+            })
+            .collect();
+        for (number, (_tmux, mut events)) in spawned.into_iter().enumerate() {
+            // Says what the session wrote instead, if it did not start.
+            eprintln!("round {round}, session {number}");
+            output_until(&mut events, "ready").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sessions_that_run_survive_new_ones_that_are_started_at_the_same_moment() {
+    // tmux 3.3a crashes when several control clients make new sessions at
+    // once, and takes every session of the server with it (probe 10). A
+    // pane that is opened must never cost the programs of the others.
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let command = server.sh("was-there", "stty -echo; printf ready; cat");
+    let (running, mut running_events) = Tmux::spawn(command, SIZE).unwrap();
+    output_until(&mut running_events, "ready").await;
+
+    for round in 0..4 {
+        let spawned: Vec<_> = (0..5)
+            .map(|number| {
+                let name = format!("new-{round}-{number}");
+                let command = server.sh(&name, "stty -echo; printf ready; cat");
+                Tmux::spawn(command, SIZE).unwrap()
+            })
+            .collect();
+        for (number, (_tmux, mut events)) in spawned.into_iter().enumerate() {
+            eprintln!("round {round}, session {number}");
+            output_until(&mut events, "ready").await;
+        }
+    }
+
+    // The session from before is the one it was: its program answers.
+    assert!(server.has_session("was-there"));
+    running.write(b"still here\n".to_vec()).await.unwrap();
+    output_until(&mut running_events, "still here").await;
+}
+
+#[tokio::test]
 async fn a_session_that_cannot_start_says_why() {
     let Some(server) = Server::start() else {
         return;
