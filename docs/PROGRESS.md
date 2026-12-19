@@ -1,18 +1,19 @@
 # Fortschritt
 
 ## Stand
-Aktueller Meilenstein: 0
-Letzter Durchlauf: 19. Dezember 2026, Neustart nach dem Einfrieren des Rechners; Alle Proben bis auf den Versuch zu Probe 6 abgeschlossen, Versionen festgelegt. CI-Workflow und Fehlerbericht sind vorbereitet. Offen und beim Nutzer: Versuch zu Probe 6, Remote für die CI, Freigabe des Fehlerberichts.
+Aktueller Meilenstein: 1
+Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen anhalten, selbst nach "Sicherheit und Stabilität zuerst" entscheiden. Meilenstein 0 ist bis auf zwei Punkte fertig, die sein Ja brauchen (Remote für die CI, Einreichen des Fehlerberichts); die Abnahme von Meilenstein 0 durch den Nutzer steht aus. Meilenstein 1 hat begonnen.
 
 ## In Arbeit
-- (nichts; die drei offenen Punkte von Meilenstein 0 warten auf Antworten des Nutzers, siehe `BLOCKED.md`)
+- Lokale Panes über PTY: `mimir-proto` bekommt Pane-Kennung und die ersten Nachrichten, `mimir-core` startet eine Shell in einem PTY (`pty-process`, `tokio`), liefert die Ausgabe als Ereignisse und nimmt Eingabe und Größenänderung an. Tests zuerst, gegen echte Programme (`printf`, `cat`, `stty size`).
 
-## Vorbereitet, wartet auf den Nutzer
-- Probe 6: Dokumentation ausgewertet, Versuchsskript in `probe/hook-probe/`. Der Versuch braucht die Zustimmung des Nutzers.
-- CI: `.github/workflows/ci.yml` und `ci/run-in-container.sh` (dieselben Prüfungen lokal in Docker). Der Workflow lief noch nie; es fehlt ein Remote.
+## Wartet auf den Nutzer (hält nichts auf)
+- CI: `.github/workflows/ci.yml` und `ci/run-in-container.sh`. Der Workflow lief noch nie; es fehlt ein Remote.
 - V3D-Fehlerbericht: Entwurf in `probe/v3d-bug-report.md`, nicht eingereicht.
+- Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Leitlinie "Sicherheit und Stabilität zuerst" in `SPEC.md` und `CLAUDE.md`; offene Punkte danach entschieden (`BLOCKED.md`); Probe 6 nach Dokumentenlage abgeschlossen.
 - 19.12.2026 Mindestgröße des Gitters (zwei Spalten, eine Zeile) in `mimir-term`, Speichergrenze für alle von cargo gestarteten Programme.
 - 19.12.2026 Versionen: alle Bausteine in `docs/VERSIONS.md` festgelegt und gegen crates.io geprüft, Rust in `rust-toolchain.toml` gepinnt; der ganze Satz löst auf und besteht `cargo check` auf dem Pi ohne zusätzliche Systempakete.
 - 19.12.2026 Probe 3: Agenten-Antworten als Markdown mit Auswahl über Blockgrenzen; Abnahmetest 3 besteht mit simulierter Maus und im echten Fenster unter X11 und Wayland (`probe/markdown-probe.sh all`: 4 von 4).

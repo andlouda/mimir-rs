@@ -11,7 +11,7 @@ Immer nur ein Meilenstein gleichzeitig. Ein Meilenstein ist fertig, wenn sein Kr
 - [x] Probe 3: Textauswahl über Markdown (Ergebnis: mit GPUIs Textelement und eigenem Dokumentmodell lösbar, Abnahmetest 3 besteht im Prototyp)
 - [x] Probe 4: Zwischenablage unter Wayland und X11 (Text, Primary Selection, Bild) (Ergebnis: Text und Bild lesen gehen; Bild schreiben kann GPUI nicht und braucht Mimir nicht)
 - [x] Probe 5: tmux-Steuermodus mit Claude Code (Ergebnis: Steuermodus, kein Rückfall nötig)
-- [ ] Probe 6: Hook-Verhalten im Automodus
+- [x] Probe 6: Hook-Verhalten im Automodus (Ergebnis: nach Dokumentenlage blockiert der Hook in jedem Modus, mit `onFailure: "block"` auch bei Ausfall; der Versuch am echten Claude Code ist die erste Aufgabe von Meilenstein 4)
 - [x] Probe 7: `#[gpui::test]` ohne Fenster (Ergebnis: läuft ohne Bildschirm-Server)
 - [x] Cargo-Workspace nach dem Aufbau in `CLAUDE.md` anlegen
 - [ ] Automatische Builds und Tests für aarch64 und x86-64
@@ -74,6 +74,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 
 **Fertig, wenn:** ein unbekannter Befehl im Automodus auf die Antwort des Nutzers wartet und die Zeitleisten-Datei mit dem Format der Go-Version lesbar ist.
 
+- [ ] Versuch aus Probe 6 am installierten Claude Code (`probe/hook-probe/`, braucht die Zustimmung des Nutzers); vorher gilt die Einmal-Freigabe nicht als wirksam
 - [ ] `mimir-hook` und Installation der Hooks, lokal und auf SSH-Hosts, nur nach Erlaubnis
 - [ ] Rückkanal über SSH: zurückgeleiteter Socket, Rückfall Postfach-Verzeichnis
 - [ ] Einmal-Freigabe: Regeldatei je Host, Inbox-Eintrag mit vier Antworten, Blockieren bei Zeitablauf oder fehlendem Mimir

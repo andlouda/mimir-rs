@@ -1,21 +1,39 @@
-# Blockiert: Fragen an den Nutzer
+# Offene Fragen und Entscheidungen
 
-## Übersicht
+Seit dem 19. Dezember 2026 gilt: Die Arbeit bleibt nicht an Fragen stehen. Offene Fragen werden nach der Leitlinie "Sicherheit und Stabilität zuerst" entschieden und hier festgehalten; du kannst jede Entscheidung ändern. Nur was Push, Veröffentlichung, deine echten Zugänge oder `sudo` braucht, wartet auf dein ausdrückliches Ja.
 
-Meilenstein 0 braucht noch drei Antworten von dir; alles andere ist erledigt.
+## Wartet auf dein Ja
+
+Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 
 | Nr. | Punkt | Was fehlt |
 | --- | --- | --- |
-| 1 | Probe 6: Versuch mit Claude Code | deine Zustimmung oder dein eigener Lauf (Abschnitt unten) |
-| 2 | Automatische Builds und Tests | ein Remote für das Repository (Abschnitt "CI") |
-| 3 | Fehlerbericht zum V3D-Scrollfehler | deine Freigabe zum Einreichen (Abschnitt "Fehlerbericht") |
+| 1 | Versuch zu Probe 6 mit deiner Claude-Anmeldung (jetzt erste Aufgabe von Meilenstein 4) | "Agent darf" oder dein eigener Lauf (Abschnitt unten) |
+| 2 | Automatische Builds und Tests (Meilenstein 0) | ein Remote für das Repository (Abschnitt "CI") |
+| 3 | Fehlerbericht zum V3D-Scrollfehler (Meilenstein 0) | deine Freigabe zum Einreichen (Abschnitt "Fehlerbericht") |
+| 4 | FIDO2 und Passkeys im Secrets-Vault (Meilenstein 2) | `sudo apt install libudev-dev` auf dem Pi; bis dahin liegt FIDO2 hinter einem Cargo-Feature |
 
-Drei weitere Fragen betreffen spätere Meilensteine und halten jetzt nichts auf (Abschnitt "Für später").
+## Entschieden am 19. Dezember 2026
+
+| Frage | Entscheidung | Grund |
+| --- | --- | --- |
+| Probe 6 ohne Versuch abschließen? | Ja, nach Dokumentenlage. Der Versuch bleibt Pflicht, bevor die Einmal-Freigabe als wirksam gilt. | Der Bau sperrt im Fehlerfall ohnehin; der Versuch braucht deine Anmeldung. |
+| Einmal-Freigabe auf Hosts mit Claude Code vor 2.1.295? | Wird dort nicht angeboten. | Sie könnte dort nicht sperren, wenn Mimir fehlt. |
+| Wie grob darf "immer erlauben" sein? | Genauer Befehl. Gröbere Muster nur, wenn du sie selbst in die Regeldatei schreibst. | Kleinste Freigabe als Standard. |
+| Shell-Einstellungen für zsh? | Nur bash. | Für zsh bräuchte es Dateien auf dem Host. |
+| Anmeldung am späteren Sync-Server? | Passkey oder Hardware-Schlüssel; Passwort allein reicht nicht. Der Server sieht nur verschlüsselte Daten. | Zero Knowledge, Passkeys. |
+| FIDO2 jetzt oder später? | Gehört zum ersten Umfang (Meilenstein 2). | Passkeys sind Vorgabe. |
+| Gehashte Einträge in `known_hosts` importieren? | Ja, mit eigenem Namensvergleich. Die SHA-1-Verfahren der SSH-Bibliothek bleiben abgeschaltet. | Keine Altverfahren im Build. |
+| Syntaxhervorhebung in Codeblöcken? | Nein. | Steht nicht in der Spezifikation. |
+| Einfügen, wenn das Programm kein geklammertes Einfügen kann? | Einzeiliger Text direkt; mehrzeiliger Text erst nach Rückfrage im Pane. Escape und Strg+C werden aus eingefügtem Text entfernt. | Nichts wird abgeschickt, bevor du Enter drückst. |
+| Weiter mit Meilenstein 1, obwohl in Meilenstein 0 zwei Häkchen fehlen? | Ja. | Deine Vorgabe: nicht anhalten. |
+
+Noch nicht entschieden, weil eine Messung fehlt: der Standardwert der Wartezeit der Einmal-Freigabe (Meilenstein 4, nach dem Versuch aus Probe 6).
 
 ## Probe 6: Versuch mit Claude Code braucht deine Zustimmung
 
 **Seit:** 19. Dezember 2026
-**Betrifft:** Meilenstein 0, Probe 6 (Hook-Verhalten im Automodus); danach die Einmal-Freigabe in Meilenstein 4.
+**Betrifft:** die Einmal-Freigabe in Meilenstein 4 (erste Aufgabe dort). Probe 6 selbst ist nach Dokumentenlage abgeschlossen.
 
 ### Frage
 
@@ -101,15 +119,12 @@ Das Skript verweigert den Start innerhalb einer Claude-Code-Sitzung (Variable `C
 
 ### Antwort
 
-Bitte eine der drei:
+Bitte eine der zwei:
 
 1. "Ausgeführt": Du hast die Kernserie selbst gestartet; `probe/hook-probe/summary-2.1.353.txt` liegt vor.
 2. "Agent darf": Der nächste Durchlauf führt die Kernserie mit `PROBE6_ALLOW_NESTED=1` aus.
-3. "Nein": Probe 6 schließt nach Dokumentenlage; der Versuch wird die erste Aufgabe der Einmal-Freigabe in Meilenstein 4.
 
 Mit derselben Zustimmung ließe sich der offene Rest von Probe 5 klären: Claude Code in einer angemeldeten Sitzung im tmux-Steuermodus (laufende Antwort, Tool-Ausgaben).
-
-Dazu zwei kurze Entscheidungen für Meilenstein 4: Wie lange soll die Einmal-Freigabe standardmäßig auf deine Antwort warten (Claude Code selbst nimmt 600 Sekunden)? Und soll Mimir die Einmal-Freigabe auf Hosts mit Claude Code vor 2.1.295 gar nicht anbieten oder mit dem Hinweis, dass sie dort nicht blockiert, wenn Mimir fehlt?
 
 ## CI: Wo liegt das Repository?
 
@@ -138,11 +153,3 @@ Der Entwurf liegt in `probe/v3d-bug-report.md` (Englisch): Beschreibung, Umgebun
 2. Zwei Dinge kannst nur du am echten Bildschirm ergänzen, sie machen den Bericht deutlich besser: ein Bildschirmfoto oder kurzes Video der stehenbleibenden Zeilen, und ob der Fehler unter X11 ebenfalls auftritt (`WAYLAND_DISPLAY= cargo run --release` in `probe/`).
 
 Ohne Freigabe bleibt der Punkt offen; der Entwurf ist fertig.
-
-## Für später
-
-Diese Fragen halten Meilenstein 0 nicht auf. Sie stehen hier, damit sie vor dem jeweiligen Meilenstein beantwortet sind.
-
-1. **FIDO2 und `libudev-dev` (Meilenstein 2):** Die FIDO2-Crate braucht beim Bauen das Systempaket `libudev-dev`, das nicht in der Paketliste steht. Darf es dazu, oder kommt FIDO2 später und bleibt bis dahin hinter einem Cargo-Feature?
-2. **Gehashte Einträge in `known_hosts` (Meilenstein 2):** Die eingebaute SSH-Bibliothek liest sie nur mit einem Feature, das auch SHA-1-Verfahren in den Build holt. Braucht der Import aus der Go-Version gehashte Einträge?
-3. **Syntaxhervorhebung in Codeblöcken (Meilenstein 3):** Die Spezifikation nennt Codeblöcke mit Kopierknopf, aber keine Hervorhebung. Soll es sie geben? Sie kostet Bauzeit und Programmgröße.

@@ -1,6 +1,6 @@
 # Mimir in Rust: Spezifikation
 
-Stand: 18. Dezember 2026
+Stand: 19. Dezember 2026
 
 ## Ziel und Leitlinien
 
@@ -8,8 +8,9 @@ Die Rust-Version von Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Ho
 
 Grundlage ist die Durchsicht des Go-Codes (rund 31.000 Zeilen Go, 32.000 Zeilen Frontend) und 28 Fragen zum gewünschten Umfang.
 
-Fünf Leitlinien entscheiden im Zweifel:
+Sechs Leitlinien entscheiden im Zweifel:
 
+- **Sicherheit und Stabilität zuerst.** Mimir soll in sicherheitskritischen Umgebungen bis hin zum militärischen Einsatz tragen (Vorgabe vom 19. Dezember 2026). Im Zweifel gewinnt die sicherere und stabilere Lösung vor der bequemeren: bewährte Verfahren statt Eigenbau bei Kryptografie und Anmeldung, Zero Knowledge (kein Server und kein Dritter sieht Geheimnisse oder Terminal-Inhalt im Klartext), Passkeys und Hardware-Schlüssel vor Passwörtern, und im Fehlerfall sperren statt durchlassen. Diese Leitlinie geht den anderen vor.
 - **Agenten zuerst.** Jede Funktion muss dem Überblick über Agenten oder der Arbeit mit ihnen dienen. Der Admin-Werkzeugkasten der Go-Version (Vorlagen, Workflows, Playbooks) entfällt.
 - **Kopieren und Einfügen ist eine geprüfte Kernfunktion.** Jede Regel aus dem Abschnitt dazu hat einen automatischen Test; ein Fehler dort blockiert ein Release.
 - **Der Host bleibt sauber, wenn du es willst.** Eine SSH-Verbindung ohne tmux, ohne Hooks und ohne Dateien auf dem Host ist immer möglich.
@@ -131,6 +132,8 @@ Auswahl, Verlauf und Zwischenablage gehören immer Mimir, nie tmux und nie dem P
 ### Einfügen
 
 - **Text:** Strg+Shift+V, Rechtsklick und Mittelklick fügen immer als geklammertes Einfügen ein, damit mehrzeiliger Text nicht zeilenweise ausgeführt wird.
+- **Steuerzeichen:** Zeichen, mit denen eingefügter Text die Klammer verlassen oder Tasten auslösen könnte (Escape, Strg+C), werden vor dem Einfügen entfernt.
+- **Programme ohne geklammertes Einfügen:** Hat das Programm im Pane das geklammerte Einfügen nicht eingeschaltet, fügt Mimir einzeiligen Text direkt ein. Mehrzeiligen Text hält es zurück und fragt im Pane nach, bevor etwas gesendet wird; so gilt "nichts wird abgeschickt, bevor du Enter drückst" auch dort.
 - **Bilder zum SSH-Host:** Ein Bild in der Zwischenablage wird über die bestehende Verbindung nach `~/.cache/mimir/paste/` hochgeladen, der Pfad landet im Prompt. Der Pane-Kopf zeigt Fortschritt und Fehler. In der Go-Version schlug das unbemerkt fehl; hier ist ein stiller Fehler ein Release-Blocker.
 - **Dateien zum SSH-Host:** Eine auf das Pane gezogene Datei wird auf dieselbe Weise hochgeladen. Bei lokalen Panes wird nur der Pfad eingefügt.
 - **Schreiben in die Zwischenablage vom Host (OSC 52):** je Profil schaltbar, Standard aus. Lesen der Zwischenablage durch den Host ist nie erlaubt.
@@ -311,14 +314,14 @@ Aufwandsschätzungen fehlen bewusst: Sie hängen am Ergebnis von Meilenstein 0.
 **Offene Punkte:**
 
 - [ ] OpenCode über SSH: Datenbank über den Seitenkanal abfragen oder kopieren? Klärung in Meilenstein 3.
-- [ ] Einmal-Freigabe im Automodus: Laut Claude-Code-Dokumentation blockiert die Ablehnung eines Hooks in jedem Rechte-Modus, auch bei abgeschalteter Rechteprüfung (Probe 6 in `PROBE-RESULTS.md`). Die Bestätigung durch einen Versuch am installierten Claude Code steht aus und braucht deine Zustimmung (`BLOCKED.md`).
-- [ ] Einmal-Freigabe auf Hosts mit Claude Code vor 2.1.295: gar nicht anbieten, oder mit dem Hinweis, dass sie dort nicht blockiert, wenn Mimir fehlt?
-- [ ] Einmal-Freigabe: Standardwert der Wartezeit auf deine Antwort (Claude Code selbst nimmt 600 Sekunden).
+- [ ] Einmal-Freigabe im Automodus: Laut Claude-Code-Dokumentation blockiert die Ablehnung eines Hooks in jedem Rechte-Modus, auch bei abgeschalteter Rechteprüfung (Probe 6 in `PROBE-RESULTS.md`). Die Bestätigung durch einen Versuch am installierten Claude Code ist die erste Aufgabe von Meilenstein 4 und braucht deine Zustimmung (`BLOCKED.md`); vorher wird die Einmal-Freigabe nicht als wirksam ausgegeben.
+- [x] Einmal-Freigabe auf Hosts mit Claude Code vor 2.1.295: wird dort nicht angeboten, weil sie nicht sperren kann, wenn Mimir fehlt (entschieden am 19. Dezember 2026 nach der Leitlinie "Sicherheit und Stabilität zuerst").
+- [ ] Einmal-Freigabe: Standardwert der Wartezeit auf deine Antwort (Claude Code selbst nimmt 600 Sekunden). Wird in Meilenstein 4 nach dem Versuch aus Probe 6 festgelegt; bei Zeitablauf wird in jedem Fall gesperrt.
 - [ ] Einmal-Freigabe für OpenCode: Gibt es dort einen gleichwertigen Hook?
-- [ ] Shell-Einstellungen ohne Dateien für zsh: zsh liest seine Startdateien aus einem Verzeichnis. Entweder nur bash unterstützen oder für zsh ein temporäres Verzeichnis zulassen.
-- [ ] Muster der Einmal-Freigabe: Wie grob darf „immer erlauben“ sein, zum Beispiel `git *` oder nur `git status`?
+- [x] Shell-Einstellungen ohne Dateien für zsh: nur bash. Für zsh entsteht kein temporäres Verzeichnis auf dem Host (entschieden am 19. Dezember 2026; der Host bleibt sauber).
+- [x] Muster der Einmal-Freigabe: „Immer erlauben“ gilt für den genauen Befehl. Gröbere Muster wie `git *` entstehen nur, wenn du sie selbst in die Regeldatei schreibst; zusammengesetzte Befehle werden Teil für Teil geprüft (entschieden am 19. Dezember 2026).
 - [ ] Welches lokale Modell soll die eingebaute KI zuerst unterstützen, und auf welcher Hardware?
-- [ ] Sync-Server: Anmeldung per Passwort, Hardware-Key oder beidem?
+- [x] Sync-Server: Anmeldung mit Passkey oder Hardware-Schlüssel; ein Passwort allein reicht nicht. Der Server sieht nur verschlüsselte Daten (entschieden am 19. Dezember 2026).
 
 * [ ] Raspberry Pi: Reicht Software-Rendering auch mit vielen Panes und unter Last? Die erste Probe war sauber und flüssig, siehe Ergebnis der GPUI-Probe.
 * [ ] Surface mit ARM unter Linux: dieselbe Zed-Probe wie auf dem Pi, weil der Grafiktreiber dort ein anderer ist.

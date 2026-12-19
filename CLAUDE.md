@@ -11,6 +11,7 @@ Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Hosts. Es zeigt, was je
 
 ## Leitlinien (entscheiden im Zweifel)
 
+- **Sicherheit und Stabilität zuerst.** Mimir soll für sicherheitskritischen bis militärischen Einsatz taugen. Im Zweifel die sicherere und stabilere Lösung: bewährte Verfahren, Zero Knowledge, Passkeys und Hardware-Schlüssel, im Fehlerfall sperren. Geht den anderen Leitlinien vor.
 - **Agenten zuerst.** Jede Funktion dient dem Überblick über Agenten oder der Arbeit mit ihnen.
 - **Kopieren und Einfügen ist eine geprüfte Kernfunktion.** Jede Regel aus der Spezifikation hat einen automatischen Test.
 - **Der Host bleibt sauber, wenn der Nutzer es will.** SSH ohne tmux, ohne Hooks, ohne Dateien auf dem Host muss immer gehen.
@@ -113,4 +114,4 @@ Ob `#[gpui::test]` in GPUI 0.3.0 wirklich ohne Fenster auskommt, ist noch nicht 
 
 ## Offene Punkte
 
-Stehen am Ende von `docs/SPEC.md`. Wenn eine Aufgabe an einem offenen Punkt hängt: den Nutzer fragen, nicht raten.
+Stehen am Ende von `docs/SPEC.md`. Wenn eine Aufgabe an einem offenen Punkt hängt: nach der Leitlinie "Sicherheit und Stabilität zuerst" selbst entscheiden, Frage und Entscheidung in `docs/BLOCKED.md` und im Gedächtnis festhalten und weiterarbeiten (Vorgabe des Nutzers vom 19. Dezember 2026). Nur was eine Grenze aus `docs/LOOP-PROMPT.md` berührt (Push, Veröffentlichung, echte Zugänge des Nutzers, `sudo`), wartet auf seine ausdrückliche Antwort.

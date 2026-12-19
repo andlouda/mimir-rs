@@ -285,7 +285,7 @@ Vier Dinge, die die Umsetzung wissen muss:
 ## Probe 6: Hook-Verhalten im Automodus
 
 **Datum:** 18. und 19. Dezember 2026
-**Stand:** Nur die Dokumentation ist ausgewertet. Der Versuch mit Claude Code ist entworfen und ohne Claude Code durchgespielt, aber nicht ausgeführt: Er liefe mit der echten Anmeldung des Nutzers und braucht dessen Zustimmung (siehe `docs/BLOCKED.md`).
+**Stand:** Abgeschlossen nach Dokumentenlage (Entscheidung vom 19. Dezember 2026, siehe "Entscheidung"). Der Versuch mit Claude Code ist entworfen und ohne Claude Code durchgespielt, aber nicht ausgeführt: Er liefe mit der echten Anmeldung des Nutzers und braucht dessen Zustimmung (siehe `docs/BLOCKED.md`). Er ist die erste Aufgabe von Meilenstein 4.
 **Installierte Version:** `claude --version` meldet `2.1.353 (Claude Code)`.
 **Quelle:** offizielle Claude-Code-Dokumentation unter `https://code.claude.com/docs/en/`, abgerufen am 18. Dezember 2026 als Markdown-Fassung (`<Seite>.md`): `hooks`, `hooks-guide`, `permissions`, `permission-modes`, `settings`, `settings-reference`, `headless`, `cli-reference`, `sub-agents`, `code-mode`, `claude-directory`, `env-vars`, `authentication`, `plugins/mods/overview`. Dazu `claude --help` lokal.
 
@@ -554,7 +554,15 @@ Quelle: https://code.claude.com/docs/en/hooks#pretooluse
 
 Quelle: https://code.claude.com/docs/en/plugins/mods/overview#what-a-mod-can-reach
 
-### Vorläufige Entscheidung aus der Dokumentation
+### Entscheidung
+
+Am 19. Dezember 2026 hat der Nutzer vorgegeben, offene Fragen nach der Leitlinie "Sicherheit und Stabilität zuerst" zu entscheiden und nicht auf Antworten zu warten. Danach gilt:
+
+- Die Probe schließt mit der Auswertung der Dokumentation. Die Einmal-Freigabe wird mit einem `PreToolUse`-Hook gebaut, der im Fehlerfall sperrt (`"onFailure": "block"`).
+- Der Versuch am installierten Claude Code bleibt Pflicht, bevor Mimir die Einmal-Freigabe als wirksam ausgibt. Er ist die erste Aufgabe von Meilenstein 4 und läuft erst mit der Zustimmung des Nutzers, weil er dessen Anmeldung nutzt.
+- Auf Hosts mit Claude Code vor 2.1.295 bietet Mimir die Einmal-Freigabe nicht an.
+
+Die Punkte im Einzelnen:
 
 - Die Einmal-Freigabe ist mit einem `PreToolUse`-Hook umsetzbar. Die Dokumentation sagt ausdrücklich, dass eine Ablehnung in jedem Rechte-Modus blockiert, auch mit `--dangerously-skip-permissions`. Der offene Punkt der Spezifikation ist damit nach Dokumentenlage mit Ja beantwortet; die Bestätigung am installierten Claude Code 2.1.353 steht aus.
 - Die Vorgabe "Mimir nicht erreichbar oder Wartezeit abgelaufen, also blockiert" gilt nicht von selbst. Sie verlangt `"onFailure": "block"` am Hook-Eintrag und damit Claude Code ab 2.1.295 auf dem jeweiligen Host.
@@ -637,4 +645,4 @@ Kernserie: die ersten sieben Zeilen in beiden Modi, 14 Läufe. Zu beobachten je 
 
 | Nr. | Frage | Fertig, wenn |
 | --- | --- | --- |
-| 6 | Claude-Code-Hook vor Tool-Aufrufen im Automodus: Die Dokumentation ist ausgewertet (siehe oben), der Versuch steht aus | der Versuch aus `probe/hook-probe/` bestätigt oder widerlegt die Dokumentation am installierten Claude Code (wartet auf Zustimmung, `docs/BLOCKED.md`) |
+| - | keine; der Versuch zu Probe 6 ist nach Meilenstein 4 verlegt | - |

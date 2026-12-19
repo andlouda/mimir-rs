@@ -18,7 +18,7 @@ Liegt ein unfertiger Arbeitsstand vor (uncommittete Änderungen, angefangene Auf
 
 ## 2. Nächste Aufgabe wählen
 
-- Arbeite nur im aktuellen Meilenstein: dem ersten in `MILESTONES.md`, der noch offene Häkchen hat.
+- Arbeite nur im aktuellen Meilenstein: dem ersten in `MILESTONES.md`, der noch offene Aufgaben hat, die nicht in `BLOCKED.md` stehen.
 - Nimm die erste offene Aufgabe, die nicht in `BLOCKED.md` steht.
 - Ist die Aufgabe zu groß für einen Durchlauf, zerlege sie in `PROGRESS.md` in Teilschritte und erledige den ersten.
 - Baue nichts, was nicht in `SPEC.md` steht. Der Abschnitt "Nicht bauen" in `CLAUDE.md` gilt ohne Ausnahme.
@@ -39,11 +39,11 @@ Reicht der Durchlauf danach noch für eine weitere Aufgabe, beginne wieder bei A
 ## 4. Proben und Meilenstein-Abschluss
 
 - Eine Probe endet mit einem Eintrag in `docs/PROBE-RESULTS.md`: Datum, Befehl, Beobachtung, Entscheidung. Auch ein negatives Ergebnis ist ein Ergebnis.
-- Ein Meilenstein ist erst fertig, wenn sein Kriterium "Fertig, wenn" nachweislich erfüllt ist. Schreibe den Nachweis (Befehl und Ausgabe in Kurzform) in `PROGRESS.md`, setze den Tag `m0`, `m1` und so weiter, und beende den Durchlauf mit `LOOP: FRAGE`, damit der Nutzer den Meilenstein abnimmt.
+- Ein Meilenstein ist erst fertig, wenn sein Kriterium "Fertig, wenn" nachweislich erfüllt ist. Schreibe den Nachweis (Befehl und Ausgabe in Kurzform) in `PROGRESS.md`, setze den Tag `m0`, `m1` und so weiter, vermerke die ausstehende Abnahme durch den Nutzer in `PROGRESS.md` und mache mit dem nächsten Meilenstein weiter.
 
 ## 5. Anhalten und fragen
 
-Schreibe die Frage mit dem nötigen Zusammenhang nach `docs/BLOCKED.md` und mache mit einer anderen, unabhängigen Aufgabe desselben Meilensteins weiter. Gibt es keine, beende mit `LOOP: FRAGE`. Das gilt, wenn:
+Der Nutzer will, dass die Arbeit nicht an Fragen stehen bleibt (Vorgabe vom 19. Dezember 2026). Entscheide deshalb selbst nach der Leitlinie "Sicherheit und Stabilität zuerst", schreibe Frage und Entscheidung nach `docs/BLOCKED.md` und arbeite weiter. Lässt sich etwas nicht entscheiden, weil es eine der Grenzen unten berührt, bleibt die Aufgabe offen und ohne Häkchen; mache dann mit einer anderen Aufgabe desselben Meilensteins weiter und, wenn es keine gibt, mit dem nächsten Meilenstein. `LOOP: FRAGE` ist nur noch für den Fall, dass ohne Antwort gar nichts mehr geht. Das gilt, wenn:
 
 - die Aufgabe an einem offenen Punkt aus `SPEC.md` hängt oder die Spezifikation sich widerspricht;
 - eine Probe scheitert und die Folge eine Richtungsentscheidung wäre, zum Beispiel der Wechsel der Oberfläche;
