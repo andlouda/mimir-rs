@@ -1,0 +1,664 @@
+//! A host reached with the system's OpenSSH: the shared connection, the
+//! side channel beside the sessions, and a shell in a terminal.
+//!
+//! Every test has an SSH server of its own: the system's `sshd`, run as
+//! this user on 127.0.0.1 and a free port, with keys made for the test and
+//! thrown away with it, and with a temporary home on the "host". Nothing
+//! of the user's own SSH files is read or written, and no other machine is
+//! contacted (probe 9). Without `sshd` on the machine the tests say so and
+//! do nothing.
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use mimir_core::host::{Capabilities, Host, HostError, Session, SessionSpec};
+use mimir_core::pty::{PtyEvent, PtySize};
+use mimir_core::ssh::{SshClient, SshHost};
+use mimir_proto::ssh::{SshAuth, SshProfile};
+use mimir_proto::Exit;
+use tokio::time::timeout;
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const SIZE: PtySize = PtySize {
+    columns: 100,
+    rows: 30,
+};
+const SSHD: &str = "/usr/sbin/sshd";
+
+/// An SSH server for one test.
+struct Server {
+    directory: tempfile::TempDir,
+    port: u16,
+    user: String,
+    /// The server, which is also the first of a process group of its own.
+    sshd: std::process::Child,
+}
+
+impl Server {
+    /// Starts the server with its host key known to the client already.
+    fn start() -> Option<Self> {
+        let server = Self::start_unknown()?;
+        let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
+        let mut words = host_key.split_whitespace();
+        let line = format!(
+            "[127.0.0.1]:{} {} {}\n",
+            server.port,
+            words.next().unwrap(),
+            words.next().unwrap()
+        );
+        std::fs::write(server.path("known_hosts"), line).unwrap();
+        Some(server)
+    }
+
+    /// Starts the server; the client has never seen its host key.
+    fn start_unknown() -> Option<Self> {
+        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
+            eprintln!("skipped: sshd or ssh-keygen is not installed");
+            return None;
+        }
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let at = |name: &str| directory.path().join(name);
+        for (key, comment) in [("host_key", "test-host"), ("user_key", "test-user")] {
+            let made = Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
+                .arg(at(key))
+                .status()
+                .expect("ssh-keygen runs");
+            assert!(made.success());
+        }
+        std::fs::copy(at("user_key.pub"), at("authorized_keys")).unwrap();
+        std::fs::create_dir(at("home")).unwrap();
+        std::fs::create_dir(at("control")).unwrap();
+        for private in ["home", "control"] {
+            std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let d = directory.path().display();
+        let config = format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+             AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
+             PrintLastLog no\nSetEnv HOME={d}/home\n"
+        );
+        std::fs::write(at("sshd_config"), config).unwrap();
+        let log = std::fs::File::create(at("sshd.log")).unwrap();
+        // A group of its own, with something in it that ends the group
+        // after ten minutes in case the test run is cut off.
+        let sshd = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
+            ))
+            .arg(at("sshd_config"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .process_group(0)
+            .spawn()
+            .expect("sshd starts");
+        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let server = Self {
+            directory,
+            port,
+            user,
+            sshd,
+        };
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Some(server);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "sshd does not answer: {}",
+            std::fs::read_to_string(server.path("sshd.log")).unwrap_or_default()
+        );
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    /// An ssh client that reads and writes nothing of the user's.
+    fn client(&self) -> SshClient {
+        SshClient {
+            program: "ssh".into(),
+            config: Some("/dev/null".into()),
+            known_hosts: Some(self.path("known_hosts")),
+            agent: false,
+            control_directory: self.path("control"),
+        }
+    }
+
+    fn profile(&self) -> SshProfile {
+        SshProfile {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: self.port,
+            user: self.user.clone(),
+            auth: SshAuth::Key,
+            key_path: self.path("user_key").to_string_lossy().into_owned(),
+            tmux: false,
+            ..SshProfile::default()
+        }
+    }
+
+    fn host(&self) -> SshHost {
+        SshHost::new(self.profile(), self.client()).expect("a good profile")
+    }
+
+    /// How often somebody logged in so far.
+    fn logins(&self) -> usize {
+        std::fs::read_to_string(self.path("sshd.log"))
+            .unwrap_or_default()
+            .matches("Accepted publickey")
+            .count()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // The shared connection of the test, then the server and what is in
+        // its group: only what this test started.
+        let _ = Command::new("ssh")
+            .args(["-F", "/dev/null", "-o"])
+            .arg(format!(
+                "ControlPath={}",
+                self.path("control")
+                    .join("0123456789abcdef0123456789abcdef")
+                    .display()
+            ))
+            .args(["-O", "exit", "--", "127.0.0.1"])
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
+            .stderr(Stdio::null())
+            .status();
+        let _ = self.sshd.wait();
+    }
+}
+
+/// Reads what a session prints until it contains `needle`.
+async fn output_until(session: &mut Session, needle: &str) -> String {
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, session.events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => {
+                output.extend_from_slice(&bytes);
+                let text = String::from_utf8_lossy(&output).into_owned();
+                if text.contains(needle) {
+                    return text;
+                }
+            }
+            other => panic!(
+                "waiting for {needle:?}, got {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+/// Reads a session to its end: what it printed and how it ended.
+async fn to_the_end(session: &mut Session) -> (String, Exit) {
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, session.events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
+            Ok(Some(PtyEvent::Exited(exit))) => {
+                return (String::from_utf8_lossy(&output).into_owned(), exit)
+            }
+            other => panic!(
+                "no end: {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+/// Makes the shared connection and expects it to stand.
+async fn connect(host: &SshHost) {
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+    let (output, exit) = to_the_end(&mut connecting).await;
+    assert_eq!(exit, Exit::Code(0), "{output}");
+    assert!(host.connected().await, "{output}");
+}
+
+fn words(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn one_login_makes_a_connection_that_everything_else_shares() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    assert!(!host.connected().await);
+
+    connect(&host).await;
+    assert_eq!(server.logins(), 1);
+
+    // Commands, a file and a shell go over the same connection.
+    assert_eq!(
+        host.run(&words(&["echo", "over the shared one"]))
+            .await
+            .unwrap(),
+        b"over the shared one\n"
+    );
+    let mut shell = host
+        .open(SessionSpec {
+            session: None,
+            command: None,
+            directory: None,
+            size: SIZE,
+            scrollback: 1000,
+        })
+        .expect("ssh starts");
+    shell
+        .try_write(b"echo in-a-$((40 + 2))-shell\n".to_vec())
+        .unwrap();
+    output_until(&mut shell, "in-a-42-shell").await;
+    shell.end();
+    assert_eq!(server.logins(), 1, "nobody logged in a second time");
+}
+
+#[tokio::test]
+async fn a_shell_on_the_host_has_a_terminal_of_the_size_of_its_pane() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    let mut shell = host
+        .open(SessionSpec {
+            session: None,
+            command: Some(words(&[
+                "/bin/sh",
+                "-c",
+                "stty size; echo \"term $TERM\"; cat",
+            ])),
+            directory: None,
+            size: SIZE,
+            scrollback: 1000,
+        })
+        .expect("ssh starts");
+
+    // The first pane logs in by itself; nothing has to be connected before.
+    let output = output_until(&mut shell, "term xterm-256color").await;
+    assert!(output.contains("30 100"), "{output:?}");
+
+    shell
+        .resize(PtySize {
+            columns: 81,
+            rows: 25,
+        })
+        .unwrap();
+    shell.end();
+    // Its connection stays for the next pane of this host.
+    assert!(host.connected().await);
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn the_words_of_a_command_arrive_as_they_were_sent() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    let printed = host
+        .run(&words(&[
+            "printf",
+            "[%s]",
+            "two words",
+            "it's",
+            "$HOME",
+            "*",
+            "a\"b",
+            "semi;colon",
+            "`id`",
+            "",
+            "-n",
+        ]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8(printed).unwrap(),
+        "[two words][it's][$HOME][*][a\"b][semi;colon][`id`][][-n]"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_fails_says_how_it_ended() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    let failed = host
+        .run(&words(&["/bin/sh", "-c", "echo not-this; exit 3"]))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(failed, HostError::Failed(3)), "{failed:?}");
+    assert!(matches!(
+        host.run(&[]).await.unwrap_err(),
+        HostError::Invalid(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_file_is_put_on_the_host_for_its_owner_only_and_can_be_read_back() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    // Not text, and larger than one buffer of anything on the way.
+    let picture: Vec<u8> = (0..300_000u32).map(|n| (n * 31 % 251) as u8).collect();
+    let local = server.path("picture.png");
+    std::fs::write(&local, &picture).unwrap();
+
+    host.upload(&local, ".cache/mimir/paste/it's a picture.png")
+        .await
+        .unwrap();
+
+    // A path without a slash in front is below the home on the host.
+    let arrived = server.path("home/.cache/mimir/paste/it's a picture.png");
+    assert_eq!(std::fs::read(&arrived).unwrap(), picture);
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&arrived), 0o600);
+    assert_eq!(mode(&server.path("home/.cache/mimir/paste")), 0o700);
+    assert_eq!(
+        host.read_file(".cache/mimir/paste/it's a picture.png")
+            .await
+            .unwrap(),
+        picture
+    );
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_there_is_an_answer_and_not_an_empty_file() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    let missing = host.read_file("no/such/file").await.unwrap_err();
+    let nothing = host
+        .upload(&server.path("no-such-local-file"), "x")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(missing, HostError::Failed(_)), "{missing:?}");
+    assert!(matches!(nothing, HostError::Invalid(_)), "{nothing:?}");
+    assert!(!server.path("home/x").exists());
+}
+
+#[tokio::test]
+async fn without_the_connection_the_side_channel_refuses_and_logs_in_nowhere() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    // The key would let it in. It must not try: only a terminal session
+    // makes a connection, because only there the user sees what is asked.
+    let refused = timeout(Duration::from_secs(5), host.run(&words(&["echo", "no"])))
+        .await
+        .expect("it answers at once")
+        .unwrap_err();
+
+    assert!(matches!(refused, HostError::NotConnected), "{refused:?}");
+    assert_eq!(host.capabilities().await, Capabilities::default());
+    assert_eq!(host.sessions().await, Vec::<String>::new());
+    assert_eq!(server.logins(), 0);
+}
+
+#[tokio::test]
+async fn a_connected_host_says_what_it_can_do() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    let can = host.capabilities().await;
+
+    assert!(can.run && can.upload && can.read_files);
+    // Sessions over SSH are not built yet: not claimed, whatever is
+    // installed on the host.
+    assert!(!can.resume && !can.hooks);
+    assert_eq!(
+        host.name(),
+        format!("{}@127.0.0.1:{}", server.user, server.port)
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_host_is_asked_about_in_the_terminal_and_nowhere_else() {
+    let Some(server) = Server::start_unknown() else {
+        return;
+    };
+    let host = server.host();
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+
+    // ssh asks its own question; Mimir neither answers it nor hides it.
+    let question = output_until(&mut connecting, "(yes/no").await;
+    assert!(
+        question.contains("ED25519 key fingerprint is SHA256:"),
+        "{question}"
+    );
+    assert!(!host.connected().await);
+    assert_eq!(server.logins(), 0);
+
+    connecting.try_write(b"yes\n".to_vec()).unwrap();
+    let (_, exit) = to_the_end(&mut connecting).await;
+
+    assert_eq!(exit, Exit::Code(0));
+    assert!(host.connected().await);
+    let known = std::fs::read_to_string(server.path("known_hosts")).unwrap();
+    assert_eq!(known.lines().count(), 1);
+}
+
+#[tokio::test]
+async fn a_host_key_that_changed_stops_the_connection() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // Somebody else answers under this address now.
+    let other = server.path("other_key");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "someone-else", "-f"])
+        .arg(&other)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let public = std::fs::read_to_string(server.path("other_key.pub")).unwrap();
+    let mut key = public.split_whitespace();
+    std::fs::write(
+        server.path("known_hosts"),
+        format!(
+            "[127.0.0.1]:{} {} {}\n",
+            server.port,
+            key.next().unwrap(),
+            key.next().unwrap()
+        ),
+    )
+    .unwrap();
+    let host = server.host();
+
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+    let (output, exit) = to_the_end(&mut connecting).await;
+
+    assert!(
+        output.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"),
+        "{output}"
+    );
+    assert_ne!(exit, Exit::Code(0));
+    assert!(!host.connected().await);
+    assert_eq!(server.logins(), 0);
+}
+
+#[tokio::test]
+async fn a_key_the_host_does_not_know_ends_the_connecting_with_ssh_s_words() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let mut profile = server.profile();
+    // A key the server has never heard of.
+    profile.key_path = server.path("host_key").to_string_lossy().into_owned();
+    let host = SshHost::new(profile, server.client()).unwrap();
+
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+    let (output, exit) = to_the_end(&mut connecting).await;
+
+    assert!(output.contains("Permission denied"), "{output}");
+    assert_eq!(exit, Exit::Code(255));
+    assert!(!host.connected().await);
+}
+
+#[tokio::test]
+async fn disconnecting_ends_the_shared_connection_and_what_runs_over_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let mut shell = host
+        .open(SessionSpec {
+            session: None,
+            command: Some(words(&["/bin/sh", "-c", "echo started; sleep 600"])),
+            directory: None,
+            size: SIZE,
+            scrollback: 1000,
+        })
+        .unwrap();
+    output_until(&mut shell, "started").await;
+
+    host.disconnect().await;
+
+    assert!(!host.connected().await);
+    let (_, exit) = to_the_end(&mut shell).await;
+    assert_ne!(exit, Exit::Code(0), "the shell did not end by itself");
+    // Connecting again works, and is a new login.
+    connect(&host).await;
+    assert_eq!(server.logins(), 2);
+}
+
+#[tokio::test]
+async fn the_connection_outlives_the_terminal_it_was_made_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    // `ssh` moves the connection into the background and ends; the end of
+    // its terminal must not take the connection along. Without care that
+    // happens in one of three cases on a busy machine, so once is no proof.
+    for round in 1..=10 {
+        let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+        let (output, exit) = to_the_end(&mut connecting).await;
+        assert_eq!(exit, Exit::Code(0), "round {round}: {output}");
+        drop(connecting);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            host.connected().await,
+            "round {round}: the connection is gone"
+        );
+        host.disconnect().await;
+    }
+    assert_eq!(server.logins(), 10);
+}
+
+#[tokio::test]
+async fn connecting_twice_makes_no_second_connection() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    let mut again = host.connect(SIZE).await.expect("it starts");
+    let (_, exit) = to_the_end(&mut again).await;
+
+    assert_eq!(exit, Exit::Code(0));
+    assert!(host.connected().await);
+    assert_eq!(server.logins(), 1);
+}
+
+#[test]
+fn values_that_ssh_would_read_as_something_else_are_refused() {
+    let client = || SshClient {
+        program: "ssh".into(),
+        config: Some("/dev/null".into()),
+        known_hosts: None,
+        agent: false,
+        control_directory: "/nonexistent/control".into(),
+    };
+    let good = SshProfile {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        host: "example.invalid".to_owned(),
+        user: "dev".to_owned(),
+        ..SshProfile::default()
+    };
+    assert!(SshHost::new(good.clone(), client()).is_ok());
+
+    type Change = fn(&mut SshProfile);
+    let changes: [(&str, Change); 12] = [
+        ("an option as host", |p| p.host = "-oProxyCommand=id".into()),
+        ("no host", |p| p.host = String::new()),
+        ("a host with a space", |p| p.host = "a b".into()),
+        ("a host with a line break", |p| p.host = "a\nb".into()),
+        ("a user in the host", |p| {
+            p.host = "root@example.invalid".into()
+        }),
+        ("an option as user", |p| p.user = "-oProxyCommand=id".into()),
+        ("no user", |p| p.user = String::new()),
+        ("a user with a space", |p| p.user = "a b".into()),
+        ("port zero", |p| p.port = 0),
+        ("an option as key", |p| {
+            p.auth = SshAuth::Key;
+            p.key_path = "-oProxyCommand=id".into();
+        }),
+        ("no key for a login with a key", |p| p.auth = SshAuth::Key),
+        ("an id that is no name for a socket", |p| {
+            p.id = "../x".into()
+        }),
+    ];
+    for (what, change) in changes {
+        let mut profile = good.clone();
+        change(&mut profile);
+        let refused = SshHost::new(profile, client());
+        assert!(matches!(refused, Err(HostError::Invalid(_))), "{what}");
+    }
+
+    // A directory for the control sockets that ssh would take apart.
+    for directory in [
+        "/tmp/with space",
+        "/tmp/with%h",
+        "/tmp/with\"quote",
+        "relative",
+    ] {
+        let client = SshClient {
+            control_directory: directory.into(),
+            ..client()
+        };
+        let refused = SshHost::new(good.clone(), client);
+        assert!(matches!(refused, Err(HostError::Invalid(_))), "{directory}");
+    }
+}

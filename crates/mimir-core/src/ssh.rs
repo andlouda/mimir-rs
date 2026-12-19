@@ -1,0 +1,594 @@
+//! A host reached with the system's OpenSSH.
+//!
+//! One login makes a connection that everything else shares (OpenSSH's
+//! ControlMaster): the shells of the panes, and beside them a side channel
+//! for commands and files. A connection is only ever made in a terminal,
+//! where the user sees what `ssh` asks: the question about an unknown host
+//! key, a passphrase, a password. The side channel never logs in by itself
+//! and never asks; without the shared connection it refuses at once.
+//!
+//! The user's own SSH configuration applies, as the specification wants
+//! it. What a profile says goes on the command line and comes first. The
+//! tests give the client files of their own instead (`SshClient`).
+//!
+//! Nothing here keeps or sees a secret: what the user types into the
+//! terminal goes to `ssh` and nowhere else.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mimir_proto::ssh::{SshAuth, SshProfile};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, Mutex};
+use tokio::time::timeout;
+
+use crate::host::{Answer, Capabilities, Host, HostError, Session, SessionSpec};
+use crate::pane::Backend;
+use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
+
+/// Seconds `ssh` waits for a host to answer.
+const CONNECT_TIMEOUT: &str = "10";
+/// Seconds between two signs of life over a quiet connection, and how many
+/// may stay unanswered before the connection counts as lost.
+const ALIVE_INTERVAL: &str = "15";
+const ALIVE_COUNT: &str = "2";
+/// Seconds the shared connection stays after its last user left. Short, so
+/// that a connection nobody uses does not stay open behind the user's back.
+const PERSIST: &str = "60";
+/// How long a question about the shared connection may take.
+const CHECK_PATIENCE: Duration = Duration::from_secs(5);
+/// How long a command or a file over the side channel may take.
+const SIDE_PATIENCE: Duration = Duration::from_secs(30);
+/// The most a command or a file may give back.
+pub const MAX_OUTPUT: usize = 1 << 20;
+/// The largest file that is put on a host.
+pub const MAX_UPLOAD: u64 = 32 << 20;
+/// The exit code of `ssh` when it failed itself, not the command.
+const SSH_FAILED: i32 = 255;
+
+/// Starts the words after it with the hangup signal ignored.
+const IGNORE_HANGUP: &str = r#"trap "" HUP; exec "$@""#;
+/// Runs the words after it as a command, at home.
+const RUN: &str = r#"cd -- "$HOME" 2>/dev/null; exec "$@""#;
+/// Writes what it is given into the file `$1`, for its owner only, and
+/// shows it under its name only when it is complete.
+const UPLOAD: &str = r#"cd -- "$HOME" || exit 125; umask 077; directory=$(dirname -- "$1") && mkdir -p -- "$directory" && cat > "$1.part" && mv -f -- "$1.part" "$1" || { rm -f -- "$1.part"; exit 1; }"#;
+/// Gives back the file `$1`.
+const READ: &str = r#"cd -- "$HOME" || exit 125; exec cat -- "$1""#;
+/// Starts the words after `$1` in the directory `$1`, or where the login
+/// put them if that is empty.
+const START: &str = r#"if [ -n "$1" ]; then cd -- "$1" || exit 125; fi; shift; exec "$@""#;
+/// Starts the user's shell in the directory `$1`.
+const SHELL_IN: &str = r#"cd -- "$1" || exit 125; exec "${SHELL:-/bin/sh}" -l"#;
+
+/// The `ssh` program and its files.
+///
+/// In the program the user's own configuration, known hosts and agent
+/// apply (`for_user`). Tests name every one, so that nothing of the user's
+/// is read or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshClient {
+    pub program: PathBuf,
+    /// The configuration file; the user's own if `None`.
+    pub config: Option<PathBuf>,
+    /// The file of known hosts; the user's own if `None`.
+    pub known_hosts: Option<PathBuf>,
+    /// Whether the SSH agent of the session may be asked for keys.
+    pub agent: bool,
+    /// Where the sockets of the shared connections are. It has to be an
+    /// absolute path of a directory only the user can enter.
+    pub control_directory: PathBuf,
+}
+
+impl SshClient {
+    /// The system's `ssh` with the user's own files.
+    pub fn for_user(control_directory: PathBuf) -> Self {
+        Self {
+            program: PathBuf::from("ssh"),
+            config: None,
+            known_hosts: None,
+            agent: true,
+            control_directory,
+        }
+    }
+}
+
+/// A machine reached over SSH.
+pub struct SshHost {
+    profile: SshProfile,
+    client: SshClient,
+    /// The socket of the shared connection.
+    socket: String,
+    /// Held while a connection is being made, so that two panes do not
+    /// make two.
+    connecting: Arc<Mutex<()>>,
+}
+
+impl SshHost {
+    /// A host from a profile. Everything that reaches the command line of
+    /// `ssh` is checked here once more, whoever checked it before: a value
+    /// that `ssh` could read as an option or take apart is refused.
+    pub fn new(profile: SshProfile, client: SshClient) -> Result<Self, HostError> {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+        if profile.id.is_empty() || profile.id.len() > 64 || !profile.id.bytes().all(plain) {
+            return Err(invalid("the profile has no usable id"));
+        }
+        let host = |byte: u8| byte.is_ascii_alphanumeric() || b"._:%-".contains(&byte);
+        check_word("host", &profile.host, 253, host)?;
+        let user = |byte: u8| byte.is_ascii_alphanumeric() || b"._@+\\-".contains(&byte);
+        check_word("user", &profile.user, 128, user)?;
+        if profile.port == 0 {
+            return Err(invalid("the port is zero"));
+        }
+        if profile.auth == SshAuth::Key {
+            let path = &profile.key_path;
+            if path.is_empty()
+                || path.len() > 1024
+                || path.starts_with('-')
+                || path.chars().any(char::is_control)
+            {
+                return Err(invalid("the path of the key is empty or not a path"));
+            }
+        }
+        if profile.jump.is_some() {
+            return Err(HostError::NotSupported(
+                "be reached through a jump host yet",
+            ));
+        }
+        if !client.control_directory.is_absolute() {
+            return Err(invalid("the directory of the connections is not absolute"));
+        }
+        let files = [
+            Some(&client.control_directory),
+            client.known_hosts.as_ref(),
+            client.config.as_ref(),
+        ];
+        for file in files.into_iter().flatten() {
+            option_path(file)?;
+        }
+        let socket = option_path(&client.control_directory.join(&profile.id))?;
+        Ok(Self {
+            profile,
+            client,
+            socket,
+            connecting: Arc::new(Mutex::new(())),
+        })
+    }
+
+    /// What every call of `ssh` for this host starts with.
+    fn options(&self) -> Vec<OsString> {
+        let mut options = Vec::new();
+        if let Some(config) = &self.client.config {
+            options.push("-F".into());
+            options.push(config.into());
+        }
+        option(&mut options, "ControlPath", &self.socket);
+        option(&mut options, "ConnectTimeout", CONNECT_TIMEOUT);
+        option(&mut options, "ServerAliveInterval", ALIVE_INTERVAL);
+        option(&mut options, "ServerAliveCountMax", ALIVE_COUNT);
+        if let Some(known_hosts) = &self.client.known_hosts {
+            option(
+                &mut options,
+                "UserKnownHostsFile",
+                &known_hosts.to_string_lossy(),
+            );
+            option(&mut options, "GlobalKnownHostsFile", "/dev/null");
+        }
+        if !self.client.agent {
+            option(&mut options, "IdentityAgent", "none");
+        }
+        match self.profile.auth {
+            SshAuth::Key => {
+                option(&mut options, "IdentitiesOnly", "yes");
+                options.push("-i".into());
+                options.push((&self.profile.key_path).into());
+            }
+            SshAuth::Password => {
+                option(
+                    &mut options,
+                    "PreferredAuthentications",
+                    "password,keyboard-interactive",
+                );
+                option(&mut options, "PubkeyAuthentication", "no");
+            }
+            // The agent, hardware keys, and what the user's own
+            // configuration says.
+            SshAuth::Agent => {}
+        }
+        options.push("-p".into());
+        options.push(self.profile.port.to_string().into());
+        options.push("-l".into());
+        options.push((&self.profile.user).into());
+        options
+    }
+
+    /// `ssh` in a terminal, with these arguments after the usual ones.
+    ///
+    /// `outlives_terminal` is for the `ssh` that makes the shared
+    /// connection and then leaves it in the background: it is started with
+    /// the hangup signal ignored. Without that the connection is lost now
+    /// and then. `ssh` goes into the background by starting a copy of
+    /// itself and ending; it is the first program of its terminal, so its
+    /// end hangs up the terminal, and the hangup signal reaches the copy
+    /// if that has not left the terminal yet (probe 9: 20 of 30 lost under
+    /// load, none with the signal ignored).
+    fn spawn_in_terminal(
+        &self,
+        arguments: Vec<OsString>,
+        size: PtySize,
+        outlives_terminal: bool,
+    ) -> Result<(Pty, mpsc::Receiver<PtyEvent>), HostError> {
+        let start = if outlives_terminal {
+            // A signal that is ignored stays ignored in the program that
+            // takes the place of this shell. Its words are arguments of
+            // their own: the shell reads none of them.
+            PtyCommand::new("/bin/sh")
+                .arg("-c")
+                .arg(IGNORE_HANGUP)
+                .arg("mimir")
+                .arg(&self.client.program)
+        } else {
+            PtyCommand::new(&self.client.program)
+        };
+        let command = self
+            .options()
+            .into_iter()
+            .chain(arguments)
+            .fold(start, |command, word| command.arg(word))
+            .env("TERM", "xterm-256color");
+        Pty::spawn(command, size).map_err(|failure| HostError::Spawn(failure.to_string()))
+    }
+
+    /// A question to the shared connection (`ssh -O`), answered by its
+    /// exit code.
+    async fn control(&self, what: &str) -> bool {
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        if let Some(config) = &self.client.config {
+            ssh.arg("-F").arg(config);
+        }
+        ssh.arg("-o")
+            .arg(format!("ControlPath={}", self.socket))
+            .args(["-O", what, "--"])
+            .arg(&self.profile.host)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        matches!(
+            timeout(CHECK_PATIENCE, ssh.status()).await,
+            Ok(Ok(status)) if status.success()
+        )
+    }
+
+    /// Whether the shared connection stands.
+    pub async fn connected(&self) -> bool {
+        self.control("check").await
+    }
+
+    /// Makes the shared connection, in a terminal: what `ssh` asks is shown
+    /// there, and what the user types goes to `ssh`. The session ends with
+    /// code 0 when the connection stands, and with `ssh`'s own words and
+    /// code otherwise. A connection that stands already is not made again.
+    ///
+    /// Two calls at the same time make one connection: the second waits
+    /// for the first to end.
+    pub async fn connect(&self, size: PtySize) -> Result<Session, HostError> {
+        let turn = Arc::clone(&self.connecting).lock_owned().await;
+        let arguments: Vec<OsString> = if self.connected().await {
+            // Says that it stands, and ends.
+            vec!["-O".into(), "check".into(), "--".into()]
+        } else {
+            // What a connection that ended badly left behind would keep
+            // the new one from being shared.
+            let _ = std::fs::remove_file(&self.socket);
+            vec![
+                "-o".into(),
+                "ControlMaster=auto".into(),
+                "-o".into(),
+                format!("ControlPersist={PERSIST}").into(),
+                // No program on the host: with `ControlPersist` the
+                // connection moves into the background after the login,
+                // and this `ssh` ends with code 0.
+                "-N".into(),
+                "--".into(),
+            ]
+        };
+        let arguments = arguments
+            .into_iter()
+            .chain([OsString::from(&self.profile.host)])
+            .collect();
+        let (pty, mut events) = self.spawn_in_terminal(arguments, size, true)?;
+        // The turn is kept until this attempt has ended, whoever reads it.
+        let (forward, forwarded) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let _turn = turn;
+            while let Some(event) = events.recv().await {
+                let ended = matches!(event, PtyEvent::Exited(_));
+                if forward.send(event).await.is_err() || ended {
+                    break;
+                }
+            }
+        });
+        Ok(Session::new(Backend::Pty(pty), forwarded))
+    }
+
+    /// Ends the shared connection and with it everything that runs over
+    /// it. Programs in tmux sessions on the host go on.
+    pub async fn disconnect(&self) {
+        self.control("exit").await;
+        for _ in 0..40 {
+            if !Path::new(&self.socket).exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Runs a script with its arguments on the host, beside the sessions,
+    /// over the shared connection only. `input` is what the script reads.
+    async fn side(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, HostError> {
+        let remote = remote_command(script, arguments)?;
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        ssh.args(self.options())
+            // Never the one that makes a connection, never a question, and
+            // if the shared connection is not there, no way around it: the
+            // other way to the host is a program that fails.
+            .args(["-o", "ControlMaster=no", "-o", "BatchMode=yes"])
+            .args(["-o", "ProxyCommand=false", "-T", "--"])
+            .arg(&self.profile.host)
+            .arg(remote)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = ssh
+            .spawn()
+            .map_err(|failure| HostError::Spawn(format!("cannot start ssh: {failure}")))?;
+        let stdin = child.stdin.take();
+        let mut stdout = child.stdout.take().expect("stdout is a pipe");
+        let exchange = async {
+            let write = async {
+                if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                    // The host may stop reading; how it ended says why.
+                    let _ = stdin.write_all(&input).await;
+                    let _ = stdin.shutdown().await;
+                }
+            };
+            let read = async {
+                let mut output = Vec::new();
+                let limit = MAX_OUTPUT as u64 + 1;
+                let _ = (&mut stdout).take(limit).read_to_end(&mut output).await;
+                output
+            };
+            let ((), output) = tokio::join!(write, read);
+            if output.len() > MAX_OUTPUT {
+                return Err(invalid(format!(
+                    "the host sent more than {MAX_OUTPUT} bytes"
+                )));
+            }
+            let status = child
+                .wait()
+                .await
+                .map_err(|failure| HostError::Spawn(format!("ssh did not end: {failure}")))?;
+            Ok((output, status.code()))
+        };
+        let (output, code) = match timeout(SIDE_PATIENCE, exchange).await {
+            Ok(result) => result?,
+            Err(_) => return Err(HostError::Spawn("the host did not answer in time".into())),
+        };
+        match code {
+            Some(0) => Ok(output),
+            // `ssh` failed itself, unless the command chose this code.
+            Some(SSH_FAILED) if !self.connected().await => Err(HostError::NotConnected),
+            Some(code) => Err(HostError::Failed(code)),
+            // A signal ended `ssh`.
+            None => Err(HostError::Failed(-1)),
+        }
+    }
+}
+
+impl Host for SshHost {
+    fn name(&self) -> String {
+        self.profile.label()
+    }
+
+    fn capabilities(&self) -> Answer<'_, Capabilities> {
+        Box::pin(async move {
+            if !self.connected().await {
+                return Capabilities::default();
+            }
+            Capabilities {
+                read_files: true,
+                upload: true,
+                run: true,
+                // Sessions and hooks over SSH are not built yet.
+                ..Capabilities::default()
+            }
+        })
+    }
+
+    /// A program in a terminal on the host; the user's shell if none is
+    /// named. The first one logs in in its own terminal and makes the
+    /// connection that the later ones share.
+    fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
+        if spec.session.is_some() {
+            return Err(HostError::NotSupported("keep sessions yet"));
+        }
+        let directory = match &spec.directory {
+            Some(directory) => directory
+                .to_str()
+                .ok_or_else(|| invalid("the directory is not text"))?,
+            None => "",
+        };
+        let remote = match &spec.command {
+            Some(command) if command.is_empty() => return Err(invalid("the command is empty")),
+            Some(command) => {
+                let mut arguments = vec![directory];
+                arguments.extend(command.iter().map(String::as_str));
+                Some(remote_command(START, &arguments)?)
+            }
+            None if directory.is_empty() => None,
+            None => Some(remote_command(SHELL_IN, &[directory])?),
+        };
+        let mut arguments: Vec<OsString> = vec![
+            "-o".into(),
+            "ControlMaster=auto".into(),
+            "-o".into(),
+            format!("ControlPersist={PERSIST}").into(),
+            // A terminal on the host, also for a named program.
+            "-tt".into(),
+            "--".into(),
+            (&self.profile.host).into(),
+        ];
+        arguments.extend(remote.map(OsString::from));
+        // This one stays for as long as its program runs and has to end
+        // with its terminal.
+        let (pty, events) = self.spawn_in_terminal(arguments, spec.size, false)?;
+        Ok(Session::new(Backend::Pty(pty), events))
+    }
+
+    fn sessions(&self) -> Answer<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("keep sessions yet")) })
+    }
+
+    /// Puts a local file on the host, for its owner only. A path that does
+    /// not start with a slash is below the home on the host. Directories
+    /// that are missing are made, for the owner only.
+    fn upload<'a>(&'a self, from: &'a Path, to: &'a str) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async move {
+            let unreadable =
+                |failure: std::io::Error| invalid(format!("cannot read the file: {failure}"));
+            let size = tokio::fs::metadata(from).await.map_err(unreadable)?.len();
+            if size > MAX_UPLOAD {
+                return Err(invalid(format!(
+                    "the file is larger than {MAX_UPLOAD} bytes"
+                )));
+            }
+            let content = tokio::fs::read(from).await.map_err(unreadable)?;
+            self.side(UPLOAD, &[to], Some(content)).await.map(|_| ())
+        })
+    }
+
+    fn read_file<'a>(&'a self, path: &'a str) -> Answer<'a, Result<Vec<u8>, HostError>> {
+        Box::pin(async move { self.side(READ, &[path], None).await })
+    }
+
+    /// Runs a command on the host and gives back what it printed. The
+    /// words arrive as they are: no shell on the host takes them apart.
+    fn run<'a>(&'a self, command: &'a [String]) -> Answer<'a, Result<Vec<u8>, HostError>> {
+        Box::pin(async move {
+            if command.is_empty() {
+                return Err(invalid("the command is empty"));
+            }
+            let words: Vec<&str> = command.iter().map(String::as_str).collect();
+            self.side(RUN, &words, None).await
+        })
+    }
+}
+
+fn invalid(message: impl Into<String>) -> HostError {
+    HostError::Invalid(message.into())
+}
+
+/// Adds `-o name=value`.
+fn option(options: &mut Vec<OsString>, name: &str, value: &str) {
+    options.push("-o".into());
+    options.push(format!("{name}={value}").into());
+}
+
+/// A host or a user: not empty, not too long, only the characters that are
+/// allowed there, and nothing `ssh` could read as an option.
+fn check_word(
+    what: &str,
+    word: &str,
+    longest: usize,
+    allowed: impl Fn(u8) -> bool,
+) -> Result<(), HostError> {
+    if word.is_empty() {
+        return Err(invalid(format!("the {what} is empty")));
+    }
+    if word.len() > longest || word.starts_with('-') || !word.bytes().all(allowed) {
+        return Err(invalid(format!("the {what} is not a name of a {what}")));
+    }
+    Ok(())
+}
+
+/// A path as the value of an option of `ssh`, which takes such a value
+/// apart at blanks and quotes and replaces `%` tokens in it. A path with
+/// one of those is refused.
+fn option_path(path: &Path) -> Result<String, HostError> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| invalid("a path for ssh is not text"))?;
+    let taken_apart = |character: char| {
+        character.is_whitespace() || character.is_control() || "\"'\\%".contains(character)
+    };
+    if text.is_empty() || text.chars().any(taken_apart) {
+        return Err(invalid(
+            "a path for ssh has a blank, a quote, a backslash or a percent sign",
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+/// The command line for the shell of the host: `/bin/sh` runs `script`
+/// with `arguments`. Every word is quoted, so that the user's login shell,
+/// whichever it is, hands it on unchanged.
+fn remote_command(script: &str, arguments: &[&str]) -> Result<String, HostError> {
+    let mut line = String::from("exec /bin/sh -c ");
+    line.push_str(&quoted(script)?);
+    // The name of the script, for its messages.
+    line.push_str(" mimir");
+    for argument in arguments {
+        line.push(' ');
+        line.push_str(&quoted(argument)?);
+    }
+    Ok(line)
+}
+
+/// A word in single quotes for a shell.
+fn quoted(word: &str) -> Result<String, HostError> {
+    if word.contains('\0') {
+        return Err(invalid("a word for the host has a NUL character"));
+    }
+    Ok(format!("'{}'", word.replace('\'', r"'\''")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_is_quoted_so_that_a_shell_gives_it_back_unchanged() {
+        assert_eq!(quoted("plain").unwrap(), "'plain'");
+        assert_eq!(quoted("").unwrap(), "''");
+        assert_eq!(quoted("two words").unwrap(), "'two words'");
+        assert_eq!(quoted("it's").unwrap(), r"'it'\''s'");
+        assert_eq!(quoted("$HOME `id` *").unwrap(), "'$HOME `id` *'");
+        assert!(quoted("a\0b").is_err());
+    }
+
+    #[test]
+    fn the_line_for_the_host_names_the_script_and_then_its_words() {
+        assert_eq!(
+            remote_command("exec \"$@\"", &["echo", "a b"]).unwrap(),
+            "exec /bin/sh -c 'exec \"$@\"' mimir 'echo' 'a b'"
+        );
+    }
+}

@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod ssh;
+
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]

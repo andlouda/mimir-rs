@@ -79,6 +79,13 @@ pub enum HostError {
     /// yet.
     #[error("this host cannot {0}")]
     NotSupported(&'static str),
+    /// There is no connection to the host. Only a session in a terminal
+    /// makes one.
+    #[error("the host is not connected")]
+    NotConnected,
+    /// A command on the host ended with this code.
+    #[error("the command on the host ended with {0}")]
+    Failed(i32),
 }
 
 /// A program that runs on a host, and what it writes.

@@ -726,6 +726,69 @@ Zum Vergleich der erste Lauf mit dem Debug-Build vor den Änderungen: 46 ms und 
 - Zeichnen über die Pi-GPU wäre um ein Vielfaches schneller; ob der Fehler aus Probe 1 mit dem jetzigen Terminal-Element noch auftritt, kann nur an einem echten Bildschirm geprüft werden (`mimir --render gpu`).
 - In den Endlosschleifen der Messung laufen Last und Mimir in derselben Sitzung; Last aus anderen Sitzungen (ein Build in einem Pane) verteilt der Kernel anders.
 
+## Probe 9: privater SSH-Testserver und geteilte Verbindung
+
+**Datum:** 19. Dezember 2026
+**Anlass:** Meilenstein 2 braucht SSH-Tests, die keinen echten Server und nichts aus `~/.ssh` berühren, und die Spezifikation nimmt an, dass eine geteilte Verbindung (ControlMaster) als Seitenkanal ohne zweite Anmeldung taugt.
+**Rechner:** der Raspberry Pi 5 aus Probe 1; OpenSSH 9.2p1 (Debian 12), tmux 3.3a.
+
+### Befehl
+
+```sh
+TMPDIR=<temporäres Verzeichnis> target/m2/ssh-probe.sh
+```
+
+Das Skript startet `/usr/sbin/sshd -D -e -f <eigene Konfiguration>` als gewöhnlicher Nutzer auf `127.0.0.1` und einem freien Port über 1024, mit Wegwerf-Schlüsseln für Host und Nutzer (`ssh-keygen -t ed25519 -N ''`), `UsePAM no`, `PasswordAuthentication no`, `StrictModes no`, `AuthorizedKeysFile` im temporären Verzeichnis und `SetEnv HOME=<temporäres Verzeichnis>/home`. Der Client läuft mit `-F /dev/null`, `IdentitiesOnly=yes`, `IdentityAgent=none`, `UserKnownHostsFile` im temporären Verzeichnis, `GlobalKnownHostsFile=/dev/null` und `BatchMode=yes`. Es beendet nur den Server, den es gestartet hat (Prozessnummer), und die geteilte Verbindung über `ssh -O exit`.
+
+### Beobachtung
+
+| Versuch | Ergebnis |
+| --- | --- |
+| Anmeldung mit Wegwerf-Schlüssel, Befehl ausführen | geht |
+| `HOME` auf dem Host | das temporäre; die Shell liest also keine Dateien des Nutzers. Das Startverzeichnis ist trotzdem das echte Home (aus der Nutzerdatenbank) |
+| `known_hosts` | nur im temporären Verzeichnis geschrieben (eine Zeile) |
+| Sitzung mit Terminal (`ssh -tt`) | geht, `tty` meldet ein Terminal |
+| erste Verbindung | 296 ms |
+| zweiter Befehl über die geteilte Verbindung (`ControlMaster=auto`, `ControlPath`, `ControlPersist=60`) | 27 ms, ohne weitere Anmeldung: Der Server zählte danach fünf Anmeldungen, genau die fünf einzelnen Verbindungen davor |
+| Upload über die geteilte Verbindung (`umask 077; mkdir -p …; cat > datei`, 300.000 Bytes auf der Standardeingabe) | byte-gleich, Datei 0600, Verzeichnis 0700 |
+| Datei über die geteilte Verbindung lesen | geht |
+| tmux auf dem Host erkennen (`command -v tmux && tmux -V`) | `tmux 3.3a` |
+| falscher Schlüssel | abgelehnt (`Permission denied (publickey)`) |
+| geänderter Host-Schlüssel | abgelehnt mit Warnung, Rückgabewert 255 |
+
+### Entscheidung
+
+- SSH-Tests laufen gegen einen solchen Server je Test, in einem temporären Verzeichnis, mit temporärem `HOME` auf dem Host. Ohne `sshd` auf dem Rechner melden sie "übersprungen" und tun nichts.
+- Jeder Test-Client bekommt die Schalter oben fest mit; im Programm gilt dagegen die `~/.ssh/config` des Nutzers, wie die Spezifikation es will.
+- Die geteilte Verbindung trägt den Seitenkanal: Befehle, Upload und Lesen gehen ohne zweite Anmeldung und ohne SFTP. Upload ist `cat` mit `umask 077` über die Standardeingabe.
+- Befehle für den Host setzen ihr Verzeichnis selbst (`cd "$HOME"`), weil `sshd` im Home aus der Nutzerdatenbank startet.
+
+### Nachtrag am selben Tag: Die geteilte Verbindung überlebt ihr Terminal nicht von selbst
+
+Die ersten Rust-Tests schwankten: `ssh` endete mit 0, aber die geteilte Verbindung war danach in 1 bis 5 von 14 Tests weg. Untersucht mit `target/m2/ssh-probe3.sh` (jeweils 30 Verbindungen in einem eigenen Pseudo-Terminal, vier Dauerschleifen als Last, `ssh -vvv -E`):
+
+| Start von `ssh -o ControlMaster=auto -o ControlPersist=60 -N` | Verbindung steht danach |
+| --- | --- |
+| als erstes Programm seines Terminals | 10 von 30 |
+| ebenso, mit ignoriertem Auflege-Signal (`sh -c 'trap "" HUP; exec "$@"'`) | 30 von 30 |
+
+Ursache: `ssh` geht in den Hintergrund, indem es eine Kopie von sich startet und selbst endet. Als erstes Programm seines Terminals legt sein Ende das Terminal auf, und das Auflege-Signal trifft die Kopie, wenn sie das Terminal noch nicht verlassen hat. Das Protokoll einer verlorenen Verbindung endet genau bei `forking to background`. `-f` ändert daran nichts (mit `-f` ging in einem Versuch auch die Variante `ControlMaster=yes` verloren).
+
+Weitere Beobachtungen aus `target/m2/ssh-probe2.sh`:
+
+- Ein Befehl mit `-o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false` nutzt die geteilte Verbindung, wenn sie steht, und scheitert sonst sofort (`Connection closed by UNKNOWN port 65535`), ohne sich anzumelden. Ohne `ProxyCommand=false` meldet sich derselbe Befehl mit einem Schlüssel still neu an.
+- Stirbt der Server, enden Sitzungen über die geteilte Verbindung binnen zwei Sekunden mit 255, und die Verbindung ist weg; `ControlPersist` hält keine tote Verbindung.
+
+Entscheidung:
+
+- Das `ssh`, das die geteilte Verbindung herstellt, startet mit ignoriertem Auflege-Signal (`SshHost::connect`). Ein Test stellt die Verbindung zehnmal her und prüft sie jedes Mal; ohne die Korrektur scheitern acht von fünfzehn Tests.
+- Der Seitenkanal läuft immer mit `ProxyCommand=false`: Nur eine Sitzung im Terminal stellt eine Verbindung her, weil der Nutzer nur dort sieht, was gefragt wird.
+- `ControlPersist` steht auf 60 Sekunden: Eine Verbindung, die niemand nutzt, bleibt nicht lange offen.
+
+### Noch offen
+
+- Verhalten bei Abbruch der Verbindung (Lebenszeichen, Wiederaufnahme der tmux-Sitzung), Jump Host, Passwort-Anmeldung über die eingebaute Bibliothek, Hosts mit anderer Login-Shell (zsh, fish).
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |
