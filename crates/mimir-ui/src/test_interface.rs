@@ -24,6 +24,12 @@ pub fn answer(
         })
     };
     match request {
+        // Answered by the program before a request gets here: the gate of
+        // AI access is not the window's.
+        UiRequest::SetAiAccess { .. } => ControlResponse::Core(Response::Error {
+            code: ErrorCode::Invalid,
+            message: "this request is not for the window".to_owned(),
+        }),
         UiRequest::WindowInfo {} => {
             // The position is the one the window system reports; the size
             // is the area the workspace paints on.

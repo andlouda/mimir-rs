@@ -371,6 +371,8 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
         PlaceKind::SshSockets,
+        PlaceKind::ControlSocket,
+        PlaceKind::AuditLog,
     ];
     for locale in ["en", "de"] {
         let texts: Vec<String> = kinds

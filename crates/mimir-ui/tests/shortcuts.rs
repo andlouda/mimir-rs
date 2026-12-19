@@ -57,6 +57,8 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_and_of_the_sidebar() {
             "alt-1",
             "ctrl-shift-b",
             "ctrl-shift-i",
+            "ctrl-shift-y",
+            "ctrl-shift-n",
             "ctrl-shift-s",
             "ctrl-,",
             "escape",

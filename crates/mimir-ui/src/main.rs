@@ -12,11 +12,14 @@ use gpui::{
     WindowOptions,
 };
 use gpui_platform::application;
+use mimir_core::access::AccessSettings;
 use mimir_core::control::{ControlServer, Handler};
 use mimir_core::{Core, CoreOptions};
+use mimir_proto::control::Levels;
 use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
+use mimir_ui::access::Access;
 use mimir_ui::ai_page::AiInfo;
 use mimir_ui::client::CoreClient;
 use mimir_ui::layout::{layout_path, Layout};
@@ -27,6 +30,7 @@ use mimir_ui::startup::{
 };
 use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
+use mimir_ui::workspace::Ask;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
 use rust_i18n::t;
 use tokio::signal::unix::{signal, SignalKind};
@@ -45,6 +49,9 @@ const LAYOUT_QUIET: Duration = Duration::from_millis(300);
 const QUESTION_QUEUE: usize = 16;
 /// How long the test interface waits for the window to answer.
 const WINDOW_PATIENCE: Duration = Duration::from_secs(10);
+/// What the gate of AI access asks of the window and the window has not
+/// read yet.
+const ASK_QUEUE: usize = 32;
 
 /// The variable that tells the Vulkan loader which drivers to use.
 const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
@@ -160,12 +167,36 @@ fn main() -> ExitCode {
         let _ = quit.send(()).await;
     });
 
+    // The access of AI clients: the gate, its log and its socket. Access is
+    // off until the user switches it on; a run that cannot offer it says
+    // why and goes on without it.
+    let (asks, asks_receiver) = mpsc::channel(ASK_QUEUE);
+    let audit_directory =
+        layout_path(variable).and_then(|layout| layout.parent().map(|state| state.join("audit")));
+    let access = match (mimir_core::mcp::socket_path(variable), audit_directory) {
+        (Some(socket), Some(log)) => {
+            let _inside = runtime.enter();
+            Access::start(asks, &log, &socket).map(Arc::new)
+        }
+        _ => Err(t!("notice.ai_no_place").into_owned()),
+    };
+    let access = match access {
+        Ok(access) => Some(access),
+        Err(reason) => {
+            notices.push(t!("notice.ai_unavailable", reason = reason).into_owned());
+            None
+        }
+    };
+
+    let access_at_the_end = access.clone();
+
     // Test mode: a socket on which a test drives the program.
     let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
     let control = match &options.test_socket {
         Some(path) => {
             let _inside = runtime.enter();
-            match ControlServer::bind(path, control_handler(core.clone(), questions)) {
+            let handler = control_handler(core.clone(), questions, access.clone());
+            match ControlServer::bind(path, handler) {
                 Ok(server) => Some(server),
                 Err(error) => {
                     eprintln!(
@@ -200,6 +231,10 @@ fn main() -> ExitCode {
         );
     }
     place(PlaceKind::SshSockets, ssh_sockets);
+    if let Some(access) = &access {
+        place(PlaceKind::ControlSocket, Some(access.socket.clone()));
+        place(PlaceKind::AuditLog, Some(access.log.directory().to_owned()));
+    }
     let layout = match layout_file.as_deref().map(Layout::load) {
         Some(Ok(layout)) => layout,
         Some(Err(error)) => {
@@ -213,6 +248,8 @@ fn main() -> ExitCode {
         events,
         notices,
         questions: questions_receiver,
+        asks: asks_receiver,
+        access,
         quit: quit_receiver,
         test_position: control
             .as_ref()
@@ -236,7 +273,11 @@ fn main() -> ExitCode {
             .detach();
     });
 
-    // The window is gone. End the programs in the panes before leaving.
+    // The window is gone. No client is left connected and no socket is
+    // left behind; then end the programs in the panes before leaving.
+    if let Some(access) = &access_at_the_end {
+        runtime.block_on(access.close());
+    }
     if let Some(control) = control {
         runtime.block_on(control.close());
     }
@@ -253,6 +294,10 @@ struct Start {
     events: Receiver<Event>,
     notices: Vec<String>,
     questions: Receiver<Question>,
+    /// What the gate of AI access asks of the window.
+    asks: Receiver<Ask>,
+    /// The access of AI clients, if this run can offer it.
+    access: Option<Arc<Access>>,
     /// Gets a message when a signal asks the program to end.
     quit: Receiver<()>,
     /// In test mode: where the window opens.
@@ -287,14 +332,68 @@ fn serve_agent() -> ExitCode {
 
 /// Answers the requests of the test interface: those for the core by the
 /// core, those for the window by handing them to the interface thread.
-fn control_handler(core: Core, questions: mpsc::Sender<Question>) -> Handler {
+fn control_handler(
+    core: Core,
+    questions: mpsc::Sender<Question>,
+    access: Option<Arc<Access>>,
+) -> Handler {
     Arc::new(move |request| {
         let core = core.clone();
         let questions = questions.clone();
+        let access = access.clone();
         Box::pin(async move {
+            // Isolation holds in test mode too: a pane the user isolated is
+            // not there for whoever comes in through this socket, in the
+            // words used for a pane that does not exist.
+            let touched = match &request {
+                ControlRequest::Core(request) => request.pane(),
+                ControlRequest::Ui(UiRequest::PaneGeometry { pane }) => Some(*pane),
+                ControlRequest::Ui(_) => None,
+            };
+            let isolated = touched.is_some_and(|pane| {
+                access
+                    .as_ref()
+                    .is_some_and(|access| access.gate.is_isolated(pane.0))
+            });
+            if let (true, Some(pane)) = (isolated, touched) {
+                return ControlResponse::Core(Response::Error {
+                    code: ErrorCode::UnknownPane,
+                    message: format!("there is no pane {pane}"),
+                });
+            }
             let request = match request {
                 ControlRequest::Core(request) => {
                     return ControlResponse::Core(core.request(request).await)
+                }
+                // What the user does with the switches of the page about
+                // AI: the gate is told, and a client that is connected when
+                // access goes off is disconnected at once.
+                ControlRequest::Ui(UiRequest::SetAiAccess {
+                    enabled,
+                    read,
+                    navigate,
+                    write,
+                    run,
+                }) => {
+                    let Some(access) = access else {
+                        return ControlResponse::Core(Response::Error {
+                            code: ErrorCode::Unavailable,
+                            message: "AI clients cannot connect in this run".to_owned(),
+                        });
+                    };
+                    access.gate.set_settings(AccessSettings {
+                        enabled,
+                        levels: Levels {
+                            read,
+                            navigate,
+                            write,
+                            run,
+                        },
+                    });
+                    if !enabled {
+                        access.disconnect_all();
+                    }
+                    return ControlResponse::Core(Response::Done);
                 }
                 ControlRequest::Ui(request) => request,
             };
@@ -319,6 +418,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         mut events,
         notices,
         mut questions,
+        mut asks,
+        access,
         mut quit,
         test_position,
         persistence,
@@ -413,11 +514,19 @@ async fn run(cx: &mut AsyncApp, start: Start) {
 
     cx.update(|cx| {
         if let Ok(workspace) = window.entity(cx) {
-            cx.subscribe(&workspace, |_, event: &WorkspaceEvent, cx| {
-                if let WorkspaceEvent::Empty = event {
-                    cx.quit();
-                }
-            })
+            let gate = access.as_ref().map(|access| access.gate.clone());
+            cx.subscribe(
+                &workspace,
+                move |_, event: &WorkspaceEvent, cx| match event {
+                    WorkspaceEvent::Empty => cx.quit(),
+                    // The gate knows of an isolation before the next call.
+                    WorkspaceEvent::Isolated { pane, isolated } => {
+                        if let Some(gate) = &gate {
+                            gate.set_isolated(pane.0, *isolated);
+                        }
+                    }
+                },
+            )
             .detach();
         }
         cx.on_window_closed(|cx, _| {
@@ -504,8 +613,34 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     })
     .detach();
 
+    // What the gate of AI access asks of the window.
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Some(ask) = asks.recv().await {
+            let handed = cx.update(|cx| {
+                window.update(cx, |workspace, window, cx| {
+                    workspace.handle_ask(ask, window, cx)
+                })
+            });
+            // A window that is gone answers nothing: whoever asked hears
+            // that, and it is never a yes.
+            if handed.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+
+    let gate = access.as_ref().map(|access| access.gate.clone());
     let mut batch = Vec::with_capacity(EVENT_BATCH);
     while events.recv_many(&mut batch, EVENT_BATCH).await > 0 {
+        // Nothing is kept about a pane that is gone.
+        if let Some(gate) = &gate {
+            for event in &batch {
+                if let Event::PaneClosed { pane } = event {
+                    gate.forget_pane(pane.0);
+                }
+            }
+        }
         let delivered = cx.update(|cx| {
             window.update(cx, |workspace, window, cx| {
                 for event in batch.drain(..) {

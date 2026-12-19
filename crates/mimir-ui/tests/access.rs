@@ -1,0 +1,389 @@
+//! The program's side of AI access: what the gate asks is handed to the
+//! window, and a window that does not answer never turns into a yes.
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mimir_core::access::AccessSettings;
+use mimir_core::access::{Carried, ClientInfo, Confirmation, Executor, Refusal, Role};
+use mimir_core::mcp::{Connection, SocketConnection};
+use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
+use mimir_proto::control::{PaneInfo, RefusalCode, Tool};
+use mimir_ui::access::{claim_socket, Access, WindowExecutor};
+use mimir_ui::workspace::Ask;
+use tokio::sync::mpsc;
+
+const SHORT: Duration = Duration::from_millis(200);
+
+fn executor() -> (Arc<WindowExecutor>, mpsc::Receiver<Ask>) {
+    let (asks, window) = mpsc::channel(8);
+    (Arc::new(WindowExecutor::new(asks, SHORT)), window)
+}
+
+fn pane(number: u64) -> PaneInfo {
+    PaneInfo {
+        pane: number,
+        title: "Shell".into(),
+        host: "pi5".into(),
+        active: number == 1,
+        minimized: false,
+        zoomed: false,
+    }
+}
+
+fn question() -> Confirmation {
+    Confirmation {
+        client: ClientInfo {
+            role: Role::Mcp,
+            name: "claude-code".into(),
+        },
+        tool: Tool::SendEnter { pane: 1 },
+    }
+}
+
+fn busy(refusal: &Refusal) -> bool {
+    refusal.code == RefusalCode::Busy
+}
+
+#[tokio::test]
+async fn the_panes_are_the_ones_the_window_names() {
+    let (executor, mut window) = executor();
+    tokio::spawn(async move {
+        while let Some(ask) = window.recv().await {
+            if let Ask::Panes(reply) = ask {
+                let _ = reply.send(vec![pane(1), pane(2)]);
+            }
+        }
+    });
+
+    assert_eq!(executor.panes().await, Ok(vec![pane(1), pane(2)]));
+}
+
+#[tokio::test]
+async fn a_tool_is_carried_out_by_the_window_and_its_answer_passed_on() {
+    let (executor, mut window) = executor();
+    tokio::spawn(async move {
+        while let Some(ask) = window.recv().await {
+            if let Ask::CarryOut(tool, reply) = ask {
+                let answer = match tool {
+                    Tool::FocusPane { pane: 1 } => Ok(Carried::Done),
+                    _ => Err(Refusal {
+                        code: RefusalCode::UnknownPane,
+                        message: "There is no such pane.".into(),
+                    }),
+                };
+                let _ = reply.send(answer);
+            }
+        }
+    });
+
+    assert_eq!(
+        executor.carry_out(Tool::FocusPane { pane: 1 }).await,
+        Ok(Carried::Done)
+    );
+    let refused = executor.carry_out(Tool::FocusPane { pane: 9 }).await;
+    assert!(matches!(&refused, Err(refusal) if refusal.code == RefusalCode::UnknownPane));
+}
+
+#[tokio::test]
+async fn a_window_that_is_gone_or_does_not_answer_is_a_refusal_and_no_hang() {
+    // Gone: nobody holds the other end.
+    let (executor, window) = executor();
+    drop(window);
+    assert!(matches!(&executor.panes().await, Err(refusal) if busy(refusal)));
+    let carried = executor.carry_out(Tool::SendEnter { pane: 1 }).await;
+    assert!(matches!(&carried, Err(refusal) if busy(refusal)));
+    assert!(!executor.confirm(question()).await);
+
+    // There, but silent: it takes what is asked and never answers.
+    let (executor, mut window) = executor_that_waits();
+    let kept = tokio::spawn(async move {
+        let mut kept = Vec::new();
+        while let Some(ask) = window.recv().await {
+            kept.push(ask);
+        }
+        kept
+    });
+    let carried = executor.carry_out(Tool::FocusPane { pane: 1 }).await;
+    assert!(matches!(&carried, Err(refusal) if busy(refusal)));
+    assert!(matches!(&executor.panes().await, Err(refusal) if busy(refusal)));
+    drop(executor);
+    kept.await.unwrap();
+}
+
+fn executor_that_waits() -> (Arc<WindowExecutor>, mpsc::Receiver<Ask>) {
+    executor()
+}
+
+#[tokio::test]
+async fn the_answer_to_a_question_is_the_users_and_nothing_else_counts_as_yes() {
+    let (executor, mut window) = executor();
+    let user = tokio::spawn(async move {
+        let mut says = [true, false].into_iter();
+        let mut ids = Vec::new();
+        while let Some(ask) = window.recv().await {
+            if let Ask::Confirm { id, answer, .. } = ask {
+                ids.push(id);
+                match says.next() {
+                    Some(verdict) => {
+                        let _ = answer.send(verdict);
+                    }
+                    // The third question is dropped without an answer.
+                    None => drop(answer),
+                }
+            }
+        }
+        ids
+    });
+
+    assert!(executor.confirm(question()).await);
+    assert!(!executor.confirm(question()).await);
+    assert!(!executor.confirm(question()).await, "no answer is no");
+    drop(executor);
+    let ids = user.await.unwrap();
+    assert_eq!(ids.len(), 3);
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2],
+        "each question has its own name"
+    );
+}
+
+#[tokio::test]
+async fn a_question_the_gate_stops_waiting_for_is_taken_out_of_the_window() {
+    let (executor, mut window) = executor();
+
+    // The gate asks and then gives up: its future is dropped.
+    let asking = tokio::spawn({
+        let executor = executor.clone();
+        async move { executor.confirm(question()).await }
+    });
+    let Some(Ask::Confirm { id, answer, .. }) = window.recv().await else {
+        panic!("no question");
+    };
+    asking.abort();
+    let _ = asking.await;
+
+    match tokio::time::timeout(Duration::from_secs(5), window.recv()).await {
+        Ok(Some(Ask::Withdraw { id: withdrawn })) => assert_eq!(withdrawn, id),
+        _ => panic!("the question was not taken back"),
+    }
+    // A yes that comes now reaches nobody.
+    assert!(answer.send(true).is_err());
+}
+
+#[tokio::test]
+async fn an_answered_question_is_not_taken_back() {
+    let (executor, mut window) = executor();
+    let asking = tokio::spawn({
+        let executor = executor.clone();
+        async move { executor.confirm(question()).await }
+    });
+    let Some(Ask::Confirm { answer, .. }) = window.recv().await else {
+        panic!("no question");
+    };
+    answer.send(true).unwrap();
+
+    assert!(asking.await.unwrap());
+    let more = tokio::time::timeout(SHORT, window.recv()).await;
+    assert!(more.is_err(), "nothing else was said to the window");
+}
+
+#[test]
+fn a_socket_nobody_listens_on_is_cleared_and_one_in_use_is_left_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = directory.path().join("control.sock");
+
+    // Nothing there: nothing to do.
+    assert_eq!(claim_socket(&path), Ok(()));
+
+    // Left behind by a run that ended badly: nobody answers.
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(path.exists());
+    assert_eq!(claim_socket(&path), Ok(()));
+    assert!(!path.exists());
+
+    // Another Mimir listens there: it keeps its socket.
+    let other = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let refused = claim_socket(&path);
+    assert!(refused.is_err());
+    assert!(path.exists());
+    drop(other);
+
+    // What is no socket is never removed.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "a file of the user's").unwrap();
+    assert!(claim_socket(&path).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "a file of the user's"
+    );
+}
+
+/// The places of one test: a runtime directory for the socket and a state
+/// directory for the log, both the user's alone.
+struct Places {
+    directory: tempfile::TempDir,
+}
+
+impl Places {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self { directory }
+    }
+
+    fn socket(&self) -> std::path::PathBuf {
+        self.directory.path().join("run").join("control.sock")
+    }
+
+    fn log(&self) -> std::path::PathBuf {
+        self.directory.path().join("state").join("audit")
+    }
+}
+
+/// Says hello as the adapter behind `mimir mcp` does, on a thread of its
+/// own because that client blocks.
+async fn hello(socket: std::path::PathBuf) -> (SocketConnection, ServerMessage) {
+    tokio::task::spawn_blocking(move || {
+        let mut connection = SocketConnection::connect(&socket).expect("the socket is there");
+        let answer = connection
+            .send(&ClientMessage::Hello {
+                protocol: PROTOCOL,
+                role: "mcp".into(),
+                name: "claude-code".into(),
+            })
+            .expect("an answer");
+        (connection, answer)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_reaches_the_window_through_socket_gate_and_log() {
+    let places = Places::new();
+    let (asks, mut window) = mpsc::channel(8);
+    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
+    tokio::spawn(async move {
+        while let Some(ask) = window.recv().await {
+            if let Ask::Panes(reply) = ask {
+                let _ = reply.send(vec![pane(1), pane(2)]);
+            }
+        }
+    });
+
+    // Off until the user switches it on: a client is turned away.
+    let (_, refused) = hello(places.socket()).await;
+    assert!(
+        matches!(
+            &refused,
+            ServerMessage::Refused {
+                code: RefusalCode::Disabled,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    access.gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels::default(),
+    });
+    access.gate.set_isolated(2, true);
+    let (mut connection, welcome) = hello(places.socket()).await;
+    assert!(
+        matches!(welcome, ServerMessage::Welcome { .. }),
+        "{welcome:?}"
+    );
+    assert_eq!(access.clients().len(), 1);
+
+    let listed = tokio::task::spawn_blocking(move || {
+        connection.send(&ClientMessage::Call {
+            id: 1,
+            tool: Tool::ListPanes {},
+        })
+    })
+    .await
+    .unwrap()
+    .expect("an answer");
+
+    // The isolated pane is counted and not named.
+    assert_eq!(
+        listed,
+        ServerMessage::Panes {
+            id: 1,
+            panes: vec![pane(1)],
+            isolated: 1,
+        }
+    );
+    // And the log says who did what: the refused hello, the admitted one,
+    // and the call, allowed and done.
+    let log = access.log.recent(10).expect("the log can be read");
+    let seen: Vec<(String, String)> = log
+        .entries
+        .iter()
+        .map(|entry| (entry.client.clone(), entry.tool.clone()))
+        .collect();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(seen.iter().all(|(client, _)| client == "claude-code"));
+    assert_eq!(seen[3].1, "list_panes");
+    assert_eq!(log.damaged, 0);
+}
+
+#[tokio::test]
+async fn a_second_mimir_does_not_take_the_socket_of_the_first() {
+    let places = Places::new();
+    let (asks, _window) = mpsc::channel(8);
+    let first = Access::start(asks.clone(), &places.log(), &places.socket()).expect("it starts");
+
+    let second = Access::start(asks, &places.log(), &places.socket());
+
+    let why = second.err().expect("the second one does not start");
+    assert!(why.contains("another Mimir"), "{why}");
+    assert!(places.socket().exists(), "the first keeps its socket");
+    drop(first);
+}
+
+#[tokio::test]
+async fn the_socket_of_a_run_that_ended_badly_is_no_obstacle() {
+    let places = Places::new();
+    std::fs::create_dir(places.socket().parent().unwrap()).unwrap();
+    std::fs::set_permissions(
+        places.socket().parent().unwrap(),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    drop(std::os::unix::net::UnixListener::bind(places.socket()).unwrap());
+    let (asks, _window) = mpsc::channel(8);
+
+    let access = Access::start(asks, &places.log(), &places.socket());
+
+    assert!(access.is_ok(), "{:?}", access.err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn at_the_end_the_socket_is_gone_and_clients_with_it() {
+    let places = Places::new();
+    let (asks, _window) = mpsc::channel(8);
+    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
+    access.gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels::default(),
+    });
+    let (_connection, welcome) = hello(places.socket()).await;
+    assert!(matches!(welcome, ServerMessage::Welcome { .. }));
+    assert!(places.socket().exists());
+
+    access.close().await;
+
+    assert!(
+        !places.socket().exists(),
+        "nothing is left where clients knock"
+    );
+    assert_eq!(access.clients(), []);
+    // Asking twice is harmless.
+    access.close().await;
+    access.disconnect_all();
+}

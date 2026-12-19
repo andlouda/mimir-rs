@@ -11,7 +11,7 @@ use gpui::{
     point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
 };
-use mimir_core::access::{Carried, Refusal};
+use mimir_core::access::{Carried, ClientInfo, Confirmation, Refusal, Role};
 use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response};
@@ -3457,4 +3457,220 @@ fn a_pane_that_is_isolated_or_not_there_is_refused_alike_and_nothing_happens(
         matches!(&list, Err(refusal) if refusal.code == RefusalCode::Invalid),
         "{list:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The question the window asks before a call of the highest level is
+// carried out. Only the user answers it, and never by accident.
+
+type Verdict = tokio::sync::oneshot::Receiver<bool>;
+
+/// Lets the gate ask the user about a tool of a client.
+fn ask_the_user(setup: &mut Setup, id: u64, tool: Tool) -> Verdict {
+    let (answer, verdict) = tokio::sync::oneshot::channel();
+    let question = Confirmation {
+        client: ClientInfo {
+            role: Role::Mcp,
+            name: "claude-code".to_owned(),
+        },
+        tool,
+    };
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::Confirm {
+                    id,
+                    question,
+                    answer,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    verdict
+}
+
+/// What the window asks right now, in words.
+fn question(setup: &mut Setup) -> Option<String> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.question())
+}
+
+fn answered(verdict: &mut Verdict) -> Option<bool> {
+    verdict.try_recv().ok()
+}
+
+#[gpui::test]
+fn a_call_of_the_highest_level_is_asked_in_the_window_and_waits_for_the_user(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+
+    let mut verdict = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+
+    // The question says who wants what where, and nothing is decided yet.
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("claude-code"), "{asked}");
+    assert!(asked.contains("Enter"), "{asked}");
+    assert!(asked.contains('1'), "{asked}");
+    assert!(setup.cx.debug_bounds("ai-question").is_some());
+    assert_eq!(answered(&mut verdict), None);
+    assert_eq!(setup.core.take(), [], "nothing was sent to a program");
+
+    press(&mut setup, "ai-question-allow");
+
+    assert_eq!(answered(&mut verdict), Some(true));
+    assert_eq!(question(&mut setup), None);
+    assert!(setup.cx.debug_bounds("ai-question").is_none());
+    // The window only answers; carrying out is the gate's next step.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_user_refuses_with_a_click_or_with_the_key_for_it(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    let mut by_click = ask_the_user(&mut setup, 1, Tool::ClosePane { pane: 2 });
+    press(&mut setup, "ai-question-refuse");
+    assert_eq!(answered(&mut by_click), Some(false));
+    assert_eq!(question(&mut setup), None);
+
+    let mut by_key = ask_the_user(&mut setup, 2, Tool::ClosePane { pane: 2 });
+    setup.cx.simulate_keystrokes("ctrl-shift-n");
+    assert_eq!(answered(&mut by_key), Some(false));
+
+    let mut allowed = ask_the_user(&mut setup, 3, Tool::ClosePane { pane: 2 });
+    setup.cx.simulate_keystrokes("ctrl-shift-y");
+    assert_eq!(answered(&mut allowed), Some(true));
+    assert_eq!(
+        setup.core.take(),
+        [],
+        "the keys were not input for a program"
+    );
+}
+
+#[gpui::test]
+fn what_the_user_types_while_a_question_stands_is_no_answer(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let mut verdict = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+
+    // Enter, y and Escape go to the program the user is working in. A
+    // question that took the keyboard would turn a keystroke meant for
+    // the shell into a yes.
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.simulate_input("y");
+    setup.cx.simulate_keystrokes("escape");
+
+    assert_eq!(answered(&mut verdict), None);
+    assert!(question(&mut setup).is_some());
+    let typed = setup.core.take();
+    assert!(
+        matches!(
+            typed.first(),
+            Some(Request::Input { pane: PaneId(2), bytes }) if bytes == b"\r"
+        ),
+        "{typed:?}"
+    );
+}
+
+#[gpui::test]
+fn keys_a_client_wants_to_send_are_shown_as_what_they_are(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let tool = Tool::WriteText {
+        pane: 1,
+        text: "rm -rf build\n\u{3}\u{1b}[A".into(),
+    };
+
+    let _verdict = ask_the_user(&mut setup, 1, tool);
+
+    let asked = question(&mut setup).expect("the window asks");
+    // The words are there to be read, and every key in them is named: no
+    // line break and no escape sequence reaches the screen as itself.
+    assert!(asked.contains("rm -rf build"), "{asked:?}");
+    assert!(asked.contains("⏎"), "{asked:?}");
+    assert!(asked.contains("^C"), "{asked:?}");
+    assert!(asked.contains("^["), "{asked:?}");
+    assert!(!asked.chars().any(char::is_control), "{asked:?}");
+}
+
+#[gpui::test]
+fn a_long_text_is_cut_and_the_question_says_how_much_there_is(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let tool = Tool::WriteText {
+        pane: 1,
+        text: format!("{}\n", "x".repeat(5000)),
+    };
+
+    let _verdict = ask_the_user(&mut setup, 1, tool);
+
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.chars().count() < 800, "{}", asked.chars().count());
+    assert!(
+        asked.contains("5001"),
+        "it says how many characters: {asked}"
+    );
+}
+
+#[gpui::test]
+fn a_question_the_gate_took_back_leaves_the_window(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let mut verdict = ask_the_user(&mut setup, 7, Tool::SendEnter { pane: 1 });
+
+    // The client is gone or the time is up: the gate withdraws.
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::Withdraw { id: 7 }, window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    assert_eq!(question(&mut setup), None);
+    // Nobody said yes: the one who asked hears that the question is gone.
+    assert!(matches!(
+        verdict.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    ));
+    // Taking back a question that is not there changes nothing.
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::Withdraw { id: 99 }, window, cx)
+        });
+}
+
+#[gpui::test]
+fn questions_wait_in_line_and_each_gets_its_own_answer(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let mut first = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 1 });
+    let mut second = ask_the_user(&mut setup, 2, Tool::ClosePane { pane: 2 });
+
+    // One question at a time; the count says that more wait.
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("Enter"), "{asked}");
+    press(&mut setup, "ai-question-refuse");
+
+    assert_eq!(answered(&mut first), Some(false));
+    assert_eq!(answered(&mut second), None);
+    let asked = question(&mut setup).expect("the second question");
+    assert!(!asked.contains("Enter"), "{asked}");
+    press(&mut setup, "ai-question-allow");
+    assert_eq!(answered(&mut second), Some(true));
+    assert_eq!(question(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_question_about_a_pane_that_is_isolated_or_gone_is_answered_with_no(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+
+    let mut isolated = ask_the_user(&mut setup, 1, Tool::SendEnter { pane: 2 });
+    let mut missing = ask_the_user(&mut setup, 2, Tool::SendEnter { pane: 9 });
+
+    // The user is not asked about a pane no client may reach.
+    assert_eq!(answered(&mut isolated), Some(false));
+    assert_eq!(answered(&mut missing), Some(false));
+    assert_eq!(question(&mut setup), None);
 }

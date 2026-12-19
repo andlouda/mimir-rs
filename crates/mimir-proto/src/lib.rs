@@ -43,6 +43,29 @@ pub enum ReadScope {
     All,
 }
 
+impl Request {
+    /// The pane a request touches, if it names one. Whoever lets requests
+    /// in from outside the window refuses the ones for an isolated pane.
+    pub fn pane(&self) -> Option<PaneId> {
+        match self {
+            Request::ClosePane { pane }
+            | Request::Input { pane, .. }
+            | Request::Paste { pane, .. }
+            | Request::Resize { pane, .. }
+            | Request::ReadPane { pane, .. } => Some(*pane),
+            Request::OpenPane { .. }
+            | Request::ListSessions {}
+            | Request::Host {}
+            | Request::ListProfiles {}
+            | Request::SaveProfile { .. }
+            | Request::DeleteProfile { .. }
+            | Request::ListKeys {}
+            | Request::OpenSshPane { .. }
+            | Request::ListPanes {} => None,
+        }
+    }
+}
+
 /// What a host can do. Asked, not assumed: the interface hides what a host
 /// cannot do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -248,6 +271,15 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiRequest {
+    /// Switches the access of AI clients and its four levels, as the user
+    /// does on the page about AI.
+    SetAiAccess {
+        enabled: bool,
+        read: bool,
+        navigate: bool,
+        write: bool,
+        run: bool,
+    },
     /// Where the window is and how large.
     WindowInfo {},
     /// Gives the window this size in pixels.

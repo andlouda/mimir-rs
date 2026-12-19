@@ -6,7 +6,7 @@
 //! keyboard between them, the pointer drags their borders and the panes
 //! themselves, and the core hears of none of it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use gpui::{
@@ -61,6 +61,10 @@ actions!(
         OpenSsh,
         /// Isolates the active pane from AI clients, or ends its isolation.
         ToggleIsolation,
+        /// Says yes to what an AI client asks to do.
+        AllowAi,
+        /// Says no to what an AI client asks to do.
+        RefuseAi,
         /// Give the keyboard to the pane with this digit in the sidebar.
         Pane1,
         Pane2,
@@ -122,6 +126,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
         // With Shift a digit key arrives on Linux as the sign above the
         // digit; `digit_of_shifted_key` takes care of that. Alt and a digit
         // work on every layout that has its digits without Shift.
@@ -351,6 +357,9 @@ pub struct Workspace {
     /// The panes no AI client is told about. Only the user changes this,
     /// here in the window.
     isolated: HashSet<PaneId>,
+    /// What AI clients ask to do and the user has not answered yet, the
+    /// oldest first.
+    questions: VecDeque<access::Question>,
     focus_handle: FocusHandle,
 }
 
@@ -402,6 +411,7 @@ impl Workspace {
             pane_hosts: HashMap::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
+            questions: VecDeque::new(),
             ai: None,
             ai_info: AiInfo::default(),
             focus_handle: cx.focus_handle(),
@@ -2337,6 +2347,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_ssh))
             .on_action(cx.listener(Self::toggle_isolation))
+            .on_action(cx.listener(Self::allow_ai))
+            .on_action(cx.listener(Self::refuse_ai))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
             .on_action(cx.listener(|this, _: &Pane2, window, cx| this.go_to_digit(2, window, cx)))
             .on_action(cx.listener(|this, _: &Pane3, window, cx| this.go_to_digit(3, window, cx)))
@@ -2352,6 +2364,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_down))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
             .child(beside)
+            .children(self.question_bar(cx))
             .children(self.notice.clone().map(|notice| {
                 div()
                     .debug_selector(|| "notice".into())

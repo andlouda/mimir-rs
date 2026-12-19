@@ -334,9 +334,13 @@ Die maskierte Brücke schützt nur, was Mimir selbst sendet. Was Claude Code ode
 - Für diese Clients gibt es von einem isolierten Pane weder Inhalt noch Titel, Verzeichnis oder laufendes Programm. Sie erfahren nur, dass es isolierte Panes gibt, nicht welche.
 - Nichts aus einem isolierten Pane geht über Mimir an einen Anbieter: kein "An Agent senden", keine Erklärung durch die KI, kein Inhalt in Desktop-Meldungen.
 - Nur du schaltest die Isolation ein und aus, im Fenster. Kein Werkzeug der Steuerschnittstelle kann sie ändern. Ein SSH-Profil kann festlegen, dass seine Panes isoliert beginnen.
-- Die Kopfzeile und die Zeile in der Sidebar zeigen die Isolation deutlich.
+- Die Kopfzeile und die Zeile in der Sidebar zeigen die Isolation deutlich. Strg+Shift+I isoliert das aktive Pane oder hebt die Isolation auf.
+- Die Isolation steht in der gespeicherten Anordnung. Nach einem Neustart ist ein Pane isoliert, sobald es bekannt ist, bevor ein Client danach fragen kann. Geht die gespeicherte Anordnung verloren, geht die Isolation mit verloren; der Zugang für Clients ist nach jedem Start aus, bis du ihn einschaltest.
+- Ein isoliertes Pane und ein Pane, das es nicht gibt, bekommen dieselbe Antwort auf demselben Weg: Ein Client kann isolierte Panes nicht erraten. Das Fenster lehnt ein isoliertes Pane selbst noch einmal ab, was auch immer den Aufruf durchgelassen hat.
 - Grenze: Die Isolation gilt für alles, was Mimir vermittelt. Ein Agent, den du selbst in diesem Pane startest, liest dort, was er eben liest; dagegen wirken die Einmal-Freigabe und später das DLP-Gateway.
 - Im Testmodus (`--test-socket`) gilt die Isolation ebenfalls; die Tests prüfen sie über diesen Weg.
+
+**Rückbestätigung** (gebaut am 19. Dezember 2026): Vor jedem Aufruf der Stufe 4 fragt Mimir im eigenen Fenster: wer, was, in welchem Pane; bei Text mit Tasten darin steht der Text da, jede Taste benannt (Zeilenumbruch, Strg+C, Escape), nie als sie selbst. Die Frage nimmt die Tastatur nicht: Was du gerade für ein Programm tippst, auch Enter, kann sie nicht beantworten. Antworten gibt es nur per Klick oder mit Strg+Shift+Y (einmal erlauben) und Strg+Shift+N (ablehnen). Nach 120 Sekunden ohne Antwort, oder wenn der Client verschwindet, gilt Nein, und die Frage verschwindet. Schreibt ein Client, sendet er Enter oder schließt er ein Pane, sagt das Fenster, in welchem Pane, nie was.
 
 **Notizen** bleiben als Markdown-Panel mit „An Agent senden“.
 

@@ -7,16 +7,17 @@
 //! refused here once more, by the same words, whatever let the call
 //! through.
 
-use mimir_core::access::{Carried, Refusal};
+use mimir_core::access::{Carried, Confirmation, Refusal, Role};
 use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::{PaneId, ReadScope, Request, Response};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
-use gpui::{Context, Window};
+use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Window};
 
-use super::Workspace;
+use super::{AllowAi, RefuseAi, Workspace};
 use crate::split::Edge;
+use crate::theme;
 
 /// Where the answer to a tool goes.
 pub type Answer = oneshot::Sender<Result<Carried, Refusal>>;
@@ -28,6 +29,50 @@ pub enum Ask {
     Panes(oneshot::Sender<Vec<PaneInfo>>),
     /// Carry out a tool that passed every check of the gate.
     CarryOut(Tool, Answer),
+    /// Ask the user whether a client may do this. `id` names the question
+    /// for taking it back.
+    Confirm {
+        id: u64,
+        question: Confirmation,
+        answer: oneshot::Sender<bool>,
+    },
+    /// The gate no longer waits for the answer to this question: the
+    /// client is gone or the time is up. A yes that came later would carry
+    /// nothing out, so the question leaves the window.
+    Withdraw { id: u64 },
+}
+
+/// A question that waits for the user.
+pub(super) struct Question {
+    id: u64,
+    question: Confirmation,
+    answer: oneshot::Sender<bool>,
+}
+
+/// The most characters of a client's text the question shows.
+const SHOWN_KEYS: usize = 300;
+
+/// The text a client wants to send, with every key in it named, so that
+/// no line break and no escape sequence reaches the screen as itself.
+/// Returns what is shown and how many characters there are in all.
+fn visible_keys(text: &str) -> (String, usize) {
+    let mut shown = String::new();
+    for character in text.chars().take(SHOWN_KEYS) {
+        match character {
+            '\n' | '\r' => shown.push('⏎'),
+            '\t' => shown.push('⇥'),
+            '\u{7f}' => shown.push_str("^?"),
+            control if (control as u32) < 0x20 => {
+                shown.push('^');
+                shown.push(char::from(control as u8 + 0x40));
+            }
+            other if other.is_control() || matches!(other, '\u{2028}' | '\u{2029}') => {
+                shown.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
+            other => shown.push(other),
+        }
+    }
+    (shown, text.chars().count())
 }
 
 /// The one answer for a pane a client may not reach, whether it is
@@ -55,7 +100,143 @@ impl Workspace {
                 let _ = reply.send(self.pane_infos());
             }
             Ask::CarryOut(tool, reply) => self.carry_out(tool, reply, window, cx),
+            Ask::Confirm {
+                id,
+                question,
+                answer,
+            } => {
+                // The user is not asked about a pane no client may reach.
+                let reachable = question.tool.pane().map(PaneId).is_none_or(|pane| {
+                    self.panes.contains_key(&pane) && !self.isolated.contains(&pane)
+                });
+                if reachable {
+                    self.questions.push_back(Question {
+                        id,
+                        question,
+                        answer,
+                    });
+                } else {
+                    let _ = answer.send(false);
+                }
+                cx.notify();
+            }
+            Ask::Withdraw { id } => {
+                // Dropping the question tells whoever asked that it is gone.
+                self.questions.retain(|question| question.id != id);
+                cx.notify();
+            }
         }
+    }
+
+    /// What the window asks the user right now, in words; `None` if it
+    /// asks nothing.
+    pub fn question(&self) -> Option<String> {
+        let first = self.questions.front()?;
+        let name = first.question.client.name.as_str();
+        let client = match first.question.client.role {
+            Role::Mcp => t!("question.client_mcp", name = name),
+            Role::BuiltIn => t!("question.client_built_in", name = name),
+            Role::Voice => t!("question.client_voice", name = name),
+            Role::Test => t!("question.client_test", name = name),
+        };
+        let tool = &first.question.tool;
+        let pane = tool.pane().map(|pane| pane.to_string()).unwrap_or_default();
+        let mut text = match tool {
+            Tool::SendEnter { .. } => {
+                t!("question.enter", client = client, pane = pane).into_owned()
+            }
+            Tool::ClosePane { .. } => {
+                t!("question.close", client = client, pane = pane).into_owned()
+            }
+            Tool::WriteText { text, .. } => {
+                let (keys, count) = visible_keys(text);
+                t!(
+                    "question.keys",
+                    client = client,
+                    pane = pane,
+                    keys = keys,
+                    count = count
+                )
+                .into_owned()
+            }
+            other => t!(
+                "question.other",
+                client = client,
+                pane = pane,
+                tool = other.name()
+            )
+            .into_owned(),
+        };
+        let waiting = self.questions.len() - 1;
+        if waiting > 0 {
+            text.push(' ');
+            text.push_str(&t!("question.more", count = waiting));
+        }
+        Some(text)
+    }
+
+    /// Answers the question that stands. Only a click on one of its two
+    /// answers or the key for one of them gets here: the question never
+    /// takes the keyboard, so nothing typed for a program can answer it.
+    fn answer_question(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        if let Some(question) = self.questions.pop_front() {
+            let _ = question.answer.send(allowed);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn allow_ai(&mut self, _: &AllowAi, _: &mut Window, cx: &mut Context<Self>) {
+        self.answer_question(true, cx);
+    }
+
+    pub(super) fn refuse_ai(&mut self, _: &RefuseAi, _: &mut Window, cx: &mut Context<Self>) {
+        self.answer_question(false, cx);
+    }
+
+    /// The bar with the question and its two answers.
+    pub(super) fn question_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let text = self.question()?;
+        let answer = |name: &'static str, label: String| {
+            div()
+                .id(name)
+                .debug_selector(move || name.into())
+                .flex_none()
+                .px(px(theme::PAD))
+                .border_1()
+                .border_color(rgb(theme::LINE))
+                .text_color(rgb(theme::TEXT))
+                .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
+                .child(label)
+        };
+        let allow = answer("ai-question-allow", t!("question.allow").into_owned()).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.answer_question(true, cx)),
+        );
+        let refuse = answer("ai-question-refuse", t!("question.refuse").into_owned())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.answer_question(false, cx)),
+            );
+        Some(
+            div()
+                .debug_selector(|| "ai-question".into())
+                .flex_shrink_0()
+                .flex()
+                .items_start()
+                .gap(px(theme::PAD))
+                .px(px(theme::PAD))
+                .py(px(theme::PAD_SMALL))
+                .border_t_1()
+                .border_color(rgb(theme::LINE))
+                .bg(rgb(theme::SURFACE_RAISED))
+                .text_color(rgb(theme::TEXT))
+                .font_family(theme::PROSE_FONT)
+                .text_size(px(theme::PROSE_SIZE))
+                .line_height(px(theme::PROSE_LINE))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(refuse)
+                .child(allow),
+        )
     }
 
     /// The panes in the order of the sidebar, each with what a client may

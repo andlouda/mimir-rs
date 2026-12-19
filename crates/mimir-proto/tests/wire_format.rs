@@ -456,3 +456,64 @@ fn the_requests_about_ssh_profiles_and_their_answers() {
         r#"{"type":"error","code":"unavailable","message":"no place"}"#
     );
 }
+
+#[test]
+fn the_test_request_that_switches_ai_access() {
+    let request = ControlRequest::Ui(UiRequest::SetAiAccess {
+        enabled: true,
+        read: true,
+        navigate: true,
+        write: false,
+        run: false,
+    });
+    let json = r#"{"type":"set_ai_access","enabled":true,"read":true,"navigate":true,"write":false,"run":false}"#;
+    assert_eq!(serde_json::to_string(&request).unwrap(), json);
+    assert_eq!(
+        serde_json::from_str::<ControlRequest>(json).unwrap(),
+        request
+    );
+    // Every switch has to be named: none is on by leaving it out.
+    assert!(
+        serde_json::from_str::<ControlRequest>(r#"{"type":"set_ai_access","enabled":true}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_request_says_which_pane_it_touches() {
+    let pane = PaneId(7);
+    let touching = [
+        Request::ClosePane { pane },
+        Request::Input {
+            pane,
+            bytes: vec![b'x'],
+        },
+        Request::Paste {
+            pane,
+            text: "x".into(),
+            confirmed: false,
+        },
+        Request::Resize {
+            pane,
+            columns: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        Request::ReadPane {
+            pane,
+            scope: ReadScope::Screen,
+        },
+    ];
+    for request in touching {
+        assert_eq!(request.pane(), Some(pane), "{request:?}");
+    }
+    for request in [
+        Request::ListPanes {},
+        Request::ListSessions {},
+        Request::Host {},
+        Request::ListProfiles {},
+    ] {
+        assert_eq!(request.pane(), None, "{request:?}");
+    }
+}

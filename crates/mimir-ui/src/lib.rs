@@ -1,5 +1,6 @@
 //! GPUI user interface.
 
+pub mod access;
 pub mod ai_page;
 pub mod client;
 pub mod layout;

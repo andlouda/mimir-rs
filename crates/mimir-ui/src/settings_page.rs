@@ -94,6 +94,10 @@ pub enum PlaceKind {
     TmuxSocket,
     /// The sockets of shared SSH connections.
     SshSockets,
+    /// The socket AI clients connect to.
+    ControlSocket,
+    /// The log of what AI clients did.
+    AuditLog,
 }
 
 /// The key of the text that says what is kept at a place.
@@ -103,6 +107,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Profiles => "settings.place_profiles",
         PlaceKind::TmuxSocket => "settings.place_tmux",
         PlaceKind::SshSockets => "settings.place_ssh",
+        PlaceKind::ControlSocket => "settings.place_control",
+        PlaceKind::AuditLog => "settings.place_audit",
     }
 }
 
