@@ -24,39 +24,82 @@
 //!
 //! # The look
 //!
+//! The page is built like a pane, from what all pages share
+//! ([`crate::page`]): a band with its name and its actions, the log under
+//! the band from the first row on, and the sentences that explain in a rail
+//! beside the log. Whoever opens the page to check what a client did sees
+//! entries, not paragraphs.
+//!
 //! ```text
-//! Log                                               Back to the panes
-//!
-//! What the log is, and what it never holds.
-//!
-//! Mimir keeps no other log.
-//! What that means.
-//!
-//! Kept in    /home/someone/.local/state/mimir-rs/audit
-//! What the files are. How many lines could not be read.
-//!
-//! Entries
-//! How an entry is to be read.
-//! [x] All  [ ] Refused  [ ] Carried out  [ text        ]   Read again
-//! The list shows 200 of 450 entries. 12 of all entries were refused.
-//! Times are UTC.
-//!
-//! 2026-12-19
-//! 14:03:07    send_enter      pane 3   level 4   allowed
-//! 2 min ago   MCP client  claude-code
-//! 14:03:05    write_text      pane 3   level 3   refused: level is off
-//! ...
-//! Show 200 older entries    250 more can be shown.
+//! +-------------------------------------------------------------------------+
+//! | Log                                    [Read again] [Back to the panes] |
+//! +------------------------------------------------------+------------------+
+//! | [#] All 450  [ ] Refused 12  [ ] Carried out 201     | Mimir keeps no   |
+//! | [ client, tool or pane          ]                    | other log.       |
+//! | The list shows 200 of 450 entries. 12 of all ...     | What that means. |
+//! | Times are UTC. Durations count up to ...             |                  |
+//! | Time     Result                   Tool        Pane   | What the log     |
+//! | 2026-12-19 ----------------------------------------- | holds            |
+//! | 14:03:07 x refused: level is off  write_text  pane 3 | ...              |
+//! | 14:03:05 o allowed                write_text  pane 3 |                  |
+//! | 14:03:02 v done                   list_panes         | Kept in          |
+//! | 2026-12-18 ----------------------------------------- | /home/../audit   |
+//! | 23:59:59 v done                   read_pane   pane 1 | What the files   |
+//! | ...                                                  | are.             |
+//! | [Show 200 older entries]  250 more can be shown.     |                  |
+//! |                                                      | How an entry is  |
+//! |                                                      | read             |
+//! +------------------------------------------------------+------------------+
+//!   main part: it scrolls                                  rail: it stays
 //! ```
 //!
-//! The one loud thing is the sentence that Mimir keeps no other log: it is
-//! what the page vouches for. Everything else is as on the page "AI", so
-//! that the two read as one hand: the same ledger in the terminal's grid,
-//! with the date above the entries of a day. A refused call is told by a
-//! bar at the edge and by heavier words, not by the red lamp: that one
-//! belongs to agents. The two actions that are the next step where they
-//! stand (showing older entries, undoing a filter that nothing passes) have
-//! a frame; the others are quiet.
+//! - **The band** holds the name of the page, "Read again" and, last, the
+//!   way back. It is never scrolled away. Without a log in this run there
+//!   is nothing to read again, and the band holds the way back alone.
+//! - **The main part** starts with the controls: the filter, each option
+//!   with the number of entries it stands for, and the field. Under them
+//!   the count and the note about times, then the table. Where there is no
+//!   table, what is said instead stands in its place: why there is no log,
+//!   that the log is empty, or that nothing passes the filter, with the
+//!   action that undoes it.
+//! - **Lines of the log that could not be read** are missing from the
+//!   list. That is a fact about how complete the list is, so it is said
+//!   with the count, right under it and as bright, and not among the notes:
+//!   nobody reads "8 of 8 entries" without reading that three lines are
+//!   not among them. Where the list is empty it stands above the sentence
+//!   that says so.
+//! - **The table** has the names of its columns above it and one row for
+//!   each entry: the time, a mark with what became of the call in words,
+//!   the tool, the pane, the level, and who called (role and name). The row
+//!   ends with how long ago that was, faint, at its right edge. All of that
+//!   is one line from [`ONE_ROW_FROM`] on, which the main part always has
+//!   beside the rail. In a main part narrower than that, the row wraps like
+//!   a line of text: who called and how long ago go to a second line. That
+//!   line starts under the second column, so that the first column holds
+//!   times and nothing else and the eye finds the start of every entry. A
+//!   cell takes another line rather than cut its words short: a name goes
+//!   under its role, a long reason for a refusal goes on. The words "pane"
+//!   and "level" stay in the cells although the columns have names: a row
+//!   can be read alone when the names are scrolled away.
+//! - **The date of a day** stands on a rule above the entries of that day:
+//!   a time alone would not say which day it belongs to.
+//! - **The marks** are those of agents ([`AgentState::mark`]): a tick for a
+//!   call that was carried out, a cross for one that was refused, an open
+//!   ring for one that passed the checks and of which nothing more is known
+//!   yet. A refused call is told by its cross and by brighter, heavier
+//!   words, not by the red lamp: that one belongs to agents. The column of
+//!   marks is what the eye runs down; there is no bar at the edge of a row
+//!   beside it.
+//! - **The notes** stand in the rail, or under the log in a window too
+//!   narrow for both: that Mimir keeps no other log and what that means,
+//!   what the log holds and never holds, where it is kept and what the
+//!   files are, and how an entry is read. The one loud thing is the
+//!   sentence that Mimir keeps no other log, because it is what the page
+//!   vouches for: it is heavier than everything around it, and what it
+//!   means is as bright as text that is read.
+//! - **The actions** have frames. The one that is the next step where it
+//!   stands (showing older entries, undoing a filter that nothing passes)
+//!   is filled.
 //!
 //! # The list
 //!
@@ -69,31 +112,37 @@
 //! # The keyboard
 //!
 //! Every control is a *stop*. Building the page puts the stops into the
-//! order in which they are read, and Tab walks exactly that order. The
-//! filter is one stop; the left and right arrow keys move inside it. Enter
-//! and Space press the action with the keyboard, which has an outline in
-//! the colour of text; the field has its brighter border.
+//! order in which they are read, and Tab walks exactly that order: the band
+//! with "Read again" and the way back, then the filter, the field, and the
+//! action under them. The filter is one stop; the left and right arrow keys
+//! move inside it. Enter and Space press the action with the keyboard,
+//! which has its frame in the colour of text; the field has its brighter
+//! border.
 //!
-//! The up and down arrow keys, Page Up, Page Down, Home and End scroll, so
-//! that the log can be read without a pointer. They do not while the field
-//! has the keyboard: there Home and End move the cursor, and nothing moves
-//! the page under what is being typed. Escape leaves the page from
-//! anywhere.
+//! The up and down arrow keys, Page Up, Page Down, Home and End scroll the
+//! main part, so that the log can be read without a pointer. A stop of the
+//! main part is brought into view when the keyboard comes to it; the band
+//! needs none of that. Where the window is too low for the notes in the
+//! rail, the same keys move the rail as well, so that no sentence is out of
+//! reach without a pointer. The keys do not scroll while the field has the
+//! keyboard: there Home and End move the cursor, and nothing moves the page
+//! under what is being typed. Escape leaves the page from anywhere.
 //!
 //! The keyboard is not left on the page itself: when it arrives there, it
 //! goes on to the way back, never to a control that changes something.
 //!
-//! Like the other pages this one sets no background of its own: a cleared
-//! window is black already, and with software rendering every painted area
-//! costs time on each key press.
+//! Like the other pages this one sets no background of its own behind the
+//! log or the notes: a cleared window is black already, and with software
+//! rendering every painted area costs time on each key press. The band,
+//! the buttons and the field are small.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
-    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, ScrollHandle, Stateful, Subscription, Window,
+    actions, div, point, prelude::*, px, rgb, AnyElement, App, Context, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
+    Stateful, Subscription, Window,
 };
 use rust_i18n::t;
 
@@ -101,12 +150,11 @@ use crate::ai_page::{
     as_data, damaged_text, outcome_text, role_text, span_text, utc_day, utc_time, LogLine,
     LogOutcome, LogRow,
 };
-use crate::settings_page::{hairline, section_title, COLUMN_WIDTH};
+use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
-    RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
-    TEXT_SMALL,
+    AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT,
+    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
 };
 
 actions!(
@@ -145,28 +193,49 @@ const CONTROL_CONTEXT: &str = "AuditControl";
 /// The filter: the left and right arrow keys move in it.
 const CHOICE_CONTEXT: &str = "AuditChoice";
 
-/// How thick the outline of the stop with the keyboard is. Every stop keeps
-/// room for it, so that nothing moves when the keyboard comes.
-const OUTLINE: f32 = 1.;
 /// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
-/// How wide a sentence that explains gets at most: about 75 characters.
+/// How wide a sentence gets at most where it stands in the main part: about
+/// 70 characters.
 const PROSE_WIDTH: f32 = INDENT * 32.;
-/// The first column of a row: the time of an entry, the name of a value.
-/// 11 cells, room for "59 min ago".
-const FIRST_COLUMN: f32 = INDENT * 5.5;
+/// The column with the time of an entry: 8 cells, "23:59:59".
+const TIME_COLUMN: f32 = INDENT * 4.;
+/// The column with what became of a call: 30 cells, 2 for the mark and 28
+/// for the words, as many as "refused: you did not confirm" has. Longer
+/// words take another line.
+const RESULT_COLUMN: f32 = INDENT * 15.;
+/// The mark before the words, and the blank after it: 2 cells.
+const MARK_COLUMN: f32 = INDENT;
 /// The column with the name of a tool: 14 cells, the longest name has 13.
 const TOOL_COLUMN: f32 = INDENT * 7.;
 /// The columns with the pane and with the level of an entry: 8 cells each.
 const PANE_COLUMN: f32 = INDENT * 4.;
 const LEVEL_COLUMN: f32 = INDENT * 4.;
-/// The bar at the edge of an entry that was refused.
-const REFUSAL_BAR: f32 = 2.;
+/// The least the column with the role and the name of a client is wide: 22
+/// cells, as many as "MCP client claude-code" has. It takes the room the
+/// other columns leave.
+const WHO_MIN_WIDTH: f32 = INDENT * 11.;
+/// The cell at the end of a row that says how long ago: 12 cells, room for
+/// "59 min ago".
+const AGO_COLUMN: f32 = INDENT * 6.;
+/// The least width of the main part in which an entry is one row of the
+/// table with everything in it, how long ago included: the seven columns,
+/// the gaps between them and the room at the two edges. In a narrower main
+/// part the end of a row goes to a second line.
+pub const ONE_ROW_FROM: f32 = TIME_COLUMN
+    + RESULT_COLUMN
+    + TOOL_COLUMN
+    + PANE_COLUMN
+    + LEVEL_COLUMN
+    + WHO_MIN_WIDTH
+    + AGO_COLUMN
+    + 8. * PAD;
 /// The mark of an option of the filter, a square frame.
 const MARK_SIZE: f32 = 11.;
-/// The least the field is wide, 16 cells; with less room the row of
-/// controls takes another line.
+/// The least and the most the field is wide: 16 and 40 cells. With less
+/// room than the least the row of controls takes another line.
 const FIELD_MIN_WIDTH: f32 = INDENT * 8.;
+const FIELD_MAX_WIDTH: f32 = INDENT * 20.;
 /// How far an arrow key scrolls.
 const SCROLL_STEP: f32 = 3. * ROW_HEIGHT;
 
@@ -337,6 +406,18 @@ pub fn left_text(count: usize) -> String {
     }
 }
 
+/// The mark of what became of a call: a tick for one that was carried out,
+/// a cross for one that was refused, an open ring for one that passed the
+/// checks and of which nothing more is known yet. They are the marks of
+/// agents, so that a state has one shape everywhere in Mimir.
+pub fn outcome_mark(outcome: &LogOutcome) -> &'static str {
+    match outcome {
+        LogOutcome::Done => AgentState::Done.mark(),
+        LogOutcome::Refused(_) => AgentState::Failed.mark(),
+        LogOutcome::Allowed => AgentState::Working.mark(),
+    }
+}
+
 /// Why the list is empty although there are entries: what it is that none
 /// of them passes.
 fn none_text(filter: AuditFilter, with_text: bool) -> String {
@@ -375,25 +456,40 @@ struct View {
     /// The rows of the list: the newest entry first, no more than asked
     /// for.
     lines: Vec<LogLine>,
+    /// The mark of each row, in the order of `lines`.
+    marks: Vec<&'static str>,
     /// How many entries pass the filter and the text.
     matching: usize,
     /// How many entries there are.
     total: usize,
     /// How many of all entries were refused.
     refused: usize,
+    /// How many of all entries say that a call was carried out.
+    done: usize,
 }
 
-/// Where the keyboard can be.
+impl View {
+    /// How many of all entries an option of the filter stands for.
+    fn number_of(&self, filter: AuditFilter) -> usize {
+        match filter {
+            AuditFilter::All => self.total,
+            AuditFilter::Refused => self.refused,
+            AuditFilter::Done => self.done,
+        }
+    }
+}
+
+/// Where the keyboard can be, in the order of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Stop {
-    /// The way back to the panes.
+    /// The action in the band that asks for the log to be read again.
+    Again,
+    /// The way back to the panes, the last thing in the band.
     Back,
     /// The filter as a whole.
     Filter,
     /// The field that narrows the list.
     Search,
-    /// The action that asks for the log to be read again.
-    Again,
     /// The action that takes back a filter and a text that nothing passes.
     Clear,
     /// The action under the list that shows older entries.
@@ -411,21 +507,13 @@ enum Act {
     ShowOlder,
 }
 
-/// How much an action stands out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tone {
-    /// The next step where it stands: bright text in a frame.
-    Framed,
-    /// Everything else: quiet text.
-    Quiet,
-}
-
 struct Button {
     stop: Stop,
     act: Act,
     /// Its name for tests.
     selector: &'static str,
     label: String,
+    /// Filled if it is the next step where it stands, framed otherwise.
     tone: Tone,
 }
 
@@ -447,15 +535,24 @@ pub struct AuditPage {
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
     order: Vec<Stop>,
-    /// In which block of the page a stop is, for scrolling to it.
+    /// In which block of the main part a stop is, for scrolling to it. A
+    /// stop of the band has no place: it is in view wherever the main part
+    /// is.
     place: HashMap<Stop, usize>,
-    /// How many stops of `order` have a place already.
+    /// How many stops of `order` have a place already, or need none.
     placed: usize,
     /// The stop to bring into view with the next frame.
     reveal: Option<Stop>,
-    /// Held here and not by the element, so that the page is where the user
-    /// left it when its owner shows it again.
+    /// How far the main part is scrolled. Held here and not by the element,
+    /// so that the page is where the user left it when its owner shows it
+    /// again.
     scroll: ScrollHandle,
+    /// How far the rail is scrolled: not at all, unless the window is too
+    /// low for its notes.
+    rail_scroll: ScrollHandle,
+    /// Whether the frame that is shown has the rail. In a window too narrow
+    /// for it the notes are blocks of the main part.
+    rail_shown: bool,
     focus_handle: FocusHandle,
     _subscription: Subscription,
 }
@@ -490,6 +587,8 @@ impl AuditPage {
             placed: 0,
             reveal: None,
             scroll: ScrollHandle::new(),
+            rail_scroll: ScrollHandle::new(),
+            rail_shown: false,
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
@@ -549,6 +648,14 @@ impl AuditPage {
         self.view().refused
     }
 
+    /// How many of all entries an option of the filter stands for: the
+    /// number the option carries. It is counted from the whole log, whatever
+    /// the field holds and whichever option is chosen, so that it says the
+    /// same as the count under the controls.
+    pub fn number_of(&self, filter: AuditFilter) -> usize {
+        self.view().number_of(filter)
+    }
+
     /// How many entries pass the filter and the text, shown or not.
     pub fn matching(&self) -> usize {
         self.view().matching
@@ -597,26 +704,34 @@ impl AuditPage {
     fn view(&self) -> View {
         let needle = needle(&self.text);
         let entries = self.entries();
-        let mut lines = Vec::with_capacity(self.limit.min(entries.len()));
+        let shown = self.limit.min(entries.len());
+        let mut lines = Vec::with_capacity(shown);
+        let mut marks = Vec::with_capacity(shown);
         let mut matching = 0;
         let mut refused = 0;
+        let mut done = 0;
         for entry in entries.iter().rev() {
-            if is_refused(entry) {
-                refused += 1;
+            match entry.outcome {
+                LogOutcome::Refused(_) => refused += 1,
+                LogOutcome::Done => done += 1,
+                LogOutcome::Allowed => {}
             }
             if !fits(entry, self.filter, &needle) {
                 continue;
             }
             if matching < self.limit {
                 lines.push(line(entry, self.now));
+                marks.push(outcome_mark(&entry.outcome));
             }
             matching += 1;
         }
         View {
             lines,
+            marks,
             matching,
             total: entries.len(),
             refused,
+            done,
         }
     }
 
@@ -738,11 +853,10 @@ impl AuditPage {
         let stop = match at {
             Some(at) if forward => self.order[(at + 1) % count],
             Some(at) => self.order[(at + count - 1) % count],
-            // On the page itself: to the way back, which is the first stop.
-            None => match self.order.first() {
-                Some(first) => *first,
-                None => return,
-            },
+            // On the page itself: to the way back, as when the keyboard
+            // arrives.
+            None if self.order.contains(&Stop::Back) => Stop::Back,
+            None => return,
         };
         if stop == Stop::Search {
             // As everywhere: what a field holds is selected when Tab comes
@@ -752,17 +866,27 @@ impl AuditPage {
         self.focus_stop(stop, window, cx);
     }
 
+    /// What the keys that scroll move: the main part, and with it the rail
+    /// while there is one. A rail whose notes all fit has nothing to scroll
+    /// and stays where it is; one in a window too low for them would keep
+    /// its last sentences out of reach of the keyboard.
+    fn scrolled(&self) -> impl Iterator<Item = &ScrollHandle> {
+        std::iter::once(&self.scroll).chain(self.rail_shown.then_some(&self.rail_scroll))
+    }
+
     /// Scrolls the page down by this much, or up if it is negative.
     fn scroll_by(&mut self, down: f32, cx: &mut Context<Self>) {
-        let offset = self.scroll.offset();
-        // Further down the offset is more negative. The element keeps it
-        // within what there is to scroll when it lays the frame out.
-        self.scroll.set_offset(point(offset.x, offset.y - px(down)));
+        for handle in self.scrolled() {
+            let offset = handle.offset();
+            // Further down the offset is more negative. The element keeps
+            // it within what there is to scroll when it lays the frame out.
+            handle.set_offset(point(offset.x, offset.y - px(down)));
+        }
         cx.notify();
     }
 
     /// What Page Up and Page Down scroll by: what the window shows of the
-    /// page, less two rows that stay in view to read on from.
+    /// main part, less two rows that stay in view to read on from.
     fn page_step(&self) -> f32 {
         let room = f32::from(self.scroll.bounds().size.height);
         (room - 2. * ROW_HEIGHT).max(ROW_HEIGHT)
@@ -845,7 +969,9 @@ impl AuditPage {
 
     fn scroll_to_top(&mut self, _: &ScrollToTop, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll.set_offset(point(px(0.), px(0.)));
+            for handle in self.scrolled() {
+                handle.set_offset(point(px(0.), px(0.)));
+            }
             cx.notify();
         }
     }
@@ -857,7 +983,9 @@ impl AuditPage {
         cx: &mut Context<Self>,
     ) {
         if self.reads(window, cx) {
-            self.scroll.scroll_to_bottom();
+            for handle in self.scrolled() {
+                handle.scroll_to_bottom();
+            }
             cx.notify();
         }
     }
@@ -882,20 +1010,21 @@ impl AuditPage {
         window.defer(cx, move |window, cx| handle.focus(window, cx));
     }
 
-    /// Scrolls the page as little as it takes to show the block a stop is
-    /// in. The scroll handle does that while the frame is laid out.
+    /// Scrolls the main part as little as it takes to show the block a stop
+    /// is in. The scroll handle does that while the frame is laid out.
     fn bring_into_view(&self, stop: Stop) {
         match self.place.get(&stop) {
-            // The first block is the head of the page: with it the page is
-            // at its very top, the room above the head included.
+            // The first block holds the controls: with it the main part is
+            // at its very top, the room above the controls included.
             Some(0) => self.scroll.set_offset(point(px(0.), px(0.))),
             Some(block) => self.scroll.scroll_to_item(*block),
+            // A stop of the band: it is in view already.
             None => {}
         }
     }
 
-    /// Adds a block to the page. The stops built since the last block are
-    /// in this one.
+    /// Adds a block to the main part. The stops built since the last block
+    /// are in this one.
     fn push(&mut self, blocks: &mut Vec<AnyElement>, block: impl IntoElement) {
         let index = blocks.len();
         for stop in &self.order[self.placed..] {
@@ -915,16 +1044,7 @@ impl AuditPage {
             tone,
         } = button;
         let handle = self.stop_handle(stop, cx);
-        let (text, frame): (u32, Hsla) = match tone {
-            Tone::Framed => (TEXT, rgb(LINE).into()),
-            Tone::Quiet => (TEXT_MUTED, transparent_black()),
-        };
-        let frame = if handle.is_focused(window) {
-            rgb(TEXT).into()
-        } else {
-            frame
-        };
-        div()
+        let action = div()
             .id(selector)
             .debug_selector(move || selector.into())
             .track_focus(&handle)
@@ -944,25 +1064,16 @@ impl AuditPage {
                         this.pressed(stop, act, window, cx);
                     }
                 }),
-            )
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .px(px(PAD - OUTLINE))
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(frame)
-            .rounded(px(RADIUS))
-            .whitespace_nowrap()
-            .text_color(rgb(text))
-            .cursor_pointer()
+            );
+        page::button_look(action, tone, handle.is_focused(window))
             .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .child(label)
     }
 
-    /// The filter: its options side by side, the chosen one marked. The
-    /// keyboard stops at the filter as a whole.
-    fn filter_choice(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The filter: its options side by side, each a button with the number
+    /// of entries it stands for, the chosen one marked. The keyboard stops
+    /// at the filter as a whole.
+    fn filter_choice(&mut self, view: &View, window: &Window, cx: &mut Context<Self>) -> Div {
         let handle = self.stop_handle(Stop::Filter, cx);
         let focused = handle.is_focused(window);
         let chosen = self.filter;
@@ -977,200 +1088,197 @@ impl AuditPage {
             }))
             .flex_none()
             .flex()
-            .items_center();
+            .items_center()
+            .gap(px(PAD_SMALL));
         for filter in AuditFilter::ALL {
             let on = filter == chosen;
             let selector = filter.selector();
+            let option = div()
+                .id(selector)
+                .debug_selector(move || selector.into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.pressed(Stop::Filter, Act::Pick(filter), window, cx);
+                    }),
+                );
+            // The chosen option is told by its mark and by brighter words;
+            // the keyboard is where its frame is in the colour of text.
+            let label = div()
+                .when(on, |label| label.text_color(rgb(TEXT)))
+                .child(filter.label());
             group = group.child(
-                div()
-                    .id(selector)
-                    .debug_selector(move || selector.into())
-                    .h(px(ROW_HEIGHT))
-                    .flex_none()
-                    .px(px(PAD - OUTLINE))
-                    .flex()
-                    .items_center()
+                page::button_look(option, Tone::Plain, focused && on)
                     .gap(px(PAD))
-                    .border_1()
-                    .border_color(outline(focused && on))
-                    .rounded(px(RADIUS))
-                    .whitespace_nowrap()
-                    .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
-                    .cursor_pointer()
                     .hover(|style| style.text_color(rgb(TEXT)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.pressed(Stop::Filter, Act::Pick(filter), window, cx);
-                        }),
-                    )
                     .child(choice_mark(on))
-                    .child(filter.label()),
+                    .child(label)
+                    .child(view.number_of(filter).to_string()),
             );
         }
         group
     }
 
-    /// The cell of the field: it takes the room the other controls leave,
-    /// and the field's place in the order of Tab.
+    /// The cell of the field: it takes the room the filter leaves, up to
+    /// what a name needs, and the field's place in the order of Tab.
     fn search_cell(&mut self) -> Div {
         self.order.push(Stop::Search);
         div()
             .debug_selector(|| "audit-search".into())
             .flex_1()
             .min_w(px(FIELD_MIN_WIDTH))
+            .max_w(px(FIELD_MAX_WIDTH))
             .child(self.field.clone())
     }
 
-    /// The head row: the name of the page, and at its right end the way
-    /// back to the panes.
-    fn head(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
-        let title = div()
-            .min_w_0()
-            .truncate()
-            .font_family(PROSE_FONT)
-            .text_size(px(PROSE_HEADING))
-            .line_height(px(ROW_HEIGHT))
-            .text_color(rgb(TEXT))
-            .child(t!("audit.title").into_owned());
+    /// The band: the name of the page, and at its right end what can be
+    /// done with the page, the way back last.
+    fn band(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        // Without a log in this run there is nothing to read again.
+        let again = if self.state.unavailable.is_none() {
+            Some(self.button(
+                Button {
+                    stop: Stop::Again,
+                    act: Act::Refresh,
+                    selector: "audit-again",
+                    label: t!("audit.again").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            ))
+        } else {
+            None
+        };
         let back = self.button(
             Button {
                 stop: Stop::Back,
                 act: Act::Close,
                 selector: "audit-back",
                 label: t!("audit.back").into_owned(),
-                tone: Tone::Quiet,
+                tone: Tone::Plain,
             },
             window,
             cx,
         );
-        let head = block()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(PAD))
+        // The band does not scroll: its stops are in view wherever the main
+        // part is, and no block of the main part is theirs.
+        self.placed = self.order.len();
+        let title = page::band_title(t!("audit.title").into_owned())
+            .debug_selector(|| "audit-title".into());
+        page::band()
+            .debug_selector(|| "audit-band".into())
             .child(title)
-            .child(back);
-        self.push(blocks, head);
+            .children(again)
+            .child(back)
     }
 
-    /// What the log is and what it never holds; then, as the one loud thing
-    /// on the page, that Mimir keeps no other log, and what that means.
-    fn about_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
-        let what = prose(t!("audit.what").into_owned()).debug_selector(|| "audit-what".into());
-        self.push(blocks, block().mt(px(PAD)).child(what));
+    /// How many lines of the log could not be read, if any. They are missing
+    /// from the list, so the sentence stands with the count, or where the
+    /// list would stand, and is as bright as the count: it says how
+    /// complete the list is.
+    fn damaged_line(&self) -> Option<Div> {
+        damaged_text(self.state.damaged).map(|text| {
+            div()
+                .debug_selector(|| "audit-damaged".into())
+                .text_color(rgb(TEXT))
+                .child(text)
+        })
+    }
 
-        let sentence = div()
-            .font_family(PROSE_FONT)
-            .text_size(px(PROSE_HEADING))
-            .line_height(px(ROW_HEIGHT))
-            .child(t!("audit.no_other_log").into_owned());
-        let statement = block()
+    /// The notes of the page in the order they are read: that Mimir keeps
+    /// no other log, what the log holds and never holds, where it is kept,
+    /// and how an entry is read. They stand in the rail, or under the log
+    /// in a window too narrow for both.
+    fn notes(&self) -> Vec<Div> {
+        // The one loud thing on the page. The sentence is heavier than the
+        // name of any other note, and what it means is as bright as text
+        // that is read.
+        let sentence =
+            page::note_title(t!("audit.no_other_log").into_owned()).font_weight(FontWeight::BOLD);
+        let means = page::note(t!("audit.no_other_log_means").into_owned()).text_color(rgb(TEXT));
+        let statement = note_block()
             .debug_selector(|| "audit-no-other-log".into())
-            .mt(px(2. * PAD))
-            .flex()
-            .flex_col()
-            .gap(px(PAD_SMALL))
-            .text_color(rgb(TEXT))
             .child(sentence)
-            .child(prose(t!("audit.no_other_log_means").into_owned()));
-        self.push(blocks, statement);
-    }
+            .child(means);
 
-    /// Where the log is on disk, what the files there are, and how many of
-    /// their lines could not be read.
-    fn disk_block(&mut self, blocks: &mut Vec<AnyElement>) {
+        let what = page::note(t!("audit.what").into_owned()).debug_selector(|| "audit-what".into());
+        let holds = note_block()
+            .child(page::note_title(t!("audit.what_title").into_owned()))
+            .child(what);
+
         // A directory that is not known steps back, the way an empty list
         // does.
-        let (directory, colour) = match &self.state.directory {
+        let (path, colour) = match &self.state.directory {
             Some(path) => (path.display().to_string(), TEXT),
             None => (t!("audit.directory_unknown").into_owned(), TEXT_FAINT),
         };
-        let directory = pair(t!("audit.directory").into_owned(), directory, colour)
-            .debug_selector(|| "audit-directory".into());
+        // The path is literal: it stands in the terminal's typeface, on as
+        // many lines as it takes, and is never cut short.
+        let directory = note_block()
+            .debug_selector(|| "audit-directory".into())
+            .child(page::note_title(t!("audit.directory").into_owned()))
+            .child(div().flex_none().text_color(rgb(colour)).child(path));
         let most = MOST_ENTRIES;
-        let files = prose(t!("audit.files", count = most).into_owned());
-        // Lines that could not be read are missing from the list below: the
-        // page says so, as bright as text that is read.
-        let damaged = damaged_text(self.state.damaged).map(|text| {
-            prose(text)
-                .text_color(rgb(TEXT))
-                .debug_selector(|| "audit-damaged".into())
-        });
-        let disk = block()
-            .mt(px(2. * PAD))
-            .flex()
-            .flex_col()
-            .gap(px(PAD_SMALL))
-            .child(directory)
-            .child(files)
-            .children(damaged);
-        self.push(blocks, disk);
+        let files = page::note(t!("audit.files", count = most).into_owned())
+            .debug_selector(|| "audit-files".into());
+        let disk = note_block().child(directory).child(files);
+
+        let reading =
+            page::note(t!("audit.reading").into_owned()).debug_selector(|| "audit-reading".into());
+        let read = note_block()
+            .child(page::note_title(t!("audit.reading_title").into_owned()))
+            .child(reading);
+
+        vec![statement, holds, disk, read]
     }
 
     /// Why there is no log in this run, and that there is nothing to show
-    /// for that reason. Nothing stands below it.
+    /// for that reason. The two sentences stand where the table would.
     fn unavailable_block(&mut self, blocks: &mut Vec<AnyElement>, reason: String) {
         // The reason comes from the program and is shown as it is.
-        let reason = prose(reason)
+        let reason = said(reason)
             .text_color(rgb(TEXT))
             .debug_selector(|| "audit-unavailable".into());
-        let empty = prose(t!("audit.empty_unavailable").into_owned())
+        let empty = said(t!("audit.empty_unavailable").into_owned())
             .debug_selector(|| "audit-empty".into());
+        // Whatever the owner says about lines that could not be read is
+        // shown here as well: the page keeps nothing of that kind back.
         let none = block()
-            .mt(px(2. * PAD))
             .flex()
             .flex_col()
             .gap(px(PAD_SMALL))
             .child(reason)
+            .children(self.damaged_line())
             .child(empty);
         self.push(blocks, none);
     }
 
-    /// The entries: how one is read, the controls with the count beside
-    /// them, and the list or what stands in its place.
+    /// The log: the controls, the count with the note about times, and the
+    /// table or what stands in its place.
     fn entry_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let title = section_title(t!("audit.entries").into_owned());
-        self.push(blocks, block().child(title));
-        let reading = prose(t!("audit.reading").into_owned());
-        self.push(blocks, block().child(reading));
-
-        let filter = self.filter_choice(window, cx);
+        let view = self.view();
+        let filter = self.filter_choice(&view, window, cx);
         let search = self.search_cell();
-        let again = self.button(
-            Button {
-                stop: Stop::Again,
-                act: Act::Refresh,
-                selector: "audit-again",
-                label: t!("audit.again").into_owned(),
-                tone: Tone::Quiet,
-            },
-            window,
-            cx,
-        );
-        // The options reach to the edge of the column, so that their marks
-        // stand at the text's edge. Where the room is too narrow for all
-        // three controls, the row takes another line.
-        let controls = bare_block()
-            .mt(px(PAD))
-            .pr(px(PAD))
+        // Where the room is too narrow for the filter and the field, the
+        // field takes another line.
+        let controls = block()
+            .debug_selector(|| "audit-controls".into())
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(PAD))
             .child(filter)
-            .child(search)
-            .child(again);
+            .child(search);
         self.push(blocks, controls);
 
-        let view = self.view();
         if view.total == 0 {
             // No entry and lines that could not be read: "nothing was
             // written" would not be true.
@@ -1179,31 +1287,44 @@ impl AuditPage {
             } else {
                 t!("audit.empty").into_owned()
             };
-            let empty = prose(text).debug_selector(|| "audit-empty".into());
-            self.push(blocks, block().mt(px(2. * PAD)).child(empty));
+            let empty = said(text).debug_selector(|| "audit-empty".into());
+            // The list is empty because of the lines that could not be
+            // read, or in spite of them: how many there are is said first.
+            let none = block()
+                .mt(px(2. * PAD))
+                .flex()
+                .flex_col()
+                .gap(px(PAD_SMALL))
+                .children(self.damaged_line())
+                .child(empty);
+            self.push(blocks, none);
             return;
         }
 
         // The count is a fact of the moment: it is as bright as text that
         // is read.
-        let count = prose(count_text(view.lines.len(), view.total, view.refused))
+        let count = div()
+            .debug_selector(|| "audit-count".into())
             .text_color(rgb(TEXT))
-            .debug_selector(|| "audit-count".into());
+            .child(count_text(view.lines.len(), view.total, view.refused));
         let times = div()
             .debug_selector(|| "audit-times".into())
             .text_size(px(TEXT_SMALL))
             .child(self.times());
+        // Lines that could not be read are not among the entries counted:
+        // the count is not read without them.
         let beside = block()
-            .mt(px(PAD_SMALL))
+            .mt(px(PAD))
             .flex()
             .flex_col()
             .child(count)
+            .children(self.damaged_line())
             .child(times);
         self.push(blocks, beside);
 
         if view.lines.is_empty() {
             let with_text = !needle(&self.text).is_empty();
-            let none = prose(none_text(self.filter, with_text))
+            let none = said(none_text(self.filter, with_text))
                 .debug_selector(|| "audit-none-match".into());
             self.push(blocks, block().mt(px(2. * PAD)).child(none));
             let clear = self.button(
@@ -1212,7 +1333,7 @@ impl AuditPage {
                     act: Act::Clear,
                     selector: "audit-clear",
                     label: t!("audit.clear").into_owned(),
-                    tone: Tone::Framed,
+                    tone: Tone::Primary,
                 },
                 window,
                 cx,
@@ -1221,18 +1342,20 @@ impl AuditPage {
             return;
         }
 
-        // The entries of a day stand under its date, with a line between
-        // two days: a time alone would not say which day it belongs to.
+        // Once the owner has said what time it is, every row keeps room
+        // for "how long ago", and so do the names of the columns: all of
+        // them then wrap at the same width, or none does.
+        let with_ago = self.now.is_some();
+        self.push(blocks, column_heads(with_ago));
+        // The entries of a day stand under its date: a time alone would not
+        // say which day it belongs to.
         let mut day: Option<&str> = None;
-        for (index, line) in view.lines.iter().enumerate() {
+        for (index, (line, &mark)) in view.lines.iter().zip(&view.marks).enumerate() {
             if day != Some(line.day.as_str()) {
-                if day.is_some() {
-                    self.push(blocks, block().flex().flex_col().child(hairline()));
-                }
                 self.push(blocks, day_row(index, &line.day));
                 day = Some(line.day.as_str());
             }
-            self.push(blocks, log_row(index, line));
+            self.push(blocks, log_row(index, line, mark, with_ago));
         }
 
         let left = view.matching - view.lines.len();
@@ -1245,7 +1368,7 @@ impl AuditPage {
                 act: Act::ShowOlder,
                 selector: "audit-more",
                 label: older_text(left.min(SHOWN_AT_ONCE)),
-                tone: Tone::Framed,
+                tone: Tone::Primary,
             },
             window,
             cx,
@@ -1263,65 +1386,108 @@ impl AuditPage {
             .child(note);
         self.push(blocks, older);
     }
-}
 
-/// The outline of a stop: in the colour of text where the keyboard is, not
-/// to be seen elsewhere.
-fn outline(on: bool) -> Hsla {
-    if on {
-        rgb(TEXT).into()
-    } else {
-        transparent_black()
+    /// The notes as the last blocks of the main part, behind a rule: where
+    /// they stand in a window too narrow for the rail.
+    fn note_blocks(&mut self, blocks: &mut Vec<AnyElement>, notes: Vec<Div>) {
+        self.push(blocks, block().mt(px(2. * PAD)).child(page::rule()));
+        for note in notes {
+            let note = note.max_w(px(PROSE_WIDTH));
+            self.push(blocks, block().mt(px(2. * PAD)).child(note));
+        }
+    }
+
+    /// The notes in the rail beside the main part. The rail scrolls if the
+    /// window is too low for them: no sentence is lost in a low window.
+    fn rail(&self, notes: Vec<Div>) -> Stateful<Div> {
+        // The rail keeps a small gap between its children; a note is set
+        // apart from the one before it by as much again.
+        let notes = notes
+            .into_iter()
+            .enumerate()
+            .map(|(index, note)| note.when(index > 0, |note| note.mt(px(PAD))));
+        page::rail()
+            .id("audit-rail")
+            .debug_selector(|| "audit-rail".into())
+            .overflow_y_scroll()
+            .track_scroll(&self.rail_scroll)
+            .children(notes)
     }
 }
 
-/// A part of the page that lies directly in it: as wide as the column of
-/// the page, and never squeezed when the page is taller than the window.
-/// The page scrolls to such parts.
-fn bare_block() -> Div {
-    div()
-        .flex_none()
-        .w_full()
-        .max_w(px(COLUMN_WIDTH + 2. * PAD))
-}
-
-/// A block whose content keeps away from the edges of the column.
+/// A part of the main part that lies directly in it: as wide as the main
+/// part, with its content kept away from the edges, and never squeezed when
+/// the log is taller than the window. The main part scrolls to such parts.
 fn block() -> Div {
-    bare_block().px(px(PAD))
+    div().flex_none().w_full().px(px(PAD))
 }
 
-/// A sentence that explains, in the typeface of prose.
-fn prose(text: String) -> Div {
+/// A sentence that stands in the main part where the table would: in the
+/// typeface of prose, and no wider than can be read.
+fn said(text: String) -> Div {
+    page::note(text).max_w(px(PROSE_WIDTH))
+}
+
+/// A note: its name or its first sentence, and under it what belongs to it.
+fn note_block() -> Div {
+    div().flex_none().flex().flex_col().gap(px(PAD_SMALL))
+}
+
+/// A row of the table: the time at its left edge, and beside it the other
+/// cells ([`rest_of_row`]).
+fn table_row() -> Div {
+    block().py(px(ROW_INSET)).flex().items_start().gap(px(PAD))
+}
+
+/// The cells of a row after the time, side by side. Where the main part is
+/// too narrow for all of them, the last ones go to another line, the way
+/// words do. That line starts under the second column: the first one holds
+/// times and nothing else.
+fn rest_of_row() -> Div {
     div()
-        .max_w(px(PROSE_WIDTH))
-        .font_family(PROSE_FONT)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
-        .child(text)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap_x(px(PAD))
 }
 
-/// A cell of a row that is as wide as its column, whatever stands in it.
-fn cell(width: f32) -> Div {
-    div().w(px(width)).flex_none()
-}
-
-/// A name and its value in one row. The value is what is read; it takes
-/// another line where it does not fit and is never cut short.
-fn pair(name: String, value: String, value_colour: u32) -> Div {
+/// The end of a row: who called and, once the owner has said what time it
+/// is, how long ago. It takes the room the columns before it leave. Where
+/// that is less than a role, a name and a duration need side by side, it
+/// goes to the next line as a whole and has that line to itself.
+fn row_end(with_ago: bool) -> Div {
+    let least = if with_ago {
+        WHO_MIN_WIDTH + PAD + AGO_COLUMN
+    } else {
+        WHO_MIN_WIDTH
+    };
     div()
-        .min_h(px(ROW_HEIGHT))
-        .py(px(ROW_INSET))
+        .flex_1()
+        .min_w(px(least))
         .flex()
         .items_start()
         .gap(px(PAD))
-        .child(cell(FIRST_COLUMN).child(name))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(rgb(value_colour))
-                .child(value),
-        )
+}
+
+/// The names of the columns, above the table. They stand in cells like
+/// those of a row, so that each stands above its column wherever the cells
+/// of the rows are.
+fn column_heads(with_ago: bool) -> Div {
+    let head = |width: f32, name: String| page::cell(width).child(page::column_head(name));
+    let client = page::column_head(t!("audit.column_client").into_owned());
+    let rest = rest_of_row()
+        .child(head(RESULT_COLUMN, t!("audit.column_result").into_owned()))
+        .child(head(TOOL_COLUMN, t!("audit.column_tool").into_owned()))
+        .child(head(PANE_COLUMN, t!("audit.column_pane").into_owned()))
+        .child(head(LEVEL_COLUMN, t!("audit.column_level").into_owned()))
+        .child(row_end(with_ago).child(client));
+    table_row()
+        .debug_selector(|| "audit-columns".into())
+        .mt(px(PAD))
+        .child(head(TIME_COLUMN, t!("audit.column_time").into_owned()))
+        .child(rest)
 }
 
 /// The mark of an option: a frame, filled in the middle if it is the
@@ -1341,44 +1507,48 @@ fn choice_mark(on: bool) -> Div {
         })
 }
 
-/// The date above the entries of a day: small, like the name of a group.
+/// The date above the entries of a day, on a rule that runs to the edge.
 /// It carries the place of the first entry under it.
 fn day_row(index: usize, day: &str) -> Div {
+    // The room above the rule is the block's, so that it is the same
+    // wherever the rule stands. The first date follows the names of the
+    // columns at once; every other one is set apart from the day before.
+    let above = if index == 0 { 0. } else { 2. * PAD };
     block()
         .debug_selector(move || format!("audit-day-{index}"))
-        .mt(px(PAD_SMALL))
-        .h(px(ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .text_size(px(TEXT_SMALL))
-        .child(day.to_owned())
+        .mt(px(above))
+        .child(page::section(day.to_owned()).mt(px(0.)))
 }
 
-/// An entry of the log. The first line says what was called and what
-/// became of it, in columns that can be read down the page; the second
-/// says who called, and how long ago.
-fn log_row(index: usize, line: &LogLine) -> Div {
-    let outcome = div().flex_1().min_w_0().child(line.outcome.clone());
-    // A refusal is told by its words, by their weight and by a bar at the
-    // edge, not by a colour: red is the lamp of an agent that failed.
-    let outcome = if line.refused {
-        outcome.text_color(rgb(TEXT)).font_weight(FontWeight::BOLD)
-    } else {
-        outcome
-    };
-    let what = div()
+/// An entry of the log in the columns of the table: when, what became of
+/// the call, which tool, which pane, which level, who called, and at the
+/// end of the row how long ago. With `with_ago` the row keeps room for the
+/// last of these even if this entry has no duration, so that all rows wrap
+/// alike.
+fn log_row(index: usize, line: &LogLine, mark: &'static str, with_ago: bool) -> Div {
+    // A time never takes two lines, even if a typeface makes it a little
+    // wider than its eight cells.
+    let time = page::cell(TIME_COLUMN)
+        .whitespace_nowrap()
+        .child(line.time.clone());
+    // A refusal is told by its mark and by brighter, heavier words, not by
+    // a colour: red is the lamp of an agent that failed.
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .when(line.refused, |words| words.font_weight(FontWeight::BOLD))
+        .child(line.outcome.clone());
+    let result = page::cell(RESULT_COLUMN)
         .flex()
         .items_start()
-        .gap(px(PAD))
-        .child(cell(FIRST_COLUMN).child(line.time.clone()))
-        .child(
-            cell(TOOL_COLUMN)
-                .text_color(rgb(TEXT))
-                .child(line.tool.clone()),
-        )
-        .child(cell(PANE_COLUMN).children(line.pane.clone()))
-        .child(cell(LEVEL_COLUMN).children(line.level.clone()))
-        .child(outcome);
+        .when(line.refused, |result| result.text_color(rgb(TEXT)))
+        .child(div().w(px(MARK_COLUMN)).flex_none().child(mark))
+        .child(words);
+    let tool = page::cell(TOOL_COLUMN)
+        .text_color(rgb(TEXT))
+        .child(line.tool.clone());
+    let pane = page::cell(PANE_COLUMN).children(line.pane.clone());
+    let level = page::cell(LEVEL_COLUMN).children(line.level.clone());
     // A client that gave no name is said to have given none: an empty place
     // would say nothing.
     let client = if line.client.is_empty() {
@@ -1388,36 +1558,39 @@ fn log_row(index: usize, line: &LogLine) -> Div {
     } else {
         div().child(line.client.clone())
     };
+    // The role and the name stand side by side; a name too long for that
+    // goes under the role, on as many lines as it takes.
     let who = div()
+        .debug_selector(move || format!("audit-who-{index}"))
+        .flex_1()
+        .min_w_0()
         .flex()
-        .items_start()
-        .gap(px(PAD))
-        .child(
-            cell(FIRST_COLUMN)
-                .text_color(rgb(TEXT_FAINT))
-                .children(line.ago.clone()),
-        )
+        .flex_wrap()
+        .gap_x(px(PAD))
         .child(div().min_w_0().child(line.role.clone()))
-        .child(client.flex_1().min_w_0());
-    block()
+        .child(client.min_w_0());
+    // How long ago is the time said a second way: it is faint, and it
+    // stands at the far end of the row, out of the way of what is read.
+    let ago = with_ago.then(|| {
+        let duration = line.ago.clone().map(|ago| {
+            div()
+                .debug_selector(move || format!("audit-ago-{index}"))
+                .child(ago)
+        });
+        page::cell(AGO_COLUMN)
+            .text_color(rgb(TEXT_FAINT))
+            .children(duration)
+    });
+    let rest = rest_of_row()
+        .child(result)
+        .child(tool)
+        .child(pane)
+        .child(level)
+        .child(row_end(with_ago).child(who).children(ago));
+    table_row()
         .debug_selector(move || format!("audit-row-{index}"))
-        .relative()
-        .py(px(ROW_INSET))
-        .flex()
-        .flex_col()
-        .child(what)
-        .child(who)
-        .when(line.refused, |row| {
-            row.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(REFUSAL_BAR))
-                    .bg(rgb(TEXT)),
-            )
-        })
+        .child(time)
+        .child(rest)
 }
 
 impl Focusable for AuditPage {
@@ -1432,28 +1605,47 @@ impl Render for AuditPage {
         self.place.clear();
         self.placed = 0;
 
+        // The order of building is the order of reading, and so the order
+        // of Tab: the band, then the main part.
+        let band = self.band(window, cx);
         let mut blocks = Vec::new();
-        self.head(&mut blocks, window, cx);
-        self.about_blocks(&mut blocks);
-        self.disk_block(&mut blocks);
         match self.state.unavailable.clone() {
             Some(reason) => self.unavailable_block(&mut blocks, reason),
             None => self.entry_blocks(&mut blocks, window, cx),
         }
+        let notes = self.notes();
+        self.rail_shown = page::is_wide(window);
+        let rail = if self.rail_shown {
+            Some(self.rail(notes))
+        } else {
+            self.note_blocks(&mut blocks, notes);
+            None
+        };
         self.settle_keyboard(window, cx);
 
-        // The page scrolls as one, and its blocks are its only children:
-        // the scroll handle counts them the way `place` does. It sets no
-        // background: see the module documentation.
-        div()
-            .id("audit-page")
-            .debug_selector(|| "audit-page".into())
-            .size_full()
-            .p(px(PAD))
+        // Only the main part scrolls, and its blocks are its only children:
+        // the scroll handle counts them the way `place` does. Neither it nor
+        // the rail sets a background: see the module documentation.
+        let main = div()
+            .id("audit-main")
+            .debug_selector(|| "audit-main".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .max_w(page::main_width())
+            .py(px(PAD))
             .flex()
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .children(blocks);
+        let below = div().flex_1().min_h_0().flex().child(main).children(rail);
+
+        div()
+            .debug_selector(|| "audit-page".into())
+            .size_full()
+            .flex()
+            .flex_col()
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close))
@@ -1477,6 +1669,7 @@ impl Render for AuditPage {
             .text_size(px(TEXT_SIZE))
             .line_height(px(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
-            .children(blocks)
+            .child(band)
+            .child(below)
     }
 }

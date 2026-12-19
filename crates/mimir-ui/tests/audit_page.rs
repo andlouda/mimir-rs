@@ -16,10 +16,11 @@ use gpui::{
 };
 use mimir_ui::ai_page::{damaged_text, LogLine, LogOutcome, LogRow};
 use mimir_ui::audit_page::{
-    self, count_text, left_text, older_text, passes, AuditFilter, AuditPage, AuditPageEvent,
-    AuditState, MOST_ENTRIES, SHOWN_AT_ONCE,
+    self, count_text, left_text, older_text, outcome_mark, passes, AuditFilter, AuditPage,
+    AuditPageEvent, AuditState, MOST_ENTRIES, ONE_ROW_FROM, SHOWN_AT_ONCE,
 };
-use mimir_ui::theme::TEXT;
+use mimir_ui::page::{BAND_HEIGHT, MAIN_MAX_WIDTH, RAIL_WIDTH, WIDE_FROM};
+use mimir_ui::theme::{AgentState, INDENT, PAD, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT, TEXT_LINE};
 
 type Events = Rc<RefCell<Vec<AuditPageEvent>>>;
 
@@ -154,8 +155,39 @@ fn with(entries: Vec<LogRow>) -> AuditState {
     }
 }
 
+/// The widths of the windows of these tests. None of them is a number of
+/// its own: they follow from the width from which the pages show their rail
+/// and from the width a whole row of the table needs, so that the tests
+/// hold wherever those are set.
+///
+/// A wide window: the notes stand in the rail beside the log.
+const WIDE: f32 = WIDE_FROM + 100.;
+/// A narrow window: no rail, the notes follow the log.
+const NARROW: f32 = WIDE_FROM - 600.;
+/// A window without the rail in which the main part still has room for a
+/// whole row of the table, and one in which it has not.
+const ROOMY: f32 = ONE_ROW_FROM;
+const TIGHT: f32 = ONE_ROW_FROM - 100.;
+/// The heights: tall enough for the whole page with a short log, and too
+/// low for a log of thirty entries.
+const TALL: f32 = 3200.;
+const LOW: f32 = 320.;
+
+/// How wide the main part is in a window of this width: what the rail
+/// leaves it in a wide window, all of the window in a narrow one, and never
+/// more than its measure.
+fn main_width_in(window: f32) -> Pixels {
+    let room = if window >= WIDE_FROM {
+        window - RAIL_WIDTH
+    } else {
+        window
+    };
+    px(room.min(MAIN_MAX_WIDTH))
+}
+
 /// A window with nothing but the page in it, tall enough for the whole
-/// page with a short log. The keyboard is nowhere until a test gives it to
+/// page with a short log, and wide enough for the notes to stand in the
+/// rail beside the log. The keyboard is nowhere until a test gives it to
 /// the page.
 fn open(
     cx: &mut TestAppContext,
@@ -171,13 +203,27 @@ fn open(
         })
         .detach();
     });
-    cx.simulate_resize(size(px(1200.), px(3200.)));
+    cx.simulate_resize(size(px(WIDE), px(TALL)));
     (page, cx, events)
+}
+
+/// Makes the window too narrow for the rail, and leaves it as tall: the
+/// notes then follow the log.
+fn make_narrow(cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(NARROW), px(TALL)));
 }
 
 /// Does what the owner does when it read the log again.
 fn set(page: &Entity<AuditPage>, cx: &mut VisualTestContext, state: AuditState) {
     page.update(cx, |page, cx| page.set_state(state, cx));
+}
+
+/// A run without a log, for this reason.
+fn without_a_log(reason: &str) -> AuditState {
+    AuditState {
+        unavailable: Some(reason.to_owned()),
+        ..AuditState::default()
+    }
 }
 
 fn state_of(page: &Entity<AuditPage>, cx: &mut VisualTestContext) -> AuditState {
@@ -212,6 +258,12 @@ fn matching(page: &Entity<AuditPage>, cx: &mut VisualTestContext) -> usize {
 
 fn left(page: &Entity<AuditPage>, cx: &mut VisualTestContext) -> usize {
     page.read_with(cx, |page, _| page.left())
+}
+
+/// The numbers the options of the filter carry, in the order of the
+/// options: all, refused, carried out.
+fn numbers(page: &Entity<AuditPage>, cx: &mut VisualTestContext) -> [usize; 3] {
+    AuditFilter::ALL.map(|option| page.read_with(cx, |page, _| page.number_of(option)))
 }
 
 fn times(page: &Entity<AuditPage>, cx: &mut VisualTestContext) -> String {
@@ -308,16 +360,72 @@ fn within(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
     inner.top() >= outer.top() && inner.bottom() <= outer.bottom()
 }
 
-/// The height of the tallest rectangle the frame fills, in logical pixels.
-fn tallest_rectangle(cx: &mut VisualTestContext) -> f32 {
+/// Whether the first thing was painted wholly to the left of the second,
+/// in whichever rows the two stand.
+fn left_of(first: Bounds<Pixels>, second: Bounds<Pixels>) -> bool {
+    first.right() <= second.left()
+}
+
+/// Whether the first thing was painted wholly inside the second.
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    within(inner, outer) && inner.left() >= outer.left() && inner.right() <= outer.right()
+}
+
+/// Whether two lengths are the same but for rounding to device pixels.
+fn near(a: Pixels, b: Pixels) -> bool {
+    (f32::from(a) - f32::from(b)).abs() < 1.
+}
+
+/// The largest area a rectangle of the frame colours under the band, in
+/// square logical pixels.
+///
+/// GPUI paints a frame side by side: the same rectangle once for each side,
+/// clipped to that side. What a rectangle colours is the part of it that
+/// shows, so the hairline at the left of the rail counts as the line it is
+/// and not as the rail it goes down.
+fn largest_area_under_the_band(cx: &mut VisualTestContext) -> f32 {
+    let under = f32::from(bounds(cx, "audit-band").bottom());
     cx.update(|window, _| {
         let scale = window.scale_factor();
         window
             .painted_quads()
             .iter()
-            .map(|quad| quad.bounds.size.height.0 / scale)
+            .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            .filter(|shown| shown.origin.y.0 / scale > under - 0.5)
+            .map(|shown| {
+                let width = (shown.size.width.0 / scale).max(0.);
+                let height = (shown.size.height.0 / scale).max(0.);
+                width * height
+            })
             .fold(0., f32::max)
     })
+}
+
+/// Holds that the sentence about lines that could not be read stands with
+/// the count: directly under it and as far in, above the note about times
+/// and above the list it is about, in the main part.
+fn assert_unread_lines_stand_with_the_count(cx: &mut VisualTestContext) {
+    let said = bounds(cx, "audit-count");
+    let damaged = bounds(cx, "audit-damaged");
+    assert!(near(damaged.top(), said.bottom()), "{damaged:?}, {said:?}");
+    assert_eq!(damaged.left(), said.left());
+    for below in ["audit-times", "audit-columns", "audit-day-0", "audit-row-0"] {
+        assert!(above(damaged, bounds(cx, below)), "{below}: {damaged:?}");
+    }
+    let main = bounds(cx, "audit-main");
+    assert!(inside(damaged, main), "{damaged:?} in {main:?}");
+    // It is as near the top as the count is: nobody has to scroll to it.
+    assert!(damaged.bottom() - main.top() <= px(4. * ROW_HEIGHT));
+}
+
+/// Holds that the page has no background under its band. Every large area
+/// costs time on each key press when the window is drawn in software: the
+/// page has text, frames and lines there, and nothing behind them. No
+/// rectangle colours as much as one row of the table would.
+fn assert_no_background(cx: &mut VisualTestContext) {
+    let largest = largest_area_under_the_band(cx);
+    let limit = MAIN_MAX_WIDTH * ROW_HEIGHT;
+    assert!(largest < limit, "a rectangle of {largest} square pixels");
 }
 
 // Without a window.
@@ -468,6 +576,67 @@ fn the_action_under_the_list_says_how_many_it_adds_and_how_many_are_left() {
 }
 
 #[test]
+fn beside_the_rail_the_main_part_has_room_for_a_whole_row() {
+    // A row with everything in it needs a main part this wide, or it takes
+    // a second line. The pages show their rail only where the main part
+    // still has that: in a window with nothing but the page, at the measure
+    // the main part keeps to, and in Mimir's window with the sidebar open
+    // at the width it has at first.
+    let rooms = [
+        ("beside the rail", WIDE_FROM - RAIL_WIDTH),
+        ("at its measure", MAIN_MAX_WIDTH),
+        (
+            "beside sidebar and rail",
+            WIDE_FROM - SIDEBAR_WIDTH - RAIL_WIDTH,
+        ),
+    ];
+    for (place, room) in rooms {
+        assert!(ONE_ROW_FROM <= room, "{place}: {room} for {ONE_ROW_FROM}");
+    }
+
+    // The windows of these tests are what their names say: with the rail
+    // or without it, and with room for a whole row or without it. Of the
+    // narrow one only the first matters.
+    let windows = [
+        ("wide", WIDE, true, Some(true)),
+        ("narrow", NARROW, false, None),
+        ("roomy", ROOMY, false, Some(true)),
+        ("tight", TIGHT, false, Some(false)),
+    ];
+    for (name, width, with_rail, whole_row) in windows {
+        assert!(width > 0., "{name}: {width}");
+        assert_eq!(width >= WIDE_FROM, with_rail, "{name}: {width}");
+        if let Some(whole_row) = whole_row {
+            let room = main_width_in(width);
+            assert_eq!(room >= px(ONE_ROW_FROM), whole_row, "{name}: {room:?}");
+        }
+    }
+}
+
+#[test]
+fn what_became_of_a_call_has_a_mark_of_its_own() {
+    let done = outcome_mark(&LogOutcome::Done);
+    let turned_down = outcome_mark(&refused("level"));
+    let allowed = outcome_mark(&LogOutcome::Allowed);
+
+    // A tick, a cross and an open ring: three shapes, so that what became
+    // of a call can be told without telling colours apart.
+    assert_eq!(done, "\u{2713}");
+    assert_eq!(turned_down, "\u{2715}");
+    assert_eq!(allowed, "\u{25cb}");
+    // They are the marks agents have: a state has one shape everywhere.
+    assert_eq!(done, AgentState::Done.mark());
+    assert_eq!(turned_down, AgentState::Failed.mark());
+    assert_eq!(allowed, AgentState::Working.mark());
+    // A call that passed the checks is not said to be carried out.
+    assert_ne!(allowed, done);
+    // Every refusal has the cross, whatever its code, known or not.
+    for code in ["disabled", "isolated", "not_confirmed", "quota", ""] {
+        assert_eq!(outcome_mark(&refused(code)), turned_down, "{code}");
+    }
+}
+
+#[test]
 fn every_text_of_the_page_exists_in_german_and_english() {
     // The keys are read from the code of the page, so that none is
     // forgotten here. A key may stand on the line after the macro's name.
@@ -566,6 +735,40 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
         assert!(reading.contains(mimir_core::audit::HELLO), "{reading}");
     }
 
+    // The notes that have a name say what they are about.
+    assert_eq!(
+        mimir_ui::text("audit.what_title", "en"),
+        "What the log holds"
+    );
+    assert_eq!(
+        mimir_ui::text("audit.what_title", "de"),
+        "Was im Protokoll steht"
+    );
+    assert_eq!(mimir_ui::text("audit.directory", "en"), "Kept in");
+    assert_eq!(mimir_ui::text("audit.directory", "de"), "Liegt in");
+    assert_eq!(
+        mimir_ui::text("audit.reading_title", "en"),
+        "How an entry is read"
+    );
+    assert_eq!(
+        mimir_ui::text("audit.reading_title", "de"),
+        "Wie ein Eintrag zu lesen ist"
+    );
+
+    // The columns of the table have names, in both languages.
+    let columns = [
+        ("audit.column_time", "Time", "Zeit"),
+        ("audit.column_result", "Result", "Ergebnis"),
+        ("audit.column_tool", "Tool", "Werkzeug"),
+        ("audit.column_pane", "Pane", "Pane"),
+        ("audit.column_level", "Level", "Stufe"),
+        ("audit.column_client", "Client", "Client"),
+    ];
+    for (key, english, german) in columns {
+        assert_eq!(mimir_ui::text(key, "en"), english, "{key}");
+        assert_eq!(mimir_ui::text(key, "de"), german, "{key}");
+    }
+
     // The controls say what they do, in both languages.
     assert_eq!(mimir_ui::text("audit.filter_all", "en"), "All");
     assert_eq!(mimir_ui::text("audit.filter_refused", "en"), "Refused");
@@ -603,22 +806,62 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
 // The page as a whole.
 
 #[gpui::test]
-fn the_parts_stand_in_the_order_they_are_read_in_a_readable_column(cx: &mut TestAppContext) {
-    let state = AuditState {
-        damaged: 2,
-        ..with(mixed())
-    };
-    let (_page, cx, _events) = open(cx, state);
+fn the_band_holds_the_name_and_the_actions_and_the_log_starts_right_under_it(
+    cx: &mut TestAppContext,
+) {
+    let (_page, cx, _events) = open(cx, with(mixed()));
+    let room = bounds(cx, "audit-page");
 
+    // The band is the first thing of the page: as wide as the page, and as
+    // high as the header of a pane with a button in it.
+    let band = bounds(cx, "audit-band");
+    assert_eq!(band.origin, room.origin);
+    assert_eq!(band.size.width, room.size.width);
+    assert_eq!(band.size.height, px(BAND_HEIGHT));
+
+    // In it stand the name of the page, "Read again" and, last, the way
+    // back to the panes.
+    let row = ["audit-title", "audit-again", "audit-back"];
+    let painted: Vec<Bounds<Pixels>> = row.iter().map(|part| bounds(cx, part)).collect();
+    for (part, name) in painted.iter().zip(row) {
+        assert!(inside(*part, band), "{name}: {part:?} in {band:?}");
+    }
+    for (pair, names) in painted.windows(2).zip(row.windows(2)) {
+        assert!(before(pair[0], pair[1]), "{names:?}: {pair:?}");
+    }
+    // The name stands at the left edge, the way back at the right one.
+    assert!(painted[0].left() - band.left() <= px(PAD), "{painted:?}");
+    assert!(band.right() - painted[2].right() <= px(PAD), "{painted:?}");
+
+    // The main part starts right under the band, and with the controls:
+    // the three options of the filter and the field, in one row.
+    let main = bounds(cx, "audit-main");
+    assert_eq!(main.top(), band.bottom());
+    assert_eq!(main.left(), room.left());
+    let controls = [
+        "audit-filter-all",
+        "audit-filter-refused",
+        "audit-filter-done",
+        "audit-search",
+    ];
+    let painted: Vec<Bounds<Pixels>> = controls.iter().map(|part| bounds(cx, part)).collect();
+    for (pair, names) in painted.windows(2).zip(controls.windows(2)) {
+        assert!(before(pair[0], pair[1]), "{names:?}: {pair:?}");
+    }
+    assert!(inside(painted[0], bounds(cx, "audit-controls")));
+    assert!(
+        painted[0].top() - main.top() <= px(2. * PAD),
+        "the controls are the first thing under the band: {painted:?}"
+    );
+
+    // Under the controls the parts follow in the order they are read: the
+    // count, the note about times, the names of the columns, the date and
+    // the entries.
     let order = [
-        "audit-back",
-        "audit-what",
-        "audit-no-other-log",
-        "audit-directory",
-        "audit-damaged",
-        "audit-again",
+        "audit-controls",
         "audit-count",
         "audit-times",
+        "audit-columns",
         "audit-day-0",
         "audit-row-0",
         "audit-row-1",
@@ -628,36 +871,15 @@ fn the_parts_stand_in_the_order_they_are_read_in_a_readable_column(cx: &mut Test
     for (pair, names) in painted.windows(2).zip(order.windows(2)) {
         assert!(above(pair[0], pair[1]), "{names:?}: {pair:?}");
     }
-
-    // The controls stand in one row: the three options of the filter, the
-    // field, and the action that reads again.
-    let row = [
-        "audit-filter-all",
-        "audit-filter-refused",
-        "audit-filter-done",
-        "audit-search",
-        "audit-again",
-    ];
-    let painted: Vec<Bounds<Pixels>> = row.iter().map(|part| bounds(cx, part)).collect();
-    for (pair, names) in painted.windows(2).zip(row.windows(2)) {
-        assert!(before(pair[0], pair[1]), "{names:?}: {pair:?}");
+    for (part, name) in painted.iter().zip(order) {
+        assert!(inside(*part, main), "{name}: {part:?} in {main:?}");
     }
 
-    // The window is 1200 wide; the text keeps to a column of 80 cells.
-    let room = bounds(cx, "audit-page");
-    assert!(room.size.width > px(1000.), "{room:?}");
-    for part in [
-        "audit-what",
-        "audit-row-0",
-        "audit-directory",
-        "audit-again",
-    ] {
-        let part_bounds = bounds(cx, part);
-        assert!(
-            part_bounds.right() <= px(720.),
-            "{part} reaches to {part_bounds:?}"
-        );
-    }
+    // No paragraph stands above the entries: the first one is within the
+    // first eight rows of the page.
+    let first = bounds(cx, "audit-row-0");
+    assert!(first.top() - room.top() <= px(8. * ROW_HEIGHT), "{first:?}");
+
     // Nothing is shown that is not the case.
     for absent in [
         "audit-unavailable",
@@ -666,10 +888,220 @@ fn the_parts_stand_in_the_order_they_are_read_in_a_readable_column(cx: &mut Test
         "audit-clear",
         "audit-more",
         "audit-left",
+        "audit-damaged",
+        "audit-ago-0",
         "audit-row-8",
         "audit-day-1",
     ] {
         assert!(!shown(cx, absent), "{absent}");
+    }
+}
+
+/// The notes in the order they are read.
+const NOTES: [&str; 5] = [
+    "audit-no-other-log",
+    "audit-what",
+    "audit-directory",
+    "audit-files",
+    "audit-reading",
+];
+
+#[gpui::test]
+fn the_notes_stand_in_the_rail_beside_the_log_in_a_wide_window(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, with(mixed()));
+    let room = bounds(cx, "audit-page");
+    let band = bounds(cx, "audit-band");
+    let main = bounds(cx, "audit-main");
+
+    // The main part has the width it has beside the rail, and the rail
+    // stands right at its side, from the band down to the end of the page.
+    let rail = bounds(cx, "audit-rail");
+    assert_eq!(main.size.width, main_width_in(WIDE));
+    assert_eq!(rail.top(), band.bottom());
+    assert_eq!(rail.bottom(), room.bottom());
+    assert_eq!(rail.left(), main.right());
+    assert_eq!(rail.size.width, px(RAIL_WIDTH));
+    assert!(rail.right() <= room.right(), "{rail:?} in {room:?}");
+
+    // The notes stand in it, in the order they are read.
+    let painted: Vec<Bounds<Pixels>> = NOTES.iter().map(|part| bounds(cx, part)).collect();
+    for (part, name) in painted.iter().zip(NOTES) {
+        assert!(inside(*part, rail), "{name}: {part:?} in {rail:?}");
+    }
+    for (pair, names) in painted.windows(2).zip(NOTES.windows(2)) {
+        assert!(above(pair[0], pair[1]), "{names:?}: {pair:?}");
+    }
+    // The first of them starts at the top of the rail, beside the controls.
+    assert!(painted[0].top() - rail.top() <= px(2. * PAD), "{painted:?}");
+
+    // The log stands beside them and not under them: no note pushes it
+    // down, and its first entry is higher up than the last of the notes.
+    for part in [
+        "audit-controls",
+        "audit-columns",
+        "audit-row-0",
+        "audit-row-7",
+    ] {
+        let part_bounds = bounds(cx, part);
+        assert!(inside(part_bounds, main), "{part}: {part_bounds:?}");
+        assert!(left_of(part_bounds, rail), "{part}: {part_bounds:?}");
+    }
+    assert!(bounds(cx, "audit-controls").top() - rail.top() <= px(2. * PAD));
+    assert!(bounds(cx, "audit-row-0").top() < painted[NOTES.len() - 1].top());
+
+    // From the width on that the pages share, the rail is there; one pixel
+    // less, and it is not.
+    cx.simulate_resize(size(px(WIDE_FROM), px(TALL)));
+    assert!(shown(cx, "audit-rail"));
+    cx.simulate_resize(size(px(WIDE_FROM - 1.), px(TALL)));
+    assert!(!shown(cx, "audit-rail"));
+}
+
+#[gpui::test]
+fn the_notes_follow_the_log_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, with(mixed()));
+    make_narrow(cx);
+    let room = bounds(cx, "audit-page");
+    let main = bounds(cx, "audit-main");
+
+    // There is no rail: the main part has the window to itself.
+    assert!(!shown(cx, "audit-rail"));
+    assert_eq!(main.left(), room.left());
+    assert_eq!(main.size.width, main_width_in(NARROW));
+
+    // Nothing is lost: the same notes stand under the last entry, in the
+    // same order, as the last parts of the main part.
+    let order = [&["audit-row-0", "audit-row-7"][..], &NOTES[..]].concat();
+    let painted: Vec<Bounds<Pixels>> = order.iter().map(|part| bounds(cx, part)).collect();
+    for (pair, names) in painted.windows(2).zip(order.windows(2)) {
+        assert!(above(pair[0], pair[1]), "{names:?}: {pair:?}");
+    }
+    for (part, name) in painted.iter().zip(&order) {
+        assert!(inside(*part, main), "{name}: {part:?} in {main:?}");
+    }
+    // A sentence keeps to a measure that can be read, whatever the width
+    // of the window: 64 cells, about 70 characters of prose.
+    for part in ["audit-what", "audit-files", "audit-reading"] {
+        let part_bounds = bounds(cx, part);
+        assert!(
+            part_bounds.size.width <= px(32. * INDENT),
+            "{part}: {part_bounds:?}"
+        );
+    }
+
+    // The band and the start of the log are as in a wide window.
+    let band = bounds(cx, "audit-band");
+    assert_eq!(band.size.width, room.size.width);
+    assert!(inside(bounds(cx, "audit-again"), band));
+    assert!(inside(bounds(cx, "audit-back"), band));
+    assert!(bounds(cx, "audit-row-0").top() - room.top() <= px(8. * ROW_HEIGHT));
+
+    // With an action under the list the notes still come last.
+    set(&page, cx, with(many(450)));
+    assert!(above(
+        bounds(cx, "audit-more"),
+        bounds(cx, "audit-no-other-log")
+    ));
+}
+
+#[gpui::test]
+fn the_main_part_keeps_to_a_measure_and_the_rail_stands_right_beside_it(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, with(mixed()));
+
+    // Beside the rail the main part takes what the rail leaves, and no more
+    // than its measure of 120 cells: wider than that, the eye loses the row
+    // on its way across the table. The rail follows at once, and the room
+    // at its right stays empty.
+    for width in [WIDE_FROM, WIDE, 2. * WIDE] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        let main = bounds(cx, "audit-main");
+        let rail = bounds(cx, "audit-rail");
+        assert_eq!(main.size.width, main_width_in(width), "{width}");
+        assert!(main.size.width <= px(MAIN_MAX_WIDTH), "{width}");
+        assert_eq!(rail.left(), main.right(), "{width}");
+        assert_eq!(rail.size.width, px(RAIL_WIDTH), "{width}");
+        for part in [
+            "audit-controls",
+            "audit-columns",
+            "audit-day-0",
+            "audit-row-0",
+        ] {
+            let part_bounds = bounds(cx, part);
+            assert!(inside(part_bounds, main), "{part}: {part_bounds:?}");
+        }
+        // The band is as wide as the page all the same.
+        assert_eq!(bounds(cx, "audit-band").size.width, px(width), "{width}");
+    }
+    // In the widest of these windows it is at its measure.
+    assert_eq!(bounds(cx, "audit-main").size.width, px(MAIN_MAX_WIDTH));
+
+    // Without the rail it has the window to itself, up to the same
+    // measure.
+    for width in [TIGHT, NARROW, WIDE_FROM - 1.] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        assert!(!shown(cx, "audit-rail"), "{width}");
+        let main = bounds(cx, "audit-main");
+        assert_eq!(main.size.width, main_width_in(width), "{width}");
+        assert!(main.size.width <= px(MAIN_MAX_WIDTH), "{width}");
+    }
+}
+
+#[gpui::test]
+fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
+    // A log with more entries than the list shows at once.
+    let (page, cx, _events) = open(cx, with(many(450)));
+    for action in [
+        "audit-again",
+        "audit-back",
+        "audit-filter-all",
+        "audit-filter-refused",
+        "audit-filter-done",
+        "audit-search",
+        "audit-more",
+    ] {
+        assert!(shown(cx, action), "{action}");
+    }
+    assert!(!shown(cx, "audit-clear"));
+
+    // A filter that nothing passes: the action that undoes it, and none
+    // for older entries.
+    click(cx, "audit-filter-refused");
+    assert!(shown(cx, "audit-clear") && !shown(cx, "audit-more"));
+    for action in ["audit-again", "audit-back", "audit-search"] {
+        assert!(shown(cx, action), "{action}");
+    }
+
+    // No log in this run: the way back, and nothing else to press.
+    set(
+        &page,
+        cx,
+        without_a_log("The state directory cannot be written."),
+    );
+    assert!(shown(cx, "audit-back"));
+    for absent in [
+        "audit-again",
+        "audit-filter-all",
+        "audit-filter-refused",
+        "audit-filter-done",
+        "audit-search",
+        "audit-clear",
+        "audit-more",
+    ] {
+        assert!(!shown(cx, absent), "{absent}");
+    }
+
+    // The same holds in a narrow window.
+    set(&page, cx, with(many(450)));
+    make_narrow(cx);
+    for action in [
+        "audit-again",
+        "audit-back",
+        "audit-filter-all",
+        "audit-filter-refused",
+        "audit-filter-done",
+        "audit-search",
+    ] {
+        assert!(shown(cx, action), "{action}");
     }
 }
 
@@ -680,21 +1112,29 @@ fn the_page_paints_no_background(cx: &mut TestAppContext) {
         ..with(mixed())
     };
     let (page, cx, _events) = open(cx, state);
-    let room = bounds(cx, "audit-page");
-    // Every large area costs time on each key press when the window is
-    // drawn in software: the page has text, frames and lines, nothing
-    // behind them.
-    let limit = f32::from(room.size.height) / 8.;
+    // The band is filled, and it is as high as a row and a little.
+    assert_eq!(bounds(cx, "audit-band").size.height, px(BAND_HEIGHT));
 
-    assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
+    // Under it nothing is: not behind the log, and not behind the notes in
+    // the rail, whose hairline is a line and no more.
+    assert!(shown(cx, "audit-rail"));
+    assert_no_background(cx);
 
     // Neither with the keyboard on something, nor in the field, nor when
     // nothing passes.
     cx.focus(&page);
-    assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
+    assert_no_background(cx);
     type_into_the_field(cx, "zzz");
     assert!(shown(cx, "audit-none-match"));
-    assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
+    assert_no_background(cx);
+
+    // Nor in a narrow window, where the notes follow the log.
+    make_narrow(cx);
+    assert!(!shown(cx, "audit-rail"));
+    assert_no_background(cx);
+    type_into_the_field(cx, "");
+    assert!(shown(cx, "audit-row-7"));
+    assert_no_background(cx);
 }
 
 // What the page says about the log.
@@ -703,10 +1143,20 @@ fn the_page_paints_no_background(cx: &mut TestAppContext) {
 fn the_page_says_that_mimir_keeps_no_other_log(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, with(mixed()));
 
-    // Under what the log is, above where it is kept.
+    // It is the first of the notes: above what the log holds, which is
+    // above where the log is kept.
     let statement = bounds(cx, "audit-no-other-log");
-    assert!(above(bounds(cx, "audit-what"), statement));
-    assert!(above(statement, bounds(cx, "audit-directory")));
+    assert!(above(statement, bounds(cx, "audit-what")));
+    assert!(above(
+        bounds(cx, "audit-what"),
+        bounds(cx, "audit-directory")
+    ));
+    let rail = bounds(cx, "audit-rail");
+    assert!(inside(statement, rail));
+    assert!(
+        statement.top() - rail.top() <= px(2. * PAD),
+        "{statement:?}"
+    );
 
     // It is there whatever the log holds: with no entry, and with no log.
     set(&page, cx, with(Vec::new()));
@@ -714,12 +1164,25 @@ fn the_page_says_that_mimir_keeps_no_other_log(cx: &mut TestAppContext) {
     set(
         &page,
         cx,
-        AuditState {
-            unavailable: Some("The state directory cannot be written.".to_owned()),
-            ..AuditState::default()
-        },
+        without_a_log("The state directory cannot be written."),
     );
     assert!(shown(cx, "audit-no-other-log") && shown(cx, "audit-what"));
+
+    // And wherever the notes stand: in a narrow window as well, with no
+    // log, with no entry, and with entries.
+    make_narrow(cx);
+    assert!(shown(cx, "audit-no-other-log") && shown(cx, "audit-what"));
+    assert!(above(
+        bounds(cx, "audit-empty"),
+        bounds(cx, "audit-no-other-log")
+    ));
+    set(&page, cx, with(Vec::new()));
+    assert!(shown(cx, "audit-no-other-log") && shown(cx, "audit-what"));
+    set(&page, cx, with(mixed()));
+    assert!(above(
+        bounds(cx, "audit-no-other-log"),
+        bounds(cx, "audit-what")
+    ));
 }
 
 #[gpui::test]
@@ -730,10 +1193,12 @@ fn the_directory_is_shown_as_given(cx: &mut TestAppContext) {
         state_of(&page, cx).directory,
         Some(PathBuf::from(DIRECTORY))
     );
+    // It stands among the notes, above what the files are.
     let short = bounds(cx, "audit-directory");
-    assert!(above(short, bounds(cx, "audit-filter-all")));
+    assert!(inside(short, bounds(cx, "audit-rail")));
+    assert!(above(short, bounds(cx, "audit-files")));
 
-    // A long path takes another line and is not cut short.
+    // A long path takes more lines and is not cut short.
     let long = PathBuf::from(format!("/home/someone/{}/audit", "deep/".repeat(40)));
     set(
         &page,
@@ -743,10 +1208,15 @@ fn the_directory_is_shown_as_given(cx: &mut TestAppContext) {
             ..with(mixed())
         },
     );
-    assert_eq!(state_of(&page, cx).directory, Some(long));
-    assert!(bounds(cx, "audit-directory").size.height > short.size.height);
+    assert_eq!(state_of(&page, cx).directory, Some(long.clone()));
+    let tall = bounds(cx, "audit-directory");
+    assert!(tall.size.height > short.size.height);
+    // It stays within the rail, and what the files are follows under it.
+    assert!(inside(tall, bounds(cx, "audit-rail")));
+    assert!(above(tall, bounds(cx, "audit-files")));
 
-    // A directory that is not known is said to be not known: the row stays.
+    // A directory that is not known is said to be not known: the note
+    // stays.
     set(
         &page,
         cx,
@@ -761,6 +1231,22 @@ fn the_directory_is_shown_as_given(cx: &mut TestAppContext) {
         mimir_ui::text("audit.directory_unknown", "en"),
         "not known in this run"
     );
+
+    // In a narrow window the path is under the log, and a long one takes
+    // more lines there as well.
+    set(&page, cx, with(mixed()));
+    make_narrow(cx);
+    let short = bounds(cx, "audit-directory");
+    assert!(above(bounds(cx, "audit-row-7"), short));
+    set(
+        &page,
+        cx,
+        AuditState {
+            directory: Some(long),
+            ..with(mixed())
+        },
+    );
+    assert!(bounds(cx, "audit-directory").size.height > short.size.height);
 }
 
 #[gpui::test]
@@ -777,18 +1263,32 @@ fn lines_that_could_not_be_read_are_counted_and_nothing_is_said_at_zero(cx: &mut
         },
     );
 
-    // The sentence is the one of the page "AI", above the list it is about.
-    let damaged = bounds(cx, "audit-damaged");
-    assert!(above(bounds(cx, "audit-directory"), damaged));
-    assert!(above(damaged, bounds(cx, "audit-filter-all")));
+    // The sentence is the one of the page "AI".
     assert_eq!(
         damaged_text(state_of(&page, cx).damaged).as_deref(),
         Some("3 lines of the log could not be read and are not shown.")
     );
+    // It says how complete the list is, so it stands with the count and
+    // not among the notes: beside the rail, and in a narrow window, where
+    // the notes are far below the list.
+    assert_unread_lines_stand_with_the_count(cx);
+    assert!(left_of(
+        bounds(cx, "audit-damaged"),
+        bounds(cx, "audit-rail")
+    ));
+    make_narrow(cx);
+    assert_unread_lines_stand_with_the_count(cx);
+    assert!(above(
+        bounds(cx, "audit-damaged"),
+        bounds(cx, "audit-no-other-log")
+    ));
     // The entries that could be read are shown as before.
     assert_eq!(lines(&page, cx).len(), 8);
 
     // With no entry at all the page does not say that nothing was written.
+    // There is no count then. Where the list would stand, the page says
+    // how many lines could not be read, and under that, that none of them
+    // could be read as an entry.
     set(
         &page,
         cx,
@@ -797,14 +1297,36 @@ fn lines_that_could_not_be_read_are_counted_and_nothing_is_said_at_zero(cx: &mut
             ..with(Vec::new())
         },
     );
-    assert!(above(
-        bounds(cx, "audit-damaged"),
-        bounds(cx, "audit-empty")
-    ));
     assert_eq!(
         mimir_ui::text("audit.empty_damaged", "en"),
         "No line of the log could be read as an entry."
     );
+    for width in [NARROW, WIDE] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        let main = bounds(cx, "audit-main");
+        let damaged = bounds(cx, "audit-damaged");
+        let empty = bounds(cx, "audit-empty");
+        assert!(!shown(cx, "audit-count"), "{width}");
+        assert!(above(bounds(cx, "audit-controls"), damaged), "{width}");
+        assert!(above(damaged, empty), "{width}");
+        assert!(inside(damaged, main), "{width}: {damaged:?} in {main:?}");
+        assert!(inside(empty, main), "{width}: {empty:?} in {main:?}");
+        assert!(above(damaged, bounds(cx, "audit-files")), "{width}");
+    }
+
+    // Even of a run without a log the page keeps no such number back.
+    set(
+        &page,
+        cx,
+        AuditState {
+            damaged: 3,
+            ..without_a_log("The state directory cannot be written.")
+        },
+    );
+    let damaged = bounds(cx, "audit-damaged");
+    assert!(above(bounds(cx, "audit-unavailable"), damaged));
+    assert!(above(damaged, bounds(cx, "audit-empty")));
+    assert!(inside(damaged, bounds(cx, "audit-main")));
 
     set(&page, cx, with(mixed()));
     assert!(!shown(cx, "audit-damaged"));
@@ -822,11 +1344,17 @@ fn without_a_log_the_page_shows_the_reason_and_no_controls(cx: &mut TestAppConte
     let (page, cx, events) = open(cx, none);
 
     assert_eq!(state_of(&page, cx).unavailable.as_deref(), Some(reason));
-    // The reason stands under what the page says about the log, and under
-    // it one sentence says that there is nothing to show.
+    // The reason stands where the table would, right under the band, and
+    // under it one sentence says that there is nothing to show.
     let said = bounds(cx, "audit-unavailable");
-    assert!(above(bounds(cx, "audit-directory"), said));
+    let main = bounds(cx, "audit-main");
+    assert!(inside(said, main));
+    assert!(said.top() - main.top() <= px(2. * PAD), "{said:?}");
     assert!(above(said, bounds(cx, "audit-empty")));
+    // What the page says about the log is beside it as ever.
+    for note in ["audit-no-other-log", "audit-what", "audit-directory"] {
+        assert!(inside(bounds(cx, note), bounds(cx, "audit-rail")), "{note}");
+    }
     for absent in [
         "audit-filter-all",
         "audit-filter-refused",
@@ -835,6 +1363,7 @@ fn without_a_log_the_page_shows_the_reason_and_no_controls(cx: &mut TestAppConte
         "audit-again",
         "audit-count",
         "audit-times",
+        "audit-columns",
         "audit-day-0",
         "audit-row-0",
         "audit-more",
@@ -846,6 +1375,7 @@ fn without_a_log_the_page_shows_the_reason_and_no_controls(cx: &mut TestAppConte
     // The page shows no row and counts none; what it was given is kept.
     assert!(lines(&page, cx).is_empty());
     assert_eq!(page.read_with(cx, |page, _| page.total()), 0);
+    assert_eq!(numbers(&page, cx), [0, 0, 0]);
     assert_eq!(state_of(&page, cx).entries.len(), 8);
 
     // The keyboard has the way back and nothing else to stop at.
@@ -855,6 +1385,17 @@ fn without_a_log_the_page_shows_the_reason_and_no_controls(cx: &mut TestAppConte
     assert!(outlined(cx, "audit-back"));
     cx.simulate_keystrokes("enter");
     assert_eq!(*events.borrow(), [AuditPageEvent::Closed]);
+
+    // In a narrow window the reason is still the first thing, and the
+    // notes follow it.
+    make_narrow(cx);
+    let said = bounds(cx, "audit-unavailable");
+    assert!(said.top() - bounds(cx, "audit-main").top() <= px(2. * PAD));
+    assert!(above(said, bounds(cx, "audit-empty")));
+    assert!(above(
+        bounds(cx, "audit-empty"),
+        bounds(cx, "audit-no-other-log")
+    ));
 
     // With a log the controls and the entries are there.
     set(&page, cx, with(mixed()));
@@ -868,11 +1409,15 @@ fn an_empty_log_says_so(cx: &mut TestAppContext) {
 
     assert!(lines(&page, cx).is_empty());
     let empty = bounds(cx, "audit-empty");
-    // It can be read again, and the sentence stands where the list would.
+    // It can be read again, and the sentence stands where the table would:
+    // under the controls, in the main part.
     assert!(above(bounds(cx, "audit-again"), empty));
+    assert!(above(bounds(cx, "audit-controls"), empty));
+    assert!(inside(empty, bounds(cx, "audit-main")));
     for absent in [
         "audit-count",
         "audit-times",
+        "audit-columns",
         "audit-day-0",
         "audit-row-0",
         "audit-none-match",
@@ -883,6 +1428,8 @@ fn an_empty_log_says_so(cx: &mut TestAppContext) {
     ] {
         assert!(!shown(cx, absent), "{absent}");
     }
+    // The options of the filter say that there is nothing of any kind.
+    assert_eq!(numbers(&page, cx), [0, 0, 0]);
 
     // No entry passes a filter either, and the page still says that the
     // log is empty, not that the filter is in the way.
@@ -945,6 +1492,168 @@ fn the_newest_entry_stands_first_and_each_day_has_its_line(cx: &mut TestAppConte
     assert!(above(yesterday, bounds(cx, "audit-row-1")));
     assert!(above(bounds(cx, "audit-row-1"), bounds(cx, "audit-row-2")));
     assert!(!shown(cx, "audit-day-2") && !shown(cx, "audit-row-3"));
+}
+
+#[gpui::test]
+fn an_entry_is_one_row_of_the_table_under_the_names_of_its_columns(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, with(mixed()));
+
+    // The names of the columns stand between the note about times and the
+    // first date, as wide as the rows under them.
+    let names = bounds(cx, "audit-columns");
+    assert!(above(bounds(cx, "audit-times"), names));
+    assert!(above(names, bounds(cx, "audit-day-0")));
+
+    // Each of the eight entries takes one row of the terminal's grid, and
+    // the rows follow each other without a gap.
+    let rows: Vec<Bounds<Pixels>> = (0..8)
+        .map(|index| bounds(cx, &format!("audit-row-{index}")))
+        .collect();
+    for (index, row) in rows.iter().enumerate() {
+        assert!(
+            near(row.size.height, px(ROW_HEIGHT)),
+            "row {index}: {row:?}"
+        );
+        assert_eq!(row.left(), names.left(), "row {index}");
+        assert_eq!(row.size.width, names.size.width, "row {index}");
+    }
+    for pair in rows.windows(2) {
+        assert!(near(pair[0].bottom(), pair[1].top()), "{pair:?}");
+    }
+    // The date stands right above the first of them.
+    assert!(near(bounds(cx, "audit-day-0").bottom(), rows[0].top()));
+
+    // A row is one row in a window without the rail as well, as long as
+    // the main part has the width a whole row needs.
+    cx.simulate_resize(size(px(ROOMY), px(TALL)));
+    assert!(!shown(cx, "audit-rail"));
+    for index in 0..8 {
+        let row = bounds(cx, &format!("audit-row-{index}"));
+        assert!(
+            near(row.size.height, px(ROW_HEIGHT)),
+            "row {index}: {row:?}"
+        );
+    }
+
+    // What does not fit into its cell takes more lines: the row grows, and
+    // nothing is cut short.
+    set(
+        &page,
+        cx,
+        with(vec![entry(
+            at(9, 0, 0),
+            ORDER,
+            "read_pane",
+            Some(1),
+            Some(1),
+            LogOutcome::Done,
+        )]),
+    );
+    assert!(bounds(cx, "audit-row-0").size.height > px(ROW_HEIGHT));
+    assert_eq!(lines(&page, cx)[0].client, ORDER);
+    assert!(inside(bounds(cx, "audit-row-0"), bounds(cx, "audit-main")));
+}
+
+#[gpui::test]
+fn how_long_ago_stands_at_the_end_of_the_row_and_costs_no_line_where_there_is_room(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx, with(mixed()));
+
+    // Nobody has said what time it is: no row says how long ago.
+    for index in 0..8 {
+        assert!(!shown(cx, &format!("audit-ago-{index}")), "row {index}");
+    }
+
+    page.update(cx, |page, cx| page.set_now(now(), cx));
+
+    // Now every row says it.
+    for index in 0..8 {
+        assert!(shown(cx, &format!("audit-ago-{index}")), "row {index}");
+    }
+
+    // Beside the rail the main part always has room for a whole row: from
+    // the narrowest window with a rail on, how long ago is the last thing
+    // of the row, at its right edge, and the entry is one row of the grid.
+    // So it is in a window without the rail, down to the width a whole row
+    // needs.
+    for width in [WIDE, WIDE_FROM, ROOMY] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        assert_eq!(shown(cx, "audit-rail"), width >= WIDE_FROM, "{width}");
+        for index in 0..8 {
+            let row = bounds(cx, &format!("audit-row-{index}"));
+            let who = bounds(cx, &format!("audit-who-{index}"));
+            let ago = bounds(cx, &format!("audit-ago-{index}"));
+            assert!(
+                near(row.size.height, px(ROW_HEIGHT)),
+                "{width}, row {index}: {row:?}"
+            );
+            assert!(inside(ago, row), "{width}, row {index}: {ago:?}");
+            assert!(
+                near(ago.right(), row.right() - px(PAD)),
+                "{width}, row {index}: {ago:?} in {row:?}"
+            );
+            assert!(before(who, ago), "{width}, row {index}: {who:?}, {ago:?}");
+        }
+        // The names of the columns are one row as well.
+        let names = bounds(cx, "audit-columns");
+        assert!(near(names.size.height, px(ROW_HEIGHT)), "{width}");
+    }
+
+    // One pixel less than a whole row needs, and narrower: the main part is
+    // too narrow for all of that in one line. Nothing is cut and nothing is
+    // left out: who called and how long ago go to a second line. That line
+    // starts further in than the time above it, and how long ago is still
+    // at the right edge.
+    for width in [ROOMY - 1., TIGHT] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        assert!(!shown(cx, "audit-rail"), "{width}");
+        let names = bounds(cx, "audit-columns");
+        for index in 0..8 {
+            let row = bounds(cx, &format!("audit-row-{index}"));
+            let who = bounds(cx, &format!("audit-who-{index}"));
+            let ago = bounds(cx, &format!("audit-ago-{index}"));
+            let second_line = row.top() + px(TEXT_LINE);
+            assert!(
+                near(row.size.height, px(ROW_HEIGHT + TEXT_LINE)),
+                "{width}, row {index}: {row:?}"
+            );
+            assert!(inside(who, row), "{width}, row {index}: {who:?}");
+            assert!(inside(ago, row), "{width}, row {index}: {ago:?}");
+            assert!(who.top() >= second_line, "{width}, row {index}: {who:?}");
+            assert!(ago.top() >= second_line, "{width}, row {index}: {ago:?}");
+            assert!(before(who, ago), "{width}, row {index}: {who:?}, {ago:?}");
+            assert!(
+                who.left() > row.left() + px(4. * PAD),
+                "{width}, row {index}: {who:?} in {row:?}"
+            );
+            assert!(
+                near(ago.right(), row.right() - px(PAD)),
+                "{width}, row {index}: {ago:?} in {row:?}"
+            );
+            assert_eq!(row.size.width, names.size.width, "{width}, row {index}");
+        }
+        // The names of the columns wrap as the rows do: "Client" stands
+        // where the clients stand.
+        assert!(
+            near(names.size.height, px(ROW_HEIGHT + TEXT_LINE)),
+            "{width}: {names:?}"
+        );
+    }
+
+    // A row whose entry is later than the clock says has no duration. It
+    // keeps the room for one, so that it wraps like the rows around it.
+    page.update(cx, |page, cx| page.set_now(at(14, 3, 10), cx));
+    assert!(!shown(cx, "audit-ago-0"));
+    assert!(shown(cx, "audit-ago-1"));
+    let no_duration = bounds(cx, "audit-row-0");
+    let duration = bounds(cx, "audit-row-1");
+    assert!(near(no_duration.size.height, px(ROW_HEIGHT + TEXT_LINE)));
+    assert!(near(no_duration.size.height, duration.size.height));
+    assert!(near(
+        bounds(cx, "audit-who-0").left(),
+        bounds(cx, "audit-who-1").left()
+    ));
 }
 
 #[gpui::test]
@@ -1285,6 +1994,63 @@ fn the_count_beside_the_controls_says_shown_total_and_refused(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn each_option_of_the_filter_carries_the_number_of_its_entries(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, with(mixed()));
+
+    // Eight entries; two were refused, two say that a call was carried
+    // out. The other four passed the checks and say no more.
+    assert_eq!(numbers(&page, cx), [8, 2, 2]);
+    assert_eq!(page.read_with(cx, |page, _| page.refused()), 2);
+
+    // The numbers are counted from the whole log. Neither the chosen
+    // option nor the text changes them: they say the same as the count
+    // under the controls, which counts what was refused from all entries.
+    click(cx, "audit-filter-refused");
+    type_into_the_field(cx, "send");
+    assert_eq!(lines(&page, cx).len(), 1);
+    assert_eq!(numbers(&page, cx), [8, 2, 2]);
+    assert_eq!(
+        count(&page, cx),
+        "The list shows 1 of 8 entries. 2 of all entries were refused."
+    );
+    type_into_the_field(cx, "zzz");
+    assert!(shown(cx, "audit-none-match"));
+    assert_eq!(numbers(&page, cx), [8, 2, 2]);
+
+    // They follow the log: the owner hands over another one.
+    let mut entries = mixed();
+    entries.push(entry(
+        at(14, 4, 0),
+        "claude-code",
+        "close_pane",
+        Some(3),
+        Some(4),
+        refused("isolated"),
+    ));
+    set(&page, cx, with(entries));
+    assert_eq!(numbers(&page, cx), [9, 3, 2]);
+
+    // Of a log longer than the page takes, they count what the page has.
+    set(&page, cx, with(many(1005)));
+    assert_eq!(numbers(&page, cx), [1000, 0, 1000]);
+
+    // Each option is as wide as its words and its number need: the three
+    // still stand in one row with the field.
+    type_into_the_field(cx, "");
+    let row = [
+        "audit-filter-all",
+        "audit-filter-refused",
+        "audit-filter-done",
+        "audit-search",
+    ];
+    let painted: Vec<Bounds<Pixels>> = row.iter().map(|part| bounds(cx, part)).collect();
+    for (pair, names) in painted.windows(2).zip(row.windows(2)) {
+        assert!(before(pair[0], pair[1]), "{names:?}: {pair:?}");
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
 fn the_filter_leaves_only_refused_entries_or_only_those_carried_out(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, with(mixed()));
     assert_eq!(filter(&page, cx), AuditFilter::All);
@@ -1427,11 +2193,21 @@ fn when_nothing_passes_the_page_says_so_and_one_action_brings_everything_back(
     type_into_the_field(cx, "zzz");
 
     assert!(lines(&page, cx).is_empty());
+    // The sentence and the action stand where the table would.
     let none = bounds(cx, "audit-none-match");
     let clear = bounds(cx, "audit-clear");
     assert!(above(bounds(cx, "audit-count"), none));
+    assert!(above(bounds(cx, "audit-times"), none));
     assert!(above(none, clear));
-    for absent in ["audit-day-0", "audit-row-0", "audit-more", "audit-empty"] {
+    assert!(inside(none, bounds(cx, "audit-main")));
+    assert!(inside(clear, bounds(cx, "audit-main")));
+    for absent in [
+        "audit-columns",
+        "audit-day-0",
+        "audit-row-0",
+        "audit-more",
+        "audit-empty",
+    ] {
         assert!(!shown(cx, absent), "{absent}");
     }
     // The log is not empty, and the page does not say that it is.
@@ -1454,9 +2230,9 @@ fn when_nothing_passes_the_page_says_so_and_one_action_brings_everything_back(
     assert_eq!(search(&page, cx), "hello");
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 
-    // With the keyboard: the action is the stop after "Read again".
+    // With the keyboard: the action is the stop after the field.
     type_into_the_field(cx, "zzz");
-    cx.simulate_keystrokes("tab tab");
+    cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "audit-clear"));
     cx.simulate_keystrokes("enter");
     assert_eq!(search(&page, cx), "");
@@ -1523,9 +2299,11 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
         "The list shows 200 of 450 entries. None of all entries was refused."
     );
 
-    // The action is the last stop of the page: one step back from the way
-    // back.
+    // The action is the last stop of the page: from the way back, back
+    // past "Read again" and round the end.
     cx.focus(&page);
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "audit-again"));
     cx.simulate_keystrokes("shift-tab");
     assert!(outlined(cx, "audit-more"));
     cx.simulate_keystrokes("enter");
@@ -1569,7 +2347,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
 fn older_entries_appear_where_the_action_stood(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, with(many(450)));
     // Tall enough for the first 200 entries and the action under them.
-    cx.simulate_resize(size(px(1200.), px(12000.)));
+    cx.simulate_resize(size(px(WIDE), px(12000.)));
     let room = bounds(cx, "audit-page");
     let last = bounds(cx, "audit-row-199");
     let action = bounds(cx, "audit-more");
@@ -1597,9 +2375,8 @@ fn a_new_state_keeps_filter_and_text_and_starts_again_at_200(cx: &mut TestAppCon
     type_into_the_field(cx, "read");
     assert_eq!(matching(&page, cx), 450);
     assert_eq!(lines(&page, cx).len(), 200);
-    // From the field: the action that reads again, then the one for older
-    // entries.
-    cx.simulate_keystrokes("tab tab enter");
+    // From the field: the action for older entries is the next stop.
+    cx.simulate_keystrokes("tab enter");
     assert_eq!(lines(&page, cx).len(), 400);
 
     // The same state again is no new state: the list stays as it is.
@@ -1623,22 +2400,25 @@ fn a_new_state_keeps_filter_and_text_and_starts_again_at_200(cx: &mut TestAppCon
 fn changing_the_filter_or_the_text_starts_again_at_200(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, with(many(450)));
 
+    // From the way back: back past "Read again", round to the action under
+    // the list.
     cx.focus(&page);
-    cx.simulate_keystrokes("shift-tab enter");
+    cx.simulate_keystrokes("shift-tab shift-tab enter");
     assert_eq!(lines(&page, cx).len(), 400);
 
-    // Round to the way back, on to the filter, and to "Carried out".
-    cx.simulate_keystrokes("tab tab right right");
+    // Round through the band ("Read again", the way back), on to the
+    // filter, and to "Carried out".
+    cx.simulate_keystrokes("tab tab tab right right");
     assert_eq!(filter(&page, cx), AuditFilter::Done);
     assert_eq!(matching(&page, cx), 450);
     assert_eq!(lines(&page, cx).len(), 200);
 
-    // The field, the action that reads again, the one for older entries.
-    cx.simulate_keystrokes("tab tab tab enter");
+    // The field, then the action for older entries.
+    cx.simulate_keystrokes("tab tab enter");
     assert_eq!(lines(&page, cx).len(), 400);
 
     // Back to the field: every key starts the list again.
-    cx.simulate_keystrokes("shift-tab shift-tab");
+    cx.simulate_keystrokes("shift-tab");
     cx.simulate_input("read");
     assert_eq!(search(&page, cx), "read");
     assert_eq!(matching(&page, cx), 450);
@@ -1685,67 +2465,74 @@ fn the_page_takes_at_most_the_newest_1000_entries(cx: &mut TestAppContext) {
 fn tab_reaches_the_controls_in_the_order_they_are_read(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, with(many(450)));
     for control in [
+        "audit-again",
         "audit-back",
         "audit-filter-all",
         "audit-search",
-        "audit-again",
+        "audit-more",
     ] {
         assert!(!outlined(cx, control), "{control} before the keyboard");
     }
 
-    // The keyboard comes to the page and goes on to the way back.
+    // The keyboard comes to the page and goes on to the way back, the last
+    // thing in the band.
     cx.focus(&page);
-    assert!(outlined(cx, "audit-back"));
+    assert!(outlined(cx, "audit-back") && !outlined(cx, "audit-again"));
 
-    // The filter is one stop; its chosen option shows where the keyboard is.
+    // Under the band the filter comes first. It is one stop; its chosen
+    // option shows where the keyboard is.
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "audit-filter-all") && !outlined(cx, "audit-back"));
     assert!(!outlined(cx, "audit-filter-refused") && !outlined(cx, "audit-filter-done"));
 
     // The field has the keyboard when it takes what is typed. (How the
-    // field shows that is its own business and has its own tests; it does
-    // not paint its frame as a rectangle this test could look for.)
+    // field shows that is its own business and has its own tests.)
     cx.simulate_keystrokes("tab");
     assert!(!outlined(cx, "audit-filter-all"));
     cx.simulate_input("read");
     assert_eq!(search(&page, cx), "read");
 
-    // The next stop has the keyboard: what is typed now is no longer text
-    // for the field.
-    cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "audit-again"));
-    cx.simulate_input("x");
-    assert_eq!(search(&page, cx), "read");
-    cx.simulate_keystrokes("space");
-    assert_eq!(*events.borrow(), [AuditPageEvent::RefreshRequested]);
-
-    // The action under the list is the last stop.
+    // The action under the list is the next stop and the last one of the
+    // page: what is typed now is no longer text for the field.
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "audit-more"));
+    cx.simulate_input("x");
+    assert_eq!(search(&page, cx), "read");
 
-    // From there Tab goes round to the first, the way back.
+    // From there Tab goes round to the top of the page, where the band is
+    // read from the left: "Read again", then the way back.
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "audit-back"));
+    assert!(outlined(cx, "audit-again") && !outlined(cx, "audit-more"));
+    cx.simulate_keystrokes("space");
+    assert_eq!(*events.borrow(), [AuditPageEvent::RefreshRequested]);
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "audit-back") && !outlined(cx, "audit-again"));
     cx.simulate_keystrokes("enter");
     assert_eq!(
         *events.borrow(),
         [AuditPageEvent::RefreshRequested, AuditPageEvent::Closed]
     );
 
-    // And back with Shift: the action under the list, "Read again", the
-    // field, the filter.
+    // And back with Shift: "Read again", round the end to the action under
+    // the list, the field, the filter, and the way back again.
     cx.simulate_keystrokes("shift-tab");
-    assert!(outlined(cx, "audit-more"));
-    cx.simulate_keystrokes("shift-tab enter");
+    assert!(outlined(cx, "audit-again"));
+    cx.simulate_keystrokes("enter");
     assert_eq!(events.borrow().len(), 3);
     assert_eq!(events.borrow()[2], AuditPageEvent::RefreshRequested);
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "audit-more") && !outlined(cx, "audit-again"));
     // What the field holds is selected when Tab comes to it: typing
     // replaces it.
     cx.simulate_keystrokes("shift-tab");
+    assert!(!outlined(cx, "audit-more"));
     cx.simulate_input("pane");
     assert_eq!(search(&page, cx), "pane");
     cx.simulate_keystrokes("shift-tab");
     assert!(outlined(cx, "audit-filter-all"));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "audit-back") && !outlined(cx, "audit-filter-all"));
+    assert_eq!(events.borrow().len(), 3);
 }
 
 #[gpui::test]
@@ -1818,18 +2605,24 @@ fn the_arrow_keys_move_inside_the_filter(cx: &mut TestAppContext) {
 #[gpui::test]
 fn typing_into_the_field_does_not_scroll_the_page(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, with(many(30)));
-    cx.simulate_resize(size(px(900.), px(320.)));
-    let room = bounds(cx, "audit-page");
+    cx.simulate_resize(size(px(NARROW), px(LOW)));
+    let room = bounds(cx, "audit-main");
+    // The field is in the first row of the main part. The log is taller
+    // than its room: at the end of it the field is scrolled away.
+    let at_the_top = bounds(cx, "audit-search");
+    assert!(within(at_the_top, room), "{at_the_top:?} in {room:?}");
+    cx.focus(&page);
+    cx.simulate_keystrokes("end");
     assert!(
-        bounds(cx, "audit-search").top() >= room.bottom(),
-        "the page is taller than its room"
+        bounds(cx, "audit-search").bottom() <= room.top(),
+        "the main part is taller than its room"
     );
 
     // Tab brings the field into view.
-    cx.focus(&page);
     cx.simulate_keystrokes("tab tab");
     let field = bounds(cx, "audit-search");
     assert!(within(field, room), "{field:?} in {room:?}");
+    assert_eq!(field, at_the_top);
 
     // Every entry has the tool `read_pane`: what is typed here leaves the
     // list as long as it was, so the page has no other reason to move.
@@ -1846,8 +2639,11 @@ fn typing_into_the_field_does_not_scroll_the_page(cx: &mut TestAppContext) {
     assert_eq!(lines(&page, cx).len(), 30);
     assert_eq!(bounds(cx, "audit-search"), field);
 
-    // One stop further the same key scrolls.
+    // One stop further the same key scrolls. That stop is "Read again" in
+    // the band, which is in view wherever the main part is: going there
+    // moves nothing.
     cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "audit-again"));
     assert_eq!(bounds(cx, "audit-search"), field);
     cx.simulate_keystrokes("down");
     assert!(bounds(cx, "audit-search").top() < field.top());
@@ -1857,26 +2653,29 @@ fn typing_into_the_field_does_not_scroll_the_page(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keys_scroll_the_page_so_that_the_log_can_be_read_without_a_pointer(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, with(many(30)));
-    cx.simulate_resize(size(px(900.), px(320.)));
-    let room = bounds(cx, "audit-page");
-    let top = bounds(cx, "audit-what");
+    // Wide enough for the rail, and too low for the log.
+    cx.simulate_resize(size(px(WIDE), px(LOW)));
+    assert!(shown(cx, "audit-rail"));
+    let room = bounds(cx, "audit-main");
+    let band = bounds(cx, "audit-band");
+    let top = bounds(cx, "audit-controls");
     assert!(within(top, room));
     assert!(bounds(cx, "audit-row-29").top() >= room.bottom());
 
     cx.focus(&page);
     cx.simulate_keystrokes("down");
-    let a_few_lines = bounds(cx, "audit-what");
+    let a_few_lines = bounds(cx, "audit-controls");
     assert!(a_few_lines.top() < top.top());
 
     cx.simulate_keystrokes("pagedown");
-    let a_page = bounds(cx, "audit-what");
+    let a_page = bounds(cx, "audit-controls");
     assert!(a_page.top() < a_few_lines.top());
     assert!(
         a_few_lines.top() - a_page.top() < room.size.height,
         "a page less the rows to read on from"
     );
 
-    // The end of the page is its oldest entry.
+    // The end of the main part is the oldest entry.
     cx.simulate_keystrokes("end");
     let last = bounds(cx, "audit-row-29");
     assert!(within(last, room), "{last:?} in {room:?}");
@@ -1885,47 +2684,190 @@ fn the_keys_scroll_the_page_so_that_the_log_can_be_read_without_a_pointer(cx: &m
     assert!(bounds(cx, "audit-row-29").top() > last.top());
 
     cx.simulate_keystrokes("home");
-    assert_eq!(bounds(cx, "audit-what"), top);
+    assert_eq!(bounds(cx, "audit-controls"), top);
     // Up at the top is no further up.
     cx.simulate_keystrokes("up pageup");
-    assert_eq!(bounds(cx, "audit-what"), top);
+    assert_eq!(bounds(cx, "audit-controls"), top);
 
+    // Only the main part moved: the band and its actions stood where they
+    // stand, and the room of the main part is the same.
+    assert_eq!(bounds(cx, "audit-band"), band);
+    assert_eq!(bounds(cx, "audit-main"), room);
+    cx.simulate_keystrokes("end");
+    assert_eq!(bounds(cx, "audit-band"), band);
+    assert!(inside(bounds(cx, "audit-back"), band));
+    assert!(inside(bounds(cx, "audit-again"), band));
+
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_keys_scroll_on_to_the_notes_under_the_log(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, with(many(30)));
+    cx.simulate_resize(size(px(NARROW), px(LOW)));
+    let room = bounds(cx, "audit-main");
+    let top = bounds(cx, "audit-controls");
+    assert!(within(top, room));
+    assert!(bounds(cx, "audit-row-29").top() >= room.bottom());
+    assert!(bounds(cx, "audit-no-other-log").top() >= room.bottom());
+
+    // The end of the main part is the last of the notes: how an entry is
+    // read.
+    cx.focus(&page);
+    cx.simulate_keystrokes("end");
+    let last = bounds(cx, "audit-reading");
+    assert!(within(last, room), "{last:?} in {room:?}");
+    assert!(bounds(cx, "audit-row-29").bottom() <= room.top());
+
+    // From there upwards the notes pass by, and the oldest entry comes back
+    // into view above them.
+    cx.simulate_keystrokes("pageup up");
+    assert!(bounds(cx, "audit-reading").top() > last.top());
+    for _ in 0..40 {
+        if bounds(cx, "audit-row-29").bottom() > room.top() {
+            break;
+        }
+        cx.simulate_keystrokes("up");
+    }
+    let oldest = bounds(cx, "audit-row-29");
+    assert!(oldest.bottom() > room.top() && oldest.top() < room.bottom());
+
+    cx.simulate_keystrokes("home");
+    assert_eq!(bounds(cx, "audit-controls"), top);
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
+fn the_keys_scroll_the_rail_as_well_where_the_window_is_too_low_for_the_notes(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, with(many(100)));
+
+    // How much room the notes need under the band, measured in the tall
+    // window: from the top of the rail to the end of the last note, and
+    // the rail's own room under that.
+    let band = bounds(cx, "audit-band");
+    let rail = bounds(cx, "audit-rail");
+    let needed = bounds(cx, "audit-reading").bottom() - rail.top() + px(PAD);
+    let fitting = f32::from(band.size.height + needed) + ROW_HEIGHT;
+    // The log of a hundred entries needs more than that.
+    assert!(bounds(cx, "audit-row-99").bottom() > px(fitting));
+
+    // In a window as tall as the notes need, but too low for the log, the
+    // rail has nothing to scroll: the keys move the log and leave the
+    // notes where they are.
+    cx.simulate_resize(size(px(WIDE), px(fitting)));
+    let rail = bounds(cx, "audit-rail");
+    let notes: Vec<Bounds<Pixels>> = NOTES.iter().map(|part| bounds(cx, part)).collect();
+    for (note, name) in notes.iter().zip(NOTES) {
+        assert!(inside(*note, rail), "{name}: {note:?} in {rail:?}");
+    }
+    let controls = bounds(cx, "audit-controls");
+    cx.focus(&page);
+    cx.simulate_keystrokes("down");
+    assert!(bounds(cx, "audit-controls").top() < controls.top());
+    cx.simulate_keystrokes("pagedown end");
+    assert!(within(bounds(cx, "audit-row-99"), bounds(cx, "audit-main")));
+    let after: Vec<Bounds<Pixels>> = NOTES.iter().map(|part| bounds(cx, part)).collect();
+    assert_eq!(after, notes);
+    cx.simulate_keystrokes("home");
+    assert_eq!(bounds(cx, "audit-controls"), controls);
+
+    // In a window half as high the last notes are below the rail's room.
+    // Without a pointer they would be out of reach, so the keys that
+    // scroll the log scroll the rail with it.
+    cx.simulate_resize(size(px(WIDE), px(fitting / 2.)));
+    let rail = bounds(cx, "audit-rail");
+    let first = bounds(cx, "audit-no-other-log");
+    assert!(first.top() >= rail.top() && first.top() < rail.bottom());
+    assert!(
+        bounds(cx, "audit-reading").top() >= rail.bottom(),
+        "the notes are taller than their room"
+    );
+
+    // Step by step every note comes into view whole, down to the last.
+    let mut seen = [false; NOTES.len()];
+    for _ in 0..12 {
+        for (whole, name) in seen.iter_mut().zip(NOTES) {
+            *whole |= within(bounds(cx, name), rail);
+        }
+        cx.simulate_keystrokes("down");
+    }
+    assert_eq!(seen, [true; NOTES.len()], "{NOTES:?}");
+    assert!(bounds(cx, "audit-no-other-log").top() < first.top());
+
+    // At the end the last note is in view, and so is the oldest entry.
+    cx.simulate_keystrokes("end");
+    let last = bounds(cx, "audit-reading");
+    assert!(within(last, rail), "{last:?} in {rail:?}");
+    assert!(within(bounds(cx, "audit-row-99"), bounds(cx, "audit-main")));
+
+    cx.simulate_keystrokes("home");
+    assert_eq!(bounds(cx, "audit-no-other-log"), first);
+    assert_eq!(bounds(cx, "audit-rail"), rail, "the rail itself stays");
+
+    // While the field has the keyboard nothing scrolls, the rail neither.
+    click(cx, "audit-search");
+    cx.simulate_keystrokes("down pagedown end");
+    assert_eq!(bounds(cx, "audit-no-other-log"), first);
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 }
 
 #[gpui::test]
 fn the_control_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, with(many(450)));
-    cx.simulate_resize(size(px(900.), px(320.)));
-    let room = bounds(cx, "audit-page");
+    cx.simulate_resize(size(px(NARROW), px(LOW)));
+    let page_room = bounds(cx, "audit-page");
+    let band = bounds(cx, "audit-band");
+    let room = bounds(cx, "audit-main");
+    let controls = bounds(cx, "audit-controls");
     assert!(
-        bounds(cx, "audit-filter-all").top() >= room.bottom(),
-        "the page is taller than its room"
+        bounds(cx, "audit-more").top() >= room.bottom(),
+        "the main part is taller than its room"
     );
 
-    // Back from the way back: round to the last control, under the list.
+    // Back from the way back: "Read again". It stands in the band, which
+    // is always in view: nothing scrolls.
     cx.focus(&page);
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "audit-again"));
+    assert!(inside(bounds(cx, "audit-again"), band));
+    assert_eq!(bounds(cx, "audit-controls"), controls);
+
+    // One step further back is the last control, under the list.
     cx.simulate_keystrokes("shift-tab");
     let more = bounds(cx, "audit-more");
     assert!(within(more, room), "{more:?} in {room:?}");
     assert!(
-        bounds(cx, "audit-what").bottom() <= room.top(),
+        bounds(cx, "audit-controls").bottom() <= room.top(),
         "the top is scrolled away"
     );
 
-    // One step before it is the action that reads again, far above.
-    cx.simulate_keystrokes("shift-tab");
-    let again = bounds(cx, "audit-again");
-    assert!(within(again, room), "{again:?} in {room:?}");
+    // Before it is the field, far above, and before that the filter.
     cx.simulate_keystrokes("shift-tab");
     let field = bounds(cx, "audit-search");
     assert!(within(field, room), "{field:?} in {room:?}");
+    cx.simulate_keystrokes("shift-tab");
+    let chosen = bounds(cx, "audit-filter-all");
+    assert!(outlined(cx, "audit-filter-all"));
+    assert!(within(chosen, room), "{chosen:?} in {room:?}");
+    assert_eq!(bounds(cx, "audit-controls"), controls, "the very top");
 
-    // And on, past the filter, to the way back at the very top.
-    cx.simulate_keystrokes("shift-tab shift-tab");
-    let back = bounds(cx, "audit-back");
-    assert!(within(back, room), "{back:?} in {room:?}");
-    assert_eq!(bounds(cx, "audit-page"), room, "the room itself stays");
+    // And on to the way back in the band.
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "audit-back"));
+    assert!(inside(bounds(cx, "audit-back"), band));
+
+    // Forward again, past the filter and the field: the action under the
+    // list comes back into view.
+    cx.simulate_keystrokes("tab tab tab");
+    let more = bounds(cx, "audit-more");
+    assert!(outlined(cx, "audit-more"));
+    assert!(within(more, room), "{more:?} in {room:?}");
+
+    assert_eq!(bounds(cx, "audit-band"), band, "the band stays");
+    assert_eq!(bounds(cx, "audit-main"), room, "the room itself stays");
+    assert_eq!(bounds(cx, "audit-page"), page_room);
 }
 
 #[gpui::test]

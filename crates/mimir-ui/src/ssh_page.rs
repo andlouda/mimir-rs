@@ -8,18 +8,83 @@
 //! one there is no profile to send. What the core finds wrong comes back
 //! through [`SshPage::save_refused`] and is shown at the fields.
 //!
+//! # The look
+//!
+//! The page is a pane, built from the kit in [`crate::page`]: a band that
+//! stays, below it the main part that scrolls, and beside that the notes.
+//!
+//! ```text
+//! +------------------------------------------------------------------------+
+//! | SSH                                  [New profile] [Back to the panes]  |  band
+//! +----------------------------------------------------+-------------------+
+//! | Name       Address          Login      Session       | Connect           |
+//! | Build box  dev@10.0.0.5:22  Key file   Kept in tmux  | A profile         |
+//! |            via ops@gate:22                           | remembers a host  |
+//! | [Connect] [Edit] [Delete]                            | and how you log   |
+//! | Test host  t3@10.0.0.9:22   SSH agent  Ends with     | in there. ...     |
+//! |                                        the connection|                   |
+//! | [Connect] [Edit] [Delete]                            | Kept in tmux      |
+//! |                                                      | Programs keep ... |
+//! +----------------------------------------------------+-------------------+
+//!   main                                                   rail
+//! ```
+//!
+//! In a window with room for it a row is one line, with its actions behind
+//! the last column. The editor:
+//!
+//! ```text
+//! +------------------------------------------------------------------------+
+//! | Edit profile "Build box"    [Save profile] [Cancel] [Back to the panes] |
+//! +----------------------------------------------------+-------------------+
+//! | Where ---------------------------------------------- | Keep sessions in  |
+//! | Name        [Build box____________]                  | tmux on the host  |
+//! | Host        [10.0.0.5_____________]                  | Programs keep ... |
+//! |             A host is needed                         |                   |
+//! | Login ---------------------------------------------- | Let the host      |
+//! | ( ) SSH agent or hardware key  (o) Key file  ( ) ... | write to my       |
+//! | Key file    [~/.ssh/id_ed25519____] [Choose...]      | clipboard         |
+//! | Session -------------------------------------------- | Programs on the   |
+//! | [ o] Keep sessions in tmux on the host               | host can then ... |
+//! +----------------------------------------------------+-------------------+
+//! ```
+//!
+//! - **The list is a table.** One row for a profile: its name, where it
+//!   goes, how it logs in, and what becomes of the programs in a pane when
+//!   the connection ends, which is what a user most needs to know before
+//!   connecting. A profile whose programs end with the connection says so
+//!   in brighter words. Then the actions of the row, each in its frame.
+//! - **A column is as wide as its widest text**, in steps of the terminal's
+//!   cell, the way a terminal sets a table: a list of short names is not
+//!   spread across the window. Where the window is too narrow for a row,
+//!   the row takes another line, first for its actions; the names of the
+//!   columns break the same way. A text longer than its column takes
+//!   another line in its cell. Nothing is cut short.
+//! - **The editor is a form on the same grid.** Its groups start with
+//!   their name on a rule. A field has its name in a first column and what
+//!   is wrong with it right under it; choices and switches start at the
+//!   left edge, where their marks are read down the page.
+//! - **The band holds what is done with the page as a whole**: a new
+//!   profile in the list, Save and Cancel in the editor, and last the way
+//!   back to the panes. It does not scroll, so Save is always at hand. What
+//!   a refused Save has to say and no field shows stands right under it.
+//! - **Sentences that explain are notes.** In a wide window they stand in
+//!   the rail; in a narrow one they are the last block of the main part.
+//!   A note about a choice has the words of that choice as its name. Only
+//!   what is needed to fill in a field stays at the field.
+//!
 //! # The keyboard
 //!
 //! Everything that can be used is a *stop*: a field, a choice, a switch, a
 //! button, a row of the list. Building the page puts the stops into the
-//! order in which they are read, and Tab walks exactly that order, so the
-//! keyboard can only be on something that is shown. A choice is one stop;
-//! the arrow keys move inside it. The stop with the keyboard has an outline
-//! in the colour of text, a field its brighter border.
+//! order in which they are read, the band first, and Tab walks exactly that
+//! order, so the keyboard can only be on something that is shown. A choice
+//! is one stop; the arrow keys move inside it. The stop with the keyboard
+//! has its frame in the colour of text, a field its brighter border.
 //!
 //! Enter and Space press what the keyboard is on; on a row of the list that
-//! is Connect. In a field Enter saves the profile, and Escape does what
-//! Cancel does.
+//! is Connect. Up and Down go from row to row, and from the first row up to
+//! the action for a new profile in the band. In a field Enter saves the
+//! profile, and Escape does what Cancel does.
 //!
 //! The keyboard is never left on something that is gone, and not on the
 //! page itself either: when it arrives there, it goes on to the stop it was
@@ -39,16 +104,18 @@
 //! in the [`SaveRequest`] that Save sends. The fields are emptied when the
 //! editor closes, and nothing here prints one.
 //!
-//! Like the other pages this one sets no background of its own: a cleared
-//! window is black already, and with software rendering every painted area
-//! costs time on each key press.
+//! Like the other pages this one sets no background behind its main part
+//! and its notes: a cleared window is black already, and with software
+//! rendering every painted area costs time on each key press. For the same
+//! reason the line between the two is an element one pixel wide and not a
+//! border of the rail, which would be painted as large as the rail.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use gpui::{
     actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
-    Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
+    Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
@@ -56,10 +123,10 @@ use mimir_proto::ssh::{
 };
 use rust_i18n::t;
 
-use crate::settings_page::{section_title, COLUMN_WIDTH};
+use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
+    AgentState, GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE,
     RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
     TEXT_SMALL,
 };
@@ -94,6 +161,15 @@ const CHOICE_ONLY_CONTEXT: &str = "SshChoice";
 const OUTLINE: f32 = 1.;
 /// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
+/// One cell of the terminal's type: half a step of indentation.
+const CELL: f32 = INDENT / 2.;
+/// The most steps of [`INDENT`] the column of the names takes: 22
+/// characters and the gutter. A longer name takes another line.
+const NAME_STEPS: usize = 12;
+/// The same for the addresses: 34 characters and the gutter.
+const ADDRESS_STEPS: usize = 18;
+/// And for the columns that hold a few words of Mimir's own.
+const WORDS_STEPS: usize = 16;
 /// The first column of the editor, with the names of the fields: 20 cells.
 const LABEL_COLUMN: f32 = INDENT * 10.;
 /// How wide a field gets at most: 48 cells. Fields do not stretch across a
@@ -214,6 +290,15 @@ pub struct ProfileRow {
     pub address: String,
     /// The jump host, in words.
     pub via: Option<String>,
+    /// How the profile logs in, in words.
+    pub login: String,
+    /// What becomes of the programs in a pane when the connection ends, in
+    /// words.
+    pub session: String,
+    /// Whether the profile asks for its sessions to be kept in tmux on the
+    /// host. Where it does not, the row says what that means in brighter
+    /// words.
+    pub keeps_session: bool,
     pub connecting: bool,
     /// Whether the row asks if the profile is really to be deleted.
     pub asks_delete: bool,
@@ -577,15 +662,6 @@ impl Act {
     }
 }
 
-/// How much a button stands out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tone {
-    /// What the user most likely wants here: bright text in a frame.
-    Main,
-    /// Everything else: quiet text.
-    Quiet,
-}
-
 struct Button {
     /// Where the keyboard stops for it. `None` for a button that only the
     /// pointer uses, because a key does the same elsewhere.
@@ -594,7 +670,104 @@ struct Button {
     /// Its name for tests.
     selector: String,
     label: String,
+    /// How much it stands out: the next step where it stands is filled.
     tone: Tone,
+}
+
+/// What a view of the page is made of besides the blocks of its main part.
+struct Parts {
+    /// The band at the top. It does not scroll.
+    band: Div,
+    /// What is to be said about the page as a whole, right under the band.
+    notice: Option<Div>,
+    /// The notes: beside the main part, or the last of it.
+    notes: Vec<Div>,
+}
+
+/// How wide the columns of the list are. A column is as wide as the widest
+/// text in it, the way a terminal sets a table: one row reads like the
+/// next, and a list of short names is not spread across the window.
+#[derive(Debug, Clone, Copy)]
+struct Columns {
+    name: f32,
+    address: f32,
+    login: f32,
+    session: f32,
+    /// The room every row keeps for its actions.
+    actions: f32,
+}
+
+impl Columns {
+    /// The columns for these rows under these names.
+    fn of(rows: &[ProfileRow], heads: &[String; 4]) -> Self {
+        let [name, address, login, session] = heads;
+        Self {
+            name: column_width(
+                rows.iter()
+                    .map(|row| cells(&row.label))
+                    .chain([cells(name)]),
+                NAME_STEPS,
+            ),
+            address: column_width(
+                rows.iter()
+                    .flat_map(|row| [cells(&row.address), row.via.as_deref().map_or(0, cells)])
+                    .chain([cells(address)]),
+                ADDRESS_STEPS,
+            ),
+            login: column_width(
+                rows.iter()
+                    .map(|row| cells(&row.login))
+                    .chain([cells(login)]),
+                WORDS_STEPS,
+            ),
+            session: column_width(
+                rows.iter()
+                    .map(|row| cells(&row.session))
+                    .chain([cells(session)]),
+                WORDS_STEPS,
+            ),
+            actions: actions_width(),
+        }
+    }
+}
+
+/// How many cells of the terminal's type a text takes.
+fn cells(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// The width of a column whose texts take so many cells: the widest of
+/// them and a gutter of two cells, in steps of [`INDENT`], and `most` steps
+/// at the most.
+fn column_width(texts: impl Iterator<Item = usize>, most: usize) -> f32 {
+    let widest = texts.max().unwrap_or(0);
+    // Two cells make a step, and the gutter is one step more.
+    let steps = (widest.div_ceil(2) + 1).min(most);
+    INDENT * steps as f32
+}
+
+/// How wide an action with these words is: the words, the room beside them
+/// and the frame, as [`page::button_look`] sets them.
+fn action_width(label: &str) -> f32 {
+    cells(label) as f32 * CELL + 2. * (PAD + OUTLINE)
+}
+
+/// The room a row keeps for its actions: enough for the widest of what can
+/// stand there, in steps of [`INDENT`]. So a row is the same row while it
+/// connects and while it asks, and nothing below it moves.
+fn actions_width() -> f32 {
+    let edit = action_width(&t!("ssh.edit"));
+    let delete = action_width(&t!("ssh.delete"));
+    let rest = edit + delete + 2. * PAD_SMALL;
+    let actions = action_width(&t!("ssh.connect")) + rest;
+    // The mark of the state and the gap behind it stand before the word.
+    let connecting = action_width(&t!("ssh.connecting")) + CELL + PAD_SMALL + rest;
+    let question = cells(&t!("ssh.delete_question")) as f32 * CELL
+        + delete
+        + action_width(&t!("ssh.keep"))
+        + 3. * PAD_SMALL;
+    let widest = actions.max(connecting).max(question);
+    INDENT * (widest / INDENT).ceil()
 }
 
 /// The parts of a profile that are no text.
@@ -839,7 +1012,7 @@ impl SshPage {
     }
 
     /// Whether secrets are kept in the encrypted file because this machine
-    /// has no system keyring. The list says so in one line.
+    /// has no system keyring. The list says so in one of its notes.
     pub fn set_secrets_in_file(&mut self, in_file: bool, cx: &mut Context<Self>) {
         if self.secrets_in_file != in_file {
             self.secrets_in_file = in_file;
@@ -902,6 +1075,17 @@ impl SshPage {
                     let jump = address(user, &jump.host, jump.port);
                     t!("ssh.via", jump = jump).into_owned()
                 }),
+                login: match profile.auth {
+                    SshAuth::Agent => t!("ssh.login_agent").into_owned(),
+                    SshAuth::Key => t!("ssh.auth_key").into_owned(),
+                    SshAuth::Password => t!("ssh.auth_password").into_owned(),
+                },
+                session: if profile.tmux {
+                    t!("ssh.session_kept").into_owned()
+                } else {
+                    t!("ssh.session_ends").into_owned()
+                },
+                keeps_session: profile.tmux,
                 connecting: self.connecting.contains(&profile.id),
                 asks_delete: matches!(
                     &self.asked,
@@ -1311,15 +1495,16 @@ impl SshPage {
         self.focus_stop(stop, window, cx);
     }
 
-    /// Up and Down in the list: to the row above or below; below the last
-    /// row is the action for a new profile.
+    /// Up and Down in the list: to the row above or below. Above the first
+    /// row is the action for a new profile, in the band; below the last
+    /// row there is nothing.
     fn step_row(&mut self, row: usize, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let stop = if !down {
-            Stop::Row(row.saturating_sub(1))
-        } else if row + 1 < self.profiles.len() {
+        let stop = if down {
             Stop::Row(row + 1)
-        } else {
+        } else if row == 0 {
             Stop::New
+        } else {
+            Stop::Row(row - 1)
         };
         if self.order.contains(&stop) {
             self.focus_stop(stop, window, cx);
@@ -1663,19 +1848,14 @@ impl SshPage {
         self.step(false, window, cx);
     }
 
-    /// Up on the action for a new profile: back to the last row.
-    fn previous(&mut self, _: &Previous, window: &mut Window, cx: &mut Context<Self>) {
+    /// Down on the action for a new profile: on to the first row.
+    fn next(&mut self, _: &Next, window: &mut Window, cx: &mut Context<Self>) {
         if self.focused_stop(window, cx) != Some(Stop::New) {
             return;
         }
-        let last = self
-            .profiles
-            .len()
-            .checked_sub(1)
-            .map(Stop::Row)
-            .filter(|stop| self.order.contains(stop));
-        if let Some(stop) = last {
-            self.focus_stop(stop, window, cx);
+        let first = Stop::Row(0);
+        if self.order.contains(&first) {
+            self.focus_stop(first, window, cx);
         }
     }
 
@@ -1756,20 +1936,23 @@ impl SshPage {
         window.defer(cx, move |window, cx| handle.focus(window, cx));
     }
 
-    /// Scrolls the page as little as it takes to show the block a stop is
-    /// in. The scroll handle does that while the frame is laid out.
+    /// Scrolls the main part as little as it takes to show the block a
+    /// stop is in. The scroll handle does that while the frame is laid out.
+    /// A stop in the band has no block: the band is always in view.
     fn bring_into_view(&self, stop: Stop) {
-        match self.place.get(&stop) {
-            // The first block is the head of the page: with it the page is
-            // at its very top, the room above the head included.
-            Some(0) => self.scroll.set_offset(point(px(0.), px(0.))),
-            Some(block) => self.scroll.scroll_to_item(*block),
+        match self.place.get(&stop).copied() {
+            // The first block is the head of the list or of the first group
+            // of the editor, and the first stop is in the block after it:
+            // with either the main part is at its very top, so that the
+            // head is read with what it stands over.
+            Some(0 | 1) => self.scroll.set_offset(point(px(0.), px(0.))),
+            Some(block) => self.scroll.scroll_to_item(block),
             None => {}
         }
     }
 
-    /// Adds a block to the page. The stops built since the last block are
-    /// in this one.
+    /// Adds a block to the main part. The stops built since the last block
+    /// are in this one.
     fn push(&mut self, blocks: &mut Vec<AnyElement>, block: impl IntoElement) {
         let index = blocks.len();
         for stop in &self.order[self.placed..] {
@@ -1793,28 +1976,11 @@ impl SshPage {
         let focused = handle
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window));
-        let (text, frame): (u32, Hsla) = match tone {
-            Tone::Main => (TEXT, rgb(LINE).into()),
-            Tone::Quiet => (TEXT_MUTED, transparent_black()),
-        };
-        let frame = if focused { rgb(TEXT).into() } else { frame };
         let name = selector.clone();
         let clicked = act.clone();
-        let mut element = div()
+        let element = div()
             .id(selector)
             .debug_selector(move || name)
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .px(px(PAD - OUTLINE))
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(frame)
-            .rounded(px(RADIUS))
-            .whitespace_nowrap()
-            .text_color(rgb(text))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1829,6 +1995,10 @@ impl SshPage {
                 }),
             )
             .child(label);
+        // The frame says that this can be pressed, and where the keyboard
+        // is.
+        let mut element = page::button_look(element, tone, focused)
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)));
         if let Some(handle) = handle {
             element = element
                 .track_focus(&handle)
@@ -1842,7 +2012,8 @@ impl SshPage {
 
     /// A question in place: what is asked, the answer that does it and the
     /// answer that changes nothing. Each answer has its name for tests and
-    /// its text.
+    /// its text. The answer that changes nothing is the one that stands
+    /// out.
     fn question(
         &mut self,
         question: Question,
@@ -1861,7 +2032,7 @@ impl SshPage {
                 },
                 selector: yes.0,
                 label: yes.1,
-                tone: Tone::Quiet,
+                tone: Tone::Plain,
             },
             window,
             cx,
@@ -1875,19 +2046,23 @@ impl SshPage {
                 },
                 selector: no.0,
                 label: no.1,
-                tone: Tone::Main,
+                tone: Tone::Primary,
             },
             window,
             cx,
         );
         div()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(PAD_SMALL))
             .child(
+                // Where a band is too narrow for all of it, the words give
+                // way and the answers stay.
                 div()
+                    .min_w_0()
+                    .truncate()
                     .pr(px(PAD_SMALL))
-                    .whitespace_nowrap()
                     .text_color(rgb(TEXT))
                     .child(text),
             )
@@ -1895,57 +2070,60 @@ impl SshPage {
             .child(no)
     }
 
-    /// The head row: the name of the view, and at its right end the way
-    /// back to the panes.
-    fn head(&mut self, title: String, window: &Window, cx: &mut Context<Self>) -> Div {
-        let title = div()
-            .min_w_0()
-            .truncate()
-            .font_family(PROSE_FONT)
-            .text_size(px(PROSE_HEADING))
-            .line_height(px(ROW_HEIGHT))
-            .text_color(rgb(TEXT))
-            .child(title);
+    /// The band of the page: its name, then what is done with the page as
+    /// a whole, and last the way back to the panes. The band does not
+    /// scroll, so its stops have no block to bring into view.
+    fn band(
+        &mut self,
+        title: String,
+        actions: Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let back = self.button(
             Button {
                 stop: Some(Stop::Back),
                 act: Act::Close,
                 selector: "ssh-back".into(),
                 label: t!("ssh.back").into_owned(),
-                tone: Tone::Quiet,
+                tone: Tone::Plain,
             },
             window,
             cx,
         );
-        block()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(PAD))
-            .child(title)
+        self.placed = self.order.len();
+        page::band()
+            .debug_selector(|| "ssh-band".into())
+            .child(page::band_title(title))
+            .children(actions)
             .child(back)
     }
 
-    fn new_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The action for a new profile. It is the next step only where there
+    /// is no profile yet: in a list with profiles that is "Connect".
+    fn new_button(&mut self, tone: Tone, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         self.button(
             Button {
                 stop: Some(Stop::New),
                 act: Act::New,
                 selector: "ssh-new".into(),
                 label: t!("ssh.new").into_owned(),
-                tone: Tone::Main,
+                tone,
             },
             window,
             cx,
         )
     }
 
-    /// One row of the list: the profile on the left, what can be done with
-    /// it on the right. The row itself is the stop for Connect.
+    /// One row of the list: the cells of the profile, each as wide as its
+    /// column, then what can be done with it. The row itself is the stop
+    /// for Connect. Where the window is too narrow for all of it, the row
+    /// takes another line, first for its actions.
     fn row(
         &mut self,
         index: usize,
         row: &ProfileRow,
+        columns: Columns,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1954,7 +2132,12 @@ impl SshPage {
         let focused = handle.is_focused(window);
         let id = row.id.clone();
 
-        let mut actions = div().flex_none().flex().items_center().gap(px(PAD_SMALL));
+        let mut actions = div()
+            .min_w(px(columns.actions))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(PAD_SMALL));
         if row.asks_delete {
             actions = actions.child(self.question(
                 Question::Delete(id.clone()),
@@ -1972,11 +2155,20 @@ impl SshPage {
             ));
         } else {
             actions = if row.connecting {
+                // A state, not an action: no frame, and the mark of work
+                // that goes on, as the row of an agent has it.
                 actions.child(
                     div()
                         .debug_selector(move || format!("ssh-connecting-{index}"))
-                        .px(px(PAD))
+                        .h(px(ROW_HEIGHT))
+                        .flex_none()
+                        .px(px(PAD + OUTLINE))
+                        .flex()
+                        .items_center()
+                        .gap(px(PAD_SMALL))
                         .whitespace_nowrap()
+                        .text_color(rgb(TEXT))
+                        .child(AgentState::Working.mark())
                         .child(t!("ssh.connecting").into_owned()),
                 )
             } else {
@@ -1988,7 +2180,7 @@ impl SshPage {
                         act: Act::Connect(id.clone()),
                         selector: format!("ssh-connect-{index}"),
                         label: t!("ssh.connect").into_owned(),
-                        tone: Tone::Main,
+                        tone: Tone::Primary,
                     },
                     window,
                     cx,
@@ -2000,7 +2192,7 @@ impl SshPage {
                     act: Act::Edit(id.clone()),
                     selector: format!("ssh-edit-{index}"),
                     label: t!("ssh.edit").into_owned(),
-                    tone: Tone::Quiet,
+                    tone: Tone::Plain,
                 },
                 window,
                 cx,
@@ -2011,7 +2203,7 @@ impl SshPage {
                     act: Act::AskDelete(id.clone()),
                     selector: format!("ssh-delete-{index}"),
                     label: t!("ssh.delete").into_owned(),
-                    tone: Tone::Quiet,
+                    tone: Tone::Plain,
                 },
                 window,
                 cx,
@@ -2019,29 +2211,26 @@ impl SshPage {
             actions = actions.child(edit).child(delete);
         }
 
-        // Where it goes and through which host, set apart by room.
-        let address = div()
-            .flex()
-            .gap(px(2. * PAD))
-            .text_color(rgb(TEXT_MUTED))
-            .child(div().min_w_0().truncate().child(row.address.clone()))
-            .children(
-                row.via
-                    .clone()
-                    .map(|via| div().min_w_0().truncate().child(via)),
-            );
-        let texts = div()
-            .flex_1()
-            .min_w_0()
+        let name = list_cell(columns.name)
+            .debug_selector(move || format!("ssh-name-{index}"))
+            .text_color(rgb(TEXT))
+            .child(row.label.clone());
+        // Where it goes, and under that the host it goes through.
+        let address = list_cell(columns.address)
+            .debug_selector(move || format!("ssh-address-{index}"))
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .truncate()
-                    .text_color(rgb(TEXT))
-                    .child(row.label.clone()),
-            )
-            .child(address);
+            .child(div().child(row.address.clone()))
+            .children(row.via.clone().map(|via| div().child(via)));
+        let login = list_cell(columns.login)
+            .debug_selector(move || format!("ssh-login-{index}"))
+            .child(row.login.clone());
+        // Programs that end with the connection are what a user has to
+        // know of before connecting: brighter words, no colour.
+        let session = list_cell(columns.session)
+            .debug_selector(move || format!("ssh-session-{index}"))
+            .text_color(rgb(if row.keeps_session { TEXT_MUTED } else { TEXT }))
+            .child(row.session.clone());
 
         let by_key = id.clone();
         let by_click = id;
@@ -2069,33 +2258,48 @@ impl SshPage {
                     }
                 }),
             )
-            .min_h(px(2. * ROW_HEIGHT))
-            .py(px(ROW_INSET))
+            // Room above and below, so that the frames of two rows do not
+            // touch.
+            .py(px(PAD_SMALL - OUTLINE))
             .px(px(PAD - OUTLINE))
             .flex()
-            .items_center()
-            .gap(px(PAD))
+            .flex_wrap()
+            .items_start()
             .border_1()
-            .border_color(outline(focused))
+            .border_color(page::outline(focused))
             .hover(|style| style.bg(rgb(SURFACE_RAISED)))
-            .child(texts)
+            .child(name)
+            .child(address)
+            .child(login)
+            .child(session)
             .child(actions)
     }
 
-    /// The list: a row for each profile, the action for a new one, and
-    /// what is to be said about where secrets are kept.
-    fn list(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
-        let head = self.head(t!("ssh.title").into_owned(), window, cx);
-        self.push(blocks, head);
-
+    /// The list: the names of the columns, a row for each profile, and the
+    /// notes that say what the words in the rows mean.
+    fn list(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Parts {
         let rows = self.rows();
+        // With profiles in the list the action for a new one is in the
+        // band. An empty list offers it where the list would stand, and
+        // only there.
+        let mut actions = Vec::new();
+        if !rows.is_empty() {
+            actions.push(self.new_button(Tone::Plain, window, cx).into_any_element());
+        }
+        let band = self.band(t!("ssh.title").into_owned(), actions, window, cx);
+
+        let mut notes = Vec::new();
         if rows.is_empty() {
             // An empty list says what would be in it, and offers the one
             // thing to do.
-            let new = self.new_button(window, cx);
+            let new = self.new_button(Tone::Primary, window, cx);
             let invitation = block()
                 .debug_selector(|| "ssh-empty".into())
-                .mt(px(2. * PAD))
                 .flex()
                 .flex_col()
                 .items_start()
@@ -2104,25 +2308,46 @@ impl SshPage {
                 .child(new);
             self.push(blocks, invitation);
         } else {
+            let heads = [
+                t!("ssh.name").into_owned(),
+                t!("ssh.address").into_owned(),
+                t!("ssh.section_login").into_owned(),
+                t!("ssh.section_session").into_owned(),
+            ];
+            let columns = Columns::of(&rows, &heads);
+            self.push(blocks, list_head(heads, columns));
             for (index, row) in rows.iter().enumerate() {
-                let row = self.row(index, row, window, cx);
-                // A row reaches to the edges of the column, so that the
+                let row = self.row(index, row, columns, window, cx);
+                // A row reaches to the edges of the main part, so that the
                 // outline and the pointer's mark stand clear of its text.
-                let row = bare_block()
-                    .when(index == 0, |block| block.mt(px(2. * PAD)))
-                    .child(row);
-                self.push(blocks, row);
+                self.push(blocks, bare_block().child(row));
             }
-            let new = self.new_button(window, cx);
-            self.push(blocks, block().mt(px(PAD)).flex().child(new));
+            // This note also says what a profile is. An empty list says
+            // that in its invitation and has no row to connect to.
+            notes.push(note(
+                t!("ssh.connect").into_owned(),
+                t!("ssh.note_connect").into_owned(),
+            ));
         }
 
+        // The two things the column of the sessions can say, each under
+        // its own words.
+        notes.push(session_note(t!("ssh.session_kept").into_owned()));
+        notes.push(note(
+            t!("ssh.session_ends").into_owned(),
+            t!("ssh.note_session_ends").into_owned(),
+        ));
         if self.secrets_in_file {
-            let note = block()
-                .debug_selector(|| "ssh-secrets-in-file".into())
-                .mt(px(2. * PAD))
-                .child(prose(t!("ssh.secrets_in_file").into_owned()));
-            self.push(blocks, note);
+            let secrets = note(
+                t!("ssh.note_secrets").into_owned(),
+                t!("ssh.secrets_in_file").into_owned(),
+            );
+            notes.push(secrets.debug_selector(|| "ssh-secrets-in-file".into()));
+        }
+        Parts {
+            band,
+            notice: None,
+            notes,
         }
     }
 
@@ -2204,14 +2429,14 @@ impl SshPage {
         self.push(blocks, row);
     }
 
-    /// A choice: its options one under the other, the chosen one marked.
-    /// The keyboard stops at the choice as a whole.
+    /// A choice: its options with the chosen one marked. The keyboard
+    /// stops at the choice as a whole.
     fn choice(&mut self, choice: Choice, window: &Window, cx: &mut Context<Self>) -> Div {
         let stop = Stop::Choice(choice);
         let handle = self.stop_handle(stop, cx);
         let focused = handle.is_focused(window);
         let chosen = self.chosen(choice);
-        let mut group = div()
+        let group = div()
             .track_focus(&handle)
             .key_context(CHOICE_CONTEXT)
             .on_action(cx.listener(move |this, _: &Previous, _, cx| {
@@ -2220,9 +2445,15 @@ impl SshPage {
             .on_action(cx.listener(move |this, _: &Next, _, cx| {
                 this.step_choice(choice, true, cx);
             }))
-            .flex()
-            .flex_col()
-            .items_start();
+            .flex();
+        let mut group = match choice {
+            // The logins are three short names: they stand in one row, the
+            // way the arrow keys go through them, and take another line
+            // where the window is narrow.
+            Choice::Auth { .. } => group.flex_wrap().items_center().gap(px(PAD)),
+            // The shells are sentences: one under the other.
+            Choice::Shell => group.flex_col().items_start(),
+        };
         for (place, option) in options(choice).into_iter().enumerate() {
             let on = chosen == Some(place);
             let Shown {
@@ -2242,7 +2473,7 @@ impl SshPage {
                     .items_center()
                     .gap(px(PAD))
                     .border_1()
-                    .border_color(outline(focused && on))
+                    .border_color(page::outline(focused && on))
                     .rounded(px(RADIUS))
                     .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
                     .cursor_pointer()
@@ -2262,12 +2493,12 @@ impl SshPage {
         group
     }
 
-    /// A switch with what it switches, and a sentence under it where one
-    /// helps.
+    /// A switch with what it switches, and under it a hint where one is
+    /// needed to use it.
     fn switch(
         &mut self,
         switch: Switch,
-        help: Option<String>,
+        hint: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -2293,7 +2524,7 @@ impl SshPage {
             let handle = self.stop_handle(stop, cx);
             row.track_focus(&handle)
                 .key_context(CONTROL_CONTEXT)
-                .border_color(outline(handle.is_focused(window)))
+                .border_color(page::outline(handle.is_focused(window)))
                 .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
                 .cursor_pointer()
                 .hover(|style| style.text_color(rgb(TEXT)))
@@ -2319,7 +2550,7 @@ impl SshPage {
             .items_start()
             .child(row)
             // The sentence starts where the words of the switch start.
-            .children(help.map(|text| prose(text).pl(px(PAD + SWITCH_WIDTH + PAD))))
+            .children(hint.map(|text| prose(text).pl(px(PAD + SWITCH_WIDTH + PAD))))
     }
 
     /// The keys that were found on this machine, under the field they are
@@ -2367,7 +2598,7 @@ impl SshPage {
                     .items_center()
                     .gap(px(2. * PAD))
                     .border_1()
-                    .border_color(outline(handle.is_focused(window)))
+                    .border_color(page::outline(handle.is_focused(window)))
                     .rounded(px(RADIUS))
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(SURFACE_RAISED)))
@@ -2400,11 +2631,16 @@ impl SshPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // A choice starts at the left edge, where its marks are read down
+        // the page; what belongs to a field stands in the column of the
+        // fields.
         let choice = self.choice(Choice::Auth { jump }, window, cx);
-        self.push(blocks, beside_labels(choice).mt(px(PAD_SMALL)));
+        self.push(blocks, bare_block().mt(px(PAD_SMALL)).child(choice));
 
         match draft.auth_of(jump) {
             SshAuth::Agent => {
+                // This login has no field. What it needs instead stands
+                // where the fields of the others stand.
                 let selector = if jump {
                     "ssh-jump-auth-help"
                 } else {
@@ -2412,7 +2648,7 @@ impl SshPage {
                 };
                 let help = prose(t!("ssh.auth_agent_help").into_owned())
                     .debug_selector(move || selector.into());
-                self.push(blocks, beside_labels(help).mt(px(PAD_SMALL)));
+                self.push(blocks, block().mt(px(PAD_SMALL)).child(help));
             }
             SshAuth::Key => {
                 let path = Input::key_path(jump);
@@ -2427,7 +2663,7 @@ impl SshPage {
                             "ssh-choose-key".into()
                         },
                         label: t!("ssh.choose_key").into_owned(),
-                        tone: Tone::Quiet,
+                        tone: Tone::Plain,
                     },
                     window,
                     cx,
@@ -2510,7 +2746,7 @@ impl SshPage {
                     act: Act::AskForget { jump },
                     selector: prefix.into(),
                     label,
-                    tone: Tone::Quiet,
+                    tone: Tone::Plain,
                 },
                 window,
                 cx,
@@ -2523,31 +2759,38 @@ impl SshPage {
         &mut self,
         blocks: &mut Vec<AnyElement>,
         switch: Switch,
-        help: Option<String>,
+        hint: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let switch = self.switch(switch, help, window, cx);
-        self.push(blocks, beside_labels(switch).mt(px(PAD_SMALL)));
+        // A switch starts at the left edge, as a choice does.
+        let switch = self.switch(switch, hint, window, cx);
+        self.push(blocks, bare_block().mt(px(PAD_SMALL)).child(switch));
     }
 
+    /// The start of a group of the editor: its name on a rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
-        self.push(blocks, block().child(section_title(title)));
+        let section = page::section(title);
+        // The first group stands right under the band, as the names of the
+        // columns do in the list.
+        let section = if blocks.is_empty() {
+            section.mt(px(0.))
+        } else {
+            section
+        };
+        self.push(blocks, block().child(section));
     }
 
-    /// Save and Cancel, or the question whether to discard, and above them
-    /// what is to be said about a profile the core refused.
-    fn save_block(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let (saving, notes) = match &self.editor {
-            Some(editor) => (editor.saving, self.refusal_notes(editor)),
-            None => (false, Vec::new()),
-        };
+    /// Save and Cancel for the band, or in their place the question whether
+    /// to discard.
+    fn save_actions(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let saving = self.editor.as_ref().is_some_and(|editor| editor.saving);
         let asking = self
             .asked
             .as_ref()
             .is_some_and(|asked| asked.question == Question::Discard);
-        let actions = if asking {
-            self.question(
+        if asking {
+            let question = self.question(
                 Question::Discard,
                 t!("ssh.discard_question").into_owned(),
                 ("ssh-discard".into(), t!("ssh.discard").into_owned()),
@@ -2557,70 +2800,84 @@ impl SshPage {
                 ),
                 window,
                 cx,
-            )
-        } else {
-            // While the owner has not answered, Save says so and sends
-            // nothing a second time. It stays a stop, so that the keyboard
-            // has a place to be in the meantime.
-            let save = if saving {
-                Button {
-                    stop: Some(Stop::Save),
-                    act: Act::Save,
-                    selector: "ssh-saving".into(),
-                    label: t!("ssh.saving").into_owned(),
-                    tone: Tone::Quiet,
-                }
-            } else {
-                Button {
-                    stop: Some(Stop::Save),
-                    act: Act::Save,
-                    selector: "ssh-save".into(),
-                    label: t!("ssh.save").into_owned(),
-                    tone: Tone::Main,
-                }
-            };
-            let save = self.button(save, window, cx);
-            let cancel = self.button(
-                Button {
-                    stop: Some(Stop::Cancel),
-                    act: Act::Cancel,
-                    selector: "ssh-cancel".into(),
-                    label: t!("ssh.cancel").into_owned(),
-                    tone: Tone::Quiet,
-                },
-                window,
-                cx,
             );
-            div()
-                .flex()
-                .items_center()
-                .gap(px(PAD_SMALL))
-                .child(save)
-                .child(cancel)
+            return vec![question.into_any_element()];
+        }
+        // While the owner has not answered, Save says so and sends nothing
+        // a second time. It stays a stop, so that the keyboard has a place
+        // to be in the meantime.
+        let save = if saving {
+            Button {
+                stop: Some(Stop::Save),
+                act: Act::Save,
+                selector: "ssh-saving".into(),
+                label: t!("ssh.saving").into_owned(),
+                tone: Tone::Plain,
+            }
+        } else {
+            Button {
+                stop: Some(Stop::Save),
+                act: Act::Save,
+                selector: "ssh-save".into(),
+                label: t!("ssh.save").into_owned(),
+                tone: Tone::Primary,
+            }
         };
-        let notes = (!notes.is_empty()).then(|| {
-            div()
-                .debug_selector(|| "ssh-not-saved".into())
-                .flex()
-                .flex_col()
-                .text_color(rgb(TEXT))
-                .children(notes.into_iter().map(|note| div().child(note)))
-        });
-        beside_labels(
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(PAD))
-                .children(notes)
-                .child(actions),
-        )
-        .mt(px(3. * PAD))
+        let save = self.button(save, window, cx);
+        let cancel = self.button(
+            Button {
+                stop: Some(Stop::Cancel),
+                act: Act::Cancel,
+                selector: "ssh-cancel".into(),
+                label: t!("ssh.cancel").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        vec![save.into_any_element(), cancel.into_any_element()]
     }
 
-    /// What the page says beside Save about a refusal that no field on the
-    /// page shows: that the profile was not saved, and every problem of a
-    /// field that is not there. Empty if the fields say it all.
+    /// What a refused Save has to say and no field on the page shows. It
+    /// stands right under the band, where Save is, and does not scroll:
+    /// whatever part of the form is in view, it is read.
+    fn refusal(&self) -> Option<Div> {
+        let notes = self
+            .editor
+            .as_ref()
+            .map(|editor| self.refusal_notes(editor))
+            .unwrap_or_default();
+        if notes.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .debug_selector(|| "ssh-not-saved".into())
+                .flex_none()
+                .px(px(PAD))
+                .py(px(PAD_SMALL))
+                .flex()
+                .items_start()
+                .gap(px(PAD))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(TEXT))
+                // The mark of what failed, and words as bright as text
+                // that is read: no colour.
+                .child(div().flex_none().child(AgentState::Failed.mark()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .children(notes.into_iter().map(|note| div().child(note))),
+                ),
+        )
+    }
+
+    /// What the page says under the band about a refusal that no field on
+    /// the page shows: that the profile was not saved, and every problem of
+    /// a field that is not there. Empty if the fields say it all.
     fn refusal_notes(&self, editor: &Editor) -> Vec<String> {
         if !editor.refused {
             return Vec::new();
@@ -2639,22 +2896,30 @@ impl SshPage {
         notes
     }
 
-    /// The editor: the fields of one profile under short headings, then
-    /// Save and Cancel.
-    fn edit(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.editor else {
-            return;
-        };
+    /// The editor: in the band what is edited, Save and Cancel; in the main
+    /// part the fields of one profile in their groups; and the notes about
+    /// what the choices mean. `None` while the list is shown.
+    fn edit(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Parts> {
+        let editor = self.editor.as_ref()?;
         let draft = editor.draft.clone();
         let choosing = editor.choosing;
-
         let title = if draft.id.is_empty() {
             t!("ssh.new").into_owned()
         } else {
-            t!("ssh.edit_title").into_owned()
+            // The profile as it is saved: the name in the band does not
+            // change while its field is typed in.
+            let name = editor.opened.label();
+            t!("ssh.edit_named", name = name).into_owned()
         };
-        let head = self.head(title, window, cx);
-        self.push(blocks, head);
+
+        let actions = self.save_actions(window, cx);
+        let band = self.band(title, actions, window, cx);
+        let notice = self.refusal();
 
         self.section(blocks, t!("ssh.section_where").into_owned());
         self.plain_field(blocks, Input::Name, t!("ssh.name").into_owned());
@@ -2675,66 +2940,143 @@ impl SshPage {
         }
 
         self.section(blocks, t!("ssh.section_session").into_owned());
-        self.switch_block(
-            blocks,
-            Switch::Tmux,
-            Some(t!("ssh.tmux_help").into_owned()),
-            window,
-            cx,
-        );
+        self.switch_block(blocks, Switch::Tmux, None, window, cx);
         self.switch_block(blocks, Switch::AgentHost, None, window, cx);
-        // Why the switch cannot be used, where it cannot.
-        let layout_help = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
-        self.switch_block(blocks, Switch::LayoutOnHost, layout_help, window, cx);
-        self.switch_block(
-            blocks,
-            Switch::ClipboardWrite,
-            Some(t!("ssh.clipboard_help").into_owned()),
-            window,
-            cx,
-        );
+        // Why the switch cannot be used, where it cannot: that is needed at
+        // the switch and nowhere else.
+        let layout_hint = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
+        self.switch_block(blocks, Switch::LayoutOnHost, layout_hint, window, cx);
+        self.switch_block(blocks, Switch::ClipboardWrite, None, window, cx);
 
         self.section(blocks, t!("ssh.section_shell").into_owned());
         let shell = self.choice(Choice::Shell, window, cx);
-        self.push(blocks, beside_labels(shell).mt(px(PAD_SMALL)));
+        self.push(blocks, bare_block().mt(px(PAD_SMALL)).child(shell));
         if draft.shell == SshShell::Own {
             self.plain_field(
                 blocks,
                 Input::ShellSettings,
                 t!("ssh.shell_settings").into_owned(),
             );
-            let help = prose(t!("ssh.shell_own_help").into_owned());
-            self.push(blocks, beside_labels(help).mt(px(PAD_SMALL)));
         }
 
-        let save = self.save_block(window, cx);
-        self.push(blocks, save);
+        // What a choice means stands in the notes, under the words of that
+        // choice, in the order of the page.
+        let notes = vec![
+            session_note(Switch::Tmux.label()),
+            note(
+                Switch::ClipboardWrite.label(),
+                t!("ssh.clipboard_help").into_owned(),
+            ),
+            note(
+                t!("ssh.shell_own").into_owned(),
+                t!("ssh.shell_own_help").into_owned(),
+            ),
+        ];
+        Some(Parts {
+            band,
+            notice,
+            notes,
+        })
+    }
+
+    /// Puts the notes where the window has room for them: into the rail
+    /// beside the main part, or under the content as the last block of the
+    /// main part. Gives back what stands beside the main part.
+    fn place_notes(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        notes: Vec<Div>,
+        window: &Window,
+    ) -> Vec<AnyElement> {
+        if !page::is_wide(window) {
+            let below = block()
+                .debug_selector(|| "ssh-notes".into())
+                .mt(px(3. * PAD))
+                .flex()
+                .flex_col()
+                .gap(px(PAD))
+                .child(page::rule())
+                .children(notes.into_iter().map(|note| note.max_w(px(PROSE_WIDTH))));
+            self.push(blocks, below);
+            return Vec::new();
+        }
+        // The kit draws the hairline of the rail as its border, and a
+        // border is painted as a rectangle as large as its element: the
+        // whole rail, on every key press. Here the line is an element of
+        // its own, one pixel wide, and the border of the rail does not
+        // show.
+        let line = div().w(px(GAP)).flex_none().h_full().bg(rgb(LINE));
+        let rail = page::rail()
+            .id("ssh-rail")
+            .debug_selector(|| "ssh-notes".into())
+            .border_color(transparent_black())
+            // A low window cuts no note off: the rail scrolls on its own.
+            .overflow_y_scroll()
+            .children(notes);
+        vec![line.into_any_element(), rail.into_any_element()]
     }
 }
 
-/// The outline of a stop: in the colour of text where the keyboard is, not
-/// to be seen elsewhere.
-fn outline(on: bool) -> Hsla {
-    if on {
-        rgb(TEXT).into()
-    } else {
-        transparent_black()
-    }
-}
-
-/// A part of the page that lies directly in it: as wide as the column of
-/// the page, and never squeezed when the page is taller than the window.
-/// The page scrolls to such parts.
+/// A block of the main part: as wide as the main part, and never squeezed
+/// when the content is taller than the window. The main part scrolls to
+/// such blocks.
 fn bare_block() -> Div {
-    div()
-        .flex_none()
-        .w_full()
-        .max_w(px(COLUMN_WIDTH + 2. * PAD))
+    div().flex_none().w_full()
 }
 
-/// A block whose content keeps away from the edges of the column.
+/// A block whose content keeps away from the edges of the main part.
 fn block() -> Div {
     bare_block().px(px(PAD))
+}
+
+/// A cell of the list: as wide as its column and a row high. Its text
+/// takes as many lines as it needs, and the gutter to the next column is
+/// part of the cell.
+fn list_cell(width: f32) -> Div {
+    page::cell(width).py(px(ROW_INSET)).pr(px(INDENT))
+}
+
+/// The names of the columns above the list. They are set as a row is set,
+/// so that every name stands over its column, also where a narrow window
+/// breaks the rows into lines.
+fn list_head(heads: [String; 4], columns: Columns) -> Div {
+    let [name, address, login, session] = heads;
+    let head = |selector: &'static str, width: f32, text: String| {
+        page::cell(width)
+            .debug_selector(move || selector.into())
+            .child(page::column_head(text))
+    };
+    bare_block()
+        .px(px(PAD))
+        .flex()
+        .flex_wrap()
+        .child(head("ssh-head-name", columns.name, name))
+        .child(head("ssh-head-address", columns.address, address))
+        .child(head("ssh-head-login", columns.login, login))
+        .child(head("ssh-head-session", columns.session, session))
+}
+
+/// A note: its name, and under it the sentences that explain.
+fn note(title: String, text: String) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(PAD_SMALL))
+        .child(page::note_title(title))
+        .child(page::note(text))
+}
+
+/// The note about sessions that are kept in tmux, under the words the page
+/// has for them where the note stands: those of the list, or those of the
+/// switch in the editor.
+fn session_note(title: String) -> Div {
+    let sentences = [
+        t!("ssh.tmux_help").into_owned(),
+        t!("ssh.note_session").into_owned(),
+        t!("ssh.note_without_tmux").into_owned(),
+    ];
+    note(title, sentences.join(" "))
 }
 
 /// The name of a field, in the first column of the editor.
@@ -2757,7 +3099,8 @@ fn beside_labels(content: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(content))
 }
 
-/// A sentence that explains, in the typeface of prose.
+/// A sentence in the main part that is needed where it stands, in the
+/// typeface of prose.
 fn prose(text: String) -> Div {
     div()
         .max_w(px(PROSE_WIDTH))
@@ -2839,31 +3182,49 @@ impl Render for SshPage {
         self.placed = 0;
 
         let mut blocks = Vec::new();
-        if self.editor.is_some() {
-            self.edit(&mut blocks, window, cx);
-        } else {
-            self.list(&mut blocks, window, cx);
-        }
+        let parts = match self.edit(&mut blocks, window, cx) {
+            Some(parts) => parts,
+            None => self.list(&mut blocks, window, cx),
+        };
+        let Parts {
+            band,
+            notice,
+            notes,
+        } = parts;
+        let beside = self.place_notes(&mut blocks, notes, window);
         self.settle_keyboard(window, cx);
 
-        // The page scrolls as one, and its blocks are its only children:
-        // the scroll handle counts them the way `place` does. It sets no
+        // The main part scrolls, and its blocks are its only children: the
+        // scroll handle counts them the way `place` does. It takes the room
+        // there is, up to the width a row can be read across, and sets no
         // background: see the module documentation.
-        div()
-            .id("ssh-page")
-            .debug_selector(|| "ssh-page".into())
-            .size_full()
+        let main = div()
+            .id("ssh-main")
+            .debug_selector(|| "ssh-main".into())
+            .flex_1()
+            .min_w_0()
+            .max_w(page::main_width())
+            .h_full()
             .p(px(PAD))
             .flex()
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .children(blocks);
+        // Below the band: the main part and, in a wide window, the rail.
+        let body = div().flex_1().min_h_0().flex().child(main).children(beside);
+        div()
+            .id("ssh-page")
+            .debug_selector(|| "ssh-page".into())
+            .size_full()
+            .flex()
+            .flex_col()
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
-            .on_action(cx.listener(Self::previous))
+            .on_action(cx.listener(Self::next))
             .capture_action(cx.listener(Self::field_cancelled))
             .capture_action(cx.listener(Self::field_submitted))
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
@@ -2877,6 +3238,9 @@ impl Render for SshPage {
             .text_size(px(TEXT_SIZE))
             .line_height(px(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
-            .children(blocks)
+            // The band and what is said under it stay where they are.
+            .child(band)
+            .children(notice)
+            .child(body)
     }
 }

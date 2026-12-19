@@ -4,6 +4,10 @@
 //! Things are found by the names the page gives them and clicked where it
 //! says they are, never at fixed pixel values. What a row or a problem says
 //! is read from the page, which paints from the same values.
+//!
+//! The window of these tests is wide: the notes of the page stand in a rail
+//! beside its main part. A test that wants them below the content makes the
+//! window narrow first.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -28,6 +32,14 @@ const PASSWORD: &str = "not-a-real-password";
 const PASSPHRASE: &str = "not-a-real-passphrase";
 const JUMP_PASSWORD: &str = "not-a-real-jump-password";
 
+/// The window of the tests: wide enough for the rail, tall enough for the
+/// whole editor.
+const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 100., 2400.);
+/// As tall, and too narrow for the rail: the notes follow the content.
+const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 600., 2400.);
+/// How wide a hairline is, in logical pixels.
+const HAIRLINE: f32 = 1.;
+
 /// A window with nothing but the page in it, tall enough for the whole
 /// editor. The keyboard is nowhere until a test gives it to the page.
 fn open(cx: &mut TestAppContext) -> (Entity<SshPage>, &mut VisualTestContext, Events) {
@@ -41,8 +53,12 @@ fn open(cx: &mut TestAppContext) -> (Entity<SshPage>, &mut VisualTestContext, Ev
         })
         .detach();
     });
-    cx.simulate_resize(size(px(1200.), px(2400.)));
+    resize(cx, WIDE);
     (page, cx, events)
+}
+
+fn resize(cx: &mut VisualTestContext, (width, height): (f32, f32)) {
+    cx.simulate_resize(size(px(width), px(height)));
 }
 
 /// A profile with a name and nothing special about it.
@@ -187,10 +203,10 @@ fn double_click_at(cx: &mut VisualTestContext, position: Point<Pixels>) {
     });
 }
 
-/// A point on the text of a row, away from its buttons.
+/// A point on the text of a row, away from its buttons: the middle of its
+/// address.
 fn on_the_text(cx: &mut VisualTestContext, row: usize) -> Point<Pixels> {
-    let row = bounds(cx, &format!("ssh-row-{row}"));
-    point(row.left() + row.size.width / 4., row.center().y)
+    bounds(cx, &format!("ssh-address-{row}")).center()
 }
 
 /// Clicks into a field of the editor and types this in the place of what
@@ -240,13 +256,26 @@ fn within(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
     inner.top() >= outer.top() && inner.bottom() <= outer.bottom()
 }
 
+/// Whether the first thing was painted wholly left of the second.
+fn left_of(first: Bounds<Pixels>, second: Bounds<Pixels>) -> bool {
+    first.right() <= second.left()
+}
+
+/// Whether one thing lies in another, from side to side as well.
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    within(inner, outer) && inner.left() >= outer.left() && inner.right() <= outer.right()
+}
+
 /// The height of the tallest rectangle the frame fills, in logical pixels.
+/// A hairline does not count: the line between the main part and the rail
+/// is as tall as the page and one pixel wide, which is no area to speak of.
 fn tallest_rectangle(cx: &mut VisualTestContext) -> f32 {
     cx.update(|window, _| {
         let scale = window.scale_factor();
         window
             .painted_quads()
             .iter()
+            .filter(|quad| quad.bounds.size.width.0 / scale > HAIRLINE)
             .map(|quad| quad.bounds.size.height.0 / scale)
             .fold(0., f32::max)
     })
@@ -354,6 +383,23 @@ fn the_texts_say_what_happens_in_both_languages() {
         "Änderungen verwerfen?"
     );
     assert_eq!(mimir_ui::text("ssh.auth_key", "de"), "Schlüsseldatei");
+    // What becomes of the programs when the connection ends: one text for
+    // each of the two states.
+    assert_eq!(mimir_ui::text("ssh.session_kept", "en"), "Kept in tmux");
+    assert_eq!(mimir_ui::text("ssh.session_kept", "de"), "Bleibt in tmux");
+    assert_eq!(
+        mimir_ui::text("ssh.session_ends", "en"),
+        "Ends with the connection"
+    );
+    assert_eq!(
+        mimir_ui::text("ssh.session_ends", "de"),
+        "Endet mit der Verbindung"
+    );
+    // The band of the editor names the profile that is edited.
+    for locale in ["de", "en"] {
+        let title = mimir_ui::text("ssh.edit_named", locale);
+        assert!(title.contains("%{name}"), "{locale}: {title}");
+    }
 }
 
 #[test]
@@ -421,14 +467,188 @@ fn the_list_shows_the_profiles_in_order_with_label_address_and_jump_host(cx: &mu
     }
     assert!(!shown(cx, "ssh-row-3"));
     assert!(!shown(cx, "ssh-empty"));
-    // Every row offers the three things to do, and the list a new profile.
+    // Every row offers the three things to do, in this order.
     for (row, painted) in painted.iter().enumerate() {
-        for action in ["connect", "edit", "delete"] {
-            let action = bounds(cx, &format!("ssh-{action}-{row}"));
-            assert!(within(action, *painted), "{action:?} in {painted:?}");
+        let actions =
+            ["connect", "edit", "delete"].map(|action| bounds(cx, &format!("ssh-{action}-{row}")));
+        for action in actions {
+            assert!(inside(action, *painted), "{action:?} in {painted:?}");
+        }
+        assert!(left_of(actions[0], actions[1]) && left_of(actions[1], actions[2]));
+    }
+    // A new profile is offered in the band, above the list.
+    let band = bounds(cx, "ssh-band");
+    assert!(inside(bounds(cx, "ssh-new"), band));
+    assert!(above(band, painted[0]));
+}
+
+#[gpui::test]
+fn the_list_is_a_table_with_every_column_under_its_name(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    list(&page, cx, vec![build_server(), lab(), pi()]);
+
+    // The names of the columns are the first thing under the band.
+    let band = bounds(cx, "ssh-band");
+    let columns = ["name", "address", "login", "session"];
+    let heads = columns.map(|column| bounds(cx, &format!("ssh-head-{column}")));
+    for head in heads {
+        assert!(above(band, head), "{head:?} under {band:?}");
+        assert!(above(head, bounds(cx, "ssh-row-0")));
+    }
+    for pair in heads.windows(2) {
+        assert!(left_of(pair[0], pair[1]), "{pair:?}");
+    }
+    // In every row each cell starts where the name of its column starts.
+    for row in 0..3 {
+        let painted = bounds(cx, &format!("ssh-row-{row}"));
+        for (column, head) in columns.iter().zip(heads) {
+            let cell = bounds(cx, &format!("ssh-{column}-{row}"));
+            assert_eq!(cell.left(), head.left(), "{column} of row {row}");
+            assert_eq!(cell.size.width, head.size.width, "{column} of row {row}");
+            assert!(inside(cell, painted), "{cell:?} in {painted:?}");
         }
     }
-    assert!(above(painted[2], bounds(cx, "ssh-new")));
+}
+
+#[gpui::test]
+fn a_row_says_how_it_logs_in_and_what_becomes_of_its_programs(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    let without_tmux = SshProfile {
+        id: "p-bare".into(),
+        tmux: false,
+        ..with_password()
+    };
+    list(&page, cx, vec![build_server(), lab(), without_tmux]);
+
+    let rows = rows(&page, cx);
+    let logins: Vec<&str> = rows.iter().map(|row| row.login.as_str()).collect();
+    assert_eq!(logins, ["SSH agent", "Key file", "Password"]);
+    let sessions: Vec<&str> = rows.iter().map(|row| row.session.as_str()).collect();
+    assert_eq!(
+        sessions,
+        ["Kept in tmux", "Kept in tmux", "Ends with the connection"]
+    );
+    let kept: Vec<bool> = rows.iter().map(|row| row.keeps_session).collect();
+    assert_eq!(kept, [true, true, false]);
+    // Both are cells of the row.
+    for row in 0..3 {
+        let painted = bounds(cx, &format!("ssh-row-{row}"));
+        for column in ["login", "session"] {
+            let cell = bounds(cx, &format!("ssh-{column}-{row}"));
+            assert!(inside(cell, painted), "{cell:?} in {painted:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_narrow_window_gives_a_row_more_lines_and_cuts_nothing_off(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    list(&page, cx, vec![build_server(), lab(), pi()]);
+    let parts = [
+        "name", "address", "login", "session", "connect", "edit", "delete",
+    ];
+
+    for width in [900., 640.] {
+        resize(cx, (width, 2400.));
+        let main = bounds(cx, "ssh-main");
+        for row in 0..3 {
+            let painted = bounds(cx, &format!("ssh-row-{row}"));
+            assert!(inside(painted, main), "{painted:?} in {main:?}");
+            for part in parts {
+                let part = bounds(cx, &format!("ssh-{part}-{row}"));
+                assert!(inside(part, painted), "{width}: {part:?} in {painted:?}");
+            }
+        }
+        // The names of the columns break as the rows do: each still stands
+        // over its column.
+        for column in ["name", "address", "login", "session"] {
+            let head = bounds(cx, &format!("ssh-head-{column}"));
+            assert!(inside(head, main), "{width}: {head:?} in {main:?}");
+            for row in 0..3 {
+                let cell = bounds(cx, &format!("ssh-{column}-{row}"));
+                assert_eq!(cell.left(), head.left(), "{width}: {column} of row {row}");
+            }
+        }
+    }
+    assert_eq!(rows(&page, cx).len(), 3);
+}
+
+#[gpui::test]
+fn the_band_is_the_head_of_the_page_and_holds_what_can_be_done_with_it(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+
+    // The band is the first thing of the page and as wide as the page.
+    let room = bounds(cx, "ssh-page");
+    let band = bounds(cx, "ssh-band");
+    assert_eq!(band.top(), room.top());
+    assert_eq!((band.left(), band.right()), (room.left(), room.right()));
+    // In it: the action for a new profile and, last, the way back.
+    let new = bounds(cx, "ssh-new");
+    let back = bounds(cx, "ssh-back");
+    assert!(inside(new, band) && inside(back, band));
+    assert!(left_of(new, back), "the way back is last");
+    // The main part starts right under it, and with the content.
+    let main = bounds(cx, "ssh-main");
+    assert_eq!(main.top(), band.bottom());
+    assert!(inside(bounds(cx, "ssh-head-name"), main));
+
+    // The editor has the same band with its own actions: Save, Cancel and
+    // the way back.
+    click(cx, "ssh-edit-1");
+    assert_eq!(view(&page, cx), SshView::Editor);
+    assert_eq!(bounds(cx, "ssh-band"), band, "the band stays where it is");
+    let [save, cancel, back] = ["ssh-save", "ssh-cancel", "ssh-back"].map(|name| bounds(cx, name));
+    assert!(inside(save, band) && inside(cancel, band) && inside(back, band));
+    assert!(left_of(save, cancel) && left_of(cancel, back));
+    assert!(!shown(cx, "ssh-new"));
+    assert!(above(band, bounds(cx, "ssh-field-name")));
+}
+
+#[gpui::test]
+fn the_notes_stand_beside_the_content_in_a_wide_window_and_below_it_in_a_narrow_one(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+
+    // Wide: the notes are a rail at the right of the main part, from the
+    // band down. They push nothing of the list down.
+    let band = bounds(cx, "ssh-band");
+    let main = bounds(cx, "ssh-main");
+    let notes = bounds(cx, "ssh-notes");
+    assert!(left_of(main, notes), "{main:?} beside {notes:?}");
+    assert_eq!(notes.top(), band.bottom());
+    assert_eq!(notes.top(), main.top());
+    let first_row = bounds(cx, "ssh-row-0");
+
+    // Narrow: the same notes are the last of the main part, under the list.
+    resize(cx, NARROW);
+    let main = bounds(cx, "ssh-main");
+    let notes = bounds(cx, "ssh-notes");
+    assert!(inside(notes, main), "{notes:?} in {main:?}");
+    assert!(above(bounds(cx, "ssh-row-1"), notes));
+    assert_eq!(
+        bounds(cx, "ssh-row-0").top(),
+        first_row.top(),
+        "the list starts where it started"
+    );
+
+    // The editor does the same with its own notes.
+    click(cx, "ssh-edit-0");
+    let main = bounds(cx, "ssh-main");
+    let notes = bounds(cx, "ssh-notes");
+    assert!(inside(notes, main), "{notes:?} in {main:?}");
+    assert!(above(bounds(cx, "ssh-shell-own"), notes));
+    let first_field = bounds(cx, "ssh-field-name");
+
+    resize(cx, WIDE);
+    let main = bounds(cx, "ssh-main");
+    let notes = bounds(cx, "ssh-notes");
+    assert!(left_of(main, notes), "{main:?} beside {notes:?}");
+    assert_eq!(notes.top(), main.top());
+    assert_eq!(bounds(cx, "ssh-field-name").top(), first_field.top());
+    assert_eq!(view(&page, cx), SshView::Editor);
 }
 
 #[gpui::test]
@@ -453,13 +673,17 @@ fn an_empty_list_invites_to_create_a_profile(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     assert!(rows(&page, cx).is_empty());
 
+    // The invitation stands where the list would: in the main part, under
+    // the band. The action for a new profile is in it and nowhere else.
     let invitation = bounds(cx, "ssh-empty");
     let new = bounds(cx, "ssh-new");
     assert!(
-        within(new, invitation),
+        inside(new, invitation),
         "the action belongs to the invitation: {new:?} in {invitation:?}"
     );
-    assert!(!shown(cx, "ssh-row-0"));
+    assert!(inside(invitation, bounds(cx, "ssh-main")));
+    assert!(above(bounds(cx, "ssh-band"), invitation));
+    assert!(!shown(cx, "ssh-row-0") && !shown(cx, "ssh-head-name"));
 
     click(cx, "ssh-new");
 
@@ -566,17 +790,20 @@ fn a_connecting_profile_says_so_and_offers_no_connect(cx: &mut TestAppContext) {
 fn delete_asks_in_place_and_only_the_second_click_deletes(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     list(&page, cx, vec![build_server(), lab()]);
+    let asked_from = bounds(cx, "ssh-row-1");
 
     click(cx, "ssh-delete-1");
 
     assert_eq!(*events.borrow(), [], "the first click only asks");
     assert!(rows(&page, cx)[1].asks_delete);
     assert!(!rows(&page, cx)[0].asks_delete);
-    // The question stands where the actions of the row were.
+    // The question stands where the actions of the row were, in the room
+    // the row kept for it: nothing moves.
     let row = bounds(cx, "ssh-row-1");
+    assert_eq!(row, asked_from, "the row is where it was");
     for answer in ["ssh-delete-yes-1", "ssh-delete-no-1"] {
         let answer = bounds(cx, answer);
-        assert!(within(answer, row), "{answer:?} in {row:?}");
+        assert!(inside(answer, row), "{answer:?} in {row:?}");
     }
     for gone in ["ssh-connect-1", "ssh-edit-1", "ssh-delete-1"] {
         assert!(!shown(cx, gone), "{gone} makes room for the question");
@@ -709,13 +936,23 @@ fn the_list_says_in_one_line_that_secrets_are_kept_in_the_file(cx: &mut TestAppC
 
     page.update(cx, |page, cx| page.set_secrets_in_file(true, cx));
 
+    // It is one of the notes: beside the list in a wide window.
     let note = bounds(cx, "ssh-secrets-in-file");
+    assert!(inside(note, bounds(cx, "ssh-notes")));
+    assert!(left_of(bounds(cx, "ssh-row-0"), note));
+
+    // In a narrow one it stands under the list.
+    resize(cx, NARROW);
+    let note = bounds(cx, "ssh-secrets-in-file");
+    assert!(inside(note, bounds(cx, "ssh-notes")));
     assert!(
-        above(bounds(cx, "ssh-new"), note),
+        above(bounds(cx, "ssh-row-0"), note),
         "it stands under the list"
     );
 
     page.update(cx, |page, cx| page.set_secrets_in_file(false, cx));
+    assert!(!shown(cx, "ssh-secrets-in-file"));
+    resize(cx, WIDE);
     assert!(!shown(cx, "ssh-secrets-in-file"));
 }
 
@@ -795,8 +1032,19 @@ fn new_profile_opens_the_editor_with_the_defaults(cx: &mut TestAppContext) {
         assert!(above(pair[0], pair[1]), "{pair:?}");
     }
     assert!(above(order[3], bounds(cx, "ssh-auth-agent")));
-    assert!(above(bounds(cx, "ssh-shell-own"), bounds(cx, "ssh-save")));
+    assert!(above(
+        bounds(cx, "ssh-auth-agent"),
+        bounds(cx, "ssh-shell-own")
+    ));
+    // Save is in the band, above the first field and always at hand.
+    let band = bounds(cx, "ssh-band");
+    assert!(inside(bounds(cx, "ssh-save"), band));
+    assert!(above(band, order[0]));
     assert!(!shown(cx, "ssh-row-0") && !shown(cx, "ssh-new"));
+    // Every field starts at the same place, beside the column of the names.
+    for field in order {
+        assert_eq!(field.left(), order[0].left(), "{field:?}");
+    }
 }
 
 #[gpui::test]
@@ -888,7 +1136,10 @@ fn the_login_choice_shows_only_its_own_fields(cx: &mut TestAppContext) {
         assert!(shown(cx, there), "{there}");
     }
     assert!(!shown(cx, "ssh-field-password") && !shown(cx, "ssh-auth-help"));
-    // The fields of a login stand under the choice.
+    // The three logins stand in one row, in the order of the arrow keys,
+    // and the fields of the chosen one under them.
+    let logins = ["agent", "key", "password"].map(|login| bounds(cx, &format!("ssh-auth-{login}")));
+    assert!(left_of(logins[0], logins[1]) && left_of(logins[1], logins[2]));
     assert!(above(
         bounds(cx, "ssh-auth-password"),
         bounds(cx, "ssh-field-key-path")
@@ -1381,8 +1632,14 @@ fn a_refusal_that_no_field_shows_is_said_beside_save(cx: &mut TestAppContext) {
         page.save_refused(vec![missing(SshField::KeyPath)], cx)
     });
     assert!(!shown(cx, "ssh-problem-key-path"));
+    // Save is in the band; what it could not do is said right under the
+    // band, across the page and above everything that scrolls.
     let note = bounds(cx, "ssh-not-saved");
-    assert!(above(note, bounds(cx, "ssh-save")));
+    let band = bounds(cx, "ssh-band");
+    assert!(inside(bounds(cx, "ssh-save"), band));
+    assert_eq!(note.top(), band.bottom());
+    assert_eq!(bounds(cx, "ssh-main").top(), note.bottom());
+    assert!(above(note, bounds(cx, "ssh-field-name")));
 
     // A refusal without a reason is said as well.
     click(cx, "ssh-save");
@@ -1535,9 +1792,18 @@ fn cancel_leaves_at_once_without_changes_and_asks_first_with_them(cx: &mut TestA
     type_into(cx, "name", "CI");
     click(cx, "ssh-cancel");
     assert_eq!(view(&page, cx), SshView::Editor, "it asks first");
-    // The question stands where Save and Cancel were.
+    // The question stands where Save and Cancel were: in the band.
     assert!(shown(cx, "ssh-discard") && shown(cx, "ssh-keep-editing"));
     assert!(!shown(cx, "ssh-save") && !shown(cx, "ssh-cancel"));
+    let band = bounds(cx, "ssh-band");
+    for answer in ["ssh-discard", "ssh-keep-editing"] {
+        let answer = bounds(cx, answer);
+        assert!(inside(answer, band), "{answer:?} in {band:?}");
+    }
+    assert!(left_of(
+        bounds(cx, "ssh-keep-editing"),
+        bounds(cx, "ssh-back")
+    ));
 
     click(cx, "ssh-keep-editing");
     assert_eq!(view(&page, cx), SshView::Editor);
@@ -1793,8 +2059,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     assert!(profile.tmux && profile.agent_host && profile.layout_on_host);
     assert!(profile.clipboard_write);
 
-    // Then the shell, Save and Cancel; from the last stop Tab goes to the
-    // first, the way back, and on into the fields.
+    // Then the shell. From this last stop of the main part Tab goes round
+    // to the band, which is read first: Save, Cancel, the way back, and on
+    // into the fields.
     cx.simulate_keystrokes("tab down tab tab tab tab");
     cx.simulate_input("n");
     let profile = draft(&page, cx);
@@ -1821,12 +2088,111 @@ fn the_list_can_be_used_with_the_keyboard_alone(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert_eq!(view(&page, cx), SshView::List);
 
-    // Back in the list the keyboard is on the row that was edited; below
-    // the last row is the action for a new profile.
-    cx.simulate_keystrokes("down enter");
+    // Back in the list the keyboard is on the row that was edited. Below
+    // the last row there is nothing: an end is an end.
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(
+        *events.borrow(),
+        [SshPageEvent::ConnectRequested { id: "p-lab".into() }]
+    );
+    assert_eq!(view(&page, cx), SshView::List);
+
+    // Above the first row is the action for a new profile, in the band;
+    // from there the way down leads back to the first row.
+    cx.simulate_keystrokes("up up down enter");
+    assert_eq!(
+        events.borrow()[1..],
+        [SshPageEvent::ConnectRequested {
+            id: "p-build".into()
+        }]
+    );
+    cx.simulate_keystrokes("up enter");
     assert_eq!(view(&page, cx), SshView::Editor);
     assert_eq!(draft(&page, cx), SshProfile::default());
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(events.borrow().len(), 2);
+}
+
+#[gpui::test]
+fn tab_walks_the_list_in_the_order_in_which_it_is_read(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+    cx.focus(&page);
+
+    // From the first row back: the way back, then the action for a new
+    // profile, which the band has before it.
+    cx.simulate_keystrokes("shift-tab shift-tab enter");
+    assert_eq!(view(&page, cx), SshView::Editor);
+    assert_eq!(draft(&page, cx), SshProfile::default());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view(&page, cx), SshView::List);
+
+    // The keyboard is on the action again. Forward: the way back, the
+    // first row, its Edit, its Delete, the second row.
+    cx.simulate_keystrokes("tab tab tab tab tab enter");
+    assert_eq!(
+        *events.borrow(),
+        [SshPageEvent::ConnectRequested { id: "p-lab".into() }]
+    );
+    // And round the end to the band: Edit, Delete, New profile.
+    cx.simulate_keystrokes("tab tab tab enter");
+    assert_eq!(view(&page, cx), SshView::Editor);
+    assert_eq!(draft(&page, cx), SshProfile::default());
+}
+
+#[gpui::test]
+fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    let kept = vec![KeptSecret {
+        id: "p-pw".into(),
+        jump: false,
+    }];
+    page.update(cx, |page, cx| {
+        page.set_profiles(vec![build_server(), with_password()], kept, cx)
+    });
+
+    // The list: the band, and the three actions of every row.
+    for action in ["ssh-new", "ssh-back"] {
+        assert!(shown(cx, action), "{action}");
+    }
+    for row in 0..2 {
+        for action in ["connect", "edit", "delete"] {
+            assert!(shown(cx, &format!("ssh-{action}-{row}")), "{action} {row}");
+        }
+    }
+    click(cx, "ssh-delete-0");
+    assert!(shown(cx, "ssh-delete-yes-0") && shown(cx, "ssh-delete-no-0"));
+    click(cx, "ssh-delete-no-0");
+
+    // The editor: the band, the choices, the switches, and what a login
+    // has to offer.
+    click(cx, "ssh-edit-1");
+    for action in [
+        "ssh-save",
+        "ssh-cancel",
+        "ssh-back",
+        "ssh-auth-agent",
+        "ssh-auth-key",
+        "ssh-auth-password",
+        "ssh-forget",
+        "ssh-switch-jump",
+        "ssh-switch-tmux",
+        "ssh-switch-agents",
+        "ssh-switch-layout",
+        "ssh-switch-clipboard",
+        "ssh-shell-host",
+        "ssh-shell-clean",
+        "ssh-shell-own",
+    ] {
+        assert!(shown(cx, action), "{action}");
+    }
+    click(cx, "ssh-auth-key");
+    assert!(shown(cx, "ssh-choose-key"));
+    click(cx, "ssh-cancel");
+    assert!(shown(cx, "ssh-discard") && shown(cx, "ssh-keep-editing"));
+    assert!(
+        shown(cx, "ssh-back"),
+        "the way back stays beside the question"
+    );
 }
 
 #[gpui::test]
@@ -1834,27 +2200,40 @@ fn the_stop_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     click(cx, "ssh-new");
     cx.simulate_input("typed before");
-    cx.simulate_resize(size(px(900.), px(320.)));
-    let room = bounds(cx, "ssh-page");
+    resize(cx, (900., 320.));
+    // The main part is what scrolls; the band above it does not.
+    let room = bounds(cx, "ssh-main");
+    let band = bounds(cx, "ssh-band");
+    let save = bounds(cx, "ssh-save");
+    assert!(inside(save, band) && above(band, room));
     assert!(
-        bounds(cx, "ssh-cancel").top() >= room.bottom(),
-        "the page is taller than its room"
+        bounds(cx, "ssh-shell-own").top() >= room.bottom(),
+        "the form is taller than its room"
     );
     // A new size loses nothing that was typed.
     assert_eq!(field(&page, cx, SshField::Name), "typed before");
 
-    // Back from the first field: the way back, then round to Cancel.
-    cx.simulate_keystrokes("shift-tab shift-tab");
-    let cancel = bounds(cx, "ssh-cancel");
-    assert!(within(cancel, room), "{cancel:?} in {room:?}");
+    // Back from the first field: the way back, Cancel and Save in the band,
+    // then round to the last stop of the form, the choice of a shell.
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    let name = bounds(cx, "ssh-field-name");
+    assert!(within(name, room), "the band needs no scrolling: {name:?}");
+    cx.simulate_keystrokes("shift-tab");
+    let shell = bounds(cx, "ssh-shell-own");
+    assert!(within(shell, room), "{shell:?} in {room:?}");
     let name = bounds(cx, "ssh-field-name");
     assert!(name.bottom() <= room.top(), "the top is scrolled away");
+    // The band is where it was, with Save in it.
+    assert_eq!(bounds(cx, "ssh-band"), band);
+    assert_eq!(bounds(cx, "ssh-save"), save);
 
-    // And forward again to the first field.
-    cx.simulate_keystrokes("tab tab");
+    // And forward again, through the band, to the first field.
+    cx.simulate_keystrokes("tab tab tab tab");
     let name = bounds(cx, "ssh-field-name");
     assert!(within(name, room), "{name:?} in {room:?}");
-    assert_eq!(bounds(cx, "ssh-page"), room, "the room itself stays");
+    assert_eq!(bounds(cx, "ssh-main"), room, "the room itself stays");
+    cx.simulate_input("!");
+    assert_eq!(field(&page, cx, SshField::Name), "!");
 }
 
 #[gpui::test]
@@ -1863,13 +2242,20 @@ fn the_page_paints_no_background(cx: &mut TestAppContext) {
     list(&page, cx, vec![build_server(), lab(), pi()]);
     let room = bounds(cx, "ssh-page");
     // Every large area costs time on each key press when the window is
-    // drawn in software: the page has text, frames and fields, nothing
-    // behind them.
+    // drawn in software: the page has text, frames and fields, a band of
+    // one row and nothing behind the rest. That holds for the rail too.
     let limit = f32::from(room.size.height) / 8.;
 
     cx.focus(&page);
+    assert!(shown(cx, "ssh-notes"), "the rail is in this frame");
     assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
 
     click(cx, "ssh-edit-1");
+    assert!(shown(cx, "ssh-notes"), "the rail is in this frame");
+    assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
+
+    // And for the notes under the content of a narrow window.
+    resize(cx, NARROW);
+    assert!(shown(cx, "ssh-notes"));
     assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
 }

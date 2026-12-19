@@ -55,11 +55,15 @@ pub const BAND_HEIGHT: f32 = ROW_HEIGHT + 2. * PAD_SMALL;
 /// How wide the rail with the notes is: 42 cells, about 50 characters of
 /// prose in a line.
 pub const RAIL_WIDTH: f32 = INDENT * 21.;
-/// The most the main part of a page gets wide: 120 cells. Wider than that,
-/// the eye loses the row on its way across a table.
-pub const MAIN_MAX_WIDTH: f32 = INDENT * 60.;
+/// The most the main part of a page gets wide: 132 cells, room for a row
+/// of the widest table with its actions behind it. Wider than that, the
+/// eye loses the row on its way across.
+pub const MAIN_MAX_WIDTH: f32 = INDENT * 66.;
 /// From this width of the window on the notes stand beside the content.
-pub const WIDE_FROM: f32 = 1100.;
+/// The window, not the page, because a page does not know its width while
+/// it is built: with the sidebar open and the rail beside it, the main
+/// part then still has the 112 cells a table needs for one row an entry.
+pub const WIDE_FROM: f32 = 1500.;
 /// How high a key cap is: a line of text and a pixel above and below.
 const CAP_HEIGHT: f32 = TEXT_LINE + 2.;
 

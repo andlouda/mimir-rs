@@ -1,5 +1,6 @@
-//! The settings page: the list of keyboard shortcuts, what the page says
-//! about this installation, and the two ways back to the panes.
+//! The settings page: its band with the way back, the keyboard shortcuts
+//! with every key in its cap, what the page says about this installation,
+//! and the notes beside the content or below it.
 //!
 //! Where things are comes from where the page says its rows are, never from
 //! fixed pixel values. What the page paints as rectangles is read from the
@@ -10,15 +11,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    point, px, size, Bounds, Entity, Focusable, Modifiers, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualContext, VisualTestContext,
+    point, px, rgb, size, Bounds, Entity, Focusable, Hsla, Modifiers, Pixels, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
+use mimir_ui::page::{self, BAND_HEIGHT, RAIL_WIDTH, WIDE_FROM};
 use mimir_ui::settings_page::{
     self, place_key, Place, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent,
 };
 use mimir_ui::shortcuts;
 use mimir_ui::startup::{Persistence, Rendering};
-use mimir_ui::theme::ROW_HEIGHT;
+use mimir_ui::theme::{GAP, INDENT, PAD_SMALL, ROW_HEIGHT, SURFACE, TEXT_LINE};
 
 type Events = Rc<RefCell<Vec<SettingsPageEvent>>>;
 
@@ -77,30 +79,69 @@ fn has_keyboard(page: &Entity<SettingsPage>, cx: &mut VisualTestContext) -> bool
     cx.update(|window, cx| page.focus_handle(cx).is_focused(window))
 }
 
+/// Makes the window wide enough for the rail beside the main part.
+fn make_wide(cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(900.)));
+}
+
+/// Makes the window too narrow for the rail.
+fn make_narrow(cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(WIDE_FROM - 300.), px(900.)));
+}
+
+/// Where the thing with this name was painted.
+fn bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(name)
+        .unwrap_or_else(|| panic!("{name} was not painted"))
+}
+
 /// Where the whole page was painted.
 fn room(cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    cx.debug_bounds("settings-page")
-        .expect("the page was painted")
+    bounds(cx, "settings-page")
+}
+
+/// Where the band at the top of the page was painted.
+fn band(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    bounds(cx, "settings-band")
+}
+
+/// Where the part of the page that scrolls was painted: what the window
+/// shows of it, not all it holds.
+fn main_part(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    bounds(cx, "settings-main")
+}
+
+/// Where the rail with the notes was painted, if the page has one.
+fn rail(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds("settings-rail")
+}
+
+/// Where the notes were painted, in the rail or under the content.
+fn notes(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    bounds(cx, "settings-notes")
 }
 
 /// Where the way back was painted.
 fn back_button(cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    cx.debug_bounds("settings-back")
-        .expect("the way back was painted")
+    bounds(cx, "settings-back")
 }
 
 /// Where the row with the settings file was painted.
 fn file_row(cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    cx.debug_bounds("settings-file")
-        .expect("the row of the settings file was painted")
+    bounds(cx, "settings-file")
+}
+
+/// Where a thing with a number in its name was painted, if the page has it.
+fn numbered(cx: &mut VisualTestContext, name: &str, index: usize) -> Option<Bounds<Pixels>> {
+    // `debug_bounds` wants a name that lives as long as the program.
+    let selector: &'static str = Box::leak(format!("{name}-{index}").into_boxed_str());
+    cx.debug_bounds(selector)
 }
 
 /// Where the row of a shortcut was painted, if the page has one for this
 /// place in the list.
 fn shortcut_row_if_any(cx: &mut VisualTestContext, index: usize) -> Option<Bounds<Pixels>> {
-    // `debug_bounds` wants a name that lives as long as the program.
-    let selector: &'static str = Box::leak(format!("settings-shortcut-{index}").into_boxed_str());
-    cx.debug_bounds(selector)
+    numbered(cx, "settings-shortcut", index)
 }
 
 fn shortcut_row(cx: &mut VisualTestContext, index: usize) -> Bounds<Pixels> {
@@ -108,25 +149,117 @@ fn shortcut_row(cx: &mut VisualTestContext, index: usize) -> Bounds<Pixels> {
         .unwrap_or_else(|| panic!("the page has no row for shortcut {index}"))
 }
 
-/// Every rectangle of the frame, in logical pixels.
-fn painted(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+/// Where the keys of a shortcut were painted: the first cell of its row.
+fn keys_cell(cx: &mut VisualTestContext, index: usize) -> Bounds<Pixels> {
+    numbered(cx, "settings-keys", index)
+        .unwrap_or_else(|| panic!("the page has no keys for shortcut {index}"))
+}
+
+/// Where the row of a place was painted.
+fn place_row(cx: &mut VisualTestContext, index: usize) -> Bounds<Pixels> {
+    numbered(cx, "settings-place", index).unwrap_or_else(|| panic!("no row for place {index}"))
+}
+
+/// A rectangle of the frame, in logical pixels.
+#[derive(Debug, Clone, Copy)]
+struct Painted {
+    /// The part of the rectangle that shows. GPUI paints a frame side by
+    /// side: the same rectangle once for each side, clipped to that side.
+    bounds: Bounds<Pixels>,
+    /// The rectangle before it was clipped.
+    whole: Bounds<Pixels>,
+    /// What it is filled with, if it is filled with one colour.
+    fill: Option<Hsla>,
+    /// How many square pixels it colours: all of it if it is filled, only
+    /// its frame if nothing is behind the frame.
+    covered: f32,
+}
+
+/// Every rectangle of the frame.
+fn painted(cx: &mut VisualTestContext) -> Vec<Painted> {
     cx.update(|window, _| {
         let scale = window.scale_factor();
         window
             .painted_quads()
             .iter()
-            .map(|quad| quad.bounds.map(|value| Pixels::from(value.0 / scale)))
+            .map(|quad| {
+                let whole = quad.bounds.map(|value| Pixels::from(value.0 / scale));
+                let bounds = quad
+                    .bounds
+                    .intersect(&quad.content_mask.bounds)
+                    .map(|value| Pixels::from(value.0 / scale));
+                let width = f32::from(bounds.size.width);
+                let height = f32::from(bounds.size.height);
+                let frame = &quad.border_widths;
+                let across = (frame.top.0 + frame.bottom.0) / scale * width;
+                let down = (frame.left.0 + frame.right.0) / scale * height;
+                let framed = (across + down).min(width * height);
+                let (fill, covered) = match quad.background.as_solid() {
+                    // Nothing behind the frame: the frame is all there is.
+                    Some(colour) if colour.a == 0. => (None, framed),
+                    fill => (fill, width * height),
+                };
+                Painted {
+                    bounds,
+                    whole,
+                    fill,
+                    covered,
+                }
+            })
             .collect()
     })
-}
-
-fn area(bounds: Bounds<Pixels>) -> f32 {
-    f32::from(bounds.size.width) * f32::from(bounds.size.height)
 }
 
 /// Whether two lengths are the same but for rounding to device pixels.
 fn near(a: Pixels, b: Pixels) -> bool {
     (f32::from(a) - f32::from(b)).abs() < 1.
+}
+
+/// Whether the first rectangle lies in the second, but for rounding to
+/// device pixels.
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let slack = px(0.5);
+    inner.left() >= outer.left() - slack
+        && inner.right() <= outer.right() + slack
+        && inner.top() >= outer.top() - slack
+        && inner.bottom() <= outer.bottom() + slack
+}
+
+/// Whether the first rectangle lies between the left and the right edge of
+/// the second.
+fn within_width(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.left() >= outer.left() && inner.right() <= outer.right()
+}
+
+/// The caps of keys painted in a cell, from left to right: the rectangles
+/// there that are filled with the colour of chrome.
+fn caps_in(cx: &mut VisualTestContext, cell: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let chrome: Hsla = rgb(SURFACE).into();
+    let mut caps: Vec<Bounds<Pixels>> = painted(cx)
+        .into_iter()
+        .filter(|quad| quad.fill == Some(chrome) && inside(quad.whole, cell))
+        .map(|quad| quad.whole)
+        .collect();
+    caps.sort_by(|a, b| f32::from(a.left()).total_cmp(&f32::from(b.left())));
+    // A cap with its frame is painted more than once in the same place.
+    caps.dedup();
+    caps
+}
+
+/// How wide a shortcut is at most when every key stands in its cap, as
+/// `page::keycap` and `page::keys` build them: a character of the
+/// terminal's type is half an indent wide at most, a cap has its padding
+/// and a frame of one pixel at either side, and the caps stand a small gap
+/// apart.
+fn width_in_caps(written: &str) -> f32 {
+    let character = INDENT / 2.;
+    let edges = 2. * (PAD_SMALL + 1. + 1.);
+    let keys = page::key_pieces(written);
+    let caps: f32 = keys
+        .iter()
+        .map(|key| key.chars().count() as f32 * character + edges)
+        .sum();
+    caps + PAD_SMALL * keys.len().saturating_sub(1) as f32
 }
 
 #[gpui::test]
@@ -160,6 +293,137 @@ fn the_page_has_a_row_for_every_shortcut_in_the_order_of_the_list(cx: &mut TestA
         None,
         "one row each, and none beyond the list"
     );
+}
+
+#[gpui::test]
+fn the_band_holds_the_way_back_and_the_main_part_starts_under_it(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, SettingsInfo::default());
+    let room = room(cx);
+
+    // The band lies across the top of the page, as high as the header of a
+    // pane with a button in it.
+    let band = band(cx);
+    assert!(
+        near(band.top(), room.top())
+            && near(band.left(), room.left())
+            && near(band.right(), room.right()),
+        "the band is the top of the page: {band:?} in {room:?}"
+    );
+    assert!(near(band.size.height, px(BAND_HEIGHT)), "{band:?}");
+
+    // The way back is found by its name, at the right end of the band, and
+    // it has the height of a button.
+    let back = back_button(cx);
+    assert!(inside(back, band), "{back:?} in {band:?}");
+    assert!(
+        back.left() > band.center().x,
+        "the way back is the last thing in the band: {back:?} in {band:?}"
+    );
+    assert!(near(back.size.height, px(ROW_HEIGHT)), "{back:?}");
+
+    // The rest of the page is the main part.
+    let main = main_part(cx);
+    assert!(near(main.top(), band.bottom()), "{main:?}, {band:?}");
+    assert!(near(main.bottom(), room.bottom()), "{main:?}, {room:?}");
+    assert!(near(main.left(), room.left()), "{main:?}, {room:?}");
+}
+
+#[gpui::test]
+fn the_main_part_starts_with_the_shortcuts_whatever_the_width(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, other_installation());
+
+    for width in [WIDE_FROM + 300., WIDE_FROM - 300.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        let main = main_part(cx);
+        let first = shortcut_row(cx, 0);
+
+        // Above the first row stand the name of the section and the name of
+        // its first group, and no paragraph.
+        let above = first.top() - main.top();
+        assert!(
+            above > px(0.) && above <= px(3. * ROW_HEIGHT),
+            "at {width}: the first shortcut is {above:?} under the band"
+        );
+        // The notes come after the content, to its right or below it.
+        let notes = notes(cx);
+        assert!(
+            notes.left() >= main.right() - px(0.5) || notes.top() >= first.bottom(),
+            "at {width}: the notes {notes:?} stand before the content {first:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn in_a_wide_window_the_notes_stand_beside_the_content(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, other_installation());
+    make_wide(cx);
+    let room = room(cx);
+    let band = band(cx);
+    let main = main_part(cx);
+    let rail = rail(cx).expect("a wide window has the rail");
+
+    // Under the band: the main part, and at its right the rail down to the
+    // bottom of the page.
+    assert!(near(rail.top(), band.bottom()), "{rail:?}, {band:?}");
+    assert!(near(rail.bottom(), room.bottom()), "{rail:?}, {room:?}");
+    assert!(near(rail.right(), room.right()), "{rail:?}, {room:?}");
+    assert!(near(rail.left(), main.right()), "{rail:?}, {main:?}");
+    assert!(near(rail.size.width, px(RAIL_WIDTH)), "{rail:?}");
+    assert!(
+        main.size.width > rail.size.width,
+        "the content has the larger part: {main:?} beside {rail:?}"
+    );
+
+    // Every note is in the rail, the one about the file first.
+    let notes = notes(cx);
+    let file_note = bounds(cx, "settings-file-note");
+    let places_note = bounds(cx, "settings-places-note");
+    for note in [notes, file_note, places_note] {
+        assert!(inside(note, rail), "{note:?} in {rail:?}");
+    }
+    assert!(places_note.top() >= file_note.bottom());
+
+    // The content is in the main part, and the notes start beside its
+    // first rows, not under its last.
+    let first = shortcut_row(cx, 0);
+    assert!(within_width(first, main), "{first:?} in {main:?}");
+    let last = place_row(cx, 3);
+    assert!(within_width(last, main), "{last:?} in {main:?}");
+    assert!(
+        notes.top() < first.bottom(),
+        "the notes start at the top of the rail: {notes:?} beside {first:?}"
+    );
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_notes_follow_the_content(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, other_installation());
+    make_narrow(cx);
+
+    assert_eq!(rail(cx), None, "there is no room for the rail");
+    let room = room(cx);
+    let main = main_part(cx);
+    assert!(
+        near(main.size.width, room.size.width),
+        "the main part has the whole width: {main:?} in {room:?}"
+    );
+
+    // Nothing is lost: both notes are the last blocks of the main part,
+    // under the last row of the last table, the one about the file first.
+    let last = place_row(cx, 3);
+    let notes = notes(cx);
+    assert!(
+        notes.top() >= last.bottom(),
+        "the notes follow the content: {notes:?} under {last:?}"
+    );
+    assert!(within_width(notes, main), "{notes:?} in {main:?}");
+    let file_note = bounds(cx, "settings-file-note");
+    let places_note = bounds(cx, "settings-places-note");
+    assert!(inside(file_note, notes), "{file_note:?} in {notes:?}");
+    assert!(inside(places_note, notes), "{places_note:?}, {notes:?}");
+    assert!(places_note.top() >= file_note.bottom());
+    assert!(file_note.size.height > px(0.), "{file_note:?}");
+    assert!(places_note.size.height > px(0.), "{places_note:?}");
 }
 
 #[gpui::test]
@@ -213,6 +477,92 @@ fn a_click_on_the_page_brings_the_keyboard_and_asks_for_nothing(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn every_key_of_a_shortcut_stands_in_its_own_cap(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, SettingsInfo::default());
+    // High enough for the whole list: a cap that is out of view is not
+    // painted.
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(2000.)));
+    let main = main_part(cx);
+
+    for (index, shortcut) in shortcuts::all().iter().enumerate() {
+        let cell = keys_cell(cx, index);
+        assert!(
+            cell.bottom() <= main.bottom(),
+            "row {index} is in view: {cell:?} in {main:?}"
+        );
+        let keys = page::key_pieces(&shortcuts::display(shortcut.keys));
+        assert!(!keys.is_empty(), "{}", shortcut.keys);
+
+        let caps = caps_in(cx, cell);
+
+        assert_eq!(
+            caps.len(),
+            keys.len(),
+            "{} is {keys:?}, one cap each: {caps:?}",
+            shortcut.keys
+        );
+        for cap in &caps {
+            assert!(
+                cap.size.height <= px(ROW_HEIGHT) && near(cap.top(), caps[0].top()),
+                "the caps of {} stand in one line: {caps:?}",
+                shortcut.keys
+            );
+        }
+        for pair in caps.windows(2) {
+            assert!(
+                pair[1].left() > pair[0].right(),
+                "the caps of {} stand side by side, apart: {caps:?}",
+                shortcut.keys
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn what_a_shortcut_does_starts_at_one_edge_in_every_row(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, SettingsInfo::default());
+    let first = keys_cell(cx, 0);
+    assert!(first.size.width > px(0.));
+
+    for index in 0..shortcuts::all().len() {
+        let cell = keys_cell(cx, index);
+        let row = shortcut_row(cx, index);
+
+        // The keys are the first cell of their row, as wide in every row.
+        assert!(near(cell.left(), row.left()), "{cell:?} in {row:?}");
+        assert!(near(cell.top(), row.top()), "{cell:?} in {row:?}");
+        assert!(
+            near(cell.left(), first.left()) && near(cell.right(), first.right()),
+            "row {index}: {cell:?}, the first row: {first:?}"
+        );
+        // They stand in one line: the column is wide enough for them.
+        assert!(
+            near(cell.size.height, px(ROW_HEIGHT)),
+            "the keys of row {index} take one line: {cell:?}"
+        );
+        // What the keys do has room beside them.
+        assert!(row.right() > cell.right(), "{cell:?} in {row:?}");
+    }
+}
+
+#[gpui::test]
+fn the_column_of_the_keys_has_room_for_every_shortcut_in_both_languages(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, SettingsInfo::default());
+    let column = f32::from(keys_cell(cx, 0).size.width);
+
+    for locale in ["en", "de"] {
+        for shortcut in shortcuts::all() {
+            let written = shortcuts::display_in(shortcut.keys, locale);
+            let needed = width_in_caps(&written);
+            assert!(
+                needed <= column,
+                "{locale}: {written} needs {needed} pixels in caps, the column has {column}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn the_page_says_what_it_is_given_about_the_installation(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, SettingsInfo::default());
     assert_eq!(info(&page, cx), SettingsInfo::default());
@@ -241,29 +591,73 @@ fn the_page_says_what_it_is_given_about_the_installation(cx: &mut TestAppContext
     assert!(row.top() >= last_shortcut.bottom());
 }
 
-/// Asserts that the frame fills no rectangle as large as the page, and
-/// next to nothing altogether.
+#[gpui::test]
+fn a_path_too_long_for_one_line_takes_more_lines_and_is_not_cut_short(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, other_installation());
+    make_narrow(cx);
+    let short_file = file_row(cx);
+    let short_place = place_row(cx, 0);
+
+    let deep_file = format!("/home/user/{}settings.json", "deeper/".repeat(60));
+    let deep_place = format!("/home/user/{}layout.json", "deeper/".repeat(120));
+    let mut long = other_installation();
+    long.file = Some(PathBuf::from(deep_file));
+    long.places[0].path = PathBuf::from(deep_place);
+    page.update(cx, |page, cx| page.set_info(long, cx));
+
+    // The rows grew by the lines the paths need and stayed in the main
+    // part: a path wraps, and nothing of it is left out.
+    let main = main_part(cx);
+    let file = file_row(cx);
+    assert!(
+        file.size.height >= short_file.size.height + px(2. * TEXT_LINE),
+        "the path of the file takes more lines: {file:?}, before {short_file:?}"
+    );
+    assert!(within_width(file, main), "{file:?} in {main:?}");
+    let place = place_row(cx, 0);
+    assert!(
+        place.size.height >= short_place.size.height + px(2. * TEXT_LINE),
+        "the path of the place takes more lines: {place:?}, before {short_place:?}"
+    );
+    assert!(within_width(place, main), "{place:?} in {main:?}");
+    // The next row starts under all of it.
+    assert!(place_row(cx, 1).top() >= place.bottom());
+}
+
+/// Asserts that the page fills nothing of size: its band with the button
+/// in it, and under the band hairlines and the caps of the keys.
 fn assert_no_background(cx: &mut VisualTestContext) {
     let room = room(cx);
+    let band = band(cx);
+    let count = shortcuts::all().len();
+    let cells: Vec<Bounds<Pixels>> = (0..count).map(|index| keys_cell(cx, index)).collect();
     let quads = painted(cx);
     assert!(
         !quads.is_empty(),
-        "the hairlines between the groups are rectangles"
+        "the band and the rules of the sections are rectangles"
     );
     for quad in &quads {
+        let place = quad.bounds;
         assert!(
-            quad.size.width < room.size.width || quad.size.height < room.size.height,
+            place.size.width < room.size.width || place.size.height < room.size.height,
             "a rectangle as large as the page: {quad:?} in {room:?}"
         );
+        // The band is the one filled area that crosses the page. The way
+        // back in it is filled while the pointer is on it.
+        if inside(place, band) {
+            continue;
+        }
+        // Under the band a rectangle is a hairline or the cap of a key in
+        // the column of the keys. A hairline colours a pixel along its
+        // length, or two where it falls between device pixels.
+        let longest = f32::from(place.size.width).max(f32::from(place.size.height));
+        let hairline = quad.covered <= 2. * GAP * longest;
+        let cap = cells.iter().any(|cell| inside(place, *cell));
+        assert!(
+            hairline || cap,
+            "under the band only hairlines and the caps of keys are painted: {quad:?}"
+        );
     }
-    // Everything the page fills, taken together, is less than one row
-    // across the page: hairlines and nothing of size.
-    let filled: f32 = quads.iter().copied().map(area).sum();
-    let one_row = f32::from(room.size.width) * ROW_HEIGHT;
-    assert!(
-        filled < one_row,
-        "the page fills {filled} square pixels: {quads:?}"
-    );
 }
 
 #[gpui::test]
@@ -279,6 +673,10 @@ fn the_page_paints_no_background(cx: &mut TestAppContext) {
     let back = back_button(cx);
     cx.simulate_mouse_move(back.center(), None, Modifiers::none());
     assert_no_background(cx);
+
+    // Nor in a window without the rail, where the notes follow the content.
+    make_narrow(cx);
+    assert_no_background(cx);
 }
 
 #[gpui::test]
@@ -287,17 +685,19 @@ fn a_page_longer_than_its_room_scrolls_with_the_wheel(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(700.), px(300.)));
     let room = room(cx);
     assert!(near(room.size.height, px(300.)), "the room: {room:?}");
+    let main = main_part(cx);
     let last = shortcut_row(cx, shortcuts::all().len() - 1);
     assert!(
-        last.top() >= room.bottom(),
-        "the page is longer than its room: {last:?} in {room:?}"
+        last.top() >= main.bottom(),
+        "the page is longer than its room: {last:?} in {main:?}"
     );
     // A row that is in view before and after.
     let before = shortcut_row(cx, 2);
     assert!(
-        before.top() >= room.top() && before.bottom() <= room.bottom(),
-        "the third row is in view: {before:?} in {room:?}"
+        before.top() >= main.top() && before.bottom() <= main.bottom(),
+        "the third row is in view: {before:?} in {main:?}"
     );
+    let band_before = band(cx);
     let back_before = back_button(cx);
 
     cx.simulate_event(ScrollEvent {
@@ -312,17 +712,20 @@ fn a_page_longer_than_its_room_scrolls_with_the_wheel(cx: &mut TestAppContext) {
         moved > px(0.),
         "the rows moved up: from {before:?} to {after:?}"
     );
-    // The page scrolls as one: its head goes with the rows.
-    let back_after = back_button(cx);
-    assert!(
-        near(back_before.top() - back_after.top(), moved),
-        "the head moved as far as the rows: from {back_before:?} to {back_after:?}"
+    // Only the main part scrolls: the band does not go with the rows, nor
+    // does the way back in it.
+    assert_eq!(band(cx), band_before, "the band stays where it is");
+    assert_eq!(
+        back_button(cx),
+        back_before,
+        "the way back stays in the band, where it was before"
     );
+    assert_eq!(main_part(cx), main, "the main part keeps its room");
     assert_eq!(self::room(cx), room, "the room itself stays where it is");
 
     // Back up, and further than there is: the page stops at its top.
     cx.simulate_event(ScrollEvent {
-        position: room.center(),
+        position: main.center(),
         delta: ScrollDelta::Lines(point(0., 100.)),
         ..Default::default()
     });
@@ -336,6 +739,32 @@ fn a_page_longer_than_its_room_scrolls_with_the_wheel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_notes_in_the_rail_stay_while_the_main_part_scrolls(cx: &mut TestAppContext) {
+    let (_page, cx, events) = open(cx, other_installation());
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(300.)));
+    let rail_before = rail(cx).expect("a wide window has the rail");
+    let notes_before = notes(cx);
+    let band_before = band(cx);
+    let before = shortcut_row(cx, 2);
+
+    cx.simulate_event(ScrollEvent {
+        position: before.center(),
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    });
+
+    let after = shortcut_row(cx, 2);
+    assert!(
+        before.top() - after.top() > px(0.),
+        "the rows moved up: from {before:?} to {after:?}"
+    );
+    assert_eq!(notes(cx), notes_before, "the notes stay where they are");
+    assert_eq!(rail(cx), Some(rail_before), "the rail stays where it is");
+    assert_eq!(band(cx), band_before, "the band stays where it is");
+    assert_eq!(*events.borrow(), [], "scrolling asks for nothing");
+}
+
+#[gpui::test]
 fn the_page_lists_every_place_where_mimir_keeps_something(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, other_installation());
 
@@ -343,10 +772,7 @@ fn the_page_lists_every_place_where_mimir_keeps_something(cx: &mut TestAppContex
     let file = file_row(cx);
     let mut above = file;
     for index in 0..4 {
-        let name: &'static str = Box::leak(format!("settings-place-{index}").into_boxed_str());
-        let row = cx
-            .debug_bounds(name)
-            .unwrap_or_else(|| panic!("no row for place {index}"));
+        let row = place_row(cx, index);
         assert!(row.top() >= above.bottom() - px(0.5), "place {index}");
         assert!(row.size.height >= px(ROW_HEIGHT));
         above = row;
@@ -354,6 +780,19 @@ fn the_page_lists_every_place_where_mimir_keeps_something(cx: &mut TestAppContex
     assert!(cx.debug_bounds("settings-place-4").is_none());
     // And the sentence that says what is in none of them.
     assert!(cx.debug_bounds("settings-places-note").is_some());
+
+    // The list is content: it is in the main part, also where the notes
+    // stand in the rail.
+    make_wide(cx);
+    let main = main_part(cx);
+    assert!(rail(cx).is_some());
+    for index in 0..4 {
+        let row = place_row(cx, index);
+        assert!(
+            within_width(row, main),
+            "place {index} is in the main part: {row:?} in {main:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -362,6 +801,10 @@ fn an_installation_without_known_places_shows_no_empty_list(cx: &mut TestAppCont
 
     assert!(cx.debug_bounds("settings-place-0").is_none());
     assert!(cx.debug_bounds("settings-places-note").is_none());
+    // The note about the settings file is there all the same.
+    let notes = notes(cx);
+    let file_note = bounds(cx, "settings-file-note");
+    assert!(inside(file_note, notes), "{file_note:?} in {notes:?}");
 }
 
 #[test]
@@ -390,4 +833,29 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
     // Profiles never hold a password, and the page says so where they are.
     let profiles = mimir_ui::text(place_key(PlaceKind::Profiles), "en");
     assert!(profiles.contains("no password"), "{profiles}");
+}
+
+#[test]
+fn the_names_of_the_columns_and_of_the_note_are_there_in_both_languages() {
+    let keys = [
+        "settings.column_setting",
+        "settings.column_value",
+        "settings.column_what",
+        "settings.column_where",
+        "settings.places_note_title",
+    ];
+    for locale in ["en", "de"] {
+        let mut texts: Vec<String> = keys
+            .into_iter()
+            .map(|key| mimir_ui::text(key, locale))
+            .collect();
+        for text in &texts {
+            assert!(!text.is_empty(), "{locale}: {texts:?}");
+            assert!(!text.contains("settings."), "{locale}: {text}");
+        }
+        // Every name is its own.
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), keys.len(), "{locale}: {texts:?}");
+    }
 }
