@@ -67,7 +67,7 @@ fn is_profile_id(id: &str) -> bool {
 
 /// Whether a session of this name can be one of this profile: a name tmux
 /// takes, of Mimir's making, with the start of the profile's id in it.
-fn belongs(profile: &str, session: &str) -> bool {
+pub(crate) fn belongs(profile: &str, session: &str) -> bool {
     let owner = profile.get(..OWNER_LENGTH).unwrap_or(profile);
     is_profile_id(profile)
         && check_session(session).is_ok()

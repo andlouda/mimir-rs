@@ -118,8 +118,10 @@ enum Envelope {
     /// goes on with it where it left the request.
     OpenOnHost {
         profile: Box<SshProfile>,
-        /// A remembered session of the profile that the pane takes up.
-        session: Option<String>,
+        /// A session of the profile that the pane takes up, and whether the
+        /// core remembers it: one it remembers is made anew if the host
+        /// has lost it, any other has to be there.
+        session: Option<(String, bool)>,
         size: PtySize,
         reply: oneshot::Sender<Response>,
     },
@@ -401,6 +403,69 @@ impl State {
                 });
                 return;
             }
+            Request::ListSessionsOnHost { profile } => {
+                // Only a host that a pane of this run has reached can be
+                // asked: the core makes no connection behind the user.
+                let host = self
+                    .ssh_hosts
+                    .get(&profile)
+                    .map(|(_, host)| Arc::clone(host));
+                tokio::spawn(async move {
+                    let listed = match host {
+                        Some(host) if host.connected().await => {
+                            let sessions = host
+                                .sessions()
+                                .await
+                                .into_iter()
+                                .filter(|name| host_sessions::belongs(&profile, name))
+                                .collect();
+                            Response::SessionsOnHost {
+                                connected: true,
+                                sessions,
+                            }
+                        }
+                        _ => Response::SessionsOnHost {
+                            connected: false,
+                            sessions: Vec::new(),
+                        },
+                    };
+                    let _ = reply.send(listed);
+                });
+                return;
+            }
+            Request::EndHostSession { profile, session } => {
+                if !host_sessions::belongs(&profile, &session) {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "this is no session of this profile",
+                    ));
+                    return;
+                }
+                let host = self
+                    .ssh_hosts
+                    .get(&profile)
+                    .map(|(_, host)| Arc::clone(host));
+                let remembered = self.host_sessions.clone();
+                tokio::spawn(async move {
+                    let ended = match host {
+                        Some(host) if host.connected().await => {
+                            match host.end_session(&session).await {
+                                Ok(()) => {
+                                    on_disk(move || remembered.forget(&session)).await;
+                                    Response::Done
+                                }
+                                Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
+                            }
+                        }
+                        _ => error(
+                            ErrorCode::Unavailable,
+                            "there is no connection to the host of this profile",
+                        ),
+                    };
+                    let _ = reply.send(ended);
+                });
+                return;
+            }
             Request::OpenSshPane {
                 profile,
                 session,
@@ -420,18 +485,24 @@ impl State {
                     let wanted = session.clone();
                     let read = tokio::task::spawn_blocking(move || {
                         let profile = profiles.get(&profile)?;
-                        // A name is a way into a session only if the core
-                        // itself remembers it for this profile.
+                        // A name is a way into a session only if it can be
+                        // one of this profile. Whether the session is to
+                        // be made anew if the host has lost it: only if
+                        // the core itself remembers it.
                         match &wanted {
-                            Some(name) if !remembered.knows(&profile.id, name) => Err(error(
+                            Some(name) if !host_sessions::belongs(&profile.id, name) => Err(error(
                                 ErrorCode::Invalid,
-                                "no such session is remembered for this profile",
+                                "this is no session of this profile",
                             )),
-                            _ => Ok(profile),
+                            Some(name) => {
+                                let known = remembered.knows(&profile.id, name);
+                                Ok((profile, known))
+                            }
+                            None => Ok((profile, false)),
                         }
                     });
-                    let profile = match read.await {
-                        Ok(Ok(profile)) => Box::new(profile),
+                    let (profile, known) = match read.await {
+                        Ok(Ok((profile, known))) => (Box::new(profile), known),
                         Ok(Err(response)) => {
                             let _ = reply.send(response);
                             return;
@@ -451,7 +522,7 @@ impl State {
                         let _ = back
                             .send(Envelope::OpenOnHost {
                                 profile,
-                                session,
+                                session: session.map(|name| (name, known)),
                                 size,
                                 reply,
                             })
@@ -635,7 +706,7 @@ impl State {
     fn open_on_host(
         &mut self,
         profile: SshProfile,
-        remembered: Option<String>,
+        taken_up: Option<(String, bool)>,
         size: PtySize,
     ) -> Response {
         let Some(client) = self.options.ssh.clone() else {
@@ -677,14 +748,17 @@ impl State {
             .is_some_and(|(profile, _)| profile.tmux);
         // A session that is taken up is entered whatever the profile asks
         // for by now: it is there.
-        if wants_session || remembered.is_some() {
+        if wants_session || taken_up.is_some() {
+            // A session that is only named, not remembered, has to be on
+            // the host: naming it makes none.
+            let must_be_there = matches!(taken_up, Some((_, false)));
             // A new name is the session's for good.
-            let session = match remembered
-                .map(Ok)
-                .unwrap_or_else(|| host_sessions::new_name(host.profile_id()))
-            {
-                Ok(session) => session,
-                Err(failure) => return error(ErrorCode::Unavailable, failure),
+            let session = match taken_up {
+                Some((name, _)) => name,
+                None => match host_sessions::new_name(host.profile_id()) {
+                    Ok(session) => session,
+                    Err(failure) => return error(ErrorCode::Unavailable, failure),
+                },
             };
             let (staged, stages) = Staged::new(size);
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
@@ -693,6 +767,7 @@ impl State {
             self.pane_hosts.insert(pane, Arc::clone(&host));
             let plan = Plan {
                 session,
+                must_be_there,
                 scrollback: self.options.scrollback,
                 remembered: self.host_sessions.clone(),
             };
@@ -755,6 +830,8 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
 struct Plan {
     /// The name of the pane's session: a new one, or one that is taken up.
     session: String,
+    /// The session is not made if the host does not have it.
+    must_be_there: bool,
     scrollback: usize,
     /// Where the session is written down for the next run.
     remembered: HostSessions,
@@ -800,6 +877,7 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
     }
     let Plan {
         session,
+        must_be_there,
         scrollback,
         remembered,
     } = plan;
@@ -807,6 +885,12 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
     // Whether the pane comes back to a program that ran on, or gets a
     // session that is new: asked before the session is touched.
     let resumed = kept && host.sessions().await.contains(&session);
+    if must_be_there && !resumed {
+        // Somebody named a session that is not there. Nothing is made in
+        // its name.
+        let gone = HostError::Invalid(format!("the session {session} is not on the host any more"));
+        return fail(&pane, &gone).await;
+    }
     if kept {
         // Written down before the session is made: a session nobody
         // remembers would run on a host unseen.

@@ -1959,3 +1959,188 @@ async fn a_pane_without_a_session_leaves_nothing_to_remember() {
     assert_eq!(remembered(&core).await, []);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+/// The sessions of a profile on its host, as the core lists them.
+async fn on_host(core: &Core, profile: &SshProfile) -> (bool, Vec<String>) {
+    let request = Request::ListSessionsOnHost {
+        profile: profile.id.clone(),
+    };
+    match timeout(PATIENCE, core.request(request)).await {
+        Ok(Response::SessionsOnHost {
+            connected,
+            sessions,
+        }) => (connected, sessions),
+        other => panic!("no list of the sessions on the host: {other:?}"),
+    }
+}
+
+/// Makes a session of this name on the "host" behind the core's back and
+/// lets go of it: a session without a pane.
+async fn left_behind(host: &SshHost, name: &str) {
+    let mut session = host
+        .open(in_session(name, "echo left-$((40 + 2)); cat"))
+        .expect("the session starts");
+    output_until(&mut session, "left-42").await;
+    session.leave();
+}
+
+async fn end_on_host(core: &Core, profile: &str, session: &str) -> Response {
+    let request = Request::EndHostSession {
+        profile: profile.to_owned(),
+        session: session.to_owned(),
+    };
+    timeout(PATIENCE, core.request(request))
+        .await
+        .expect("an answer in time")
+}
+
+#[tokio::test]
+async fn the_sessions_of_a_profile_on_its_host_are_listed_with_and_without_a_pane() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    // Without a connection nothing is known about the host, and asking
+    // makes none.
+    assert_eq!(on_host(&core, &profile).await, (false, vec![]));
+    assert_eq!(server.logins(), 0);
+
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (shown, _) = kept_in(&mut events, pane).await.expect("kept");
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo there-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "there-42").await;
+    assert_eq!(on_host(&core, &profile).await, (true, vec![shown.clone()]));
+
+    // A session of this profile that no pane shows, and two that are not
+    // this profile's: one of another profile, one of nobody's naming.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let orphan = format!("mimir-{}-feedfeedfeed", &profile.id[..8]);
+    left_behind(&host, &orphan).await;
+    left_behind(&host, "mimir-ffffffff-000000000000").await;
+    left_behind(&host, "somebody-elses").await;
+
+    let mut expected = vec![shown.clone(), orphan.clone()];
+    expected.sort();
+    assert_eq!(on_host(&core, &profile).await, (true, expected));
+    // Seeing a session is not remembering it: the next run opens no pane
+    // for what had none.
+    assert_eq!(remembered(&core).await, [of(&profile, &shown)]);
+    assert_eq!(server.logins(), 1);
+
+    for name in [&orphan, "mimir-ffffffff-000000000000", "somebody-elses"] {
+        host.end_session(name).await.unwrap();
+    }
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    remembers(&core, &[]).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_session_without_a_pane_gets_one_and_can_be_ended_by_its_name() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (shown, _) = kept_in(&mut events, pane).await.expect("kept");
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let orphan = format!("mimir-{}-feedfeedfeed", &profile.id[..8]);
+    let other = format!("mimir-{}-beefbeefbeef", &profile.id[..8]);
+    left_behind(&host, &orphan).await;
+    left_behind(&host, &other).await;
+
+    // A pane for the session that had none: it finds the program that ran
+    // there, and from then on the session is remembered like any other.
+    let Response::PaneOpened { pane: second } = take_up(&core, &profile.id, &orphan).await else {
+        panic!("no pane");
+    };
+    assert_eq!(
+        kept_in(&mut events, second).await,
+        Some((orphan.clone(), true))
+    );
+    printed(&mut events, second, "left-42").await;
+    assert!(remembered(&core).await.contains(&of(&profile, &orphan)));
+
+    // A session of the profile that is not on the host and that nobody
+    // remembers is not made by naming it.
+    let missing = format!("mimir-{}-000000000000", &profile.id[..8]);
+    let Response::PaneOpened { pane: third } = take_up(&core, &profile.id, &missing).await else {
+        panic!("no pane");
+    };
+    assert_eq!(ended(&mut events, third).await, Exit::Lost);
+    assert!(!host.sessions().await.contains(&missing));
+    assert!(!remembered(&core).await.contains(&of(&profile, &missing)));
+
+    // Ending by name: this session and no other.
+    assert_eq!(
+        end_on_host(&core, &profile.id, &other).await,
+        Response::Done
+    );
+    let mut left = vec![shown.clone(), orphan.clone()];
+    left.sort();
+    assert_eq!(on_host(&core, &profile).await, (true, left));
+    // A name that is not this profile's is not ended in its name.
+    for name in ["somebody-elses", "", "mimir-ffffffff-000000000000", "-t"] {
+        let refused = end_on_host(&core, &profile.id, name).await;
+        assert!(
+            matches!(
+                refused,
+                Response::Error {
+                    code: ErrorCode::Invalid,
+                    ..
+                }
+            ),
+            "{name:?}: {refused:?}"
+        );
+    }
+    // Ending the session a pane shows ends that pane's program, and the
+    // session is forgotten.
+    assert_eq!(
+        end_on_host(&core, &profile.id, &orphan).await,
+        Response::Done
+    );
+    assert_eq!(ended(&mut events, second).await, Exit::Unknown);
+    remembers(&core, &[of(&profile, &shown)]).await;
+
+    // Without the connection nothing is ended, and nobody is asked for
+    // anything.
+    let logins = server.logins();
+    host.disconnect().await;
+    let refused = end_on_host(&core, &profile.id, &shown).await;
+    assert!(
+        matches!(
+            refused,
+            Response::Error {
+                code: ErrorCode::Unavailable,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(server.logins(), logins);
+    connect(&host).await;
+    host.end_session(&shown).await.unwrap();
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}

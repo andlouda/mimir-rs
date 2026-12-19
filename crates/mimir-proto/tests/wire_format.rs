@@ -236,6 +236,37 @@ fn events() {
         as_json(&Request::ListHostSessions {}),
         json!({"type": "list_host_sessions"})
     );
+    assert_eq!(
+        as_json(&Request::ListSessionsOnHost {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+        }),
+        json!({
+            "type": "list_sessions_on_host",
+            "profile": "0123456789abcdef0123456789abcdef"
+        })
+    );
+    assert_eq!(
+        as_json(&Request::EndHostSession {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            session: "mimir-01234567-0123456789ab".to_owned(),
+        }),
+        json!({
+            "type": "end_host_session",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "session": "mimir-01234567-0123456789ab"
+        })
+    );
+    assert_eq!(
+        as_json(&Response::SessionsOnHost {
+            connected: true,
+            sessions: vec!["mimir-01234567-0123456789ab".to_owned()],
+        }),
+        json!({
+            "type": "sessions_on_host",
+            "connected": true,
+            "sessions": ["mimir-01234567-0123456789ab"]
+        })
+    );
     // A pane that takes up a session names it; a new one does not.
     assert_eq!(
         as_json(&Request::OpenSshPane {

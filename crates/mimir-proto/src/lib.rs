@@ -73,6 +73,8 @@ impl Request {
             Request::OpenPane { .. }
             | Request::ListSessions {}
             | Request::ListHostSessions {}
+            | Request::ListSessionsOnHost { .. }
+            | Request::EndHostSession { .. }
             | Request::Host {}
             | Request::ListProfiles {}
             | Request::SaveProfile { .. }
@@ -164,6 +166,20 @@ pub enum Request {
     /// nothing has said since that they are over. They are what a new run
     /// opens again.
     ListHostSessions {},
+    /// The sessions of an SSH profile that are on its host right now, with
+    /// or without a pane. Asked over the connection that stands; without
+    /// one nothing is listed and nobody is asked for a password.
+    ListSessionsOnHost {
+        /// The id of the profile.
+        profile: String,
+    },
+    /// Ends a session of an SSH profile on its host, and the program in
+    /// it. Only over the connection that stands.
+    EndHostSession {
+        /// The id of the profile.
+        profile: String,
+        session: String,
+    },
     /// What the machine the programs run on is called and what it can do.
     Host {},
     /// The SSH profiles, in the order of what they are called.
@@ -245,6 +261,13 @@ pub enum Response {
     /// names.
     HostSessions {
         sessions: Vec<HostSession>,
+    },
+    /// The sessions of a profile on its host, sorted.
+    SessionsOnHost {
+        /// Whether the connection to the host stands. Without it the list
+        /// is empty and says nothing about the host.
+        connected: bool,
+        sessions: Vec<String>,
     },
     Host {
         name: String,
