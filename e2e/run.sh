@@ -34,9 +34,8 @@ screenshot() { # <png path>
 test_tmux() { run tmux -L mimir -f /dev/null "$@"; }
 
 start_mimir() { # sets APP
-  run env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
-    --test-position "$WINDOW_X,$WINDOW_Y" >>"$W/mimir.log" 2>&1 &
-  APP=$!
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
+    --test-position "$WINDOW_X,$WINDOW_Y"
 }
 
 acceptance() { # <label> <phase>
@@ -50,12 +49,12 @@ acceptance() { # <label> <phase>
 
 # The program must end by itself on a signal and leave nothing behind.
 stop_mimir() { # <label>
-  local pid status
-  pid="$(pgrep -n -x mimir)"
-  kill "$pid" 2>/dev/null
+  local status
+  # APP is the program this run started; never one found by its name.
+  kill "$APP" 2>/dev/null
   wait "$APP"
   status=$?
-  if [ "$status" = 0 ] && [ ! -e "$SOCKET" ] && ! pgrep -P "$pid" >/dev/null; then
+  if [ "$status" = 0 ] && [ ! -e "$SOCKET" ] && ! pgrep -P "$APP" >/dev/null; then
     record PASS "$1clean end on SIGTERM" "exit 0, socket removed, no process left"
   else
     record FAIL "$1clean end on SIGTERM" "exit $status; see $W/mimir.log"

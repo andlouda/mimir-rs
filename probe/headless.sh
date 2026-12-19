@@ -19,6 +19,7 @@ GAPS=0
 W=""
 KIND=""
 ENVV=()
+XVFB_ARGS=()
 SERVER_PID=""
 
 cleanup() {
@@ -61,6 +62,17 @@ stop_server() {
 
 # A command in the environment of the running test server.
 run() { clean_env "$W" "${ENVV[@]}" "$@"; }
+# Starts a program in the background in the clean environment. `exec` makes
+# APP the program itself. A test stops what it started by this number and
+# never a process it finds by name: the user's own Mimir may run on this
+# machine at the same time.
+spawn_app() { # <log file> <command...>: sets APP
+  local log="$1"
+  shift
+  env_for "$W"
+  (exec "${CLEAN[@]}" "${ENVV[@]}" "$@") >>"$log" 2>&1 &
+  APP=$!
+}
 helper() { run timeout 60 "$PY" -I "$HELPER" "$@" 2>>"$W/helper.log"; }
 
 wait_file() { # <path> [seconds, default 20]
@@ -109,7 +121,10 @@ start_x11() {
     fi
   done
   [ -n "$display" ] || { record FAIL "start Xvfb" "no free display between :91 and :99"; return 1; }
-  spawn_server "$W" "$W/xvfb.log" Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp -noreset
+  # XVFB_ARGS: more arguments for the server, such as -fbdir for a test
+  # that reads the screen from a file.
+  spawn_server "$W" "$W/xvfb.log" Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp -noreset \
+    "${XVFB_ARGS[@]}"
   ENVV=(DISPLAY="$display")
   for i in $(seq 50); do
     run xdpyinfo >/dev/null 2>&1 && return 0
