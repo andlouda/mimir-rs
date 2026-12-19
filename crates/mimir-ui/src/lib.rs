@@ -1,8 +1,10 @@
 //! GPUI user interface.
 
+pub mod client;
 pub mod markdown;
 pub mod split;
 pub mod terminal;
+pub mod workspace;
 
 // The texts of the interface live in `locales/`, one file per language;
 // code never holds them.

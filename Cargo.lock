@@ -1963,6 +1963,8 @@ name = "mimir-ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "mimir-core",
+ "mimir-proto",
  "mimir-term",
  "pulldown-cmark",
  "rust-i18n",
