@@ -112,7 +112,9 @@ Ergänzt am 19. Dezember 2026: In der Go-Version lag das Anlegen eines SSH-Profi
 - Eingaben einer Seite gehen nicht verloren, wenn das Fenster den Fokus verliert, seine Größe ändert oder ein Pane dazwischen eine Meldung zeigt.
 - Nur kurze Fragen stehen dort, wo sie entstehen: die Rückfrage vor dem Einfügen im Pane, die Bestätigung eines Host-Schlüssels im Pane der Verbindung, die Rückfrage beim Schließen.
 - SSH war in der Go-Version die meistgenutzte Funktion. Profile sind deshalb mit zwei Schritten erreichbar: aus der Sidebar am Host und über ein Tastenkürzel.
-- Unten in der Sidebar stehen die Seiten in dieser Reihenfolge: SSH (Profile anlegen, bearbeiten, verbinden), KI, Einstellungen (Wunsch des Nutzers vom 19. Dezember 2026).
+- Unten in der Sidebar stehen die Seiten in dieser Reihenfolge: SSH (Profile anlegen, bearbeiten, verbinden), KI, Einstellungen (Wunsch des Nutzers vom 19. Dezember 2026). Strg+Shift+S öffnet die Seite SSH.
+- Die Seite SSH bleibt bestehen, wenn eine andere Seite oder ein Pane nach vorn kommt: Was in ein Profil getippt wurde, steht beim Zurückkommen noch da.
+- Panes auf einem SSH-Host stehen in der Sidebar unter dem Namen ihres Profils, nach den Panes dieses Rechners; die Ziffern laufen in dieser Reihenfolge durch.
 - Der Umfang von SSH ist der der Go-Version, vollständig (Wunsch des Nutzers vom 19. Dezember 2026); die Liste steht in `docs/GO-ABGLEICH.md`, Abschnitt "SSH: vollständige Liste". Ausgenommen bleiben der SFTP-Dateibrowser und das Hochladen einer Shell-Datei auf den Host; beides hat der Nutzer am selben Tag bestätigt.
 
 ### Eingabe ohne spürbare Verzögerung

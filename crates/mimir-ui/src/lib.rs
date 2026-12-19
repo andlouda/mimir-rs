@@ -8,6 +8,7 @@ pub mod settings_page;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod split;
+pub mod ssh_page;
 pub mod startup;
 pub mod terminal;
 pub mod test_interface;

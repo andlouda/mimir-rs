@@ -11,10 +11,12 @@ use gpui::{
     point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
 };
+use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
+use mimir_ui::ssh_page::SshView;
 use mimir_ui::workspace::{
     self, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane, SplitDown,
     SplitRight, ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
@@ -28,6 +30,14 @@ struct FakeCore {
     opening_fails: Cell<bool>,
     /// Whether a pane in a tmux session can be opened.
     tmux_missing: Cell<bool>,
+    /// The SSH profiles the core keeps.
+    profiles: RefCell<Vec<SshProfile>>,
+    /// How many profiles on disk the core could not hand out.
+    profiles_damaged: Cell<u32>,
+    /// What the core finds wrong with the next profile it is to save.
+    profile_problems: RefCell<Vec<SshFieldProblem>>,
+    /// The private keys the core finds on this machine.
+    keys: RefCell<Vec<SshKey>>,
 }
 
 impl FakeCore {
@@ -55,7 +65,11 @@ impl CoreClient for FakeCore {
                 code: ErrorCode::Spawn,
                 message: "tmux is not installed: tmux was not found".into(),
             },
-            Request::OpenPane { .. } => {
+            Request::OpenSshPane { .. } if self.opening_fails.get() => Response::Error {
+                code: ErrorCode::Spawn,
+                message: "ssh was not found".into(),
+            },
+            Request::OpenPane { .. } | Request::OpenSshPane { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneOpened {
                     pane: PaneId(self.panes_opened.get()),
@@ -64,6 +78,34 @@ impl CoreClient for FakeCore {
             Request::Paste {
                 confirmed: false, ..
             } if self.paste_needs_confirmation.get() => Response::PasteNeedsConfirmation,
+            Request::ListProfiles {} => Response::Profiles {
+                profiles: self.profiles.borrow().clone(),
+                damaged: self.profiles_damaged.get(),
+            },
+            Request::SaveProfile { .. } if !self.profile_problems.borrow().is_empty() => {
+                Response::ProfileRefused {
+                    problems: self.profile_problems.borrow().clone(),
+                }
+            }
+            Request::SaveProfile { profile } => {
+                let mut stored = (**profile).clone();
+                let mut profiles = self.profiles.borrow_mut();
+                if stored.id.is_empty() {
+                    stored.id = format!("{:032x}", profiles.len() + 1);
+                }
+                profiles.retain(|other| other.id != stored.id);
+                profiles.push(stored.clone());
+                Response::ProfileSaved {
+                    profile: Box::new(stored),
+                }
+            }
+            Request::DeleteProfile { id } => {
+                self.profiles.borrow_mut().retain(|other| &other.id != id);
+                Response::Done
+            }
+            Request::ListKeys {} => Response::Keys {
+                keys: self.keys.borrow().clone(),
+            },
             _ => Response::Done,
         };
         self.requests.borrow_mut().push(request);
@@ -2483,4 +2525,393 @@ fn the_sidebar_names_the_machine_as_the_core_calls_it(cx: &mut TestAppContext) {
         .update(setup.cx, |workspace, cx| workspace.set_host("pi5", cx));
 
     assert_eq!(host(&mut setup), "pi5");
+}
+
+// ---------------------------------------------------------------------------
+// The page "SSH" in the window: the profiles are the core's.
+
+fn build_box() -> SshProfile {
+    SshProfile {
+        id: "000000000000000000000000000000aa".to_owned(),
+        name: "Build box".to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        ..SshProfile::default()
+    }
+}
+
+fn ssh_shown(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ssh_shown())
+}
+
+/// What the page "SSH" shows: its view and the names of its rows.
+fn ssh_rows(setup: &mut Setup) -> (SshView, Vec<String>) {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page exists").read(cx);
+        (
+            page.view(),
+            page.rows().into_iter().map(|row| row.label).collect(),
+        )
+    })
+}
+
+fn ssh_field(setup: &mut Setup, field: SshField) -> String {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page exists").read(cx);
+        page.field_text(field, cx)
+    })
+}
+
+/// Clicks what the window painted under this name.
+fn press(setup: &mut Setup, name: &str) {
+    // `debug_bounds` wants a name that lives as long as the program.
+    let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    let place = setup
+        .cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("the window shows no {name}"));
+    setup.cx.simulate_click(place.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+}
+
+/// Clicks into a field of the profile editor and types into it.
+fn type_into_ssh_field(setup: &mut Setup, field: &str, text: &str) {
+    press(setup, &format!("ssh-field-{field}"));
+    setup.cx.simulate_input(text);
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_ssh_row_of_the_sidebar_shows_the_profiles_the_core_keeps(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let panes_began = setup.pane_bounds(1).left();
+    setup.core.profiles.borrow_mut().push(build_box());
+    assert!(!ssh_shown(&mut setup));
+
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    assert!(ssh_shown(&mut setup));
+    assert_eq!(setup.core.take(), [Request::ListProfiles {}]);
+    assert_eq!(
+        ssh_rows(&mut setup),
+        (SshView::List, vec!["Build box".to_owned()])
+    );
+    let page = setup
+        .cx
+        .debug_bounds("ssh-page")
+        .expect("the page was painted");
+    assert_eq!(page.left(), panes_began, "where the panes were");
+    let hidden = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)));
+    assert_eq!(hidden, None);
+    // What is typed now is not input for a program.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_key_for_ssh_opens_the_page_and_escape_goes_back_to_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-s");
+    assert!(ssh_shown(&mut setup));
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!ssh_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(2),
+            bytes: b"x".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_new_profile_is_saved_by_the_core_and_then_listed(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.take();
+
+    press(&mut setup, "ssh-new");
+    type_into_ssh_field(&mut setup, "name", "Lab");
+    type_into_ssh_field(&mut setup, "host", "lab.example.org");
+    type_into_ssh_field(&mut setup, "user", "ops");
+    // Enter in a field saves.
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    let expected = SshProfile {
+        name: "Lab".to_owned(),
+        host: "lab.example.org".to_owned(),
+        user: "ops".to_owned(),
+        ..SshProfile::default()
+    };
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::SaveProfile {
+                profile: Box::new(expected)
+            },
+            // The list is the core's: it is asked for again.
+            Request::ListProfiles {},
+        ]
+    );
+    assert_eq!(
+        ssh_rows(&mut setup),
+        (SshView::List, vec!["Lab".to_owned()])
+    );
+}
+
+#[gpui::test]
+fn what_the_core_refuses_stays_in_the_editor_with_its_reason(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-new");
+    type_into_ssh_field(&mut setup, "host", "lab.example.org");
+    type_into_ssh_field(&mut setup, "user", "ops");
+    let wrong = SshFieldProblem {
+        field: SshField::Host,
+        problem: SshProblem::Invalid,
+    };
+    *setup.core.profile_problems.borrow_mut() = vec![wrong];
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    let (view, problems) = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page exists").read(cx);
+        (page.view(), page.problems())
+    });
+    assert_eq!(view, SshView::Editor);
+    assert_eq!(problems, [wrong]);
+    assert_eq!(ssh_field(&mut setup, SshField::Host), "lab.example.org");
+    // Nothing was stored, so there is no new list to ask for.
+    let asked = setup.core.take();
+    assert!(
+        matches!(asked.as_slice(), [Request::SaveProfile { .. }]),
+        "{asked:?}"
+    );
+}
+
+#[gpui::test]
+fn a_profile_is_deleted_by_the_core_after_the_second_click(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.take();
+    let id = build_box().id;
+
+    // The page names what a row offers by the place of the row.
+    press(&mut setup, "ssh-delete-0");
+    assert_eq!(setup.core.take(), [], "the first click only asks");
+    press(&mut setup, "ssh-delete-yes-0");
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::DeleteProfile { id }, Request::ListProfiles {}]
+    );
+    assert_eq!(ssh_rows(&mut setup), (SshView::List, vec![]));
+}
+
+#[gpui::test]
+fn the_keys_to_choose_from_are_asked_of_the_core(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-new");
+    press(&mut setup, "ssh-auth-key");
+    setup.core.take();
+
+    press(&mut setup, "ssh-choose-key");
+
+    assert_eq!(setup.core.take(), [Request::ListKeys {}]);
+    // The core found none; the page says so instead of waiting.
+    assert!(setup.cx.debug_bounds("ssh-no-keys").is_some());
+}
+
+#[gpui::test]
+fn profiles_the_core_could_not_hand_out_are_not_passed_over_in_silence(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    setup.core.profiles_damaged.set(2);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    let notice = notice.expect("the user is told");
+    assert!(notice.contains('2'), "{notice}");
+    assert_eq!(
+        ssh_rows(&mut setup),
+        (SshView::List, vec!["Build box".to_owned()])
+    );
+}
+
+#[gpui::test]
+fn a_password_typed_for_a_profile_is_not_kept_yet_and_the_window_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-new");
+    type_into_ssh_field(&mut setup, "host", "lab.example.org");
+    type_into_ssh_field(&mut setup, "user", "ops");
+    press(&mut setup, "ssh-auth-password");
+    type_into_ssh_field(&mut setup, "password", "not-a-real-password");
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    // The profile is saved, as one that logs in with a password.
+    let asked = setup.core.take();
+    match asked.first() {
+        Some(Request::SaveProfile { profile }) => assert_eq!(profile.auth, SshAuth::Password),
+        other => panic!("{other:?}"),
+    }
+    // The password went nowhere: no request holds it.
+    assert!(!format!("{asked:?}").contains("not-a-real-password"));
+    // And the user is told that it was not kept, instead of believing it.
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    let notice = notice.expect("the user is told");
+    assert!(!notice.contains("not-a-real-password"));
+    assert!(notice.contains("ssh"), "{notice}");
+}
+
+#[gpui::test]
+fn what_was_typed_into_a_profile_is_still_there_after_another_page(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-new");
+    type_into_ssh_field(&mut setup, "host", "half.typed");
+
+    choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
+    assert!(!ssh_shown(&mut setup));
+    assert!(settings_shown(&mut setup));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    assert!(ssh_shown(&mut setup));
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(ssh_field(&mut setup, SshField::Host), "half.typed");
+}
+
+#[gpui::test]
+fn choosing_a_pane_in_the_sidebar_leaves_the_ssh_page(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+
+    assert!(!ssh_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert!(setup.cx.debug_bounds("ssh-page").is_none());
+}
+
+/// The machines of the sidebar with the panes under each.
+fn hosts_of_the_sidebar(setup: &mut Setup) -> Vec<(String, Vec<u64>)> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .hosts
+            .iter()
+            .map(|host| {
+                let panes = host
+                    .directories
+                    .iter()
+                    .flat_map(|directory| &directory.rows)
+                    .map(|row| row.pane.0)
+                    .collect();
+                (host.host.clone(), panes)
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn connect_opens_a_pane_on_the_host_of_the_profile(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.take();
+    let id = build_box().id;
+
+    press(&mut setup, "ssh-connect-0");
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: id,
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(3);
+    // The pane is to be seen and has the keyboard; the page made room.
+    assert!(!ssh_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    assert!(setup.pane_bounds(3).size.width > px(0.));
+    // The sidebar lists it under its host, after this machine's panes.
+    let hosts = hosts_of_the_sidebar(&mut setup);
+    assert_eq!(hosts.len(), 2, "{hosts:?}");
+    assert_eq!(hosts[0].1, [1, 2]);
+    assert_eq!(hosts[1], ("Build box".to_owned(), vec![3]));
+    // What is typed goes to the program on the host.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(3),
+            bytes: b"x".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_connection_that_cannot_be_started_is_said_and_the_page_stays(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.opening_fails.set(true);
+
+    press(&mut setup, "ssh-connect-0");
+
+    assert!(ssh_shown(&mut setup));
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    assert!(notice
+        .expect("the user is told")
+        .contains("ssh was not found"));
+    // The profile can be tried again.
+    let connecting = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page exists").read(cx);
+        page.rows()[0].connecting
+    });
+    assert!(!connecting);
+}
+
+#[gpui::test]
+fn the_panes_of_a_host_leave_the_sidebar_with_the_last_of_them(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-connect-0");
+    setup.announce(3);
+    assert_eq!(hosts_of_the_sidebar(&mut setup).len(), 2);
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    let hosts = hosts_of_the_sidebar(&mut setup);
+    assert_eq!(hosts.len(), 1, "{hosts:?}");
+    assert_eq!(hosts[0].1, [1, 2]);
 }

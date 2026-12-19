@@ -162,6 +162,29 @@ pub fn settings_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBu
     Some(configuration.join("mimir-rs").join("settings.json"))
 }
 
+/// Where Mimir keeps its data as single entries (SSH profiles first): the
+/// place the system has for the data of programs.
+pub fn data_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        variable(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let data = absolute("XDG_DATA_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))?;
+    Some(data.join("mimir-rs"))
+}
+
+/// Where tmux puts the socket of Mimir's own server (`tmux -L mimir`) for
+/// the user with this number.
+pub fn tmux_socket(variable: impl Fn(&str) -> Option<String>, user: u32) -> PathBuf {
+    let directory = variable("TMUX_TMPDIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    directory.join(format!("tmux-{user}")).join("mimir")
+}
+
 /// What the machine offers for drawing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Graphics {

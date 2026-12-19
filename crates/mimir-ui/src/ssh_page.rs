@@ -1,0 +1,2882 @@
+//! The page "SSH", shown in the place of the panes: the profiles of the
+//! user, and the editor for one of them.
+//!
+//! The page shows what it is given and decides nothing about a profile. Its
+//! owner hands it the profiles and tells it which of them connect; what the
+//! user wants comes out as an [`SshPageEvent`]. A profile is checked by the
+//! core: the page only makes sure that a port is a number, because without
+//! one there is no profile to send. What the core finds wrong comes back
+//! through [`SshPage::save_refused`] and is shown at the fields.
+//!
+//! # The keyboard
+//!
+//! Everything that can be used is a *stop*: a field, a choice, a switch, a
+//! button, a row of the list. Building the page puts the stops into the
+//! order in which they are read, and Tab walks exactly that order, so the
+//! keyboard can only be on something that is shown. A choice is one stop;
+//! the arrow keys move inside it. The stop with the keyboard has an outline
+//! in the colour of text, a field its brighter border.
+//!
+//! Enter and Space press what the keyboard is on; on a row of the list that
+//! is Connect. In a field Enter saves the profile, and Escape does what
+//! Cancel does.
+//!
+//! The keyboard is never left on something that is gone, and not on the
+//! page itself either: when it arrives there, it goes on to the stop it was
+//! on last, or to the first row of the list. So the owner gives the
+//! keyboard to the page as to any other, and Enter connects.
+//!
+//! # Questions
+//!
+//! Deleting a profile, forgetting a kept secret and discarding changes ask
+//! in place, where the action was. The keyboard goes to the answer that
+//! changes nothing. A question lives as long as the keyboard is on one of
+//! its answers: Escape, an answer or moving on takes it back.
+//!
+//! # Secrets
+//!
+//! A password or passphrase is in its field while the editor is open, and
+//! in the [`SaveRequest`] that Save sends. The fields are emptied when the
+//! editor closes, and nothing here prints one.
+//!
+//! Like the other pages this one sets no background of its own: a cleared
+//! window is black already, and with software rendering every painted area
+//! costs time on each key press.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+
+use gpui::{
+    actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
+    Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
+    ScrollHandle, Stateful, Subscription, Window,
+};
+use mimir_proto::ssh::{
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell, SSH_PORT,
+};
+use rust_i18n::t;
+
+use crate::settings_page::{section_title, COLUMN_WIDTH};
+use crate::text_field::{self, TextField, TextFieldEvent};
+use crate::theme::{
+    INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
+    RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    TEXT_SMALL,
+};
+
+actions!(
+    ssh_page,
+    [
+        /// Takes back an open question, else leaves the editor or the page.
+        Close,
+        /// Gives the keyboard to the next field, choice, switch or action.
+        FocusNext,
+        /// Gives the keyboard to the one before.
+        FocusPrevious,
+        /// Does what a click on the thing with the keyboard does.
+        Press,
+        /// Goes to the option or the row before.
+        Previous,
+        /// Goes to the option or the row after.
+        Next,
+    ]
+);
+
+const KEY_CONTEXT: &str = "SshPage";
+/// A button, a switch, a row: Enter and Space press it.
+const CONTROL_CONTEXT: &str = "SshControl";
+/// A choice is a control that the left and right arrows move in as well.
+const CHOICE_CONTEXT: &str = "SshControl SshChoice";
+const CHOICE_ONLY_CONTEXT: &str = "SshChoice";
+
+/// How thick the outline of the stop with the keyboard is. Every stop keeps
+/// room for it, so that nothing moves when the keyboard comes.
+const OUTLINE: f32 = 1.;
+/// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
+const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
+/// The first column of the editor, with the names of the fields: 20 cells.
+const LABEL_COLUMN: f32 = INDENT * 10.;
+/// How wide a field gets at most: 48 cells. Fields do not stretch across a
+/// wide window.
+const FIELD_WIDTH: f32 = INDENT * 24.;
+/// The field of a port: five digits and room for the cursor.
+const PORT_WIDTH: f32 = INDENT * 5.;
+/// How wide a sentence of help gets at most: about 75 characters.
+const PROSE_WIDTH: f32 = INDENT * 32.;
+/// The mark of an option of a choice, a square frame.
+const MARK_SIZE: f32 = 11.;
+/// The track of a switch and the knob in it.
+const SWITCH_WIDTH: f32 = 26.;
+const SWITCH_HEIGHT: f32 = 12.;
+const KNOB_WIDTH: f32 = 10.;
+/// The bar beside a field that has a problem.
+const PROBLEM_BAR: f32 = 2.;
+/// The most digits a port has.
+const PORT_DIGITS: usize = 5;
+
+/// Registers the key bindings of the page and of its fields. They only
+/// apply while the page has the keyboard.
+pub fn init(cx: &mut App) {
+    text_field::init(cx);
+    cx.bind_keys([
+        // In a field Escape and Enter are the field's own; the page takes
+        // them from there (see `SshPage::field_cancelled`).
+        KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+        // Not bound for the page as a whole: a field types its spaces.
+        KeyBinding::new("enter", Press, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("space", Press, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("up", Previous, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("down", Next, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("left", Previous, Some(CHOICE_ONLY_CONTEXT)),
+        KeyBinding::new("right", Next, Some(CHOICE_ONLY_CONTEXT)),
+    ]);
+}
+
+/// What the page asks of its owner.
+// A whole profile is larger than an id, which clippy would have boxed. An
+// event is made once per click and handed on once; a box would only stand
+// between the owner and the profile.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshPageEvent {
+    /// The user wants to leave the page.
+    Closed,
+    /// Open a pane with a connection to this profile.
+    ConnectRequested { id: String },
+    /// Save this profile. The editor stays open until the owner answers
+    /// with [`SshPage::save_done`] or [`SshPage::save_refused`].
+    SaveRequested(SaveRequest),
+    /// Delete this profile. The user was asked and said yes.
+    DeleteRequested { id: String },
+    /// Forget the kept secret of a profile or of its jump host. The user
+    /// was asked and said yes.
+    ForgetSecretRequested { id: String, jump: bool },
+    /// The user wants to choose a key: the page asks for the list of keys
+    /// and gets it through [`SshPage::set_keys`].
+    KeysRequested,
+}
+
+/// A profile to save, and the secrets the user typed for it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SaveRequest {
+    /// An empty id means a new profile.
+    pub profile: SshProfile,
+    /// The password or passphrase that was typed. `None` where nothing was
+    /// typed: then what is kept stays as it is.
+    pub secret: Option<String>,
+    /// The same for the jump host.
+    pub jump_secret: Option<String>,
+}
+
+/// The secrets are never printed, only whether there is one.
+impl fmt::Debug for SaveRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SaveRequest")
+            .field("profile", &self.profile)
+            .field("secret", &Hidden(self.secret.is_some()))
+            .field("jump_secret", &Hidden(self.jump_secret.is_some()))
+            .finish()
+    }
+}
+
+/// Stands where a secret would be printed.
+struct Hidden(bool);
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(if self.0 { "Some(\u{2026})" } else { "None" })
+    }
+}
+
+/// Says that a secret is kept for a profile, or for its jump host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptSecret {
+    pub id: String,
+    pub jump: bool,
+}
+
+/// Which of its two views the page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshView {
+    List,
+    Editor,
+}
+
+/// One row of the list, as it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRow {
+    pub id: String,
+    /// The name of the profile, or where it goes if it has none.
+    pub label: String,
+    pub address: String,
+    /// The jump host, in words.
+    pub via: Option<String>,
+    pub connecting: bool,
+    /// Whether the row asks if the profile is really to be deleted.
+    pub asks_delete: bool,
+}
+
+/// `user@host:port` as a row shows it. Without a user there is no `@`. An
+/// IPv6 address stands in brackets, so that the port can be told from it.
+pub fn address(user: &str, host: &str, port: u16) -> String {
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    if user.is_empty() {
+        format!("{host}:{port}")
+    } else {
+        format!("{user}@{host}:{port}")
+    }
+}
+
+/// The port a field holds: digits only, from 1 to 65535.
+pub fn parse_port(text: &str) -> Result<u16, SshProblem> {
+    if text.is_empty() {
+        return Err(SshProblem::Missing);
+    }
+    if !text.chars().all(|character| character.is_ascii_digit()) {
+        return Err(SshProblem::Invalid);
+    }
+    match text.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(port),
+        _ => Err(SshProblem::Invalid),
+    }
+}
+
+/// What the page says about a problem, right under its field.
+pub fn problem_text(problem: SshFieldProblem) -> String {
+    match problem.problem {
+        SshProblem::TooLong { max } => t!("ssh.problem_too_long", max = max).into_owned(),
+        SshProblem::Missing => match problem.field {
+            SshField::Name => t!("ssh.problem_missing_name").into_owned(),
+            SshField::Host | SshField::JumpHost => t!("ssh.problem_missing_host").into_owned(),
+            SshField::Port | SshField::JumpPort => t!("ssh.problem_missing_port").into_owned(),
+            SshField::User | SshField::JumpUser => t!("ssh.problem_missing_user").into_owned(),
+            SshField::KeyPath | SshField::JumpKeyPath => t!("ssh.problem_missing_key").into_owned(),
+            SshField::ShellSettings => t!("ssh.problem_missing_settings").into_owned(),
+        },
+        SshProblem::Invalid => match problem.field {
+            SshField::Name => t!("ssh.problem_invalid_name").into_owned(),
+            SshField::Host | SshField::JumpHost => t!("ssh.problem_invalid_host").into_owned(),
+            SshField::Port | SshField::JumpPort => t!("ssh.problem_invalid_port").into_owned(),
+            SshField::User | SshField::JumpUser => t!("ssh.problem_invalid_user").into_owned(),
+            SshField::KeyPath | SshField::JumpKeyPath | SshField::ShellSettings => {
+                t!("ssh.problem_invalid_path").into_owned()
+            }
+        },
+    }
+}
+
+/// A text field of the editor. The order is the order on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Input {
+    Name,
+    Host,
+    Port,
+    User,
+    KeyPath,
+    Passphrase,
+    Password,
+    JumpHost,
+    JumpPort,
+    JumpUser,
+    JumpKeyPath,
+    JumpPassphrase,
+    JumpPassword,
+    ShellSettings,
+}
+
+impl Input {
+    /// Every field, in the order of the page. A field's place here is its
+    /// place in `SshPage::fields`.
+    const ALL: [Input; 14] = [
+        Input::Name,
+        Input::Host,
+        Input::Port,
+        Input::User,
+        Input::KeyPath,
+        Input::Passphrase,
+        Input::Password,
+        Input::JumpHost,
+        Input::JumpPort,
+        Input::JumpUser,
+        Input::JumpKeyPath,
+        Input::JumpPassphrase,
+        Input::JumpPassword,
+        Input::ShellSettings,
+    ];
+
+    /// The name of the field for tests.
+    fn selector(self) -> &'static str {
+        match self {
+            Input::Name => "name",
+            Input::Host => "host",
+            Input::Port => "port",
+            Input::User => "user",
+            Input::KeyPath => "key-path",
+            Input::Passphrase => "passphrase",
+            Input::Password => "password",
+            Input::JumpHost => "jump-host",
+            Input::JumpPort => "jump-port",
+            Input::JumpUser => "jump-user",
+            Input::JumpKeyPath => "jump-key-path",
+            Input::JumpPassphrase => "jump-passphrase",
+            Input::JumpPassword => "jump-password",
+            Input::ShellSettings => "shell-settings",
+        }
+    }
+
+    /// Whether the field holds a password or a passphrase.
+    fn secret(self) -> bool {
+        matches!(
+            self,
+            Input::Passphrase | Input::Password | Input::JumpPassphrase | Input::JumpPassword
+        )
+    }
+
+    fn port(self) -> bool {
+        matches!(self, Input::Port | Input::JumpPort)
+    }
+
+    /// The field of a profile that this one fills. A secret is no part of
+    /// a profile.
+    fn field(self) -> Option<SshField> {
+        match self {
+            Input::Name => Some(SshField::Name),
+            Input::Host => Some(SshField::Host),
+            Input::Port => Some(SshField::Port),
+            Input::User => Some(SshField::User),
+            Input::KeyPath => Some(SshField::KeyPath),
+            Input::JumpHost => Some(SshField::JumpHost),
+            Input::JumpPort => Some(SshField::JumpPort),
+            Input::JumpUser => Some(SshField::JumpUser),
+            Input::JumpKeyPath => Some(SshField::JumpKeyPath),
+            Input::ShellSettings => Some(SshField::ShellSettings),
+            Input::Passphrase | Input::Password | Input::JumpPassphrase | Input::JumpPassword => {
+                None
+            }
+        }
+    }
+
+    fn of(field: SshField) -> Input {
+        match field {
+            SshField::Name => Input::Name,
+            SshField::Host => Input::Host,
+            SshField::Port => Input::Port,
+            SshField::User => Input::User,
+            SshField::KeyPath => Input::KeyPath,
+            SshField::JumpHost => Input::JumpHost,
+            SshField::JumpPort => Input::JumpPort,
+            SshField::JumpUser => Input::JumpUser,
+            SshField::JumpKeyPath => Input::JumpKeyPath,
+            SshField::ShellSettings => Input::ShellSettings,
+        }
+    }
+
+    /// The field with the path of the key, of the target or the jump host.
+    fn key_path(jump: bool) -> Input {
+        if jump {
+            Input::JumpKeyPath
+        } else {
+            Input::KeyPath
+        }
+    }
+
+    /// The field for the secret of a login, if that login has one.
+    fn secret_of(jump: bool, auth: SshAuth) -> Option<Input> {
+        match (auth, jump) {
+            (SshAuth::Agent, _) => None,
+            (SshAuth::Key, false) => Some(Input::Passphrase),
+            (SshAuth::Key, true) => Some(Input::JumpPassphrase),
+            (SshAuth::Password, false) => Some(Input::Password),
+            (SshAuth::Password, true) => Some(Input::JumpPassword),
+        }
+    }
+}
+
+/// A switch of the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Switch {
+    Jump,
+    Tmux,
+    AgentHost,
+    LayoutOnHost,
+    ClipboardWrite,
+}
+
+impl Switch {
+    fn selector(self) -> &'static str {
+        match self {
+            Switch::Jump => "ssh-switch-jump",
+            Switch::Tmux => "ssh-switch-tmux",
+            Switch::AgentHost => "ssh-switch-agents",
+            Switch::LayoutOnHost => "ssh-switch-layout",
+            Switch::ClipboardWrite => "ssh-switch-clipboard",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Switch::Jump => t!("ssh.jump").into_owned(),
+            Switch::Tmux => t!("ssh.tmux").into_owned(),
+            Switch::AgentHost => t!("ssh.agent_host").into_owned(),
+            Switch::LayoutOnHost => t!("ssh.layout_on_host").into_owned(),
+            Switch::ClipboardWrite => t!("ssh.clipboard_write").into_owned(),
+        }
+    }
+}
+
+/// A choice of the editor: one of several, never none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Choice {
+    /// How to log in, on the target or on the jump host.
+    Auth {
+        jump: bool,
+    },
+    Shell,
+}
+
+/// One option of a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Auth { jump: bool, auth: SshAuth },
+    Shell(SshShell),
+}
+
+/// An option as it is shown: what it picks, its name for tests, its text.
+struct Shown {
+    pick: Pick,
+    selector: &'static str,
+    label: String,
+}
+
+/// The options of a choice, in the order of the page.
+fn options(choice: Choice) -> [Shown; 3] {
+    match choice {
+        Choice::Auth { jump } => {
+            let selectors = if jump {
+                [
+                    "ssh-jump-auth-agent",
+                    "ssh-jump-auth-key",
+                    "ssh-jump-auth-password",
+                ]
+            } else {
+                ["ssh-auth-agent", "ssh-auth-key", "ssh-auth-password"]
+            };
+            let option = |place: usize, auth: SshAuth, label: String| Shown {
+                pick: Pick::Auth { jump, auth },
+                selector: selectors[place],
+                label,
+            };
+            [
+                option(0, SshAuth::Agent, t!("ssh.auth_agent").into_owned()),
+                option(1, SshAuth::Key, t!("ssh.auth_key").into_owned()),
+                option(2, SshAuth::Password, t!("ssh.auth_password").into_owned()),
+            ]
+        }
+        Choice::Shell => [
+            Shown {
+                pick: Pick::Shell(SshShell::Host),
+                selector: "ssh-shell-host",
+                label: t!("ssh.shell_host").into_owned(),
+            },
+            Shown {
+                pick: Pick::Shell(SshShell::Clean),
+                selector: "ssh-shell-clean",
+                label: t!("ssh.shell_clean").into_owned(),
+            },
+            Shown {
+                pick: Pick::Shell(SshShell::Own),
+                selector: "ssh-shell-own",
+                label: t!("ssh.shell_own").into_owned(),
+            },
+        ],
+    }
+}
+
+/// Where the keyboard can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Stop {
+    /// The way back to the panes.
+    Back,
+    /// A row of the list, by its place. Enter connects.
+    Row(usize),
+    Edit(usize),
+    Delete(usize),
+    New,
+    Input(Input),
+    Choice(Choice),
+    /// The action that asks for the keys on this machine.
+    Choose {
+        jump: bool,
+    },
+    /// One of the keys that were found.
+    Key {
+        jump: bool,
+        index: usize,
+    },
+    /// The action that forgets a kept secret.
+    Forget {
+        jump: bool,
+    },
+    Switch(Switch),
+    Save,
+    Cancel,
+    /// The answer to the open question that does what was asked for.
+    Yes,
+    /// The answer that changes nothing.
+    No,
+}
+
+/// What the page asks before it does something that cannot be taken back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Question {
+    /// Delete the profile with this id?
+    Delete(String),
+    /// Forget the kept secret of the profile with this id?
+    Forget { id: String, jump: bool },
+    /// Leave the editor with changes that were not saved?
+    Discard,
+}
+
+/// An open question, and where the keyboard was when it was asked.
+struct Asked {
+    question: Question,
+    from: Option<Stop>,
+}
+
+/// What a button, a switch or an option does. A click comes from a listener
+/// as old as the last frame, and the list may have changed since: profiles
+/// and questions are named here, never counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Act {
+    Close,
+    Connect(String),
+    Edit(String),
+    AskDelete(String),
+    New,
+    Pick(Pick),
+    Toggle(Switch),
+    Choose { jump: bool },
+    TakeKey { jump: bool, path: String },
+    AskForget { jump: bool },
+    Save,
+    Cancel,
+    Answer { question: Question, yes: bool },
+}
+
+impl Act {
+    /// Whether the owner decides where the keyboard goes after this.
+    fn hands_over(&self) -> bool {
+        matches!(self, Act::Close | Act::Connect(_))
+    }
+}
+
+/// How much a button stands out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    /// What the user most likely wants here: bright text in a frame.
+    Main,
+    /// Everything else: quiet text.
+    Quiet,
+}
+
+struct Button {
+    /// Where the keyboard stops for it. `None` for a button that only the
+    /// pointer uses, because a key does the same elsewhere.
+    stop: Option<Stop>,
+    act: Act,
+    /// Its name for tests.
+    selector: String,
+    label: String,
+    tone: Tone,
+}
+
+/// The parts of a profile that are no text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Draft {
+    /// Empty for a new profile.
+    id: String,
+    auth: SshAuth,
+    jump: bool,
+    jump_auth: SshAuth,
+    tmux: bool,
+    agent_host: bool,
+    layout_on_host: bool,
+    clipboard_write: bool,
+    shell: SshShell,
+    /// Not shown; kept as the profile had it.
+    secret_source: Option<String>,
+}
+
+impl Draft {
+    fn of(profile: &SshProfile) -> Self {
+        Self {
+            id: profile.id.clone(),
+            auth: profile.auth,
+            jump: profile.jump.is_some(),
+            jump_auth: profile
+                .jump
+                .as_ref()
+                .map_or(SshJump::default().auth, |jump| jump.auth),
+            tmux: profile.tmux,
+            agent_host: profile.agent_host,
+            // Without tmux there is nothing on the host to remember it in.
+            layout_on_host: profile.layout_on_host && profile.tmux,
+            clipboard_write: profile.clipboard_write,
+            shell: profile.shell,
+            secret_source: profile.secret_source.clone(),
+        }
+    }
+
+    fn auth_of(&self, jump: bool) -> SshAuth {
+        if jump {
+            self.jump_auth
+        } else {
+            self.auth
+        }
+    }
+}
+
+/// The editor while it is open.
+struct Editor {
+    draft: Draft,
+    /// The profile as it was when the editor opened.
+    opened: SshProfile,
+    /// What Save would have sent when the editor opened. Changes are told
+    /// by comparing with it.
+    baseline: Result<SshProfile, Vec<SshFieldProblem>>,
+    /// The ids of the profiles there were when the editor opened, to find
+    /// a new profile in the list once it is saved.
+    known: Vec<String>,
+    /// What is shown at the fields.
+    problems: Vec<SshFieldProblem>,
+    /// The core refused the profile, and nothing was edited since.
+    refused: bool,
+    /// Save was sent and the owner has not answered.
+    saving: bool,
+    /// The keys on this machine are listed under the key of the target
+    /// (`false`) or of the jump host (`true`).
+    choosing: Option<bool>,
+}
+
+/// The row the keyboard goes to once a profile is saved.
+enum Landing {
+    Id(String),
+    /// The profile whose id is none of these.
+    New {
+        known: Vec<String>,
+    },
+}
+
+pub struct SshPage {
+    profiles: Vec<SshProfile>,
+    kept: Vec<KeptSecret>,
+    /// The ids of the profiles that are connecting.
+    connecting: BTreeSet<String>,
+    secrets_in_file: bool,
+    /// The keys on this machine, once the owner has told them.
+    keys: Option<Vec<SshKey>>,
+    editor: Option<Editor>,
+    asked: Option<Asked>,
+    landing: Option<Landing>,
+    /// One field per [`Input`], in the order of [`Input::ALL`]. The page
+    /// owns them for as long as it lives, so that they keep their content
+    /// while it is hidden.
+    fields: Vec<Entity<TextField>>,
+    /// The focus handles of the stops that are no fields.
+    handles: HashMap<Stop, FocusHandle>,
+    /// The stops of the frame that is shown, in the order of reading.
+    order: Vec<Stop>,
+    /// In which block of the page a stop is, for scrolling to it.
+    place: HashMap<Stop, usize>,
+    /// How many stops of `order` have a place already.
+    placed: usize,
+    /// The stop the keyboard was on last.
+    last_stop: Option<Stop>,
+    /// The stop the keyboard is to go to with the next frame, set where no
+    /// window is at hand.
+    wanted: Option<Stop>,
+    /// The stop to bring into view with the next frame.
+    reveal: Option<Stop>,
+    /// Held here and not by the element, so that the page is where the user
+    /// left it when its owner shows it again.
+    scroll: ScrollHandle,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SshPageEvent> for SshPage {}
+
+impl SshPage {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut fields = Vec::with_capacity(Input::ALL.len());
+        let mut subscriptions = Vec::with_capacity(Input::ALL.len());
+        for input in Input::ALL {
+            let field = cx.new(|cx| {
+                let mut field = TextField::new(cx);
+                field.set_masked(input.secret(), cx);
+                field
+            });
+            subscriptions.push(cx.subscribe(
+                &field,
+                move |this: &mut Self, _, event: &TextFieldEvent, cx| {
+                    // Enter and Escape are taken on their way to the field.
+                    if *event == TextFieldEvent::Changed {
+                        this.field_changed(input, cx);
+                    }
+                },
+            ));
+            fields.push(field);
+        }
+        let page = Self {
+            profiles: Vec::new(),
+            kept: Vec::new(),
+            connecting: BTreeSet::new(),
+            secrets_in_file: false,
+            keys: None,
+            editor: None,
+            asked: None,
+            landing: None,
+            fields,
+            handles: HashMap::new(),
+            order: Vec::new(),
+            place: HashMap::new(),
+            placed: 0,
+            last_stop: None,
+            wanted: None,
+            reveal: None,
+            scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        page.set_fixed_placeholders(cx);
+        page
+    }
+
+    /// The profiles to list, and for which of them a secret is kept.
+    pub fn set_profiles(
+        &mut self,
+        profiles: Vec<SshProfile>,
+        kept: Vec<KeptSecret>,
+        cx: &mut Context<Self>,
+    ) {
+        self.profiles = profiles;
+        self.kept = kept;
+        // A question about a profile that is gone is gone with it.
+        let gone = match &self.asked {
+            Some(Asked {
+                question: Question::Delete(id),
+                ..
+            }) => self.row_of(id).is_none(),
+            _ => false,
+        };
+        if gone {
+            self.asked = None;
+        }
+        // The list that follows a save is the one chance to find the row
+        // of the saved profile: a later list is about something else.
+        self.land();
+        self.landing = None;
+        self.set_secret_placeholders(cx);
+        cx.notify();
+    }
+
+    /// The private keys found on this machine, as the answer to
+    /// [`SshPageEvent::KeysRequested`].
+    pub fn set_keys(&mut self, keys: Vec<SshKey>, cx: &mut Context<Self>) {
+        self.keys = Some(keys);
+        cx.notify();
+    }
+
+    /// The core refused the profile that was sent with
+    /// [`SshPageEvent::SaveRequested`]. The problems are shown at their
+    /// fields, the editor stays open with what was typed, and the keyboard
+    /// goes to the first field with a problem.
+    pub fn save_refused(&mut self, problems: Vec<SshFieldProblem>, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.saving = false;
+        editor.refused = true;
+        editor.problems = problems;
+        self.wanted = self.first_problem().map(Stop::Input);
+        cx.notify();
+    }
+
+    /// The core saved the profile: the page leaves the editor and shows the
+    /// list, with the keyboard on the row of that profile.
+    pub fn save_done(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.leave_editor(cx) else {
+            return;
+        };
+        self.landing = Some(if editor.draft.id.is_empty() {
+            Landing::New {
+                known: editor.known,
+            }
+        } else {
+            Landing::Id(editor.draft.id)
+        });
+        self.land();
+    }
+
+    /// A profile is connecting or not. While it is, its row says so and
+    /// does not offer to connect again.
+    pub fn set_connecting(&mut self, id: &str, connecting: bool, cx: &mut Context<Self>) {
+        let changed = if connecting {
+            self.connecting.insert(id.to_owned())
+        } else {
+            self.connecting.remove(id)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Whether secrets are kept in the encrypted file because this machine
+    /// has no system keyring. The list says so in one line.
+    pub fn set_secrets_in_file(&mut self, in_file: bool, cx: &mut Context<Self>) {
+        if self.secrets_in_file != in_file {
+            self.secrets_in_file = in_file;
+            cx.notify();
+        }
+    }
+
+    /// Whether the editor holds changes that were not saved. The window
+    /// asks before it leaves the page.
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        self.build(&editor.draft, cx) != editor.baseline
+            || Input::ALL
+                .into_iter()
+                .any(|input| input.secret() && !self.text(input, cx).is_empty())
+    }
+
+    /// Opens the editor for a new profile.
+    pub fn new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_editor(SshProfile::default(), window, cx);
+    }
+
+    /// Opens the editor for the profile with this id. Does nothing if there
+    /// is none.
+    pub fn edit_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = self.profiles.iter().find(|profile| profile.id == id);
+        if let Some(profile) = profile.cloned() {
+            self.open_editor(profile, window, cx);
+        }
+    }
+
+    /// Which view is shown.
+    pub fn view(&self) -> SshView {
+        if self.editor.is_some() {
+            SshView::Editor
+        } else {
+            SshView::List
+        }
+    }
+
+    /// The rows of the list as they are shown, whether the list is in view
+    /// or the editor.
+    pub fn rows(&self) -> Vec<ProfileRow> {
+        self.profiles
+            .iter()
+            .map(|profile| ProfileRow {
+                id: profile.id.clone(),
+                label: profile.label(),
+                address: address(&profile.user, &profile.host, profile.port),
+                via: profile.jump.as_ref().map(|jump| {
+                    // Without a user of its own the jump host is entered
+                    // with the user of the target.
+                    let user = if jump.user.is_empty() {
+                        &profile.user
+                    } else {
+                        &jump.user
+                    };
+                    let jump = address(user, &jump.host, jump.port);
+                    t!("ssh.via", jump = jump).into_owned()
+                }),
+                connecting: self.connecting.contains(&profile.id),
+                asks_delete: matches!(
+                    &self.asked,
+                    Some(Asked { question: Question::Delete(id), .. }) if *id == profile.id
+                ),
+            })
+            .collect()
+    }
+
+    /// The profile that Save would send now. `None` while the list is shown
+    /// and while a port is no number.
+    pub fn draft(&self, cx: &App) -> Option<SshProfile> {
+        let editor = self.editor.as_ref()?;
+        self.build(&editor.draft, cx).ok()
+    }
+
+    /// What a field of the editor holds.
+    pub fn field_text(&self, field: SshField, cx: &App) -> String {
+        self.text(Input::of(field), cx)
+    }
+
+    /// The problems that are shown at fields.
+    pub fn problems(&self) -> Vec<SshFieldProblem> {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.problems.clone())
+            .unwrap_or_default()
+    }
+
+    fn field(&self, input: Input) -> &Entity<TextField> {
+        &self.fields[input as usize]
+    }
+
+    fn text(&self, input: Input, cx: &App) -> String {
+        self.field(input).read(cx).text().to_owned()
+    }
+
+    fn set_placeholder(&self, input: Input, text: String, cx: &mut Context<Self>) {
+        self.field(input)
+            .update(cx, |field, cx| field.set_placeholder(text, cx));
+    }
+
+    /// The placeholders that never change.
+    fn set_fixed_placeholders(&self, cx: &mut Context<Self>) {
+        let texts = [
+            (Input::Name, t!("ssh.name_placeholder").into_owned()),
+            (Input::Host, t!("ssh.host_placeholder").into_owned()),
+            (Input::KeyPath, t!("ssh.key_placeholder").into_owned()),
+            (Input::JumpHost, t!("ssh.host_placeholder").into_owned()),
+            (
+                Input::JumpUser,
+                t!("ssh.jump_user_placeholder").into_owned(),
+            ),
+            (Input::JumpKeyPath, t!("ssh.key_placeholder").into_owned()),
+            (
+                Input::ShellSettings,
+                t!("ssh.shell_placeholder").into_owned(),
+            ),
+        ];
+        for (input, text) in texts {
+            self.set_placeholder(input, text, cx);
+        }
+        self.set_secret_placeholders(cx);
+    }
+
+    /// The placeholders of the secrets say whether one is kept already.
+    fn set_secret_placeholders(&self, cx: &mut Context<Self>) {
+        for jump in [false, true] {
+            let kept = self.keeps(jump);
+            let (passphrase, password) = if jump {
+                (Input::JumpPassphrase, Input::JumpPassword)
+            } else {
+                (Input::Passphrase, Input::Password)
+            };
+            let passphrase_text = if kept == Some(SshAuth::Key) {
+                t!("ssh.passphrase_kept").into_owned()
+            } else {
+                t!("ssh.passphrase_placeholder").into_owned()
+            };
+            let password_text = if kept == Some(SshAuth::Password) {
+                t!("ssh.password_kept").into_owned()
+            } else {
+                String::new()
+            };
+            self.set_placeholder(passphrase, passphrase_text, cx);
+            self.set_placeholder(password, password_text, cx);
+        }
+    }
+
+    /// The login whose secret is kept and would be used as things stand:
+    /// that of the profile as it was saved, as long as the editor still has
+    /// the same login chosen. A kept password is no passphrase.
+    fn keeps(&self, jump: bool) -> Option<SshAuth> {
+        let editor = self.editor.as_ref()?;
+        let saved = if jump {
+            editor.opened.jump.as_ref()?.auth
+        } else {
+            editor.opened.auth
+        };
+        let kept = !editor.draft.id.is_empty()
+            && self
+                .kept
+                .iter()
+                .any(|kept| kept.id == editor.draft.id && kept.jump == jump);
+        (kept && saved != SshAuth::Agent && saved == editor.draft.auth_of(jump)).then_some(saved)
+    }
+
+    fn row_of(&self, id: &str) -> Option<usize> {
+        self.profiles.iter().position(|profile| profile.id == id)
+    }
+
+    /// Whether a field is on the page as things are chosen.
+    fn shows(&self, input: Input) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let draft = &editor.draft;
+        match input {
+            Input::Name | Input::Host | Input::Port | Input::User => true,
+            Input::KeyPath | Input::Passphrase => draft.auth == SshAuth::Key,
+            Input::Password => draft.auth == SshAuth::Password,
+            Input::JumpHost | Input::JumpPort | Input::JumpUser => draft.jump,
+            Input::JumpKeyPath | Input::JumpPassphrase => {
+                draft.jump && draft.jump_auth == SshAuth::Key
+            }
+            Input::JumpPassword => draft.jump && draft.jump_auth == SshAuth::Password,
+            Input::ShellSettings => draft.shell == SshShell::Own,
+        }
+    }
+
+    fn problem_of(&self, input: Input) -> Option<SshFieldProblem> {
+        let field = input.field()?;
+        let editor = self.editor.as_ref()?;
+        editor
+            .problems
+            .iter()
+            .find(|problem| problem.field == field)
+            .copied()
+    }
+
+    /// The first field on the page that shows a problem.
+    fn first_problem(&self) -> Option<Input> {
+        Input::ALL
+            .into_iter()
+            .find(|input| self.shows(*input) && self.problem_of(*input).is_some())
+    }
+
+    /// The profile as the fields and the draft have it, trimmed of nothing:
+    /// the core does that. The one thing checked here is that a port is a
+    /// number, because a profile cannot be built without.
+    fn build(&self, draft: &Draft, cx: &App) -> Result<SshProfile, Vec<SshFieldProblem>> {
+        let mut problems = Vec::new();
+        let mut port = |input: Input, field: SshField| match parse_port(&self.text(input, cx)) {
+            Ok(port) => port,
+            Err(problem) => {
+                problems.push(SshFieldProblem { field, problem });
+                SSH_PORT
+            }
+        };
+        let target_port = port(Input::Port, SshField::Port);
+        let jump = if draft.jump {
+            Some(SshJump {
+                host: self.text(Input::JumpHost, cx),
+                port: port(Input::JumpPort, SshField::JumpPort),
+                user: self.text(Input::JumpUser, cx),
+                auth: draft.jump_auth,
+                key_path: self.text(Input::JumpKeyPath, cx),
+            })
+        } else {
+            None
+        };
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(SshProfile {
+            id: draft.id.clone(),
+            name: self.text(Input::Name, cx),
+            host: self.text(Input::Host, cx),
+            port: target_port,
+            user: self.text(Input::User, cx),
+            auth: draft.auth,
+            key_path: self.text(Input::KeyPath, cx),
+            jump,
+            tmux: draft.tmux,
+            agent_host: draft.agent_host,
+            layout_on_host: draft.layout_on_host && draft.tmux,
+            shell: draft.shell,
+            shell_settings: self.text(Input::ShellSettings, cx),
+            clipboard_write: draft.clipboard_write,
+            secret_source: draft.secret_source.clone(),
+        })
+    }
+
+    /// The secret that was typed for a login, if any.
+    fn typed_secret(&self, jump: bool, auth: SshAuth, cx: &App) -> Option<String> {
+        let secret = self.text(Input::secret_of(jump, auth)?, cx);
+        (!secret.is_empty()).then_some(secret)
+    }
+
+    fn open_editor(&mut self, profile: SshProfile, window: &mut Window, cx: &mut Context<Self>) {
+        let jump = profile.jump.clone().unwrap_or_default();
+        let texts = [
+            (Input::Name, profile.name.clone()),
+            (Input::Host, profile.host.clone()),
+            (Input::Port, profile.port.to_string()),
+            (Input::User, profile.user.clone()),
+            (Input::KeyPath, profile.key_path.clone()),
+            (Input::Passphrase, String::new()),
+            (Input::Password, String::new()),
+            (Input::JumpHost, jump.host),
+            (Input::JumpPort, jump.port.to_string()),
+            (Input::JumpUser, jump.user),
+            (Input::JumpKeyPath, jump.key_path),
+            (Input::JumpPassphrase, String::new()),
+            (Input::JumpPassword, String::new()),
+            (Input::ShellSettings, profile.shell_settings.clone()),
+        ];
+        for (input, text) in texts {
+            self.field(input)
+                .update(cx, |field, cx| field.set_text(text, cx));
+        }
+        let draft = Draft::of(&profile);
+        let baseline = self.build(&draft, cx);
+        self.editor = Some(Editor {
+            draft,
+            opened: profile,
+            baseline,
+            known: self
+                .profiles
+                .iter()
+                .map(|profile| profile.id.clone())
+                .collect(),
+            problems: Vec::new(),
+            refused: false,
+            saving: false,
+            choosing: None,
+        });
+        self.asked = None;
+        self.landing = None;
+        self.wanted = None;
+        self.set_secret_placeholders(cx);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.focus_stop(Stop::Input(Input::Name), window, cx);
+    }
+
+    /// Closes the editor and shows the list. The secrets that were typed do
+    /// not stay in their fields.
+    fn leave_editor(&mut self, cx: &mut Context<Self>) -> Option<Editor> {
+        let editor = self.editor.take()?;
+        for input in Input::ALL {
+            if input.secret() {
+                self.field(input)
+                    .update(cx, |field, cx| field.set_text("", cx));
+            }
+        }
+        self.asked = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+        Some(editor)
+    }
+
+    /// Leaves the editor without saving; the keyboard goes to the row of
+    /// the profile that was edited.
+    fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.leave_editor(cx) else {
+            return;
+        };
+        let stop = self.row_of(&editor.draft.id).map_or(Stop::New, Stop::Row);
+        self.focus_stop(stop, window, cx);
+    }
+
+    /// Finds the row of the profile that was saved and asks for the
+    /// keyboard to go there.
+    fn land(&mut self) {
+        let row = match &self.landing {
+            None => return,
+            Some(Landing::Id(id)) => self.row_of(id),
+            Some(Landing::New { known }) => self
+                .profiles
+                .iter()
+                .position(|profile| !known.contains(&profile.id)),
+        };
+        if let Some(row) = row {
+            self.wanted = Some(Stop::Row(row));
+            self.landing = None;
+        }
+    }
+
+    /// The user edited a field.
+    fn field_changed(&mut self, input: Input, cx: &mut Context<Self>) {
+        if input.port() {
+            // A port has digits and nothing else; what is pasted with
+            // blanks around it still arrives.
+            let text = self.text(input, cx);
+            let digits: String = text
+                .chars()
+                .filter(char::is_ascii_digit)
+                .take(PORT_DIGITS)
+                .collect();
+            if digits != text {
+                self.field(input)
+                    .update(cx, |field, cx| field.set_text(digits, cx));
+            }
+        }
+        if let Some(editor) = &mut self.editor {
+            // What was wrong with the field may be right now: the core
+            // says so at the next Save.
+            if let Some(field) = input.field() {
+                editor.problems.retain(|problem| problem.field != field);
+            }
+            editor.refused = false;
+        }
+        cx.notify();
+    }
+
+    /// The focus handle of a stop. Fields have their own.
+    fn handle(&mut self, stop: Stop, cx: &mut Context<Self>) -> FocusHandle {
+        match stop {
+            Stop::Input(input) => self.field(input).focus_handle(cx),
+            other => self
+                .handles
+                .entry(other)
+                .or_insert_with(|| cx.focus_handle())
+                .clone(),
+        }
+    }
+
+    /// The focus handle of a stop that is being built: the stop takes the
+    /// next place in the order of Tab.
+    fn stop_handle(&mut self, stop: Stop, cx: &mut Context<Self>) -> FocusHandle {
+        self.order.push(stop);
+        self.handle(stop, cx)
+    }
+
+    fn has_keyboard(&self, stop: Stop, window: &Window, cx: &App) -> bool {
+        match stop {
+            Stop::Input(input) => self.field(input).focus_handle(cx).is_focused(window),
+            other => self
+                .handles
+                .get(&other)
+                .is_some_and(|handle| handle.is_focused(window)),
+        }
+    }
+
+    /// The stop of the shown frame that has the keyboard.
+    fn focused_stop(&self, window: &Window, cx: &App) -> Option<Stop> {
+        self.order
+            .iter()
+            .copied()
+            .find(|stop| self.has_keyboard(*stop, window, cx))
+    }
+
+    /// Whether the keyboard is on something of this page, shown or not.
+    fn owns_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.is_focused(window)
+            || self
+                .handles
+                .values()
+                .any(|handle| handle.is_focused(window))
+            || self
+                .fields
+                .iter()
+                .any(|field| field.focus_handle(cx).is_focused(window))
+    }
+
+    /// Gives the keyboard to a stop and brings it into view.
+    fn focus_stop(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.handle(stop, cx);
+        handle.focus(window, cx);
+        self.reveal = Some(stop);
+        cx.notify();
+    }
+
+    /// Where the keyboard goes when it comes to the page: where it was
+    /// last, else to the first field of the editor or the first row of the
+    /// list.
+    fn home(&self) -> Option<Stop> {
+        let last = self.last_stop.filter(|stop| self.order.contains(stop));
+        last.or_else(|| {
+            [Stop::Input(Input::Name), Stop::Row(0), Stop::New]
+                .into_iter()
+                .find(|stop| self.order.contains(stop))
+        })
+    }
+
+    /// Tab and Shift+Tab: to the next stop or the one before, round the
+    /// ends.
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.order.len();
+        let at = self
+            .focused_stop(window, cx)
+            .and_then(|stop| self.order.iter().position(|other| *other == stop));
+        let stop = match at {
+            Some(at) if forward => self.order[(at + 1) % count],
+            Some(at) => self.order[(at + count - 1) % count],
+            None => match self.home() {
+                Some(home) => home,
+                None => return,
+            },
+        };
+        if let Stop::Input(input) = stop {
+            // As everywhere: what a field holds is selected when Tab comes
+            // to it, so that typing replaces it.
+            self.field(input)
+                .update(cx, |field, cx| field.select_all(cx));
+        }
+        self.focus_stop(stop, window, cx);
+    }
+
+    /// Up and Down in the list: to the row above or below; below the last
+    /// row is the action for a new profile.
+    fn step_row(&mut self, row: usize, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let stop = if !down {
+            Stop::Row(row.saturating_sub(1))
+        } else if row + 1 < self.profiles.len() {
+            Stop::Row(row + 1)
+        } else {
+            Stop::New
+        };
+        if self.order.contains(&stop) {
+            self.focus_stop(stop, window, cx);
+        }
+    }
+
+    /// The arrow keys in a choice: to the option before or after. The ends
+    /// are ends.
+    fn step_choice(&mut self, choice: Choice, forward: bool, cx: &mut Context<Self>) {
+        let options = options(choice);
+        let Some(at) = self.chosen(choice) else {
+            return;
+        };
+        let to = if forward {
+            (at + 1).min(options.len() - 1)
+        } else {
+            at.saturating_sub(1)
+        };
+        self.pick(options[to].pick, cx);
+    }
+
+    /// Which option of a choice is chosen, by its place.
+    fn chosen(&self, choice: Choice) -> Option<usize> {
+        let draft = &self.editor.as_ref()?.draft;
+        let chosen = match choice {
+            Choice::Auth { jump } => Pick::Auth {
+                jump,
+                auth: draft.auth_of(jump),
+            },
+            Choice::Shell => Pick::Shell(draft.shell),
+        };
+        options(choice)
+            .iter()
+            .position(|option| option.pick == chosen)
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        match pick {
+            Pick::Auth { jump, auth } => {
+                if jump {
+                    editor.draft.jump_auth = auth;
+                } else {
+                    editor.draft.auth = auth;
+                }
+                // The list of keys belongs to the field of the key.
+                if editor.choosing == Some(jump) {
+                    editor.choosing = None;
+                }
+            }
+            Pick::Shell(shell) => editor.draft.shell = shell,
+        }
+        editor.refused = false;
+        self.set_secret_placeholders(cx);
+        cx.notify();
+    }
+
+    fn is_on(&self, switch: Switch) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let draft = &editor.draft;
+        match switch {
+            Switch::Jump => draft.jump,
+            Switch::Tmux => draft.tmux,
+            Switch::AgentHost => draft.agent_host,
+            Switch::LayoutOnHost => draft.layout_on_host && draft.tmux,
+            Switch::ClipboardWrite => draft.clipboard_write,
+        }
+    }
+
+    /// Whether a switch can be used. The arrangement can only be remembered
+    /// on the host where the sessions are kept in tmux.
+    fn is_available(&self, switch: Switch) -> bool {
+        match switch {
+            Switch::LayoutOnHost => self.is_on(Switch::Tmux),
+            Switch::Jump | Switch::Tmux | Switch::AgentHost | Switch::ClipboardWrite => true,
+        }
+    }
+
+    fn toggle(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let draft = &mut editor.draft;
+        match switch {
+            Switch::Jump => {
+                draft.jump = !draft.jump;
+                if !draft.jump && editor.choosing == Some(true) {
+                    editor.choosing = None;
+                }
+            }
+            Switch::Tmux => {
+                draft.tmux = !draft.tmux;
+                // What is shown as off is off.
+                if !draft.tmux {
+                    draft.layout_on_host = false;
+                }
+            }
+            Switch::AgentHost => draft.agent_host = !draft.agent_host,
+            Switch::LayoutOnHost => {
+                if draft.tmux {
+                    draft.layout_on_host = !draft.layout_on_host;
+                }
+            }
+            Switch::ClipboardWrite => draft.clipboard_write = !draft.clipboard_write,
+        }
+        editor.refused = false;
+        cx.notify();
+    }
+
+    /// Opens the list of keys under a key field and asks the owner for the
+    /// keys, or closes the list if it is open there.
+    fn choose_key(&mut self, jump: bool, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.choosing == Some(jump) {
+            editor.choosing = None;
+        } else {
+            editor.choosing = Some(jump);
+            // What was found last time may not be there any more.
+            self.keys = None;
+            cx.emit(SshPageEvent::KeysRequested);
+        }
+        cx.notify();
+    }
+
+    /// Takes the path of a key that was found into its field.
+    fn take_key(&mut self, jump: bool, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = Input::key_path(jump);
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.choosing = None;
+        editor.refused = false;
+        editor
+            .problems
+            .retain(|problem| Some(problem.field) != input.field());
+        self.field(input)
+            .update(cx, |field, cx| field.set_text(path, cx));
+        self.focus_stop(Stop::Input(input), window, cx);
+    }
+
+    fn connect(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.row_of(&id).is_some() && !self.connecting.contains(&id) {
+            cx.emit(SshPageEvent::ConnectRequested { id });
+        }
+    }
+
+    /// Save: sends the profile as the fields have it. A port that is no
+    /// number is shown at its field instead, and nothing is sent.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        if editor.saving {
+            return;
+        }
+        let draft = editor.draft.clone();
+        let built = self.build(&draft, cx);
+        let secret = self.typed_secret(false, draft.auth, cx);
+        let jump_secret = if draft.jump {
+            self.typed_secret(true, draft.jump_auth, cx)
+        } else {
+            None
+        };
+        self.asked = None;
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.choosing = None;
+        editor.refused = false;
+        match built {
+            Ok(profile) => {
+                editor.problems.clear();
+                editor.saving = true;
+                cx.emit(SshPageEvent::SaveRequested(SaveRequest {
+                    profile,
+                    secret,
+                    jump_secret,
+                }));
+            }
+            Err(problems) => {
+                editor.problems = problems;
+                if let Some(input) = self.first_problem() {
+                    self.focus_stop(Stop::Input(input), window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Cancel: leaves the editor, but asks first if that loses something.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_unsaved_changes(cx) {
+            self.ask(Question::Discard, window, cx);
+        } else {
+            self.close_editor(window, cx);
+        }
+    }
+
+    /// Asks in place. The keyboard goes to the answer that changes nothing.
+    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.focused_stop(window, cx);
+        self.asked = Some(Asked { question, from });
+        self.focus_stop(Stop::No, window, cx);
+    }
+
+    /// Gives the keyboard back to where a question was asked from.
+    fn back_to(&mut self, from: Option<Stop>, window: &mut Window, cx: &mut Context<Self>) {
+        match from {
+            Some(stop) => self.focus_stop(stop, window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// An answer to a question. It counts only for the question that is
+    /// open now: the button may be older than that.
+    fn answer(
+        &mut self,
+        question: Question,
+        yes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(asked) = self.asked.take_if(|asked| asked.question == question) else {
+            return;
+        };
+        if !yes {
+            self.back_to(asked.from, window, cx);
+            return;
+        }
+        match asked.question {
+            Question::Delete(id) => {
+                if let Some(row) = self.row_of(&id) {
+                    cx.emit(SshPageEvent::DeleteRequested { id });
+                    // The row is there until the owner takes it away.
+                    self.focus_stop(Stop::Row(row), window, cx);
+                }
+            }
+            Question::Forget { id, jump } => {
+                let auth = self
+                    .editor
+                    .as_ref()
+                    .map(|editor| editor.draft.auth_of(jump));
+                cx.emit(SshPageEvent::ForgetSecretRequested { id, jump });
+                match auth.and_then(|auth| Input::secret_of(jump, auth)) {
+                    Some(input) => self.focus_stop(Stop::Input(input), window, cx),
+                    None => self.back_to(asked.from, window, cx),
+                }
+            }
+            Question::Discard => self.close_editor(window, cx),
+        }
+    }
+
+    /// Escape: takes back what is open, innermost first. In the list it
+    /// leaves the page, in the editor it does what Cancel does.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(asked) = self.asked.take() {
+            self.back_to(asked.from, window, cx);
+            cx.notify();
+            return;
+        }
+        // With the keyboard in the list of keys, Escape closes that list.
+        let in_keys = match self.focused_stop(window, cx) {
+            Some(Stop::Key { jump, .. } | Stop::Choose { jump }) => Some(jump),
+            _ => None,
+        };
+        let open = self
+            .editor
+            .as_mut()
+            .filter(|editor| editor.choosing.is_some() && editor.choosing == in_keys);
+        if let Some(editor) = open {
+            let jump = editor.choosing.take() == Some(true);
+            self.focus_stop(Stop::Input(Input::key_path(jump)), window, cx);
+            return;
+        }
+        if self.editor.is_some() {
+            self.cancel(window, cx);
+        } else {
+            cx.emit(SshPageEvent::Closed);
+        }
+    }
+
+    /// A button, a switch or an option was used, by a click or by a key.
+    fn pressed(
+        &mut self,
+        stop: Option<Stop>,
+        act: Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The keyboard is where the hand is, unless the owner takes it
+        // from here anyway.
+        if let Some(stop) = stop.filter(|_| !act.hands_over()) {
+            self.focus_stop(stop, window, cx);
+        }
+        self.act(act, window, cx);
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Close => cx.emit(SshPageEvent::Closed),
+            Act::Connect(id) => self.connect(id, cx),
+            Act::Edit(id) => self.edit_profile(&id, window, cx),
+            Act::AskDelete(id) => {
+                if self.row_of(&id).is_some() {
+                    self.ask(Question::Delete(id), window, cx);
+                }
+            }
+            Act::New => self.new_profile(window, cx),
+            Act::Pick(pick) => self.pick(pick, cx),
+            Act::Toggle(switch) => self.toggle(switch, cx),
+            Act::Choose { jump } => self.choose_key(jump, cx),
+            Act::TakeKey { jump, path } => self.take_key(jump, path, window, cx),
+            Act::AskForget { jump } => {
+                let id = self.editor.as_ref().map(|editor| editor.draft.id.clone());
+                if let Some(id) = id {
+                    self.ask(Question::Forget { id, jump }, window, cx);
+                }
+            }
+            Act::Save => self.save(window, cx),
+            Act::Cancel => self.cancel(window, cx),
+            Act::Answer { question, yes } => self.answer(question, yes, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
+        self.escape(window, cx);
+    }
+
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(true, window, cx);
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(false, window, cx);
+    }
+
+    /// Up on the action for a new profile: back to the last row.
+    fn previous(&mut self, _: &Previous, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_stop(window, cx) != Some(Stop::New) {
+            return;
+        }
+        let last = self
+            .profiles
+            .len()
+            .checked_sub(1)
+            .map(Stop::Row)
+            .filter(|stop| self.order.contains(stop));
+        if let Some(stop) = last {
+            self.focus_stop(stop, window, cx);
+        }
+    }
+
+    /// Escape in a field. The field would tell its owner; the page takes
+    /// the key on its way there, because it has a window at hand here.
+    fn field_cancelled(
+        &mut self,
+        _: &text_field::Cancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.escape(window, cx);
+    }
+
+    /// Enter in a field saves, as in any form.
+    fn field_submitted(
+        &mut self,
+        _: &text_field::Submit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.save(window, cx);
+    }
+
+    /// A question whose answers lost the keyboard is taken back: the user
+    /// has moved on.
+    fn settle_question(&mut self, window: &Window) {
+        if self.asked.is_none() {
+            return;
+        }
+        let on_answer = [Stop::Yes, Stop::No].iter().any(|stop| {
+            self.handles
+                .get(stop)
+                .is_some_and(|handle| handle.is_focused(window))
+        });
+        if !on_answer {
+            self.asked = None;
+        }
+    }
+
+    /// Runs when the frame is built and its stops are known: brings a stop
+    /// into view, and sees to it that the keyboard is on a stop that is
+    /// shown if it is on this page at all.
+    fn settle_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(stop) = self.reveal.take() {
+            self.bring_into_view(stop);
+        }
+        let focused = self.focused_stop(window, cx);
+        // Not where a page is left from, and not an answer that will be
+        // gone: the keyboard does not come back to those.
+        let lasting = focused.filter(|stop| !matches!(stop, Stop::Back | Stop::Yes | Stop::No));
+        if let Some(stop) = lasting {
+            self.last_stop = Some(stop);
+        }
+        // The page moves the keyboard only while it has it.
+        let owns = self.owns_keyboard(window, cx);
+        let wanted = self
+            .wanted
+            .take()
+            .filter(|stop| owns && self.order.contains(stop));
+        let stop = match wanted {
+            Some(stop) => {
+                self.bring_into_view(stop);
+                stop
+            }
+            // On the page itself, or on something that is gone.
+            None if owns && focused.is_none() => match self.home() {
+                Some(home) => home,
+                None => return,
+            },
+            None => return,
+        };
+        let handle = self.handle(stop, cx);
+        // Not now: the frame is half built with the keyboard where it was.
+        // Moving it afterwards draws one more frame with it in its place.
+        window.defer(cx, move |window, cx| handle.focus(window, cx));
+    }
+
+    /// Scrolls the page as little as it takes to show the block a stop is
+    /// in. The scroll handle does that while the frame is laid out.
+    fn bring_into_view(&self, stop: Stop) {
+        match self.place.get(&stop) {
+            // The first block is the head of the page: with it the page is
+            // at its very top, the room above the head included.
+            Some(0) => self.scroll.set_offset(point(px(0.), px(0.))),
+            Some(block) => self.scroll.scroll_to_item(*block),
+            None => {}
+        }
+    }
+
+    /// Adds a block to the page. The stops built since the last block are
+    /// in this one.
+    fn push(&mut self, blocks: &mut Vec<AnyElement>, block: impl IntoElement) {
+        let index = blocks.len();
+        for stop in &self.order[self.placed..] {
+            self.place.insert(*stop, index);
+        }
+        self.placed = self.order.len();
+        blocks.push(block.into_any_element());
+    }
+
+    /// A button. With a stop it takes the keyboard and its place in the
+    /// order of Tab.
+    fn button(&mut self, button: Button, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Button {
+            stop,
+            act,
+            selector,
+            label,
+            tone,
+        } = button;
+        let handle = stop.map(|stop| self.stop_handle(stop, cx));
+        let focused = handle
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
+        let (text, frame): (u32, Hsla) = match tone {
+            Tone::Main => (TEXT, rgb(LINE).into()),
+            Tone::Quiet => (TEXT_MUTED, transparent_black()),
+        };
+        let frame = if focused { rgb(TEXT).into() } else { frame };
+        let name = selector.clone();
+        let clicked = act.clone();
+        let mut element = div()
+            .id(selector)
+            .debug_selector(move || name)
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .px(px(PAD - OUTLINE))
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(frame)
+            .rounded(px(RADIUS))
+            .whitespace_nowrap()
+            .text_color(rgb(text))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The page says where the keyboard goes, and what lies
+                    // under the button does not hear of the click.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // The second click of a double click is no second wish.
+                    if event.click_count <= 1 {
+                        this.pressed(stop, clicked.clone(), window, cx);
+                    }
+                }),
+            )
+            .child(label);
+        if let Some(handle) = handle {
+            element = element
+                .track_focus(&handle)
+                .key_context(CONTROL_CONTEXT)
+                .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                    this.pressed(stop, act.clone(), window, cx);
+                }));
+        }
+        element
+    }
+
+    /// A question in place: what is asked, the answer that does it and the
+    /// answer that changes nothing. Each answer has its name for tests and
+    /// its text.
+    fn question(
+        &mut self,
+        question: Question,
+        text: String,
+        yes: (String, String),
+        no: (String, String),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let yes = self.button(
+            Button {
+                stop: Some(Stop::Yes),
+                act: Act::Answer {
+                    question: question.clone(),
+                    yes: true,
+                },
+                selector: yes.0,
+                label: yes.1,
+                tone: Tone::Quiet,
+            },
+            window,
+            cx,
+        );
+        let no = self.button(
+            Button {
+                stop: Some(Stop::No),
+                act: Act::Answer {
+                    question,
+                    yes: false,
+                },
+                selector: no.0,
+                label: no.1,
+                tone: Tone::Main,
+            },
+            window,
+            cx,
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap(px(PAD_SMALL))
+            .child(
+                div()
+                    .pr(px(PAD_SMALL))
+                    .whitespace_nowrap()
+                    .text_color(rgb(TEXT))
+                    .child(text),
+            )
+            .child(yes)
+            .child(no)
+    }
+
+    /// The head row: the name of the view, and at its right end the way
+    /// back to the panes.
+    fn head(&mut self, title: String, window: &Window, cx: &mut Context<Self>) -> Div {
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .font_family(PROSE_FONT)
+            .text_size(px(PROSE_HEADING))
+            .line_height(px(ROW_HEIGHT))
+            .text_color(rgb(TEXT))
+            .child(title);
+        let back = self.button(
+            Button {
+                stop: Some(Stop::Back),
+                act: Act::Close,
+                selector: "ssh-back".into(),
+                label: t!("ssh.back").into_owned(),
+                tone: Tone::Quiet,
+            },
+            window,
+            cx,
+        );
+        block()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(PAD))
+            .child(title)
+            .child(back)
+    }
+
+    fn new_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.button(
+            Button {
+                stop: Some(Stop::New),
+                act: Act::New,
+                selector: "ssh-new".into(),
+                label: t!("ssh.new").into_owned(),
+                tone: Tone::Main,
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// One row of the list: the profile on the left, what can be done with
+    /// it on the right. The row itself is the stop for Connect.
+    fn row(
+        &mut self,
+        index: usize,
+        row: &ProfileRow,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let stop = Stop::Row(index);
+        let handle = self.stop_handle(stop, cx);
+        let focused = handle.is_focused(window);
+        let id = row.id.clone();
+
+        let mut actions = div().flex_none().flex().items_center().gap(px(PAD_SMALL));
+        if row.asks_delete {
+            actions = actions.child(self.question(
+                Question::Delete(id.clone()),
+                t!("ssh.delete_question").into_owned(),
+                (
+                    format!("ssh-delete-yes-{index}"),
+                    t!("ssh.delete").into_owned(),
+                ),
+                (
+                    format!("ssh-delete-no-{index}"),
+                    t!("ssh.keep").into_owned(),
+                ),
+                window,
+                cx,
+            ));
+        } else {
+            actions = if row.connecting {
+                actions.child(
+                    div()
+                        .debug_selector(move || format!("ssh-connecting-{index}"))
+                        .px(px(PAD))
+                        .whitespace_nowrap()
+                        .child(t!("ssh.connecting").into_owned()),
+                )
+            } else {
+                // Enter on the row does the same, so the keyboard does not
+                // stop here a second time.
+                actions.child(self.button(
+                    Button {
+                        stop: None,
+                        act: Act::Connect(id.clone()),
+                        selector: format!("ssh-connect-{index}"),
+                        label: t!("ssh.connect").into_owned(),
+                        tone: Tone::Main,
+                    },
+                    window,
+                    cx,
+                ))
+            };
+            let edit = self.button(
+                Button {
+                    stop: Some(Stop::Edit(index)),
+                    act: Act::Edit(id.clone()),
+                    selector: format!("ssh-edit-{index}"),
+                    label: t!("ssh.edit").into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            let delete = self.button(
+                Button {
+                    stop: Some(Stop::Delete(index)),
+                    act: Act::AskDelete(id.clone()),
+                    selector: format!("ssh-delete-{index}"),
+                    label: t!("ssh.delete").into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            actions = actions.child(edit).child(delete);
+        }
+
+        // Where it goes and through which host, set apart by room.
+        let address = div()
+            .flex()
+            .gap(px(2. * PAD))
+            .text_color(rgb(TEXT_MUTED))
+            .child(div().min_w_0().truncate().child(row.address.clone()))
+            .children(
+                row.via
+                    .clone()
+                    .map(|via| div().min_w_0().truncate().child(via)),
+            );
+        let texts = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .truncate()
+                    .text_color(rgb(TEXT))
+                    .child(row.label.clone()),
+            )
+            .child(address);
+
+        let by_key = id.clone();
+        let by_click = id;
+        div()
+            .id(("ssh-row", index))
+            .debug_selector(move || format!("ssh-row-{index}"))
+            .track_focus(&handle)
+            .key_context(CONTROL_CONTEXT)
+            .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                this.pressed(Some(stop), Act::Connect(by_key.clone()), window, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &Previous, window, cx| {
+                this.step_row(index, false, window, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &Next, window, cx| {
+                this.step_row(index, true, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    this.focus_stop(stop, window, cx);
+                    if event.click_count == 2 {
+                        this.act(Act::Connect(by_click.clone()), window, cx);
+                    }
+                }),
+            )
+            .min_h(px(2. * ROW_HEIGHT))
+            .py(px(ROW_INSET))
+            .px(px(PAD - OUTLINE))
+            .flex()
+            .items_center()
+            .gap(px(PAD))
+            .border_1()
+            .border_color(outline(focused))
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)))
+            .child(texts)
+            .child(actions)
+    }
+
+    /// The list: a row for each profile, the action for a new one, and
+    /// what is to be said about where secrets are kept.
+    fn list(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
+        let head = self.head(t!("ssh.title").into_owned(), window, cx);
+        self.push(blocks, head);
+
+        let rows = self.rows();
+        if rows.is_empty() {
+            // An empty list says what would be in it, and offers the one
+            // thing to do.
+            let new = self.new_button(window, cx);
+            let invitation = block()
+                .debug_selector(|| "ssh-empty".into())
+                .mt(px(2. * PAD))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(PAD))
+                .child(prose(t!("ssh.empty").into_owned()))
+                .child(new);
+            self.push(blocks, invitation);
+        } else {
+            for (index, row) in rows.iter().enumerate() {
+                let row = self.row(index, row, window, cx);
+                // A row reaches to the edges of the column, so that the
+                // outline and the pointer's mark stand clear of its text.
+                let row = bare_block()
+                    .when(index == 0, |block| block.mt(px(2. * PAD)))
+                    .child(row);
+                self.push(blocks, row);
+            }
+            let new = self.new_button(window, cx);
+            self.push(blocks, block().mt(px(PAD)).flex().child(new));
+        }
+
+        if self.secrets_in_file {
+            let note = block()
+                .debug_selector(|| "ssh-secrets-in-file".into())
+                .mt(px(2. * PAD))
+                .child(prose(t!("ssh.secrets_in_file").into_owned()));
+            self.push(blocks, note);
+        }
+    }
+
+    /// The cell of a field: the field in the width it may take. Takes the
+    /// field's place in the order of Tab.
+    fn input(&mut self, input: Input) -> Div {
+        self.order.push(Stop::Input(input));
+        let selector = input.selector();
+        let cell = div()
+            .debug_selector(move || format!("ssh-field-{selector}"))
+            .min_w_0();
+        let cell = if input.port() {
+            cell.w(px(PORT_WIDTH)).flex_none()
+        } else {
+            cell.flex_1().max_w(px(FIELD_WIDTH))
+        };
+        cell.child(self.field(input).clone())
+    }
+
+    /// A field with its name before it and, if there is one, its problem
+    /// right under it. `beside` stands behind the field.
+    fn field_block(
+        &self,
+        input: Input,
+        label: String,
+        field: Div,
+        beside: Option<AnyElement>,
+    ) -> Div {
+        let problem = self.problem_of(input);
+        let selector = input.selector();
+        let line = problem.map(|problem| {
+            div()
+                .debug_selector(move || format!("ssh-problem-{selector}"))
+                .py(px(ROW_INSET))
+                .text_color(rgb(TEXT))
+                .child(problem_text(problem))
+        });
+        let value = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(PAD))
+                    .child(field)
+                    .children(beside),
+            )
+            .children(line);
+        block()
+            .mt(px(PAD_SMALL))
+            .relative()
+            .flex()
+            .items_start()
+            .gap(px(PAD))
+            .child(label_cell(label))
+            .child(value)
+            // A bar at the edge marks the field: a problem is told by its
+            // place and its words, not by a colour. Red is the lamp of an
+            // agent that failed.
+            .when(problem.is_some(), |block| {
+                block.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(PROBLEM_BAR))
+                        .bg(rgb(TEXT)),
+                )
+            })
+    }
+
+    fn plain_field(&mut self, blocks: &mut Vec<AnyElement>, input: Input, label: String) {
+        let field = self.input(input);
+        let row = self.field_block(input, label, field, None);
+        self.push(blocks, row);
+    }
+
+    /// A choice: its options one under the other, the chosen one marked.
+    /// The keyboard stops at the choice as a whole.
+    fn choice(&mut self, choice: Choice, window: &Window, cx: &mut Context<Self>) -> Div {
+        let stop = Stop::Choice(choice);
+        let handle = self.stop_handle(stop, cx);
+        let focused = handle.is_focused(window);
+        let chosen = self.chosen(choice);
+        let mut group = div()
+            .track_focus(&handle)
+            .key_context(CHOICE_CONTEXT)
+            .on_action(cx.listener(move |this, _: &Previous, _, cx| {
+                this.step_choice(choice, false, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &Next, _, cx| {
+                this.step_choice(choice, true, cx);
+            }))
+            .flex()
+            .flex_col()
+            .items_start();
+        for (place, option) in options(choice).into_iter().enumerate() {
+            let on = chosen == Some(place);
+            let Shown {
+                pick,
+                selector,
+                label,
+            } = option;
+            group = group.child(
+                div()
+                    .id(selector)
+                    .debug_selector(move || selector.into())
+                    .max_w_full()
+                    .min_h(px(ROW_HEIGHT))
+                    .py(px(ROW_INSET - OUTLINE))
+                    .px(px(PAD - OUTLINE))
+                    .flex()
+                    .items_center()
+                    .gap(px(PAD))
+                    .border_1()
+                    .border_color(outline(focused && on))
+                    .rounded(px(RADIUS))
+                    .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(rgb(TEXT)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.pressed(Some(stop), Act::Pick(pick), window, cx);
+                        }),
+                    )
+                    .child(choice_mark(on))
+                    .child(div().min_w_0().child(label)),
+            );
+        }
+        group
+    }
+
+    /// A switch with what it switches, and a sentence under it where one
+    /// helps.
+    fn switch(
+        &mut self,
+        switch: Switch,
+        help: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let available = self.is_available(switch);
+        let on = self.is_on(switch);
+        let selector = switch.selector();
+        let row = div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .max_w_full()
+            .min_h(px(ROW_HEIGHT))
+            .py(px(ROW_INSET - OUTLINE))
+            .px(px(PAD - OUTLINE))
+            .flex()
+            .items_center()
+            .gap(px(PAD))
+            .border_1()
+            .rounded(px(RADIUS))
+            .child(switch_mark(on, available))
+            .child(div().min_w_0().child(switch.label()));
+        let row = if available {
+            let stop = Stop::Switch(switch);
+            let handle = self.stop_handle(stop, cx);
+            row.track_focus(&handle)
+                .key_context(CONTROL_CONTEXT)
+                .border_color(outline(handle.is_focused(window)))
+                .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
+                .cursor_pointer()
+                .hover(|style| style.text_color(rgb(TEXT)))
+                .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                    this.pressed(Some(stop), Act::Toggle(switch), window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.pressed(Some(stop), Act::Toggle(switch), window, cx);
+                    }),
+                )
+        } else {
+            // Shown, off, and no stop: there is nothing to switch.
+            row.border_color(transparent_black())
+                .text_color(rgb(TEXT_FAINT))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(row)
+            // The sentence starts where the words of the switch start.
+            .children(help.map(|text| prose(text).pl(px(PAD + SWITCH_WIDTH + PAD))))
+    }
+
+    /// The keys that were found on this machine, under the field they are
+    /// for. A click takes the path.
+    fn key_list(&mut self, jump: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(keys) = self.keys.clone() else {
+            return prose(t!("ssh.keys_loading").into_owned());
+        };
+        if keys.is_empty() {
+            return prose(t!("ssh.keys_none").into_owned()).debug_selector(|| "ssh-no-keys".into());
+        }
+        let prefix = if jump { "ssh-jump-key" } else { "ssh-key" };
+        let mut list = div().flex().flex_col().items_start();
+        for (index, key) in keys.iter().enumerate() {
+            let stop = Stop::Key { jump, index };
+            let handle = self.stop_handle(stop, cx);
+            let act = Act::TakeKey {
+                jump,
+                path: key.path.clone(),
+            };
+            let clicked = act.clone();
+            let selector = format!("{prefix}-{index}");
+            let name = selector.clone();
+            list = list.child(
+                div()
+                    .id(selector)
+                    .debug_selector(move || name)
+                    .track_focus(&handle)
+                    .key_context(CONTROL_CONTEXT)
+                    .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                        this.pressed(Some(stop), act.clone(), window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.pressed(Some(stop), clicked.clone(), window, cx);
+                        }),
+                    )
+                    .max_w_full()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(PAD - OUTLINE))
+                    .flex()
+                    .items_center()
+                    .gap(px(2. * PAD))
+                    .border_1()
+                    .border_color(outline(handle.is_focused(window)))
+                    .rounded(px(RADIUS))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(SURFACE_RAISED)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(TEXT))
+                            .child(file_name(&key.path)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(TEXT_SMALL))
+                            .child(key.kind.clone()),
+                    ),
+            );
+        }
+        list
+    }
+
+    /// The choice of a login and what belongs to the chosen one, for the
+    /// target or for the jump host.
+    fn login(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        jump: bool,
+        draft: &Draft,
+        choosing: Option<bool>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = self.choice(Choice::Auth { jump }, window, cx);
+        self.push(blocks, beside_labels(choice).mt(px(PAD_SMALL)));
+
+        match draft.auth_of(jump) {
+            SshAuth::Agent => {
+                let selector = if jump {
+                    "ssh-jump-auth-help"
+                } else {
+                    "ssh-auth-help"
+                };
+                let help = prose(t!("ssh.auth_agent_help").into_owned())
+                    .debug_selector(move || selector.into());
+                self.push(blocks, beside_labels(help).mt(px(PAD_SMALL)));
+            }
+            SshAuth::Key => {
+                let path = Input::key_path(jump);
+                let field = self.input(path);
+                let choose = self.button(
+                    Button {
+                        stop: Some(Stop::Choose { jump }),
+                        act: Act::Choose { jump },
+                        selector: if jump {
+                            "ssh-jump-choose-key".into()
+                        } else {
+                            "ssh-choose-key".into()
+                        },
+                        label: t!("ssh.choose_key").into_owned(),
+                        tone: Tone::Quiet,
+                    },
+                    window,
+                    cx,
+                );
+                let row = self.field_block(
+                    path,
+                    t!("ssh.auth_key").into_owned(),
+                    field,
+                    Some(choose.into_any_element()),
+                );
+                self.push(blocks, row);
+                if choosing == Some(jump) {
+                    let keys = self.key_list(jump, window, cx);
+                    self.push(blocks, beside_labels(keys).mt(px(PAD_SMALL)));
+                }
+                let passphrase = if jump {
+                    Input::JumpPassphrase
+                } else {
+                    Input::Passphrase
+                };
+                self.plain_field(blocks, passphrase, t!("ssh.passphrase").into_owned());
+                self.forget(blocks, jump, draft, window, cx);
+            }
+            SshAuth::Password => {
+                let password = if jump {
+                    Input::JumpPassword
+                } else {
+                    Input::Password
+                };
+                self.plain_field(blocks, password, t!("ssh.auth_password").into_owned());
+                self.forget(blocks, jump, draft, window, cx);
+            }
+        }
+    }
+
+    /// Under the field of a secret that is kept: the action that forgets
+    /// it, or the question whether to.
+    fn forget(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        jump: bool,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kept) = self.keeps(jump) else {
+            return;
+        };
+        let prefix = if jump {
+            "ssh-jump-forget"
+        } else {
+            "ssh-forget"
+        };
+        let question = Question::Forget {
+            id: draft.id.clone(),
+            jump,
+        };
+        let asking = self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.question == question);
+        let row = if asking {
+            self.question(
+                question,
+                t!("ssh.forget_question").into_owned(),
+                (format!("{prefix}-yes"), t!("ssh.forget").into_owned()),
+                (format!("{prefix}-no"), t!("ssh.keep").into_owned()),
+                window,
+                cx,
+            )
+        } else {
+            let label = if kept == SshAuth::Key {
+                t!("ssh.forget_passphrase").into_owned()
+            } else {
+                t!("ssh.forget_password").into_owned()
+            };
+            div().flex().child(self.button(
+                Button {
+                    stop: Some(Stop::Forget { jump }),
+                    act: Act::AskForget { jump },
+                    selector: prefix.into(),
+                    label,
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            ))
+        };
+        self.push(blocks, beside_labels(row).mt(px(PAD_SMALL)));
+    }
+
+    fn switch_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        switch: Switch,
+        help: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let switch = self.switch(switch, help, window, cx);
+        self.push(blocks, beside_labels(switch).mt(px(PAD_SMALL)));
+    }
+
+    fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
+        self.push(blocks, block().child(section_title(title)));
+    }
+
+    /// Save and Cancel, or the question whether to discard, and above them
+    /// what is to be said about a profile the core refused.
+    fn save_block(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (saving, notes) = match &self.editor {
+            Some(editor) => (editor.saving, self.refusal_notes(editor)),
+            None => (false, Vec::new()),
+        };
+        let asking = self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.question == Question::Discard);
+        let actions = if asking {
+            self.question(
+                Question::Discard,
+                t!("ssh.discard_question").into_owned(),
+                ("ssh-discard".into(), t!("ssh.discard").into_owned()),
+                (
+                    "ssh-keep-editing".into(),
+                    t!("ssh.keep_editing").into_owned(),
+                ),
+                window,
+                cx,
+            )
+        } else {
+            // While the owner has not answered, Save says so and sends
+            // nothing a second time. It stays a stop, so that the keyboard
+            // has a place to be in the meantime.
+            let save = if saving {
+                Button {
+                    stop: Some(Stop::Save),
+                    act: Act::Save,
+                    selector: "ssh-saving".into(),
+                    label: t!("ssh.saving").into_owned(),
+                    tone: Tone::Quiet,
+                }
+            } else {
+                Button {
+                    stop: Some(Stop::Save),
+                    act: Act::Save,
+                    selector: "ssh-save".into(),
+                    label: t!("ssh.save").into_owned(),
+                    tone: Tone::Main,
+                }
+            };
+            let save = self.button(save, window, cx);
+            let cancel = self.button(
+                Button {
+                    stop: Some(Stop::Cancel),
+                    act: Act::Cancel,
+                    selector: "ssh-cancel".into(),
+                    label: t!("ssh.cancel").into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            div()
+                .flex()
+                .items_center()
+                .gap(px(PAD_SMALL))
+                .child(save)
+                .child(cancel)
+        };
+        let notes = (!notes.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "ssh-not-saved".into())
+                .flex()
+                .flex_col()
+                .text_color(rgb(TEXT))
+                .children(notes.into_iter().map(|note| div().child(note)))
+        });
+        beside_labels(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(PAD))
+                .children(notes)
+                .child(actions),
+        )
+        .mt(px(3. * PAD))
+    }
+
+    /// What the page says beside Save about a refusal that no field on the
+    /// page shows: that the profile was not saved, and every problem of a
+    /// field that is not there. Empty if the fields say it all.
+    fn refusal_notes(&self, editor: &Editor) -> Vec<String> {
+        if !editor.refused {
+            return Vec::new();
+        }
+        let hidden: Vec<String> = editor
+            .problems
+            .iter()
+            .filter(|problem| !self.shows(Input::of(problem.field)))
+            .map(|problem| problem_text(*problem))
+            .collect();
+        if hidden.is_empty() && !editor.problems.is_empty() {
+            return Vec::new();
+        }
+        let mut notes = vec![t!("ssh.not_saved").into_owned()];
+        notes.extend(hidden);
+        notes
+    }
+
+    /// The editor: the fields of one profile under short headings, then
+    /// Save and Cancel.
+    fn edit(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let draft = editor.draft.clone();
+        let choosing = editor.choosing;
+
+        let title = if draft.id.is_empty() {
+            t!("ssh.new").into_owned()
+        } else {
+            t!("ssh.edit_title").into_owned()
+        };
+        let head = self.head(title, window, cx);
+        self.push(blocks, head);
+
+        self.section(blocks, t!("ssh.section_where").into_owned());
+        self.plain_field(blocks, Input::Name, t!("ssh.name").into_owned());
+        self.plain_field(blocks, Input::Host, t!("ssh.host").into_owned());
+        self.plain_field(blocks, Input::Port, t!("ssh.port").into_owned());
+        self.plain_field(blocks, Input::User, t!("ssh.user").into_owned());
+
+        self.section(blocks, t!("ssh.section_login").into_owned());
+        self.login(blocks, false, &draft, choosing, window, cx);
+
+        self.section(blocks, t!("ssh.section_jump").into_owned());
+        self.switch_block(blocks, Switch::Jump, None, window, cx);
+        if draft.jump {
+            self.plain_field(blocks, Input::JumpHost, t!("ssh.host").into_owned());
+            self.plain_field(blocks, Input::JumpPort, t!("ssh.port").into_owned());
+            self.plain_field(blocks, Input::JumpUser, t!("ssh.user").into_owned());
+            self.login(blocks, true, &draft, choosing, window, cx);
+        }
+
+        self.section(blocks, t!("ssh.section_session").into_owned());
+        self.switch_block(
+            blocks,
+            Switch::Tmux,
+            Some(t!("ssh.tmux_help").into_owned()),
+            window,
+            cx,
+        );
+        self.switch_block(blocks, Switch::AgentHost, None, window, cx);
+        // Why the switch cannot be used, where it cannot.
+        let layout_help = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
+        self.switch_block(blocks, Switch::LayoutOnHost, layout_help, window, cx);
+        self.switch_block(
+            blocks,
+            Switch::ClipboardWrite,
+            Some(t!("ssh.clipboard_help").into_owned()),
+            window,
+            cx,
+        );
+
+        self.section(blocks, t!("ssh.section_shell").into_owned());
+        let shell = self.choice(Choice::Shell, window, cx);
+        self.push(blocks, beside_labels(shell).mt(px(PAD_SMALL)));
+        if draft.shell == SshShell::Own {
+            self.plain_field(
+                blocks,
+                Input::ShellSettings,
+                t!("ssh.shell_settings").into_owned(),
+            );
+            let help = prose(t!("ssh.shell_own_help").into_owned());
+            self.push(blocks, beside_labels(help).mt(px(PAD_SMALL)));
+        }
+
+        let save = self.save_block(window, cx);
+        self.push(blocks, save);
+    }
+}
+
+/// The outline of a stop: in the colour of text where the keyboard is, not
+/// to be seen elsewhere.
+fn outline(on: bool) -> Hsla {
+    if on {
+        rgb(TEXT).into()
+    } else {
+        transparent_black()
+    }
+}
+
+/// A part of the page that lies directly in it: as wide as the column of
+/// the page, and never squeezed when the page is taller than the window.
+/// The page scrolls to such parts.
+fn bare_block() -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .max_w(px(COLUMN_WIDTH + 2. * PAD))
+}
+
+/// A block whose content keeps away from the edges of the column.
+fn block() -> Div {
+    bare_block().px(px(PAD))
+}
+
+/// The name of a field, in the first column of the editor.
+fn label_cell(label: String) -> Div {
+    div()
+        .w(px(LABEL_COLUMN))
+        .flex_none()
+        .py(px(ROW_INSET))
+        .child(label)
+}
+
+/// A block with something in the second column of the editor, where the
+/// fields are, and nothing before it.
+fn beside_labels(content: impl IntoElement) -> Div {
+    block()
+        .flex()
+        .items_start()
+        .gap(px(PAD))
+        .child(div().w(px(LABEL_COLUMN)).flex_none())
+        .child(div().flex_1().min_w_0().child(content))
+}
+
+/// A sentence that explains, in the typeface of prose.
+fn prose(text: String) -> Div {
+    div()
+        .max_w(px(PROSE_WIDTH))
+        .font_family(PROSE_FONT)
+        .text_size(px(PROSE_SIZE))
+        .line_height(px(PROSE_LINE))
+        .child(text)
+}
+
+/// The mark of an option: a frame, filled in the middle if it is the
+/// chosen one.
+fn choice_mark(on: bool) -> Div {
+    div()
+        .size(px(MARK_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(rgb(if on { TEXT } else { TEXT_MUTED }))
+        .rounded(px(RADIUS))
+        .when(on, |mark| {
+            mark.child(div().size(px(MARK_SIZE - 6.)).bg(rgb(TEXT)))
+        })
+}
+
+/// The mark of a switch: a track with a knob, on the left and hollow while
+/// it is off, on the right and filled while it is on. The state is told by
+/// place and shape, not by a colour.
+fn switch_mark(on: bool, available: bool) -> Div {
+    let colour = match (available, on) {
+        (false, _) => LINE,
+        (true, false) => TEXT_MUTED,
+        (true, true) => TEXT,
+    };
+    let knob = div()
+        .w(px(KNOB_WIDTH))
+        .h(px(SWITCH_HEIGHT - 4.))
+        .flex_none()
+        .border_1()
+        .border_color(rgb(colour))
+        .when(on, |knob| knob.bg(rgb(colour)));
+    let track = div()
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .flex_none()
+        .p(px(1.))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(rgb(colour))
+        .rounded(px(RADIUS));
+    if on {
+        track.justify_end().child(knob)
+    } else {
+        track.justify_start().child(knob)
+    }
+}
+
+/// The last part of a path.
+fn file_name(path: &str) -> String {
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+impl Focusable for SshPage {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for SshPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_question(window);
+        self.order.clear();
+        self.place.clear();
+        self.placed = 0;
+
+        let mut blocks = Vec::new();
+        if self.editor.is_some() {
+            self.edit(&mut blocks, window, cx);
+        } else {
+            self.list(&mut blocks, window, cx);
+        }
+        self.settle_keyboard(window, cx);
+
+        // The page scrolls as one, and its blocks are its only children:
+        // the scroll handle counts them the way `place` does. It sets no
+        // background: see the module documentation.
+        div()
+            .id("ssh-page")
+            .debug_selector(|| "ssh-page".into())
+            .size_full()
+            .p(px(PAD))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::previous))
+            .capture_action(cx.listener(Self::field_cancelled))
+            .capture_action(cx.listener(Self::field_submitted))
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                // A click beside the fields and buttons leaves the keyboard
+                // where it is.
+                if this.owns_keyboard(window, cx) {
+                    window.prevent_default();
+                }
+            }))
+            .font_family(MONO_FONT)
+            .text_size(px(TEXT_SIZE))
+            .line_height(px(TEXT_LINE))
+            .text_color(rgb(TEXT_MUTED))
+            .children(blocks)
+    }
+}

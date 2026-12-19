@@ -370,6 +370,8 @@ pub enum SidebarEvent {
     SettingsRequested,
     /// The user wants the page about AI.
     AiRequested,
+    /// The user wants the page with the SSH profiles.
+    SshRequested,
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
@@ -976,6 +978,12 @@ impl Render for Sidebar {
                     .children(rows),
             )
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
+            .child(Self::page_row(
+                "sidebar-ssh",
+                t!("sidebar.ssh").into_owned(),
+                SidebarEvent::SshRequested,
+                cx,
+            ))
             .child(Self::page_row(
                 "sidebar-ai",
                 t!("sidebar.ai").into_owned(),

@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mimir_ui::startup::{
-    choose_render_path, parse_arguments, settings_path, Command, Graphics, Options, Persistence,
-    RenderPath, Rendering, Settings, SettingsError,
+    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, Command, Graphics,
+    Options, Persistence, RenderPath, Rendering, Settings, SettingsError,
 };
 
 fn arguments(list: &[&str]) -> Result<Command, String> {
@@ -309,4 +309,45 @@ fn the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else() {
     );
     // Whoever asks for help gets help.
     assert_eq!(arguments(&["mcp", "--help"]), Ok(Command::Help));
+}
+
+#[test]
+fn the_data_of_mimir_lives_where_the_system_keeps_the_data_of_programs() {
+    let with = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    };
+    assert_eq!(
+        data_path(with(&[("XDG_DATA_HOME", "/data"), ("HOME", "/home/dev")])),
+        Some(PathBuf::from("/data/mimir-rs"))
+    );
+    assert_eq!(
+        data_path(with(&[("HOME", "/home/dev")])),
+        Some(PathBuf::from("/home/dev/.local/share/mimir-rs"))
+    );
+    // A place that is not a full path is no place.
+    assert_eq!(
+        data_path(with(&[("XDG_DATA_HOME", "data"), ("HOME", "/home/dev")])),
+        Some(PathBuf::from("/home/dev/.local/share/mimir-rs"))
+    );
+    assert_eq!(data_path(with(&[("HOME", "relative")])), None);
+    assert_eq!(data_path(with(&[])), None);
+}
+
+#[test]
+fn the_socket_of_mimirs_own_tmux_is_where_tmux_puts_it() {
+    let nothing = |_: &str| None;
+    assert_eq!(
+        tmux_socket(nothing, 1000),
+        PathBuf::from("/tmp/tmux-1000/mimir")
+    );
+    let elsewhere = |name: &str| (name == "TMUX_TMPDIR").then(|| "/run/user/1000".to_owned());
+    assert_eq!(
+        tmux_socket(elsewhere, 1000),
+        PathBuf::from("/run/user/1000/tmux-1000/mimir")
+    );
 }

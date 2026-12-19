@@ -72,6 +72,29 @@ impl Profiles {
         }
     }
 
+    /// The profile with this id, checked as if it came from a client. One
+    /// that is not there, was deleted or would not pass the check is
+    /// refused: nothing of it reaches a command line.
+    pub(crate) fn get(&self, id: &str) -> Result<SshProfile, Response> {
+        let store = self.store()?;
+        let missing = || invalid("there is no profile with this id");
+        let entry = match store.get::<SshProfile>(KIND, id) {
+            Ok(Some(entry)) if entry.deleted.is_none() => entry,
+            Ok(_) | Err(StoreError::InvalidId) | Err(StoreError::Damaged { .. }) => {
+                return Err(missing())
+            }
+            Err(failure) => return Err(unavailable(failure.to_string())),
+        };
+        let stored = entry.value.map(|profile| SshProfile {
+            id: entry.id,
+            ..profile
+        });
+        match stored.as_ref().map(check) {
+            Some(Ok(profile)) if stored.as_ref() == Some(&profile) => Ok(profile),
+            _ => Err(missing()),
+        }
+    }
+
     /// Stores a profile after checking it.
     pub(crate) fn save(&self, profile: &SshProfile) -> Response {
         let store = match self.store() {

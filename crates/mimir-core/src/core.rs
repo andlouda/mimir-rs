@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,10 +11,12 @@ use mimir_proto::{ErrorCode, Event, HostCapabilities, PaneId, Request, Response}
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{Host, HostError, LocalHost, SessionSpec};
+use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
 use crate::pane::{self, Closing, Command, PaneHandle};
 use crate::profiles::Profiles;
 use crate::pty::PtySize;
+use crate::ssh::{SshClient, SshHost};
+use mimir_proto::ssh::SshProfile;
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -41,6 +44,10 @@ pub struct CoreOptions {
     /// Where the user's private SSH keys are looked for, to offer them for
     /// a profile. Without it none are offered.
     pub ssh_directory: Option<PathBuf>,
+    /// The `ssh` program for the hosts of the profiles, with the place for
+    /// the sockets of its shared connections. Without it no pane is opened
+    /// on a host.
+    pub ssh: Option<SshClient>,
 }
 
 /// Mimir's own tmux server: never the one the user works with.
@@ -78,6 +85,7 @@ impl Default for CoreOptions {
             tmux: TmuxServer::default(),
             data: None,
             ssh_directory: None,
+            ssh: None,
         }
     }
 }
@@ -89,8 +97,14 @@ impl CoreOptions {
         let shell = std::env::var_os("SHELL")
             .map(PathBuf::from)
             .filter(|shell| shell.is_absolute() && shell.is_file());
+        // The sockets of shared SSH connections live where the system keeps
+        // what belongs to this login and goes with it.
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|runtime| runtime.is_absolute());
         Self {
             shell: shell.unwrap_or_else(|| PathBuf::from("/bin/sh")),
+            ssh: runtime.map(|runtime| SshClient::for_user(runtime.join("mimir-rs").join("ssh"))),
             ..Self::default()
         }
     }
@@ -98,6 +112,13 @@ impl CoreOptions {
 
 enum Envelope {
     Request(Request, oneshot::Sender<Response>),
+    /// A profile was read from the disk for a pane on its host; the core
+    /// goes on with it where it left the request.
+    OpenOnHost {
+        profile: Box<SshProfile>,
+        size: PtySize,
+        reply: oneshot::Sender<Response>,
+    },
     Stop(oneshot::Sender<()>),
 }
 
@@ -126,6 +147,9 @@ impl Core {
         let (envelopes, receiver) = mpsc::channel(REQUEST_QUEUE);
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
         let state = State {
+            back: envelopes.downgrade(),
+            ssh_hosts: HashMap::new(),
+            retired: Vec::new(),
             profiles: Profiles::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             options,
@@ -195,6 +219,15 @@ fn error(code: ErrorCode, message: impl Into<String>) -> Response {
 
 struct State {
     options: CoreOptions,
+    /// The way back into the core's own queue, for work that left it to
+    /// read the disk. It does not keep the core alive.
+    back: mpsc::WeakSender<Envelope>,
+    /// The hosts that panes were opened on, by the id of their profile,
+    /// each with the profile it was made from.
+    ssh_hosts: HashMap<String, (SshProfile, Arc<SshHost>)>,
+    /// Hosts whose profile has changed since. Their connections are ended
+    /// with the others.
+    retired: Vec<Arc<SshHost>>,
     /// The SSH profiles on disk.
     profiles: Profiles,
     ssh_directory: Option<PathBuf>,
@@ -211,6 +244,13 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
     let done = loop {
         match envelopes.recv().await {
             Some(Envelope::Request(request, reply)) => state.handle(request, reply),
+            Some(Envelope::OpenOnHost {
+                profile,
+                size,
+                reply,
+            }) => {
+                let _ = reply.send(state.open_on_host(*profile, size));
+            }
             Some(Envelope::Stop(done)) => break Some(done),
             // The last handle is gone.
             None => break None,
@@ -228,6 +268,16 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
         .collect();
     for closed in closing {
         let _ = closed.await;
+    }
+    // No connection is left behind: what was shared ends with the core.
+    // Programs in tmux sessions on a host do not hang on it.
+    let hosts = state
+        .ssh_hosts
+        .into_values()
+        .map(|(_, host)| host)
+        .chain(state.retired);
+    for host in hosts {
+        host.disconnect().await;
     }
     if let Some(done) = done {
         let _ = done.send(());
@@ -328,6 +378,50 @@ impl State {
                 });
                 return;
             }
+            Request::OpenSshPane {
+                profile,
+                columns,
+                rows,
+            } => {
+                if let Err(response) = check_size(columns, rows) {
+                    let _ = reply.send(response);
+                    return;
+                }
+                // The profile is read from the disk away from the core, and
+                // the core takes up the request again when it is there.
+                let profiles = self.profiles.clone();
+                let back = self.back.clone();
+                tokio::spawn(async move {
+                    let read = tokio::task::spawn_blocking(move || profiles.get(&profile));
+                    let profile = match read.await {
+                        Ok(Ok(profile)) => Box::new(profile),
+                        Ok(Err(response)) => {
+                            let _ = reply.send(response);
+                            return;
+                        }
+                        Err(_) => {
+                            let _ = reply.send(error(
+                                ErrorCode::Unavailable,
+                                "the profile could not be read",
+                            ));
+                            return;
+                        }
+                    };
+                    let size = PtySize { columns, rows };
+                    // A core that has stopped answers nothing: the reply
+                    // goes with the message, and the client hears that.
+                    if let Some(back) = back.upgrade() {
+                        let _ = back
+                            .send(Envelope::OpenOnHost {
+                                profile,
+                                size,
+                                reply,
+                            })
+                            .await;
+                    }
+                });
+                return;
+            }
             Request::ListProfiles {} => {
                 let profiles = self.profiles.clone();
                 answer_later(reply, move || profiles.list());
@@ -396,12 +490,20 @@ impl State {
             size: PtySize { columns, rows },
             scrollback: self.options.scrollback,
         };
-        let (backend, backend_events) = match self.host.open(spec) {
-            Ok(opened) => opened.into_parts(),
+        let pane = match self.host.open(spec) {
+            Ok(opened) => self.adopt(opened, columns, rows),
             Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
             Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
         };
+        if let Some(session) = session {
+            self.sessions.insert(pane, session);
+        }
+        Response::PaneOpened { pane }
+    }
 
+    /// Gives a program that a host started a pane of its own.
+    fn adopt(&mut self, opened: Session, columns: u16, rows: u16) -> PaneId {
+        let (backend, backend_events) = opened.into_parts();
         let options = TerminalOptions {
             scrollback: self.options.scrollback,
             ..TerminalOptions::default()
@@ -411,10 +513,60 @@ impl State {
         self.next_pane += 1;
         let handle = pane::start(pane, terminal, backend, backend_events, self.events.clone());
         self.panes.insert(pane, handle);
-        if let Some(session) = session {
-            self.sessions.insert(pane, session);
+        pane
+    }
+
+    /// Opens a pane with a shell on the host of a profile. The first pane
+    /// of a host logs in in its own terminal; the later ones share its
+    /// connection.
+    fn open_on_host(&mut self, profile: SshProfile, size: PtySize) -> Response {
+        let Some(client) = self.options.ssh.clone() else {
+            return error(
+                ErrorCode::Unavailable,
+                "the core was started without a place for SSH connections",
+            );
+        };
+        // The sockets of the connections are for the user alone.
+        let made = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&client.control_directory);
+        if let Err(failure) = made {
+            return error(
+                ErrorCode::Unavailable,
+                format!("no place for SSH connections: {failure}"),
+            );
         }
-        Response::PaneOpened { pane }
+        let host = match self.ssh_hosts.get(&profile.id) {
+            Some((known, host)) if *known == profile => Arc::clone(host),
+            _ => {
+                let host = match SshHost::new(profile.clone(), client) {
+                    Ok(host) => Arc::new(host),
+                    Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
+                };
+                // A profile that has changed gets a connection of its own;
+                // the old one is not used for it and ends with the core.
+                let before = self
+                    .ssh_hosts
+                    .insert(profile.id.clone(), (profile, Arc::clone(&host)));
+                self.retired.extend(before.map(|(_, host)| host));
+                host
+            }
+        };
+        let spec = SessionSpec {
+            session: None,
+            command: None,
+            directory: None,
+            size,
+            scrollback: self.options.scrollback,
+        };
+        match host.open(spec) {
+            Ok(opened) => Response::PaneOpened {
+                pane: self.adopt(opened, size.columns, size.rows),
+            },
+            Err(HostError::Spawn(message)) => error(ErrorCode::Spawn, message),
+            Err(refused) => error(ErrorCode::Invalid, refused.to_string()),
+        }
     }
 }
 

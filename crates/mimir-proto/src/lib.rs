@@ -122,6 +122,15 @@ pub enum Request {
     /// The private keys on this machine a profile can name: where they
     /// are and of what kind, never what is in them.
     ListKeys {},
+    /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
+    /// asks on the way (an unknown host key, a passphrase, a password) is
+    /// asked in that pane.
+    OpenSshPane {
+        /// The id of the profile.
+        profile: String,
+        columns: u16,
+        rows: u16,
+    },
 }
 
 /// Why a request was not carried out.

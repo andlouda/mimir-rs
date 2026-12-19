@@ -13,7 +13,9 @@ use gpui::{
     point, px, size, Bounds, Entity, Focusable, Modifiers, Pixels, ScrollDelta, ScrollEvent,
     TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_ui::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
+use mimir_ui::settings_page::{
+    self, place_key, Place, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent,
+};
 use mimir_ui::shortcuts;
 use mimir_ui::startup::{Persistence, Rendering};
 use mimir_ui::theme::ROW_HEIGHT;
@@ -46,6 +48,24 @@ fn other_installation() -> SettingsInfo {
         rendering: Rendering::Software,
         software: true,
         persistence: Persistence::None,
+        places: vec![
+            Place {
+                kind: PlaceKind::Layout,
+                path: PathBuf::from("/home/user/.local/state/mimir-rs/layout.json"),
+            },
+            Place {
+                kind: PlaceKind::Profiles,
+                path: PathBuf::from("/home/user/.local/share/mimir-rs"),
+            },
+            Place {
+                kind: PlaceKind::TmuxSocket,
+                path: PathBuf::from("/tmp/tmux-1000/mimir"),
+            },
+            Place {
+                kind: PlaceKind::SshSockets,
+                path: PathBuf::from("/run/user/1000/mimir-rs/ssh"),
+            },
+        ],
     }
 }
 
@@ -313,4 +333,59 @@ fn a_page_longer_than_its_room_scrolls_with_the_wheel(cx: &mut TestAppContext) {
         "the page is at its top again: {again:?}, at first {before:?}"
     );
     assert_eq!(*events.borrow(), [], "scrolling asks for nothing");
+}
+
+#[gpui::test]
+fn the_page_lists_every_place_where_mimir_keeps_something(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, other_installation());
+
+    // One row per place, in the order given, below the installation.
+    let file = file_row(cx);
+    let mut above = file;
+    for index in 0..4 {
+        let name: &'static str = Box::leak(format!("settings-place-{index}").into_boxed_str());
+        let row = cx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("no row for place {index}"));
+        assert!(row.top() >= above.bottom() - px(0.5), "place {index}");
+        assert!(row.size.height >= px(ROW_HEIGHT));
+        above = row;
+    }
+    assert!(cx.debug_bounds("settings-place-4").is_none());
+    // And the sentence that says what is in none of them.
+    assert!(cx.debug_bounds("settings-places-note").is_some());
+}
+
+#[gpui::test]
+fn an_installation_without_known_places_shows_no_empty_list(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open(cx, SettingsInfo::default());
+
+    assert!(cx.debug_bounds("settings-place-0").is_none());
+    assert!(cx.debug_bounds("settings-places-note").is_none());
+}
+
+#[test]
+fn every_place_says_in_both_languages_what_is_kept_there() {
+    let kinds = [
+        PlaceKind::Layout,
+        PlaceKind::Profiles,
+        PlaceKind::TmuxSocket,
+        PlaceKind::SshSockets,
+    ];
+    for locale in ["en", "de"] {
+        let texts: Vec<String> = kinds
+            .into_iter()
+            .map(|kind| mimir_ui::text(place_key(kind), locale))
+            .collect();
+        for text in &texts {
+            assert!(!text.starts_with("settings."), "{locale}: {text}");
+            assert!(text.len() > 20, "{locale}: {text}");
+        }
+        let mut different = texts.clone();
+        different.dedup();
+        assert_eq!(different.len(), kinds.len(), "{locale}");
+    }
+    // Profiles never hold a password, and the page says so where they are.
+    let profiles = mimir_ui::text(place_key(PlaceKind::Profiles), "en");
+    assert!(profiles.contains("no password"), "{profiles}");
 }

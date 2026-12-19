@@ -1157,3 +1157,21 @@ fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext
     }
     assert!(cx.debug_bounds("sidebar-digit-3").is_none());
 }
+
+#[gpui::test]
+fn the_way_to_the_ssh_profiles_stands_above_the_page_about_ai(cx: &mut TestAppContext) {
+    let (_sidebar, cx, events) = open(cx, overview());
+
+    let ssh = cx
+        .debug_bounds("sidebar-ssh")
+        .expect("the row for SSH was painted");
+    let ai = cx
+        .debug_bounds("sidebar-ai")
+        .expect("the row for the page about AI was painted");
+
+    assert!(near(ssh.bottom(), ai.top()));
+    assert_eq!(ssh.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+
+    click(cx, ssh);
+    assert_eq!(*events.borrow(), [SidebarEvent::SshRequested]);
+}

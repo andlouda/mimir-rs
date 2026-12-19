@@ -15,6 +15,7 @@
 //! terminal goes to `ssh` and nowhere else.
 
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -149,7 +150,20 @@ impl SshHost {
         for file in files.into_iter().flatten() {
             option_path(file)?;
         }
-        let socket = option_path(&client.control_directory.join(&profile.id))?;
+        // The name of the socket says which profile it belongs to and how
+        // that profile connects: a profile that was changed does not find
+        // the connection that was made before the change.
+        let mut how = std::collections::hash_map::DefaultHasher::new();
+        (
+            &profile.host,
+            profile.port,
+            &profile.user,
+            format!("{:?}", profile.auth),
+            &profile.key_path,
+        )
+            .hash(&mut how);
+        let name = format!("{}-{:016x}", profile.id, how.finish());
+        let socket = option_path(&client.control_directory.join(name))?;
         Ok(Self {
             profile,
             client,

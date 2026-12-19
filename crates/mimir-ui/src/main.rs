@@ -1,5 +1,6 @@
 //! The Mimir program: one window with a workspace, and the core behind it.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -19,10 +20,10 @@ use mimir_proto::{
 use mimir_ui::ai_page::AiInfo;
 use mimir_ui::client::CoreClient;
 use mimir_ui::layout::{layout_path, Layout};
-use mimir_ui::settings_page::SettingsInfo;
+use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
-    choose_render_path, parse_arguments, settings_path, Command, Graphics, Persistence, RenderPath,
-    Settings,
+    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, Command, Graphics,
+    Persistence, RenderPath, Settings,
 };
 use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
@@ -84,6 +85,18 @@ fn main() -> ExitCode {
     };
     let rendering = options.rendering.unwrap_or(settings.rendering);
     let mut core_options = CoreOptions::from_environment();
+    // What the core keeps lives with the data of the user's programs, and
+    // the keys it offers for a profile are looked for where ssh has them.
+    core_options.data = data_path(variable);
+    core_options.ssh_directory = variable("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".ssh"));
+    let data_directory = core_options.data.clone();
+    let ssh_sockets = core_options
+        .ssh
+        .as_ref()
+        .map(|ssh| ssh.control_directory.clone());
     let mut software = false;
     match choose_render_path(rendering, &Graphics::detect(Path::new("/"))) {
         Ok(RenderPath::Gpu) => {}
@@ -168,6 +181,22 @@ fn main() -> ExitCode {
         Persistence::Tmux => layout_path(variable),
         Persistence::None => None,
     };
+    // Every place where this run keeps something, for the settings page:
+    // nobody should have to search the disk to know.
+    let mut places = Vec::new();
+    let mut place = |kind: PlaceKind, path: Option<PathBuf>| {
+        places.extend(path.map(|path| Place { kind, path }));
+    };
+    place(PlaceKind::Layout, layout_file.clone());
+    place(PlaceKind::Profiles, data_directory);
+    if settings.persistence == Persistence::Tmux {
+        let user = std::fs::metadata("/proc/self").map(|own| own.uid()).ok();
+        place(
+            PlaceKind::TmuxSocket,
+            user.map(|user| tmux_socket(variable, user)),
+        );
+    }
+    place(PlaceKind::SshSockets, ssh_sockets);
     let layout = match layout_file.as_deref().map(Layout::load) {
         Some(Ok(layout)) => layout,
         Some(Err(error)) => {
@@ -192,6 +221,7 @@ fn main() -> ExitCode {
             rendering,
             software,
             persistence: settings.persistence,
+            places,
         },
         layout_file,
         layout,

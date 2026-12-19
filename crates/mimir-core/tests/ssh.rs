@@ -17,8 +17,9 @@ use std::time::Duration;
 use mimir_core::host::{Capabilities, Host, HostError, Session, SessionSpec};
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
+use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshAuth, SshProfile};
-use mimir_proto::Exit;
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -167,19 +168,20 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // The shared connection of the test, then the server and what is in
-        // its group: only what this test started.
-        let _ = Command::new("ssh")
-            .args(["-F", "/dev/null", "-o"])
-            .arg(format!(
-                "ControlPath={}",
-                self.path("control")
-                    .join("0123456789abcdef0123456789abcdef")
-                    .display()
-            ))
-            .args(["-O", "exit", "--", "127.0.0.1"])
-            .stderr(Stdio::null())
-            .status();
+        // The shared connections of the test, then the server and what is
+        // in its group: only what this test started.
+        let sockets = std::fs::read_dir(self.path("control"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        for socket in sockets {
+            let _ = Command::new("ssh")
+                .args(["-F", "/dev/null", "-o"])
+                .arg(format!("ControlPath={}", socket.path().display()))
+                .args(["-O", "exit", "--", "127.0.0.1"])
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = Command::new("kill")
             .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
             .stderr(Stdio::null())
@@ -661,4 +663,219 @@ fn values_that_ssh_would_read_as_something_else_are_refused() {
         let refused = SshHost::new(good.clone(), client);
         assert!(matches!(refused, Err(HostError::Invalid(_))), "{directory}");
     }
+}
+
+/// A core that keeps its data in `data` and reaches hosts with the test's
+/// own ssh client.
+fn core_for(server: &Server, data: &Path) -> (Core, tokio::sync::mpsc::Receiver<Event>) {
+    Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(data.to_owned()),
+        ssh: Some(server.client()),
+        ..CoreOptions::default()
+    })
+}
+
+/// Stores the profile of the test server in the core; the core gives the id.
+async fn stored_profile(core: &Core, server: &Server) -> SshProfile {
+    let profile = Box::new(SshProfile {
+        id: String::new(),
+        ..server.profile()
+    });
+    match core.request(Request::SaveProfile { profile }).await {
+        Response::ProfileSaved { profile } => *profile,
+        other => panic!("not saved: {other:?}"),
+    }
+}
+
+/// Reads the events of the core until this pane has printed `needle`.
+async fn printed(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId, needle: &str) {
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                output.extend_from_slice(&bytes);
+                if String::from_utf8_lossy(&output).contains(needle) {
+                    return;
+                }
+            }
+            Ok(Some(_)) => {}
+            other => panic!(
+                "waiting for {needle:?}, got {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+async fn open_on_host(core: &Core, profile: &str) -> Response {
+    let request = Request::OpenSshPane {
+        profile: profile.to_owned(),
+        columns: 100,
+        rows: 30,
+    };
+    timeout(PATIENCE, core.request(request))
+        .await
+        .expect("an answer in time")
+}
+
+#[tokio::test]
+async fn the_core_opens_panes_on_the_host_of_a_profile_over_one_connection() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+
+    let Response::PaneOpened { pane: first } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let typed = Request::Input {
+        pane: first,
+        bytes: b"echo on-the-$((40 + 2))-host\n".to_vec(),
+    };
+    assert_eq!(core.request(typed).await, Response::Done);
+    printed(&mut events, first, "on-the-42-host").await;
+    assert_eq!(server.logins(), 1);
+
+    // A second pane of the same profile shares the connection.
+    let Response::PaneOpened { pane: second } = open_on_host(&core, &profile.id).await else {
+        panic!("no second pane");
+    };
+    assert_ne!(first, second);
+    let typed = Request::Input {
+        pane: second,
+        bytes: b"echo second-$((40 + 2))\n".to_vec(),
+    };
+    assert_eq!(core.request(typed).await, Response::Done);
+    printed(&mut events, second, "second-42").await;
+    assert_eq!(server.logins(), 1, "nobody logged in a second time");
+
+    // The core does not leave a connection behind when it stops.
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    let left = std::fs::read_dir(server.path("control")).unwrap().count();
+    assert_eq!(left, 0, "no socket of a shared connection is left");
+}
+
+#[tokio::test]
+async fn a_pane_for_a_profile_that_is_not_there_is_refused_and_nothing_is_started() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, _events) = core_for(&server, data.path());
+    let kept = stored_profile(&core, &server).await;
+    let gone = stored_profile(&core, &server).await;
+    core.request(Request::DeleteProfile {
+        id: gone.id.clone(),
+    })
+    .await;
+
+    for id in [
+        gone.id.as_str(),
+        "ffffffffffffffffffffffffffffffff",
+        "../../etc/passwd",
+        "",
+    ] {
+        let refused = open_on_host(&core, id).await;
+        assert!(
+            matches!(
+                refused,
+                Response::Error {
+                    code: ErrorCode::Invalid,
+                    ..
+                }
+            ),
+            "{id:?}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        core.request(Request::ListPanes {}).await,
+        Response::Panes { panes: vec![] }
+    );
+    assert_eq!(server.logins(), 0);
+    // A size no terminal has is refused before anything else.
+    let request = Request::OpenSshPane {
+        profile: kept.id,
+        columns: 0,
+        rows: 30,
+    };
+    let refused = core.request(request).await;
+    assert!(matches!(
+        refused,
+        Response::Error {
+            code: ErrorCode::Invalid,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn a_profile_that_was_changed_is_not_reached_over_the_old_connection() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo first-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "first-42").await;
+
+    // The profile now names a key the server does not know. A pane opened
+    // after that must log in anew and fail, not ride on the connection
+    // that was made with the old key.
+    let changed = Box::new(SshProfile {
+        key_path: server.path("host_key").to_string_lossy().into_owned(),
+        ..profile.clone()
+    });
+    let saved = core
+        .request(Request::SaveProfile { profile: changed })
+        .await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+    let Response::PaneOpened { pane: denied } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+
+    printed(&mut events, denied, "Permission denied").await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_core_without_a_place_for_connections_refuses_panes_on_hosts() {
+    let data = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(data.path().to_owned()),
+        ..CoreOptions::default()
+    });
+    let profile = Box::new(SshProfile {
+        host: "example.invalid".to_owned(),
+        user: "dev".to_owned(),
+        ..SshProfile::default()
+    });
+    let Response::ProfileSaved { profile } = core.request(Request::SaveProfile { profile }).await
+    else {
+        panic!("not saved");
+    };
+
+    let refused = open_on_host(&core, &profile.id).await;
+
+    assert!(
+        matches!(
+            refused,
+            Response::Error {
+                code: ErrorCode::Unavailable,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
 }

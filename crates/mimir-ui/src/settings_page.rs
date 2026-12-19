@@ -70,6 +70,40 @@ pub struct SettingsInfo {
     pub software: bool,
     /// What keeps the programs of the panes alive when Mimir is closed.
     pub persistence: Persistence,
+    /// Every place on this machine where Mimir keeps something: files,
+    /// directories and sockets. The page lists them so that nobody has to
+    /// search the disk to know what Mimir stores.
+    pub places: Vec<Place>,
+}
+
+/// A place where Mimir keeps something, and what it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub kind: PlaceKind,
+    pub path: PathBuf,
+}
+
+/// What is kept at a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// The arrangement of the window.
+    Layout,
+    /// The SSH profiles, one entry each.
+    Profiles,
+    /// The socket of Mimir's own tmux server.
+    TmuxSocket,
+    /// The sockets of shared SSH connections.
+    SshSockets,
+}
+
+/// The key of the text that says what is kept at a place.
+pub fn place_key(kind: PlaceKind) -> &'static str {
+    match kind {
+        PlaceKind::Layout => "settings.place_layout",
+        PlaceKind::Profiles => "settings.place_profiles",
+        PlaceKind::TmuxSocket => "settings.place_tmux",
+        PlaceKind::SshSockets => "settings.place_ssh",
+    }
 }
 
 /// What the page asks of its owner.
@@ -181,6 +215,45 @@ impl SettingsPage {
             value_row(t!("settings.file").into_owned(), file, file_colour)
                 .debug_selector(|| "settings-file".into()),
         ]
+    }
+}
+
+impl SettingsPage {
+    /// The section that lists every place where Mimir keeps something:
+    /// the path, and under it what is kept there. Nothing if no place is
+    /// known.
+    fn places(&self) -> Vec<Div> {
+        if self.info.places.is_empty() {
+            return Vec::new();
+        }
+        let mut children = vec![section_title(t!("settings.places").into_owned())];
+        for (index, place) in self.info.places.iter().enumerate() {
+            let what = t!(place_key(place.kind)).into_owned();
+            children.push(
+                div()
+                    .min_h(px(ROW_HEIGHT))
+                    .py(px(ROW_INSET))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_color(rgb(TEXT))
+                            .child(place.path.display().to_string()),
+                    )
+                    .child(div().text_color(rgb(TEXT_MUTED)).child(what))
+                    .debug_selector(move || format!("settings-place-{index}")),
+            );
+        }
+        children.push(
+            div()
+                .py(px(ROW_INSET))
+                .font_family(PROSE_FONT)
+                .text_size(px(PROSE_SIZE))
+                .line_height(px(PROSE_LINE))
+                .child(t!("settings.places_note").into_owned())
+                .debug_selector(|| "settings-places-note".into()),
+        );
+        children
     }
 }
 
@@ -360,7 +433,8 @@ impl Render for SettingsPage {
             .children(shortcut_groups())
             .child(section_title(t!("settings.installation").into_owned()))
             .children(self.installation())
-            .child(file_hint());
+            .child(file_hint())
+            .children(self.places());
         // The page scrolls as one. It sets no background: see the module
         // documentation.
         div()

@@ -27,6 +27,7 @@ use crate::layout::{self, Layout};
 use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{self, AgentRow, DirectoryGroup, HostGroup, Overview, Sidebar, SidebarEvent};
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
+use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
 use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::theme;
@@ -50,6 +51,8 @@ actions!(
         ZoomPane,
         /// Shows the page with the settings in the place of the panes.
         OpenSettings,
+        /// Shows the page with the SSH profiles in the place of the panes.
+        OpenSsh,
         /// Give the keyboard to the pane with this digit in the sidebar.
         Pane1,
         Pane2,
@@ -106,8 +109,10 @@ pub fn init(cx: &mut App) {
     sidebar::init(cx);
     settings_page::init(cx);
     ai_page::init(cx);
+    ssh_page::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
         // With Shift a digit key arrives on Linux as the sign above the
         // digit; `digit_of_shifted_key` takes care of that. Alt and a digit
         // work on every layout that has its digits without Shift.
@@ -317,6 +322,17 @@ pub struct Workspace {
     /// the two pages one is shown at a time.
     ai: Option<(Entity<AiPage>, Subscription)>,
     ai_info: AiInfo,
+    /// The page with the SSH profiles. Once opened it lives on, so that
+    /// what was typed into it stays; `ssh_shown` says whether it is in the
+    /// place of the panes right now.
+    ssh: Option<(Entity<SshPage>, Subscription)>,
+    ssh_shown: bool,
+    /// The profiles as the core listed them last, for what a host is
+    /// called.
+    profiles: Vec<mimir_proto::ssh::SshProfile>,
+    /// What the sidebar calls the host of a pane that is not on this
+    /// machine.
+    pane_hosts: HashMap<PaneId, String>,
     focus_handle: FocusHandle,
 }
 
@@ -362,6 +378,10 @@ impl Workspace {
             settings: None,
             settings_info: SettingsInfo::default(),
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
+            ssh: None,
+            ssh_shown: false,
+            profiles: Vec::new(),
+            pane_hosts: HashMap::new(),
             ai: None,
             ai_info: AiInfo::default(),
             focus_handle: cx.focus_handle(),
@@ -444,6 +464,17 @@ impl Workspace {
     /// and Shift.
     pub fn set_keyboard_layout(&mut self, name: &str) {
         self.keyboard_layout = name.to_owned();
+    }
+
+    /// Whether the page with the SSH profiles is shown in the place of the
+    /// panes.
+    pub fn ssh_shown(&self) -> bool {
+        self.ssh_shown
+    }
+
+    /// The page with the SSH profiles, once it was opened.
+    pub fn ssh_page(&self) -> Option<&Entity<SshPage>> {
+        self.ssh.as_ref().map(|(page, _)| page)
     }
 
     /// Whether the page about AI is shown in the place of the panes.
@@ -731,6 +762,7 @@ impl Workspace {
         }
         self.minimized.retain(|entry| entry.pane != id);
         self.sessions.remove(&id);
+        self.pane_hosts.remove(&id);
         if self.zoomed == Some(id) {
             self.zoomed = None;
         }
@@ -767,6 +799,7 @@ impl Workspace {
             // place of the panes goes.
             self.settings = None;
             self.ai = None;
+            self.ssh_shown = false;
             // Another pane than the zoomed one is to be seen.
             if self.zoomed.is_some_and(|zoomed| zoomed != id) {
                 self.zoomed = None;
@@ -782,6 +815,7 @@ impl Workspace {
     /// programs run on behind it.
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai = None;
+        self.ssh_shown = false;
         if self.settings.is_none() {
             let info = self.settings_info.clone();
             let page = cx.new(|cx| SettingsPage::new(info, cx));
@@ -806,6 +840,7 @@ impl Workspace {
     /// Shows the page about AI in the place of the panes.
     fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
+        self.ssh_shown = false;
         if self.ai.is_none() {
             let info = self.ai_info;
             let page = cx.new(|cx| AiPage::new(info, cx));
@@ -828,7 +863,8 @@ impl Workspace {
     /// Goes back from a page to the panes; the pane that had the keyboard
     /// has it again.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_none() && self.ai.take().is_none() {
+        let ssh = std::mem::take(&mut self.ssh_shown);
+        if self.settings.take().is_none() && self.ai.take().is_none() && !ssh {
             return;
         }
         self.ai = None;
@@ -841,6 +877,191 @@ impl Workspace {
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings(window, cx);
+    }
+
+    fn open_ssh(&mut self, _: &OpenSsh, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_ssh(window, cx);
+    }
+
+    /// Shows the page with the SSH profiles in the place of the panes and
+    /// asks the core for them: the list is the core's.
+    fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.ai = None;
+        if self.ssh.is_none() {
+            let page = cx.new(SshPage::new);
+            let events = cx.subscribe_in(&page, window, Self::handle_ssh_event);
+            self.ssh = Some((page, events));
+        }
+        self.ssh_shown = true;
+        self.drag = None;
+        self.hovered = None;
+        if let Some((page, _)) = &self.ssh {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        self.load_profiles(window, cx);
+        cx.notify();
+    }
+
+    /// Asks the core for the profiles and hands them to the page.
+    fn load_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::ListProfiles {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                match response {
+                    Response::Profiles { profiles, damaged } => {
+                        if damaged > 0 {
+                            this.notice =
+                                Some(t!("notice.profiles_damaged", count = damaged).into_owned());
+                        }
+                        this.profiles = profiles.clone();
+                        if let Some((page, _)) = &this.ssh {
+                            // No secret is kept yet, for any profile.
+                            page.update(cx, |page, cx| page.set_profiles(profiles, Vec::new(), cx));
+                        }
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn handle_ssh_event(
+        &mut self,
+        _page: &Entity<SshPage>,
+        event: &SshPageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SshPageEvent::Closed => self.close_settings(window, cx),
+            SshPageEvent::ConnectRequested { id } => self.connect(id.clone(), window, cx),
+            SshPageEvent::SaveRequested(request) => self.save_profile(request, window, cx),
+            SshPageEvent::DeleteRequested { id } => {
+                let response = self.client.send(Request::DeleteProfile { id: id.clone() });
+                cx.spawn_in(window, async move |this, cx| {
+                    let response = response.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Response::Error { message, .. } = response {
+                            this.notice =
+                                Some(t!("notice.open_failed", reason = message).into_owned());
+                        }
+                        this.load_profiles(window, cx);
+                    });
+                })
+                .detach();
+            }
+            SshPageEvent::KeysRequested => {
+                let response = self.client.send(Request::ListKeys {});
+                cx.spawn_in(window, async move |this, cx| {
+                    let keys = match response.await {
+                        Response::Keys { keys } => keys,
+                        _ => Vec::new(),
+                    };
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        if let Some((page, _)) = &this.ssh {
+                            page.update(cx, |page, cx| page.set_keys(keys, cx));
+                        }
+                    });
+                })
+                .detach();
+            }
+            // Nothing is kept yet, so there is nothing to forget.
+            SshPageEvent::ForgetSecretRequested { .. } => {}
+        }
+    }
+
+    /// Hands a profile to the core, which checks and stores it. A password
+    /// or passphrase typed with it goes nowhere: the core cannot keep
+    /// secrets yet, and the user is told so instead of believing it was.
+    fn save_profile(&mut self, request: &SaveRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if request.secret.is_some() || request.jump_secret.is_some() {
+            self.notice = Some(t!("notice.secret_not_kept").into_owned());
+        }
+        let response = self.client.send(Request::SaveProfile {
+            profile: Box::new(request.profile.clone()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(page) = this.ssh_page().cloned() else {
+                    return;
+                };
+                match response {
+                    Response::ProfileSaved { .. } => {
+                        page.update(cx, |page, cx| page.save_done(cx));
+                        this.load_profiles(window, cx);
+                    }
+                    Response::ProfileRefused { problems } => {
+                        page.update(cx, |page, cx| page.save_refused(problems, cx));
+                    }
+                    other => {
+                        let reason = match other {
+                            Response::Error { message, .. } => message,
+                            _ => String::new(),
+                        };
+                        this.notice =
+                            Some(t!("notice.profile_not_saved", reason = reason).into_owned());
+                        page.update(cx, |page, cx| page.save_refused(Vec::new(), cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a pane with a shell on the host of a profile. What `ssh` asks
+    /// on the way is asked in that pane.
+    fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let label = self
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.label())
+            .unwrap_or_default();
+        let Some(page) = self.ssh_page().cloned() else {
+            return;
+        };
+        page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
+        let response = self.client.send(Request::OpenSshPane {
+            profile: id.clone(),
+            columns: FIRST_COLUMNS,
+            rows: FIRST_ROWS,
+        });
+        self.awaited += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.awaited = this.awaited.saturating_sub(1);
+                page.update(cx, |page, cx| page.set_connecting(&id, false, cx));
+                match response {
+                    Response::PaneOpened { pane } => {
+                        this.pane_hosts.insert(pane, label);
+                        // The pane may be there already, announced by the
+                        // core's event before this answer was read.
+                        if this.panes.contains_key(&pane) {
+                            this.activate(pane, window, cx);
+                        } else {
+                            this.ssh_shown = false;
+                        }
+                        this.update_sidebar(cx);
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Takes a pane out of the arrangement. Its program runs on and its
@@ -1078,9 +1299,32 @@ impl Workspace {
     /// The panes in the order the sidebar lists them: as they were opened,
     /// minimised ones included.
     fn panes_in_order(&self) -> Vec<PaneId> {
+        self.panes_by_host()
+            .into_iter()
+            .flat_map(|(_, panes)| panes)
+            .collect()
+    }
+
+    /// The panes as the sidebar lists them: those of this machine first,
+    /// then those of each host in the order the hosts came, each group in
+    /// the order its panes were opened. A machine without a pane is not
+    /// in the list, except this one.
+    fn panes_by_host(&self) -> Vec<(String, Vec<PaneId>)> {
         let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
         panes.sort_unstable();
-        panes
+        let mut groups: Vec<(String, Vec<PaneId>)> = vec![(self.host.clone(), Vec::new())];
+        let mut hosts: Vec<(String, Vec<PaneId>)> = Vec::new();
+        for pane in panes {
+            match self.pane_hosts.get(&pane) {
+                None => groups[0].1.push(pane),
+                Some(host) => match hosts.iter_mut().find(|(name, _)| name == host) {
+                    Some((_, panes)) => panes.push(pane),
+                    None => hosts.push((host.clone(), vec![pane])),
+                },
+            }
+        }
+        groups.extend(hosts);
+        groups
     }
 
     /// Gives the keyboard to the pane with this digit in the sidebar, and
@@ -1103,30 +1347,38 @@ impl Workspace {
     /// opened, and which one has the keyboard. Which agents run in them
     /// and in which directories is not known yet.
     fn update_sidebar(&mut self, cx: &mut Context<Self>) {
-        let rows = self
-            .panes_in_order()
+        let mut index = 0;
+        let hosts = self
+            .panes_by_host()
             .into_iter()
-            .enumerate()
-            .map(|(index, pane)| AgentRow {
-                pane,
-                label: self.pane_label(pane).unwrap_or_default(),
-                agent: None,
-                state: None,
-                tool: None,
-                minimized: self.is_minimized(pane),
-                // The first nine can be reached with Ctrl+Shift+digit.
-                digit: u8::try_from(index + 1).ok().filter(|digit| *digit <= 9),
+            .map(|(host, panes)| {
+                let rows = panes
+                    .into_iter()
+                    .map(|pane| {
+                        index += 1;
+                        AgentRow {
+                            pane,
+                            label: self.pane_label(pane).unwrap_or_default(),
+                            agent: None,
+                            state: None,
+                            tool: None,
+                            minimized: self.is_minimized(pane),
+                            // The first nine can be reached with
+                            // Ctrl+Shift+digit.
+                            digit: u8::try_from(index).ok().filter(|digit| *digit <= 9),
+                        }
+                    })
+                    .collect();
+                HostGroup {
+                    host,
+                    directories: vec![DirectoryGroup {
+                        path: String::new(),
+                        rows,
+                    }],
+                }
             })
             .collect();
-        let overview = Overview {
-            hosts: vec![HostGroup {
-                host: self.host.clone(),
-                directories: vec![DirectoryGroup {
-                    path: String::new(),
-                    rows,
-                }],
-            }],
-        };
+        let overview = Overview { hosts };
         let active = self.active;
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_overview(overview, cx);
@@ -1150,6 +1402,7 @@ impl Workspace {
             SidebarEvent::InboxRequested => {}
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
+            SidebarEvent::SshRequested => self.show_ssh(window, cx),
         }
     }
 
@@ -1271,7 +1524,7 @@ impl Workspace {
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
         // Behind a page no pane is shown.
-        if self.settings.is_some() || self.ai.is_some() {
+        if self.settings.is_some() || self.ai.is_some() || self.ssh_shown {
             return Vec::new();
         }
         match (self.room, self.zoomed) {
@@ -1924,10 +2177,13 @@ impl Render for Workspace {
             .child(panes)
             .child(Arranger { view: cx.entity() });
         // A page takes the place of the panes while it is shown.
-        let page = match (&self.settings, &self.ai) {
-            (Some((page, _)), _) => Some(page.clone().into_any_element()),
-            (None, Some((page, _))) => Some(page.clone().into_any_element()),
-            (None, None) => None,
+        let page = match (&self.settings, &self.ai, &self.ssh) {
+            (Some((page, _)), _, _) => Some(page.clone().into_any_element()),
+            (None, Some((page, _)), _) => Some(page.clone().into_any_element()),
+            (None, None, Some((page, _))) if self.ssh_shown => {
+                Some(page.clone().into_any_element())
+            }
+            (None, None, _) => None,
         };
         let main = match page {
             Some(page) => div()
@@ -1961,6 +2217,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::restore_last))
             .on_action(cx.listener(Self::zoom_active))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_ssh))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
             .on_action(cx.listener(|this, _: &Pane2, window, cx| this.go_to_digit(2, window, cx)))
             .on_action(cx.listener(|this, _: &Pane3, window, cx| this.go_to_digit(3, window, cx)))
