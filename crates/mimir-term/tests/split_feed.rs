@@ -33,3 +33,26 @@ fn text_is_the_same_wherever_a_chunk_ends() {
         }
     }
 }
+
+/// `Terminal::feed` hands a long chunk to the parser in pieces. Wherever a
+/// piece ends, no character may be lost: with the text shifted by one byte
+/// at a time, every cut position inside a multi-byte character occurs.
+#[test]
+fn a_long_chunk_loses_nothing_wherever_it_is_cut_inside() {
+    let line = "ä ö ü ✓ → │ é 日本 🎉 ";
+    for shift in 0..8 {
+        let text = format!("{}{}", "x".repeat(shift), line.repeat(700));
+        assert!(text.len() > 20_000);
+        let mut term = Terminal::new(120, 24, 2000);
+
+        term.feed(text.as_bytes());
+
+        let shown = term.all_text().replace('\n', "");
+        assert!(
+            shown == text.trim_end(),
+            "with {shift} bytes in front, {} of {} characters arrived",
+            shown.chars().count(),
+            text.trim_end().chars().count()
+        );
+    }
+}

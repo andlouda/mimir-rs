@@ -1,5 +1,6 @@
 //! Terminal state: grid, scrollback and the text extraction behind copying.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -19,6 +20,14 @@ use crate::selection::GridPoint;
 const MAX_CONTROL_STRING: usize = 1 << 20;
 /// Longest title that is passed on, in bytes.
 const MAX_TITLE: usize = 1024;
+/// Rows the grid may hold beyond the scrollback the owner asked for, until
+/// the next look at it.
+const HISTORY_SLACK: usize = 4096;
+/// Output goes to the parser in pieces of this size. A piece of ordinary
+/// output cannot scroll more rows than the slack above.
+const PARSE_PIECE: usize = 2048;
+/// How many commands are remembered.
+const MAX_COMMANDS: usize = 32;
 
 /// Widest grid a terminal can have; wider sizes are cut to this.
 pub const MAX_COLUMNS: usize = 1_000;
@@ -135,6 +144,14 @@ pub struct Run {
     pub strikethrough: bool,
 }
 
+/// What a command wrote, as far as it is still in the grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub text: String,
+    /// False if the first rows have left the scrollback already.
+    pub complete: bool,
+}
+
 /// Settings of a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalOptions {
@@ -164,6 +181,17 @@ pub struct Terminal {
     control_string: ControlString,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
+    /// Rows of history the owner asked for. The grid itself is allowed
+    /// `HISTORY_SLACK` rows more, see `settle_history`.
+    scrollback: usize,
+    /// How many rows have left the scrollback since the start. With it a
+    /// row keeps one number for as long as it exists, however far it scrolls.
+    evicted: u64,
+    /// Rows of history after the last look, to notice a cleared scrollback.
+    settled_history: usize,
+    /// The numbers of the rows on which the user sent off a line, oldest
+    /// first.
+    commands: VecDeque<u64>,
 }
 
 impl Terminal {
@@ -180,7 +208,7 @@ impl Terminal {
 
     pub fn with_options(columns: usize, screen_lines: usize, options: TerminalOptions) -> Self {
         let config = Config {
-            scrolling_history: options.scrollback,
+            scrolling_history: options.scrollback + HISTORY_SLACK,
             osc52: if options.clipboard_write {
                 Osc52::OnlyCopy
             } else {
@@ -197,6 +225,10 @@ impl Terminal {
             partial: Vec::new(),
             control_string: ControlString::default(),
             cell_size: (0, 0),
+            scrollback: options.scrollback,
+            evicted: 0,
+            settled_history: 0,
+            commands: VecDeque::new(),
         }
     }
 
@@ -392,7 +424,7 @@ impl Terminal {
                     _ if state.length < MAX_CONTROL_STRING => state.length += 1,
                     _ => {
                         if start < index {
-                            self.parser.advance(&mut self.term, &bytes[start..index]);
+                            self.parse(start, index, bytes);
                         }
                         start = index + 1;
                     }
@@ -406,8 +438,155 @@ impl Terminal {
             }
         }
         if start < bytes.len() {
-            self.parser.advance(&mut self.term, &bytes[start..]);
+            self.parse(start, bytes.len(), bytes);
         }
+    }
+
+    /// Hands `bytes[from..to]` to the parser in pieces, with a look at the
+    /// scrollback after each. A piece never ends inside a character: the
+    /// parser would lose one there (tests/split_feed.rs).
+    fn parse(&mut self, from: usize, to: usize, bytes: &[u8]) {
+        let mut rest = &bytes[from..to];
+        while !rest.is_empty() {
+            let mut length = rest.len().min(PARSE_PIECE);
+            if length < rest.len() {
+                match len_without_partial_character(&rest[..length]) {
+                    // Nothing but the start of a character: not text at all.
+                    0 => {}
+                    whole => length = whole,
+                }
+            }
+            self.parser.advance(&mut self.term, &rest[..length]);
+            self.settle_history();
+            rest = &rest[length..];
+        }
+    }
+
+    /// Brings the scrollback back to the size the owner asked for and counts
+    /// the rows that leave it.
+    ///
+    /// The grid would drop old rows by itself, but without telling how many,
+    /// and then no row could be found again after scrolling. So the grid may
+    /// hold `HISTORY_SLACK` rows more than asked for, and the surplus is cut
+    /// here after every piece of output, where it can be counted.
+    fn settle_history(&mut self) {
+        // The alternate screen has no scrollback, and the main screen does
+        // not move while the other one is shown.
+        if self.alternate_screen_active() {
+            return;
+        }
+        let limit = self.scrollback;
+        let history = self.term.history_size();
+        if history < self.settled_history {
+            // The program cleared the scrollback: the rows have new numbers.
+            self.commands.clear();
+        }
+        if history >= limit + HISTORY_SLACK {
+            // The grid was full and dropped rows itself; how many is unknown.
+            self.commands.clear();
+        }
+        if history > limit {
+            let grid = self.term.grid_mut();
+            grid.update_history(limit);
+            grid.update_history(limit + HISTORY_SLACK);
+            self.evicted += (history - limit) as u64;
+        }
+        self.settled_history = history.min(limit);
+        self.forget_evicted_commands();
+    }
+
+    /// Drops the commands whose rows and whose output have left the grid: of
+    /// those that scrolled out, only the newest can still have output here.
+    fn forget_evicted_commands(&mut self) {
+        while self.commands.len() > 1 && self.commands[1] < self.evicted {
+            self.commands.pop_front();
+        }
+    }
+
+    fn alternate_screen_active(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// The lasting number of a grid row.
+    fn row_number(&self, line: i32) -> u64 {
+        (self.evicted as i64 + self.term.history_size() as i64 + i64::from(line)) as u64
+    }
+
+    /// The grid row with a lasting number; it may be above the scrollback.
+    fn line_of(&self, number: u64) -> i64 {
+        number as i64 - self.evicted as i64 - self.term.history_size() as i64
+    }
+
+    /// Whether the row with this number goes on in the next row. A row that
+    /// has left the scrollback does not.
+    fn number_wraps(&self, number: u64) -> bool {
+        number >= self.evicted && self.row_wraps(self.line_of(number) as i32)
+    }
+
+    /// The number of the first row of the line that the row `number` is part of.
+    fn line_start(&self, mut number: u64) -> u64 {
+        while number > self.evicted && self.number_wraps(number - 1) {
+            number -= 1;
+        }
+        number
+    }
+
+    /// Notes that the user has just sent off a line: what the program
+    /// writes from here on is the output of that command.
+    pub fn mark_command_submitted(&mut self) {
+        // Enter inside a full-screen program is not the start of an output.
+        if self.alternate_screen_active() {
+            return;
+        }
+        let row = self.row_number(self.term.grid().cursor.point.line.0);
+        if self.commands.back() != Some(&row) {
+            self.commands.push_back(row);
+        }
+        if self.commands.len() > MAX_COMMANDS {
+            self.commands.pop_front();
+        }
+    }
+
+    /// What the newest command with any output wrote: the rows after its
+    /// command line up to the line the cursor is on or, for an older
+    /// command, up to the next command line. `None` if there is no such
+    /// command or while the alternate screen is shown.
+    pub fn last_command_output(&self) -> Option<CommandOutput> {
+        if self.alternate_screen_active() {
+            return None;
+        }
+        let last_column = self.columns() - 1;
+        // The row after the output: the line with the cursor, which is the
+        // next prompt or a line the program is still writing.
+        let mut end = self.line_start(self.row_number(self.term.grid().cursor.point.line.0));
+        for &command in self.commands.iter().rev() {
+            let complete = command >= self.evicted;
+            let mut start = command.max(self.evicted);
+            // Past the rest of the command line or, if the start is gone,
+            // past a line of which only the end may be left.
+            while start < end && self.number_wraps(start) {
+                start += 1;
+            }
+            start += 1;
+            if start < end {
+                let text = self.text_between(
+                    GridPoint::new(self.line_of(start) as i32, 0),
+                    GridPoint::new(self.line_of(end - 1) as i32, last_column),
+                );
+                let text = text.trim_end_matches('\n');
+                if !text.trim().is_empty() {
+                    return Some(CommandOutput {
+                        text: text.to_owned(),
+                        complete,
+                    });
+                }
+            }
+            if !complete {
+                break;
+            }
+            end = self.line_start(command);
+        }
+        None
     }
 
     fn take_events(&mut self) -> Vec<TerminalEvent> {
@@ -466,7 +645,79 @@ impl Terminal {
     /// Changes the grid size; soft-wrapped lines reflow. The size is kept
     /// within the same limits as in `new`.
     pub fn resize(&mut self, columns: usize, screen_lines: usize) {
-        self.term.resize(Size::within_limits(columns, screen_lines));
+        let size = Size::within_limits(columns, screen_lines);
+        if self.alternate_screen_active() {
+            // The main screen is rearranged out of sight; its rows cannot be
+            // followed from here.
+            self.commands.clear();
+            self.term.resize(size);
+            return;
+        }
+        // A new width rearranges the rows, so the commands are found again
+        // by the number of lines above them. Nothing may fall out of the
+        // scrollback while the grid does that.
+        let lines_above: Vec<usize> = self.lines_above_commands();
+        self.term.grid_mut().update_history(usize::MAX / 4);
+        self.term.resize(size);
+        self.commands = self.rows_after_lines(&lines_above);
+
+        let limit = self.scrollback;
+        let history = self.term.history_size();
+        if history > limit {
+            self.evicted += (history - limit) as u64;
+        }
+        let grid = self.term.grid_mut();
+        grid.update_history(limit);
+        grid.update_history(limit + HISTORY_SLACK);
+        self.settled_history = history.min(limit);
+        self.forget_evicted_commands();
+    }
+
+    /// For every command still in the grid: how many lines end above it.
+    fn lines_above_commands(&self) -> Vec<usize> {
+        let top = self.evicted;
+        let bottom = self.row_number(self.screen_lines() as i32 - 1);
+        let mut wanted = self
+            .commands
+            .iter()
+            .filter(|command| **command >= top && **command <= bottom)
+            .peekable();
+        let mut lines_above = Vec::new();
+        let mut lines = 0;
+        for row in top..=bottom {
+            while wanted.next_if(|command| **command == row).is_some() {
+                lines_above.push(lines);
+            }
+            if wanted.peek().is_none() {
+                break;
+            }
+            if !self.number_wraps(row) {
+                lines += 1;
+            }
+        }
+        lines_above
+    }
+
+    /// The numbers of the rows that have the given numbers of lines above
+    /// them, which must be in rising order.
+    fn rows_after_lines(&self, lines_above: &[usize]) -> VecDeque<u64> {
+        let top = self.evicted;
+        let bottom = self.row_number(self.screen_lines() as i32 - 1);
+        let mut wanted = lines_above.iter().peekable();
+        let mut rows = VecDeque::new();
+        let mut lines = 0;
+        for row in top..=bottom {
+            while wanted.next_if(|above| **above == lines).is_some() {
+                rows.push_back(row);
+            }
+            if wanted.peek().is_none() {
+                break;
+            }
+            if !self.number_wraps(row) {
+                lines += 1;
+            }
+        }
+        rows
     }
 
     pub fn columns(&self) -> usize {
