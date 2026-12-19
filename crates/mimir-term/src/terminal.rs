@@ -331,6 +331,11 @@ impl Terminal {
         self.term.mode().contains(TermMode::SHOW_CURSOR)
     }
 
+    /// Whether the program asked for the other form of the cursor keys.
+    pub fn application_cursor(&self) -> bool {
+        self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
     /// Whether the program asked for pasted text to be marked as such.
     pub fn bracketed_paste(&self) -> bool {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
@@ -485,6 +490,11 @@ impl Terminal {
     /// Scrolls the view; positive `rows` go back into the scrollback.
     pub fn scroll_display(&mut self, rows: i32) {
         self.term.scroll_display(Scroll::Delta(rows));
+    }
+
+    /// Shows the live screen again.
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
     }
 
     pub fn cursor(&self) -> GridPoint {

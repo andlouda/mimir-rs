@@ -5,21 +5,48 @@
 use std::time::Duration;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size, App, Bounds,
-    ClipboardItem, ContentMask, Context, DispatchPhase, ElementId, Entity, FocusHandle, Focusable,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style,
-    Task, TextAlign, TextRun, Window,
+    actions, div, fill, outline, point, prelude::*, px, relative, rgb, rgba, size, App,
+    BorderStyle, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
+    StrikethroughStyle, Style, Task, TextAlign, TextRun, UnderlineStyle, Window,
 };
-use mimir_term::{GridPoint, Selection, Terminal};
+use mimir_term::{
+    encode_key, GridPoint, KeyModifiers, Run, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
+};
 
 actions!(
     terminal,
     [
         /// Copies the selection to the clipboard.
-        Copy
+        Copy,
+        /// Pastes the clipboard into the program.
+        Paste,
+        /// Scrolls one screen back into the scrollback.
+        ScrollPageUp,
+        /// Scrolls one screen towards the live screen.
+        ScrollPageDown,
     ]
 );
+
+/// What a terminal pane asks of its owner. The pane itself never talks to
+/// the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalViewEvent {
+    /// Typed input for the program.
+    Input(Vec<u8>),
+    /// Text the user wants to paste; the owner applies the paste rules.
+    Paste(String),
+    /// The pane has room for this many cells; the last two are the size of
+    /// one cell in pixels.
+    Resize {
+        columns: u16,
+        rows: u16,
+        cell_width: u16,
+        cell_height: u16,
+    },
+}
 
 const KEY_CONTEXT: &str = "Terminal";
 // Font and colours become settings and a theme in milestone 1.
@@ -28,7 +55,9 @@ const FONT_SIZE: f32 = 14.;
 const LINE_HEIGHT: f32 = 18.;
 const BACKGROUND: u32 = 0x0c0e14;
 const FOREGROUND: u32 = 0xd0d4dc;
-const CURSOR: u32 = 0xd0d4dc80;
+/// Colour of the cursor, with transparency so that the character under it
+/// stays readable.
+pub const CURSOR_COLOR: u32 = 0xd0d4dc80;
 /// Background of selected cells.
 pub const SELECTION_BACKGROUND: u32 = 0x264f78;
 /// How often the view scrolls while a drag is held outside the pane.
@@ -36,7 +65,12 @@ const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Registers the key bindings of the terminal pane.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-shift-c", Copy, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-c", Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-v", Paste, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-pagedown", ScrollPageDown, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// Where the grid was painted in the last frame.
@@ -75,7 +109,11 @@ pub struct TerminalView {
     autoscroll: Option<Task<()>>,
     /// Wheel movement that did not add up to a whole row yet, in pixels.
     scroll_remainder: f32,
+    /// Columns and rows the pane has room for, as last told to the owner.
+    fitting: Option<(u16, u16)>,
 }
+
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
 
 impl TerminalView {
     pub fn new(terminal: Terminal, cx: &mut Context<Self>) -> Self {
@@ -87,6 +125,7 @@ impl TerminalView {
             drag: None,
             autoscroll: None,
             scroll_remainder: 0.,
+            fitting: None,
         }
     }
 
@@ -109,10 +148,110 @@ impl TerminalView {
         Some(self.terminal.text_between(start, end))
     }
 
-    /// Feeds program output into the grid.
+    /// Columns and rows the pane has room for; `None` before the first frame.
+    pub fn fitting_size(&self) -> Option<(u16, u16)> {
+        self.fitting
+    }
+
+    /// Feeds program output into the grid. This grid is a copy for painting
+    /// and selecting; what the program asks of the terminal is answered by
+    /// the owner of the program.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.terminal.feed(bytes);
         cx.notify();
+    }
+
+    /// Gives the grid a new size. The owner calls this at the point in the
+    /// output from which the program writes for that size.
+    pub fn resize_grid(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
+        self.terminal.resize(columns.into(), rows.into());
+        self.selection = None;
+        cx.notify();
+    }
+
+    /// Remembers where the grid was painted and tells the owner if the pane
+    /// has room for another number of cells than before.
+    fn painted(&mut self, geometry: Geometry, cx: &mut Context<Self>) {
+        self.geometry = Some(geometry);
+        let cells = |room: Pixels, cell: Pixels, most: usize| {
+            ((room / cell).floor() as usize).clamp(1, most) as u16
+        };
+        let fitting = (
+            cells(geometry.bounds.size.width, geometry.cell_width, MAX_COLUMNS).max(2),
+            cells(
+                geometry.bounds.size.height,
+                geometry.line_height,
+                MAX_SCREEN_LINES,
+            ),
+        );
+        if self.fitting != Some(fitting) {
+            self.fitting = Some(fitting);
+            cx.emit(TerminalViewEvent::Resize {
+                columns: fitting.0,
+                rows: fitting.1,
+                cell_width: f32::from(geometry.cell_width).round() as u16,
+                cell_height: f32::from(geometry.line_height).round() as u16,
+            });
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        // Combinations with the super key belong to the desktop.
+        if keystroke.modifiers.platform {
+            return;
+        }
+        let modifiers = KeyModifiers {
+            shift: keystroke.modifiers.shift,
+            control: keystroke.modifiers.control,
+            alt: keystroke.modifiers.alt,
+        };
+        let bytes = encode_key(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            modifiers,
+            self.terminal.application_cursor(),
+        );
+        if let Some(bytes) = bytes {
+            self.terminal.scroll_to_bottom();
+            cx.emit(TerminalViewEvent::Input(bytes));
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        self.request_paste(text, cx);
+    }
+
+    /// A middle click pastes what is selected, in any program.
+    fn paste_primary(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_primary().and_then(|item| item.text());
+        self.request_paste(text, cx);
+    }
+
+    fn request_paste(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.terminal.scroll_to_bottom();
+            cx.emit(TerminalViewEvent::Paste(text));
+            cx.notify();
+        }
+    }
+
+    fn scroll_page_up(&mut self, _: &ScrollPageUp, _window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.terminal.screen_lines() as i32;
+        self.scroll_display(rows, cx);
+    }
+
+    fn scroll_page_down(
+        &mut self,
+        _: &ScrollPageDown,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.terminal.screen_lines() as i32;
+        self.scroll_display(-rows, cx);
     }
 
     /// Scrolls the view; positive `rows` go back into the scrollback.
@@ -273,7 +412,7 @@ impl TerminalView {
         }
     }
 
-    /// What the element paints: the text of every row of the view, the
+    /// What the element paints: the runs of every row of the view, the
     /// selected columns of every row, and the cursor cell if it is in view.
     fn frame(&self) -> Frame {
         let columns = self.terminal.columns();
@@ -282,7 +421,7 @@ impl TerminalView {
         let mut selected = Vec::with_capacity(self.terminal.screen_lines());
         for row in 0..self.terminal.screen_lines() {
             let line = self.terminal.viewport_to_grid(row, 0).line;
-            rows.push(SharedString::from(self.terminal.row_text(line)));
+            rows.push(self.terminal.row_runs(line));
             selected.push(range.and_then(|(start, end)| {
                 if line < start.line || line > end.line {
                     return None;
@@ -298,9 +437,9 @@ impl TerminalView {
         }
         let cursor = self.terminal.cursor();
         let cursor_row = cursor.line + self.terminal.display_offset() as i32;
-        let cursor = (0..self.terminal.screen_lines() as i32)
-            .contains(&cursor_row)
-            .then_some((cursor_row as usize, cursor.column));
+        let cursor = (self.terminal.cursor_visible()
+            && (0..self.terminal.screen_lines() as i32).contains(&cursor_row))
+        .then_some((cursor_row as usize, cursor.column));
         Frame {
             rows,
             selected,
@@ -322,6 +461,10 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::scroll_page_up))
+            .on_action(cx.listener(Self::scroll_page_down))
+            .on_key_down(cx.listener(Self::key_down))
             .font_family(FONT_FAMILY)
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
@@ -331,7 +474,7 @@ impl Render for TerminalView {
 }
 
 struct Frame {
-    rows: Vec<SharedString>,
+    rows: Vec<Vec<Run>>,
     /// Per row: the selected columns, end exclusive.
     selected: Vec<Option<(usize, usize)>>,
     /// Row and column of the cursor in the view.
@@ -418,9 +561,9 @@ impl Element for TerminalElement {
 
         // Hands the geometry to the view without `cx.notify()`: this records
         // where the grid is, it does not change what is shown.
-        let frame = self.view.update(cx, |view, _| {
-            view.geometry = Some(geometry);
-            view.frame()
+        let (frame, focused) = self.view.update(cx, |view, cx| {
+            view.painted(geometry, cx);
+            (view.frame(), view.focus_handle.is_focused(window))
         });
         let cell = |row: usize, from: usize, to: usize| {
             Bounds::new(
@@ -437,45 +580,81 @@ impl Element for TerminalElement {
 
         // Nothing clips to the element by itself.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            // Back to front: pane, cell backgrounds, selection, cursor, text.
             window.paint_quad(fill(bounds, rgb(BACKGROUND)));
+            for (row, runs) in frame.rows.iter().enumerate() {
+                for run in runs {
+                    if let Some(background) = run.background {
+                        let cells = cell(row, run.column, run.column + run.width);
+                        window.paint_quad(fill(cells, rgb(background.to_hex())));
+                    }
+                }
+            }
             for (row, selected) in frame.selected.iter().enumerate() {
                 if let Some((from, to)) = *selected {
                     window.paint_quad(fill(cell(row, from, to), rgb(SELECTION_BACKGROUND)));
                 }
             }
             if let Some((row, column)) = frame.cursor {
-                window.paint_quad(fill(cell(row, column, column + 1), rgba(CURSOR)));
-            }
-            for (row, text) in frame.rows.into_iter().enumerate() {
-                if text.is_empty() {
-                    continue;
+                let cursor = cell(row, column, column + 1);
+                if focused {
+                    window.paint_quad(fill(cursor, rgba(CURSOR_COLOR)));
+                } else {
+                    // A pane that does not get the keys shows a hollow cursor.
+                    window.paint_quad(outline(cursor, rgba(CURSOR_COLOR), BorderStyle::Solid));
                 }
-                let run = TextRun {
-                    len: text.len(),
-                    font: text_style.font(),
-                    color: text_style.color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = window.text_system().shape_line(
-                    text,
-                    font_size,
-                    &[run],
-                    Some(geometry.cell_width),
-                );
-                let origin = point(
-                    bounds.origin.x,
-                    bounds.origin.y + geometry.line_height * row,
-                );
-                let _ = shaped.paint(
-                    origin,
-                    geometry.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+            }
+            for (row, runs) in frame.rows.into_iter().enumerate() {
+                for run in runs {
+                    if run.text.trim_matches(' ').is_empty() && !run.underline && !run.strikethrough
+                    {
+                        continue;
+                    }
+                    let mut font = text_style.font();
+                    if run.bold {
+                        font.weight = FontWeight::BOLD;
+                    }
+                    if run.italic {
+                        font.style = FontStyle::Italic;
+                    }
+                    let line = px(1.);
+                    let text_run = TextRun {
+                        len: run.text.len(),
+                        font,
+                        color: rgb(run.foreground.to_hex()).into(),
+                        background_color: None,
+                        underline: run.underline.then_some(UnderlineStyle {
+                            thickness: line,
+                            color: None,
+                            wavy: false,
+                        }),
+                        strikethrough: run.strikethrough.then_some(StrikethroughStyle {
+                            thickness: line,
+                            color: None,
+                        }),
+                    };
+                    // One glyph per cell holds for runs of ASCII; any other
+                    // character is a run of its own and sits at its column.
+                    let one_cell_each = run.text.len() == run.width;
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(run.text),
+                        font_size,
+                        &[text_run],
+                        one_cell_each.then_some(geometry.cell_width),
+                    );
+                    let origin = point(
+                        bounds.origin.x + geometry.cell_width * run.column,
+                        bounds.origin.y + geometry.line_height * row,
+                    );
+                    let _ = shaped.paint(
+                        origin,
+                        geometry.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
             }
         });
 
@@ -484,11 +663,15 @@ impl Element for TerminalElement {
             let view = self.view.clone();
             let hitbox = hitbox.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble
-                    && event.button == MouseButton::Left
-                    && hitbox.is_hovered(window)
-                {
-                    view.update(cx, |view, cx| view.mouse_down(event.position, cx));
+                if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                    return;
+                }
+                match event.button {
+                    MouseButton::Left => {
+                        view.update(cx, |view, cx| view.mouse_down(event.position, cx))
+                    }
+                    MouseButton::Middle => view.update(cx, |view, cx| view.paste_primary(cx)),
+                    _ => {}
                 }
             }
         });

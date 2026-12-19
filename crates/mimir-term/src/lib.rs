@@ -6,11 +6,13 @@
 //! "Terminal und Copy/Paste"): selection, scrollback and clipboard always
 //! belong to Mimir, never to the program in the pane.
 
+mod keys;
 pub mod palette;
 mod paste;
 mod selection;
 mod terminal;
 
+pub use keys::{encode_key, KeyModifiers};
 pub use palette::{default_color, Rgb};
 pub use paste::{encode_paste, Paste};
 pub use selection::{GridPoint, Selection};
