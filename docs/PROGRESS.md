@@ -21,6 +21,8 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 "Ausgabe des letzten Befehls kopieren": Das Gitter merkt sich, wo Enter gedrückt wurde, und zählt die Zeilen mit, die den Verlauf verlassen (`Terminal::mark_command_submitted`, `last_command_output`); Eintrag im Rechtsklick-Menü.
+- 19.12.2026 Rechtsklick-Menü im Pane (Kopieren, Einfügen).
 - 19.12.2026 Steuerschnittstelle im Testmodus: Server in `crates/mimir-core/src/control.rs`, Antworten des Fensters in `crates/mimir-ui/src/test_interface.rs`, Schalter `--test-socket`; sauberes Beenden bei SIGTERM, SIGINT und SIGHUP.
 - 19.12.2026 Zeichenweg: Einstellung `rendering` und Schalter `--render` (`crates/mimir-ui/src/startup.rs`), Hilfe und Fehlermeldungen der Kommandozeile zweisprachig, Hinweiszeile im Fenster.
 - 19.12.2026 Programm `mimir` (`crates/mimir-ui/src/main.rs`): Fenster mit Arbeitsbereich, Kern in eigenen Threads.
@@ -41,6 +43,9 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- `Terminal::feed` gibt lange Stücke in Teilen von 2048 Bytes an den Parser und schneidet danach den Verlauf auf die gewünschte Länge zurück; nur so lässt sich zählen, wie viele Zeilen ihn verlassen. Ein Teil darf nie mitten in einem Zeichen enden, sonst verliert der Parser eines (`tests/split_feed.rs`).
+- Die Stelle eines Befehls merkt sich nur die Ansicht, in der Enter gedrückt wurde (`TerminalView::key_down`). Eingabe über den Testzugang (`input`) setzt keine Marke; im Gesamt-App-Test kommt Enter deshalb von der echten Tastatur.
+- Zusicherungen mit sehr langen Texten nicht mit `assert_eq!` schreiben, wenn die Ausgabe gelesen wird: Der Unterschied zweier Texte mit 5000 Zeilen füllt 700 KB. Besser Länge und erste Abweichung melden oder die Ausgabe in eine Datei unter `target/` lenken.
 - Das Konfigurationsverzeichnis heißt `mimir-rs` (`$XDG_CONFIG_HOME/mimir-rs/settings.json`), getrennt von `mimir/` der Go-Version. Eigene Entscheidung vom 19.12.2026; der Nutzer kann den Namen ändern.
 - Start der App für Versuche: immer mit leerer Umgebung und eigenem `HOME` unter einem eigenen Xvfb oder labwc (`probe/headless.sh`), nie in der Sitzung des Nutzers. `pgrep -n -x mimir` findet den Prozess; die Kinder von `timeout` sind nicht die Panes.
 - `probe/headless.sh` setzt `LC_ALL=C.UTF-8`; die Oberfläche ist dort deshalb Englisch, auch wenn `LANG` Deutsch sagt.
@@ -78,6 +83,7 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 
 ## Nachweise
 - CI-Prüfungen im frischen Debian-12-Container auf dem Pi (aarch64), 19.12.2026: `ci/run-in-container.sh` -> Rust 1.100.1, `fmt` und `clippy` ohne Befund, 51 Tests bestanden, 1 von Hand zu startender Test übersprungen. Baut als Nutzer nach `target/ci-container/` (3,9 GB), Docker-Image `mimir-ci:debian12` (897 MB).
+- Meilenstein 1, lokale Panes und Gitter, 19.12.2026: `ci/check.sh` -> 275 Tests bestanden, darunter 14 zum Programm im PTY (`crates/mimir-core/tests/pty.rs`), 23 zum Kern (`tests/core.rs`), 15 zur Ausgabe des letzten Befehls (`crates/mimir-term/tests/command_output.rs`, auch bei vollem Verlauf und nach Größenänderung) und die Tests zu Antworten, Grenzen, Tasten, Einfügen und Darstellung in `crates/mimir-term/tests/`.
 - Meilenstein 1, Steuerschnittstelle, 19.12.2026: 10 Tests in `crates/mimir-core/tests/control.rs` (25 Läufe in Folge ohne Ausfall), 6 in `crates/mimir-ui/tests/test_interface.rs`, 10 zur JSON-Form in `crates/mimir-proto/tests/wire_format.rs`. Am laufenden Programm unter eigenem Xvfb (`--test-socket`, Python-Client): `list_panes` -> `[1]`; `input` mit `echo hello-from-the-test` -> `read_pane` zeigt Befehl und Ausgabe; `pane_geometry` -> Gitter 118 x 34 bei 1000 x 650 Pixeln, Zelle 8,43 x 18; `resize_window` auf 675 x 500 -> Gitter 80 x 26, und `stty size` im Pane meldet `26 80`; `read_clipboard` -> leer; unbekannte Anfrage -> Fehler `invalid`. Socket mit Modus 0600. Nach SIGTERM: Exit-Code 0, Socket entfernt, Shell des Panes beendet.
 - Meilenstein 1, Zeichenweg, 19.12.2026: 14 Tests in `crates/mimir-ui/tests/startup.rs`. Dazu Starts unter eigenem Xvfb ohne gesetztes `VK_ICD_FILENAMES`: ohne Schalter und mit `{"rendering": "software"}` läuft die App ohne Meldung des GPU-Wegs; mit `--render gpu` und mit `{"rendering": "gpu"}` meldet Vulkan "No DRI3 support detected" (der GPU-Weg wurde genommen); eine fehlerhafte Einstellungsdatei erscheint als Hinweiszeile im Fenster. Die Shell im Pane hat `TERM=xterm-256color` und kein `VK_ICD_FILENAMES` (`/proc/<pid>/environ`).
 - Meilenstein 1, 19.12.2026, Beobachtung des Nutzers: `./target/debug/mimir` in seiner echten Wayland-Sitzung auf dem Pi, "was ich seh funktioniert". Kein Protokoll, keine Einzelheiten.

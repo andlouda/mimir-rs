@@ -24,8 +24,8 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 
 **Fertig, wenn:** Abnahmetests 1, 2 und 5 lokal bestehen, unter Wayland und X11, mit und ohne tmux.
 
-- [ ] Lokale Panes über PTY
-- [ ] Terminal-Gitter und Verlauf in `mimir-term`, ohne Fenster testbar
+- [x] Lokale Panes über PTY (Kern mit eigenem Gitter je Pane; die tmux-Anbindung folgt als zweite Art von Pane)
+- [x] Terminal-Gitter und Verlauf in `mimir-term`, ohne Fenster testbar
 - [ ] Auswahl: weiche Umbrüche als eine Zeile, Leerzeichen am Zeilenende entfernen, Weiterziehen in den Verlauf
 - [ ] Kopieren beim Markieren, Strg+Shift+C, Rechtsklick, Primary Selection
 - [ ] Einfügen immer geklammert (Strg+Shift+V, Rechtsklick, Mittelklick)
