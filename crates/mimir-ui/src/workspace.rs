@@ -22,6 +22,7 @@ use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
 use crate::client::CoreClient;
+use crate::layout::{self, Layout};
 use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{self, AgentRow, DirectoryGroup, HostGroup, Overview, Sidebar, SidebarEvent};
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
@@ -258,6 +259,14 @@ pub struct Workspace {
     zoomed: Option<PaneId>,
     /// The button of a header the pointer is over.
     hovered: Option<(PaneId, HeaderButton)>,
+    /// The tmux session of every pane that has one, as the core said when
+    /// it opened the pane. The layout that is kept between runs names panes
+    /// by it.
+    sessions: HashMap<PaneId, String>,
+    /// How many panes were asked for and not answered yet.
+    awaited: usize,
+    /// The layout of the last run, until every session has its pane.
+    saved: Option<Layout>,
     /// The list of all panes at the left of the window.
     sidebar: Entity<Sidebar>,
     sidebar_shown: bool,
@@ -302,6 +311,9 @@ impl Workspace {
             minimized: Vec::new(),
             zoomed: None,
             hovered: None,
+            sessions: HashMap::new(),
+            awaited: 0,
+            saved: None,
             sidebar,
             sidebar_shown: true,
             host: local_host(),
@@ -311,15 +323,20 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
         };
         match first {
-            FirstPanes::Plain => workspace.open_pane(None, cx),
-            FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, cx),
+            FirstPanes::Plain => workspace.open_pane(None, window, cx),
+            FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, window, cx),
         }
         workspace
     }
 
     /// Shows the sessions that are left from the last run, oldest first, or
     /// opens a first pane if there are none of Mimir's making.
-    fn reopen_sessions(&mut self, sessions: &[String], cx: &mut Context<Self>) {
+    fn reopen_sessions(
+        &mut self,
+        sessions: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut numbers: Vec<u64> = sessions
             .iter()
             .filter_map(|name| session_number(name))
@@ -331,10 +348,10 @@ impl Workspace {
                 // still ending cannot be mistaken for a new one.
                 self.next_session = last.saturating_add(1);
                 for number in numbers {
-                    self.request_pane(None, Some(session_name(number)), cx);
+                    self.request_pane(None, Some(session_name(number)), window, cx);
                 }
             }
-            None => self.open_pane(None, cx),
+            None => self.open_pane(None, window, cx),
         }
     }
 
@@ -488,13 +505,18 @@ impl Workspace {
 
     /// Asks the core for a new pane; `placement` is the pane it goes next
     /// to and on which side.
-    fn open_pane(&mut self, placement: Option<(PaneId, Edge)>, cx: &mut Context<Self>) {
+    fn open_pane(
+        &mut self,
+        placement: Option<(PaneId, Edge)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let session = (self.persistence == Persistence::Tmux).then(|| {
             let name = session_name(self.next_session);
             self.next_session = self.next_session.saturating_add(1);
             name
         });
-        self.request_pane(placement, session, cx);
+        self.request_pane(placement, session, window, cx);
     }
 
     /// Asks the core for a pane, in the given tmux session if there is one.
@@ -502,9 +524,10 @@ impl Workspace {
         &mut self,
         placement: Option<(PaneId, Edge)>,
         session: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let in_session = session.is_some();
+        let name = session.clone();
         let response = self.client.send(Request::OpenPane {
             command: None,
             directory: None,
@@ -512,26 +535,38 @@ impl Workspace {
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
         });
-        cx.spawn(async move |this, cx| {
+        self.awaited += 1;
+        cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
-            let _ = this.update(cx, |this, cx| match response {
-                Response::PaneOpened { pane } => this.place(pane, placement, cx),
-                Response::Error {
-                    code: ErrorCode::Spawn,
-                    message,
-                } if in_session && this.persistence == Persistence::Tmux => {
-                    // No tmux: the pane opens all the same, and so do the
-                    // ones after it. The user has to know what that means.
-                    this.persistence = Persistence::None;
-                    this.notice = Some(t!("notice.tmux_missing", reason = message).into_owned());
-                    this.request_pane(placement, None, cx);
-                    cx.notify();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.awaited = this.awaited.saturating_sub(1);
+                match response {
+                    Response::PaneOpened { pane } => {
+                        if let Some(name) = name {
+                            this.sessions.insert(pane, name);
+                        }
+                        this.place(pane, placement, cx);
+                    }
+                    Response::Error {
+                        code: ErrorCode::Spawn,
+                        message,
+                    } if name.is_some() && this.persistence == Persistence::Tmux => {
+                        // No tmux: the pane opens all the same, and so do
+                        // the ones after it. The user has to know what that
+                        // means.
+                        this.persistence = Persistence::None;
+                        this.notice =
+                            Some(t!("notice.tmux_missing", reason = message).into_owned());
+                        this.request_pane(placement, None, window, cx);
+                        cx.notify();
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                        cx.notify();
+                    }
+                    _ => {}
                 }
-                Response::Error { message, .. } => {
-                    this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
-                    cx.notify();
-                }
-                _ => {}
+                this.arrange_as_saved(window, cx);
             });
         })
         .detach();
@@ -606,6 +641,8 @@ impl Workspace {
         // and its name may now mean another one.
         self.drag = None;
         self.activate(id, window, cx);
+        // This may be the pane the layout of the last run waited for.
+        self.arrange_as_saved(window, cx);
     }
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -613,6 +650,7 @@ impl Workspace {
             return;
         }
         self.minimized.retain(|entry| entry.pane != id);
+        self.sessions.remove(&id);
         if self.zoomed == Some(id) {
             self.zoomed = None;
         }
@@ -707,26 +745,12 @@ impl Workspace {
         if !self.tree.contains(pane) {
             return;
         }
-        let beside = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]
-            .into_iter()
-            .find_map(|edge| Some((self.tree.neighbour(pane, edge)?, opposite(edge))));
-        if self.zoomed == Some(pane) {
-            self.zoomed = None;
-        }
         // The middle of the pane as it is shown now: whoever gets that
         // place gets the keyboard.
         let middle = self
             .pane_rect(pane)
             .map(|rect| (rect.x + rect.width / 2., rect.y + rect.height / 2.));
-        let before = self.tree.clone();
-        self.tree.remove(pane);
-        self.minimized.push(Minimized {
-            pane,
-            before,
-            after: self.tree.clone(),
-            beside,
-        });
-        self.drag = None;
+        let beside = self.put_away(pane);
         if self.active == Some(pane) {
             self.active = None;
             let heir = self
@@ -741,6 +765,154 @@ impl Workspace {
                 // Nothing is shown: the keys of the workspace still have to
                 // work, so that a pane can be brought back.
                 None => self.focus_handle.focus(window, cx),
+            }
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+    }
+
+    /// Takes a pane out of the tree and notes where it stood. Returns the
+    /// pane it stood beside and on which side of that one.
+    fn put_away(&mut self, pane: PaneId) -> Option<(PaneId, Edge)> {
+        let beside = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom]
+            .into_iter()
+            .find_map(|edge| Some((self.tree.neighbour(pane, edge)?, opposite(edge))));
+        if self.zoomed == Some(pane) {
+            self.zoomed = None;
+        }
+        let before = self.tree.clone();
+        self.tree.remove(pane);
+        self.minimized.push(Minimized {
+            pane,
+            before,
+            after: self.tree.clone(),
+            beside,
+        });
+        self.drag = None;
+        beside
+    }
+
+    /// The tree with every minimised pane back where it comes back to.
+    fn tree_with_minimized(&self) -> SplitTree<PaneId> {
+        let mut tree = self.tree.clone();
+        for entry in self.minimized.iter().rev() {
+            if tree == entry.after {
+                tree = entry.before.clone();
+                continue;
+            }
+            let beside = entry
+                .beside
+                .filter(|(neighbour, _)| tree.contains(*neighbour))
+                .or_else(|| tree.panes().last().map(|last| (*last, Edge::Right)));
+            match beside {
+                Some((neighbour, edge)) => tree.insert(entry.pane, Some(neighbour), edge),
+                None => tree.insert(entry.pane, None, Edge::Right),
+            };
+        }
+        tree
+    }
+
+    /// The arrangement as it is kept between runs: the panes by their
+    /// sessions, the minimised ones where they come back to. A pane without
+    /// a session is not in it; it cannot come back.
+    pub fn layout_snapshot(&self, cx: &App) -> Layout {
+        // Until the layout of the last run is in place, that one is the
+        // arrangement to keep.
+        if let Some(saved) = &self.saved {
+            return saved.clone();
+        }
+        let tree = self.tree_with_minimized();
+        let tree = tree
+            .root()
+            .and_then(|root| root.filter_map(&mut |pane| self.sessions.get(pane).cloned()));
+        Layout {
+            version: layout::VERSION,
+            tree,
+            minimized: self
+                .minimized
+                .iter()
+                .filter_map(|entry| self.sessions.get(&entry.pane).cloned())
+                .collect(),
+            sidebar_width: self.sidebar.read(cx).width(),
+            sidebar_shown: self.sidebar_shown,
+        }
+    }
+
+    /// Takes the layout the last run left. The sidebar is as it was at
+    /// once; the panes are put where they stood as soon as every session
+    /// has its pane.
+    pub fn restore_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.sidebar_shown = layout.sidebar_shown;
+        let width = layout.sidebar_width.max(theme::SIDEBAR_MIN_WIDTH);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_width(width, cx));
+        self.saved = Some(layout);
+        cx.notify();
+    }
+
+    /// Puts the panes where the layout of the last run has their sessions,
+    /// once all of them are there. Sessions that have ended since are left
+    /// out, and panes the layout does not know stand at the end.
+    fn arrange_as_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saved.is_none() || self.awaited > 0 {
+            return;
+        }
+        // The core announces a pane on another path than it answers.
+        if self
+            .sessions
+            .keys()
+            .any(|pane| !self.panes.contains_key(pane))
+        {
+            return;
+        }
+        let Some(saved) = self.saved.take() else {
+            return;
+        };
+        let by_session: HashMap<String, PaneId> = self
+            .sessions
+            .iter()
+            .map(|(pane, name)| (name.clone(), *pane))
+            .collect();
+        let root = saved
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.filter_map(&mut |name: &String| by_session.get(name).copied()));
+        // A layout that no tree could have was damaged or made by hand: the
+        // panes stay as they came.
+        let Some(mut tree) = SplitTree::from_root(root) else {
+            return;
+        };
+        let mut rest: Vec<PaneId> = self
+            .panes
+            .keys()
+            .copied()
+            .filter(|pane| !tree.contains(*pane))
+            .collect();
+        rest.sort_unstable();
+        for pane in rest {
+            let last = tree.panes().last().copied();
+            tree.insert(pane, last, Edge::Right);
+        }
+        self.tree = tree;
+        self.minimized.clear();
+        self.zoomed = None;
+        self.drag = None;
+        for name in &saved.minimized {
+            if let Some(pane) = by_session.get(name).copied() {
+                if self.tree.contains(pane) {
+                    self.put_away(pane);
+                }
+            }
+        }
+        let shown = self
+            .active
+            .filter(|active| self.tree.contains(*active))
+            .or_else(|| self.tree.panes().first().copied());
+        match shown {
+            Some(pane) => self.activate(pane, window, cx),
+            None => {
+                self.active = None;
+                self.focus_handle.focus(window, cx);
             }
         }
         self.update_sidebar(cx);
@@ -921,14 +1093,14 @@ impl Workspace {
         }
     }
 
-    fn split_right(&mut self, _: &SplitRight, _window: &mut Window, cx: &mut Context<Self>) {
+    fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
         let placement = self.active.map(|active| (active, Edge::Right));
-        self.open_pane(placement, cx);
+        self.open_pane(placement, window, cx);
     }
 
-    fn split_down(&mut self, _: &SplitDown, _window: &mut Window, cx: &mut Context<Self>) {
+    fn split_down(&mut self, _: &SplitDown, window: &mut Window, cx: &mut Context<Self>) {
         let placement = self.active.map(|active| (active, Edge::Bottom));
-        self.open_pane(placement, cx);
+        self.open_pane(placement, window, cx);
     }
 
     fn close_active(&mut self, _: &ClosePane, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -1122,8 +1294,8 @@ impl Workspace {
         }
         self.drag = None;
         match button {
-            HeaderButton::SplitRight => self.open_pane(Some((pane, Edge::Right)), cx),
-            HeaderButton::SplitDown => self.open_pane(Some((pane, Edge::Bottom)), cx),
+            HeaderButton::SplitRight => self.open_pane(Some((pane, Edge::Right)), window, cx),
+            HeaderButton::SplitDown => self.open_pane(Some((pane, Edge::Bottom)), window, cx),
             HeaderButton::Zoom => self.toggle_zoom(pane, window, cx),
             HeaderButton::Minimize => self.minimize(pane, window, cx),
             HeaderButton::Close => drop(self.client.send(Request::ClosePane { pane })),

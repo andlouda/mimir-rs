@@ -1,8 +1,11 @@
 //! The arrangement of panes: a tree of splits. Pure data without a window,
 //! so that every change can be tested.
 
+use serde::{Deserialize, Serialize};
+
 /// The direction in which a split lays out its children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Axis {
     /// Side by side, from left to right.
     Row,
@@ -42,7 +45,8 @@ pub struct Border<P> {
     pub extent: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Node<P> {
     Pane(P),
     /// At least two children. `shares` says which part of the room each
@@ -474,9 +478,103 @@ fn tidy<P>(axis: Axis, children: &mut Vec<Node<P>>, shares: &mut Vec<f32>, index
     }
 }
 
+impl<P> Node<P> {
+    /// The same arrangement with other names for its panes. A pane that
+    /// gets no name is left out: its room goes to the others of its split,
+    /// and a split that keeps one child is replaced by that child.
+    pub fn filter_map<Q>(&self, name: &mut impl FnMut(&P) -> Option<Q>) -> Option<Node<Q>> {
+        match self {
+            Node::Pane(pane) => name(pane).map(Node::Pane),
+            Node::Split {
+                axis,
+                children,
+                shares,
+            } => {
+                let mut kept = Vec::new();
+                let mut kept_shares = Vec::new();
+                for (child, share) in children.iter().zip(shares) {
+                    match child.filter_map(name) {
+                        // A child that became a split in the same direction
+                        // dissolves into this one, as everywhere in a tree.
+                        Some(Node::Split {
+                            axis: inner,
+                            children: inner_children,
+                            shares: inner_shares,
+                        }) if inner == *axis => {
+                            kept_shares.extend(inner_shares.iter().map(|inner| inner * share));
+                            kept.extend(inner_children);
+                        }
+                        Some(child) => {
+                            kept.push(child);
+                            kept_shares.push(*share);
+                        }
+                        None => {}
+                    }
+                }
+                match kept.len() {
+                    0 => None,
+                    1 => kept.pop(),
+                    _ => {
+                        let total: f32 = kept_shares.iter().sum();
+                        for share in &mut kept_shares {
+                            *share /= total;
+                        }
+                        Some(Node::Split {
+                            axis: *axis,
+                            children: kept,
+                            shares: kept_shares,
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<P: PartialEq> Node<P> {
+    /// Whether this is an arrangement a tree could have come to by itself:
+    /// every pane once, every split with two children or more that are not
+    /// splits in its own direction, and shares that are positive and add up
+    /// to one.
+    fn is_sound<'a>(&'a self, seen: &mut Vec<&'a P>) -> bool {
+        match self {
+            Node::Pane(pane) => {
+                let new = !seen.contains(&pane);
+                seen.push(pane);
+                new
+            }
+            Node::Split {
+                axis,
+                children,
+                shares,
+            } => {
+                let total: f32 = shares.iter().sum();
+                children.len() >= 2
+                    && shares.len() == children.len()
+                    && shares.iter().all(|share| share.is_finite() && *share > 0.)
+                    && (total - 1.).abs() < 0.01
+                    && children.iter().all(|child| {
+                        !matches!(child, Node::Split { axis: inner, .. } if inner == axis)
+                            && child.is_sound(seen)
+                    })
+            }
+        }
+    }
+}
+
 impl<P: Copy + PartialEq> SplitTree<P> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A tree with the given arrangement, as one that was written down
+    /// earlier. `None` if the arrangement is none a tree could have: what
+    /// was written down may be damaged or made by hand.
+    pub fn from_root(root: Option<Node<P>>) -> Option<Self> {
+        match &root {
+            Some(node) if !node.is_sound(&mut Vec::new()) => None,
+            _ => Some(Self { root }),
+        }
     }
 
     pub fn root(&self) -> Option<&Node<P>> {

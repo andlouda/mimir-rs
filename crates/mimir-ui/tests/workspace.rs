@@ -2057,3 +2057,191 @@ fn every_shortcut_the_settings_list_is_bound_to_its_keys(cx: &mut TestAppContext
         );
     }
 }
+
+/// A workspace started on these sessions, with the layout the last run left.
+fn open_with_layout<'a>(
+    cx: &'a mut TestAppContext,
+    sessions: &[&str],
+    layout: mimir_ui::layout::Layout,
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    let client: Rc<dyn CoreClient> = core.clone();
+    let sessions = sessions.iter().map(|name| name.to_string()).collect();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(client, FirstPanes::Sessions(sessions), window, cx);
+        workspace.restore_layout(layout, cx);
+        workspace
+    });
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+fn layout_of(setup: &mut Setup) -> mimir_ui::layout::Layout {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, cx| workspace.layout_snapshot(cx))
+}
+
+/// The tree of a layout without its shares.
+fn sessions_shape(node: &Option<Node<String>>) -> String {
+    fn shape(node: &Node<String>) -> String {
+        match node {
+            Node::Pane(name) => name.clone(),
+            Node::Split { axis, children, .. } => {
+                let (open, close) = if *axis == Axis::Row {
+                    ('[', ']')
+                } else {
+                    ('{', '}')
+                };
+                let inner: Vec<String> = children.iter().map(shape).collect();
+                format!("{open}{}{close}", inner.join(" "))
+            }
+        }
+    }
+    node.as_ref().map(shape).unwrap_or_default()
+}
+
+/// What the last run left: pane-1 beside pane-2 above pane-3, pane-3
+/// minimised, a narrow sidebar that was put away.
+fn saved_layout() -> mimir_ui::layout::Layout {
+    let pane = |name: &str| Node::Pane(name.to_owned());
+    mimir_ui::layout::Layout {
+        version: mimir_ui::layout::VERSION,
+        tree: Some(Node::Split {
+            axis: Axis::Row,
+            children: vec![
+                pane("pane-1"),
+                Node::Split {
+                    axis: Axis::Column,
+                    children: vec![pane("pane-2"), pane("pane-3")],
+                    shares: vec![0.5, 0.5],
+                },
+            ],
+            shares: vec![0.25, 0.75],
+        }),
+        minimized: vec!["pane-3".to_owned()],
+        sidebar_width: 140.,
+        sidebar_shown: false,
+    }
+}
+
+#[gpui::test]
+fn the_layout_names_the_sessions_where_their_panes_stand(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &[], false);
+    setup.announce(1);
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+    setup.cx.dispatch_action(SplitDown);
+    setup.announce(3);
+    setup.cx.dispatch_action(MinimizePane);
+    assert_eq!(setup.shape(), "[1 2]");
+
+    let layout = layout_of(&mut setup);
+
+    assert_eq!(layout.version, mimir_ui::layout::VERSION);
+    // The minimised pane stands where it comes back to.
+    assert_eq!(sessions_shape(&layout.tree), "[pane-1 {pane-2 pane-3}]");
+    assert_eq!(layout.minimized, ["pane-3"]);
+    assert_eq!(layout.sidebar_width, mimir_ui::theme::SIDEBAR_WIDTH);
+    assert!(layout.sidebar_shown);
+}
+
+#[gpui::test]
+fn a_saved_layout_puts_the_sessions_back_where_they_were(cx: &mut TestAppContext) {
+    let mut setup = open_with_layout(cx, &["pane-1", "pane-2", "pane-3"], saved_layout());
+    for pane in 1..=3 {
+        setup.announce(pane);
+    }
+
+    // The minimised pane is minimised again, and the sidebar is put away as
+    // it was.
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(minimised(&mut setup), [3]);
+    assert_eq!(minimised_in_the_sidebar(&mut setup), [3]);
+    let shown = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar_shown());
+    assert!(!shown);
+    // A pane that is shown has the keyboard.
+    let active = setup.active().expect("a pane has the keyboard");
+    assert!(active == PaneId(1) || active == PaneId(2));
+    // The panes have the sizes of the last run: pane 1 a quarter of the
+    // width.
+    let (left, right) = (setup.pane_bounds(1), setup.pane_bounds(2));
+    let whole = right.right() - left.left();
+    assert!(near(left.size.width, whole * 0.25), "{left:?} of {whole:?}");
+
+    // What the workspace reports is what it was given.
+    assert_eq!(layout_of(&mut setup), saved_layout());
+    // Brought back, the pane stands where it stood, and the sidebar comes
+    // back as narrow as it was.
+    setup.cx.dispatch_action(RestorePane);
+    assert_eq!(setup.shape(), "[1 {2 3}]");
+    setup.cx.dispatch_action(ToggleSidebar);
+    assert_eq!(setup.pane_bounds(1).left(), px(140.));
+}
+
+#[gpui::test]
+fn sessions_a_layout_does_not_know_are_shown_and_ones_that_are_gone_are_left_out(
+    cx: &mut TestAppContext,
+) {
+    // pane-2 has ended since the last run, and pane-9 is new.
+    let mut setup = open_with_layout(cx, &["pane-1", "pane-3", "pane-9"], saved_layout());
+    for pane in 1..=3 {
+        setup.announce(pane);
+    }
+
+    // pane-1 is pane 1, pane-3 is pane 2 and minimised, pane-9 is pane 3
+    // and stands at the end.
+    assert_eq!(minimised(&mut setup), [2]);
+    assert_eq!(setup.shape(), "[1 3]");
+    assert_eq!(
+        sessions_shape(&layout_of(&mut setup).tree),
+        "[pane-1 pane-3 pane-9]"
+    );
+}
+
+#[gpui::test]
+fn a_damaged_layout_leaves_the_panes_side_by_side(cx: &mut TestAppContext) {
+    let twice = mimir_ui::layout::Layout {
+        tree: Some(Node::Split {
+            axis: Axis::Row,
+            children: vec![
+                Node::Pane("pane-1".to_owned()),
+                Node::Pane("pane-1".to_owned()),
+            ],
+            shares: vec![0.5, 0.5],
+        }),
+        minimized: Vec::new(),
+        ..saved_layout()
+    };
+    let mut setup = open_with_layout(cx, &["pane-1", "pane-2"], twice);
+    for pane in 1..=2 {
+        setup.announce(pane);
+    }
+
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+}
+
+#[gpui::test]
+fn a_layout_waits_until_every_session_has_its_pane(cx: &mut TestAppContext) {
+    let mut setup = open_with_layout(cx, &["pane-1", "pane-2", "pane-3"], saved_layout());
+
+    // Two of three panes are there: nothing is arranged yet, and what the
+    // workspace reports is still the layout it was given, so that nobody
+    // writes a half-way arrangement over the saved one.
+    setup.announce(1);
+    setup.announce(2);
+    assert_eq!(minimised(&mut setup), [] as [u64; 0]);
+    assert_eq!(layout_of(&mut setup), saved_layout());
+
+    setup.announce(3);
+    assert_eq!(minimised(&mut setup), [3]);
+    assert_eq!(setup.shape(), "[1 2]");
+}

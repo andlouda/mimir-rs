@@ -1,6 +1,6 @@
 //! The Mimir program: one window with a workspace, and the core behind it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
 use mimir_ui::client::CoreClient;
+use mimir_ui::layout::{layout_path, Layout};
 use mimir_ui::settings_page::SettingsInfo;
 use mimir_ui::startup::{
     choose_render_path, parse_arguments, settings_path, Command, Graphics, Persistence, RenderPath,
@@ -35,6 +36,9 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 /// Events of the core handled between two frames at most.
 const EVENT_BATCH: usize = 64;
+/// How long the arrangement of the window has to stay as it is before it
+/// is written to its file.
+const LAYOUT_QUIET: Duration = Duration::from_millis(300);
 /// Requests of the test interface waiting for the window.
 const QUESTION_QUEUE: usize = 16;
 /// How long the test interface waits for the window to answer.
@@ -156,6 +160,20 @@ fn main() -> ExitCode {
         }
         None => None,
     };
+    // Where the panes stood in the last run. Only sessions can be put back,
+    // so without them there is nothing to keep.
+    let layout_file = match settings.persistence {
+        Persistence::Tmux => layout_path(variable),
+        Persistence::None => None,
+    };
+    let layout = match layout_file.as_deref().map(Layout::load) {
+        Some(Ok(layout)) => layout,
+        Some(Err(error)) => {
+            notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
+            None
+        }
+        None => None,
+    };
     let start = Start {
         core: core.clone(),
         events,
@@ -173,6 +191,8 @@ fn main() -> ExitCode {
             software,
             persistence: settings.persistence,
         },
+        layout_file,
+        layout,
     };
 
     application().run(move |cx: &mut App| {
@@ -208,6 +228,10 @@ struct Start {
     software: bool,
     /// What the settings page says about this installation.
     settings_info: SettingsInfo,
+    /// Where the arrangement of the window is kept between runs, if it is.
+    layout_file: Option<PathBuf>,
+    /// The arrangement the last run left.
+    layout: Option<Layout>,
 }
 
 /// Answers the requests of the test interface: those for the core by the
@@ -249,6 +273,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         persistence,
         software,
         settings_info,
+        layout_file,
+        layout,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -288,12 +314,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             _ => FirstPanes::Sessions(Vec::new()),
         },
     };
+    let restored = layout.clone();
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
             let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
             workspace.update(cx, |workspace, cx| {
-                workspace.set_settings_info(settings_info, cx)
+                workspace.set_settings_info(settings_info, cx);
+                // Before the core has answered for the first pane.
+                if let Some(layout) = restored {
+                    workspace.restore_layout(layout, cx);
+                }
             });
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
@@ -331,6 +362,64 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         })
         .detach();
     });
+
+    // The arrangement of the window is kept for the next run.
+    if let Some(path) = layout_file {
+        cx.update(|cx| {
+            let Ok(workspace) = window.entity(cx) else {
+                return;
+            };
+            let (changed, mut changes) = mpsc::channel::<()>(1);
+            cx.observe(&workspace, move |_, _| {
+                let _ = changed.try_send(());
+            })
+            .detach();
+            // Quitting right after a change must not lose it.
+            let at_the_end = (workspace.downgrade(), path.clone());
+            cx.on_app_quit(move |cx| {
+                let (workspace, path) = &at_the_end;
+                let layout = workspace
+                    .read_with(cx, |workspace, cx| workspace.layout_snapshot(cx))
+                    .ok();
+                let path = path.clone();
+                async move {
+                    if let Some(layout) = layout {
+                        let _ = layout.save(&path);
+                    }
+                }
+            })
+            .detach();
+            let workspace = workspace.downgrade();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                // What the file holds, as far as this run knows.
+                let mut written = layout;
+                while changes.recv().await.is_some() {
+                    // Dragging an edge changes the arrangement many times a
+                    // second; the file is written when things are quiet.
+                    cx.background_executor().timer(LAYOUT_QUIET).await;
+                    while changes.try_recv().is_ok() {}
+                    let Ok(now) =
+                        workspace.read_with(cx, |workspace, cx| workspace.layout_snapshot(cx))
+                    else {
+                        break;
+                    };
+                    if written.as_ref() == Some(&now) {
+                        continue;
+                    }
+                    let (path, layout) = (path.clone(), now.clone());
+                    let saved = cx.background_spawn(async move { layout.save(&path) }).await;
+                    match saved {
+                        Ok(()) => written = Some(now),
+                        Err(error) => eprintln!(
+                            "mimir: {}",
+                            t!("cli.layout_not_saved", reason = error.to_string())
+                        ),
+                    }
+                }
+            })
+            .detach();
+        });
+    }
 
     // Questions of the test interface; there are none outside test mode.
     cx.spawn(async move |cx: &mut AsyncApp| {
