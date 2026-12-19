@@ -280,7 +280,29 @@ Vier Dinge, die die Umsetzung wissen muss:
 - Claude Code in einer angemeldeten Sitzung (laufende Antwort, Tool-Ausgaben, lange Sitzung) und OpenCode. Das braucht die echte Anmeldung des Nutzers und gehört zur selben Zustimmung wie der Versuch aus Probe 6.
 - Zeitablauf für synchronisierte Ausgabe (Punkt 2) in Meilenstein 1.
 - Andere tmux-Versionen als 3.3a; welche Mindestversion Mimir verlangt.
-- Flusskontrolle (`%pause`, `pause-after`) bei langsamer SSH-Verbindung und sehr viel Ausgabe; Verhalten über SSH überhaupt (Meilenstein 2).
+- Verhalten über SSH und bei langsamer Verbindung (Meilenstein 2).
+
+### Nachtrag: Flusskontrolle (19. Dezember 2026)
+
+**Befehl:** `cargo test -p mimir-core --test tmux -- a_flood a_pane_that_tmux_paused a_session_whose_output` gegen tmux 3.3a, dazu derselbe Flut-Test mit abgeschalteter Pausen-Einstellung (Gegenprobe im Code, nicht eingecheckt).
+
+**Beobachtung:**
+
+- Ein Programm schreibt ohne Ende, der Empfänger von Mimir liest nicht. tmux tut dann eines von zwei Dingen, je nach Zeitablauf: Es hört auf, vom Programm zu lesen (das Programm steht nach 3000 bis 9000 Zeilen), oder es liest weiter.
+- Liest es weiter und ist `pause-after` nicht gesetzt, behält tmux die gesamte Ausgabe im Speicher: Im Versuch kamen alle 41 MB der Flut später beim Empfänger an. Das wächst ohne Grenze.
+- Mit `refresh-client -f pause-after=1` gibt tmux nach einer Sekunde Rückstand auf (`%pause`), verwirft das Zurückgehaltene und liest weiter vom Programm. Nach `refresh-client -A '%N:continue'` kommt die Ausgabe wieder; was dazwischen lag, steht nur noch in Verlauf und Bildschirm von tmux.
+- Eine Pause lässt sich von außen auslösen (`refresh-client -t <client> -A '%N:pause'`); damit ist der Weg ohne Zufall prüfbar.
+
+**Entscheidung:**
+
+- Mimir setzt `pause-after=1` für jede Sitzung. Ein tmux, das die Einstellung ablehnt, wird nicht benutzt (Fehler statt Betrieb ohne Grenze); das verlangt tmux ab 3.2.
+- Nach einer Pause wartet Mimir, bis der Empfänger alles Anstehende abgenommen hat, setzt dann fort und baut das Gitter neu auf: Zurücksetzen (`ESC c`), danach Verlauf und Bildschirm aus tmux wie beim Wiederanhängen. Solange der Empfänger mitliest, kommt die Ausgabe Byte für Byte und ohne Zurücksetzen an.
+- Der Speicher ist damit auf beiden Seiten begrenzt: bei Mimir 64 Stücke zu höchstens 64 KiB, bei tmux, was das Programm in etwa einer Sekunde schreibt.
+
+**Noch offen:**
+
+- Nach dem Zurücksetzen (wie nach dem Wiederanhängen) kennt Mimir die Modi des Programms nicht mehr, darunter geklammertes Einfügen; tmux gibt sie nicht her. Mimir fragt dann vor mehrzeiligem Einfügen nach und sendet ohne Klammern. Besser: tmux selbst einfügen lassen (`paste-buffer -p`), denn tmux kennt den Modus. Das ist vor der Abnahme von Meilenstein 1 "mit tmux" zu lösen.
+- Ein Programm, das länger als eine Sekunde schneller schreibt, als tmux weitergeben kann, wird auch bei lesendem Empfänger pausiert; die Ausgabe erscheint dann in Sprüngen.
 
 ## Probe 6: Hook-Verhalten im Automodus
 

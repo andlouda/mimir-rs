@@ -22,6 +22,7 @@ fn open_pane_needs_only_a_size() {
         Request::OpenPane {
             command: None,
             directory: None,
+            session: None,
             columns: 80,
             rows: 24,
         }
@@ -41,6 +42,7 @@ fn open_pane_takes_a_command_and_a_directory() {
         Request::OpenPane {
             command: Some(vec!["/bin/sh".into(), "-c".into(), "true".into()]),
             directory: Some("/tmp".into()),
+            session: None,
             columns: 100,
             rows: 30,
         }
@@ -214,6 +216,7 @@ fn every_message_survives_a_round_trip() {
         Request::OpenPane {
             command: Some(vec!["sh".into()]),
             directory: None,
+            session: Some("pane-1".into()),
             columns: 80,
             rows: 24,
         },
@@ -334,5 +337,33 @@ fn the_answers_of_the_window() {
     assert_eq!(
         as_json(&ControlResponse::Core(Response::Done)),
         json!({"type": "done"})
+    );
+}
+
+#[test]
+fn a_pane_can_be_opened_in_a_tmux_session() {
+    assert_eq!(
+        request(json!({"type": "open_pane", "session": "pane-3", "columns": 80, "rows": 24})),
+        Request::OpenPane {
+            command: None,
+            directory: None,
+            session: Some("pane-3".into()),
+            columns: 80,
+            rows: 24,
+        }
+    );
+}
+
+#[test]
+fn the_tmux_sessions_can_be_listed() {
+    assert_eq!(
+        request(json!({"type": "list_sessions"})),
+        Request::ListSessions {}
+    );
+    assert_eq!(
+        as_json(&Response::Sessions {
+            sessions: vec!["pane-1".into(), "pane-2".into()]
+        }),
+        json!({"type": "sessions", "sessions": ["pane-1", "pane-2"]})
     );
 }

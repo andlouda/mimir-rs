@@ -44,11 +44,18 @@ pub enum ReadScope {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     /// Starts a program in a new pane; without `command` the user's shell.
+    ///
+    /// With `session` the program runs in the tmux session of that name on
+    /// Mimir's own tmux server and outlives the pane and the core: closing
+    /// the pane ends it, stopping the core does not. If the session exists
+    /// already, the pane shows it again and `command` is not started.
     OpenPane {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
         columns: u16,
         rows: u16,
     },
@@ -79,6 +86,9 @@ pub enum Request {
     /// Returns the panes there are. (Written with braces so that fields
     /// that do not belong are refused here as everywhere.)
     ListPanes {},
+    /// Returns the tmux sessions on Mimir's own tmux server, with or
+    /// without a pane that shows them.
+    ListSessions {},
 }
 
 /// Why a request was not carried out.
@@ -117,6 +127,10 @@ pub enum Response {
     /// The panes in the order they were opened.
     Panes {
         panes: Vec<PaneId>,
+    },
+    /// The names of the tmux sessions, sorted.
+    Sessions {
+        sessions: Vec<String>,
     },
     Error {
         code: ErrorCode,

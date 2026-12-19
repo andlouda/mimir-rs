@@ -4,5 +4,6 @@ pub mod control;
 mod core;
 mod pane;
 pub mod pty;
+pub mod tmux;
 
-pub use crate::core::{Core, CoreOptions};
+pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};

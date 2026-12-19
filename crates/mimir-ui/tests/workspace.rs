@@ -14,6 +14,7 @@ use gpui::{
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::split::{Axis, Edge, Node};
+use mimir_ui::startup::Persistence;
 use mimir_ui::workspace::{
     self, ClosePane, SplitDown, SplitRight, Workspace, WorkspaceEvent, DROP_ZONE,
 };
@@ -24,6 +25,10 @@ struct FakeCore {
     panes_opened: Cell<u64>,
     paste_needs_confirmation: Cell<bool>,
     opening_fails: Cell<bool>,
+    /// The tmux sessions that exist when the workspace starts.
+    sessions: RefCell<Vec<String>>,
+    /// Whether a pane in a tmux session can be opened.
+    tmux_missing: Cell<bool>,
 }
 
 impl FakeCore {
@@ -44,6 +49,15 @@ impl CoreClient for FakeCore {
             Request::OpenPane { .. } if self.opening_fails.get() => Response::Error {
                 code: ErrorCode::Spawn,
                 message: "no such program".into(),
+            },
+            Request::OpenPane {
+                session: Some(_), ..
+            } if self.tmux_missing.get() => Response::Error {
+                code: ErrorCode::Spawn,
+                message: "tmux is not installed: tmux was not found".into(),
+            },
+            Request::ListSessions {} => Response::Sessions {
+                sessions: self.sessions.borrow().clone(),
             },
             Request::OpenPane { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
@@ -291,13 +305,47 @@ fn open_without_pane(cx: &mut TestAppContext) -> Setup<'_> {
     cx.update(workspace::init);
     let core = Rc::new(FakeCore::default());
     let client: Rc<dyn CoreClient> = core.clone();
-    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(client, cx));
+    let (workspace, cx) =
+        cx.add_window_view(|_window, cx| Workspace::new(client, Persistence::None, cx));
     cx.run_until_parked();
     Setup {
         core,
         workspace,
         cx,
     }
+}
+
+/// A workspace that keeps its panes in tmux sessions, on a core that has
+/// the given sessions already.
+fn open_with_sessions<'a>(
+    cx: &'a mut TestAppContext,
+    sessions: &[&str],
+    tmux_missing: bool,
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    *core.sessions.borrow_mut() = sessions.iter().map(|name| name.to_string()).collect();
+    core.tmux_missing.set(tmux_missing);
+    let client: Rc<dyn CoreClient> = core.clone();
+    let (workspace, cx) =
+        cx.add_window_view(|_window, cx| Workspace::new(client, Persistence::Tmux, cx));
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+/// The sessions of the panes asked for so far, in order.
+fn sessions_asked_for(requests: &[Request]) -> Vec<Option<String>> {
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::OpenPane { session, .. } => Some(session.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[gpui::test]
@@ -309,6 +357,7 @@ fn a_new_workspace_asks_for_one_pane_with_the_users_shell(cx: &mut TestAppContex
         [Request::OpenPane {
             command: None,
             directory: None,
+            session: None,
             columns: 80,
             rows: 24,
         }]
@@ -1029,4 +1078,85 @@ fn closing_the_last_pane_but_one_ends_the_drag_of_the_last_divider(cx: &mut Test
     setup.drag_to(point(grip.x + px(300.), grip.y));
     setup.release(point(grip.x + px(300.), grip.y));
     assert_eq!(setup.shape(), "1");
+}
+
+#[gpui::test]
+fn with_sessions_a_new_workspace_first_asks_which_ones_there_are(cx: &mut TestAppContext) {
+    let setup = open_with_sessions(cx, &[], false);
+
+    let requests = setup.core.take();
+
+    assert_eq!(requests.first(), Some(&Request::ListSessions {}));
+    assert_eq!(
+        sessions_asked_for(&requests),
+        [Some("pane-1".to_owned())],
+        "no session yet: a first pane in a new one"
+    );
+}
+
+#[gpui::test]
+fn sessions_that_are_still_there_are_shown_again(cx: &mut TestAppContext) {
+    // Mimir was closed with three panes open; one session is a stranger's.
+    let mut setup = open_with_sessions(cx, &["pane-2", "pane-10", "pane-7", "other"], false);
+
+    let requests = setup.core.take();
+    assert_eq!(
+        sessions_asked_for(&requests),
+        [
+            Some("pane-2".to_owned()),
+            Some("pane-7".to_owned()),
+            Some("pane-10".to_owned())
+        ],
+        "in the order they were made, and only Mimir's own"
+    );
+
+    // A new pane gets a name that no session has had.
+    for pane in 1..=3 {
+        setup.announce(pane);
+    }
+    setup.cx.dispatch_action(SplitRight);
+    assert_eq!(
+        sessions_asked_for(&setup.core.take()),
+        [Some("pane-11".to_owned())]
+    );
+}
+
+#[gpui::test]
+fn every_new_pane_gets_a_session_of_its_own(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &[], false);
+    setup.announce(1);
+    setup.core.take();
+
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(2);
+    setup.cx.dispatch_action(SplitDown);
+
+    assert_eq!(
+        sessions_asked_for(&setup.core.take()),
+        [Some("pane-2".to_owned()), Some("pane-3".to_owned())]
+    );
+}
+
+#[gpui::test]
+fn without_tmux_panes_open_all_the_same_and_the_user_is_told_once(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &[], true);
+
+    let requests = setup.core.take();
+    assert_eq!(
+        sessions_asked_for(&requests),
+        [Some("pane-1".to_owned()), None],
+        "the pane is asked for again without a session"
+    );
+    let notice = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .expect("a notice");
+    assert!(notice.contains("tmux"), "{notice}");
+
+    // From then on nobody asks for sessions any more.
+    setup.announce(1);
+    setup.cx.dispatch_action(SplitRight);
+    assert_eq!(sessions_asked_for(&setup.core.take()), [None]);
 }

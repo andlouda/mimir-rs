@@ -24,7 +24,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 
 **Fertig, wenn:** Abnahmetests 1, 2 und 5 lokal bestehen, unter Wayland und X11, mit und ohne tmux.
 
-- [x] Lokale Panes über PTY (Kern mit eigenem Gitter je Pane; die tmux-Anbindung folgt als zweite Art von Pane)
+- [x] Lokale Panes über PTY (Kern mit eigenem Gitter je Pane; als zweite Art von Pane die tmux-Sitzung im Steuermodus, Standard für lokale Panes, Einstellung `persistence`)
 - [x] Terminal-Gitter und Verlauf in `mimir-term`, ohne Fenster testbar
 - [x] Auswahl: weiche Umbrüche als eine Zeile, Leerzeichen am Zeilenende entfernen, Weiterziehen in den Verlauf
 - [x] Kopieren beim Markieren, Strg+Shift+C, Rechtsklick, Primary Selection
@@ -34,7 +34,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Suche im Verlauf
 - [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [x] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen (Schalter `--test-socket`, Unix-Socket nur für den eigenen Nutzer, eine JSON-Zeile je Anfrage)
-- [x] Gesamt-App-Test unter unsichtbarem Bildschirm-Server (`e2e/run.sh`: Abnahmetests 1, 2 und 5 unter X11 und Wayland; mit tmux steht noch aus)
+- [x] Gesamt-App-Test unter unsichtbarem Bildschirm-Server (`e2e/run.sh`: Abnahmetests 1, 2 und 5 unter X11 und Wayland; jeweils ohne und mit tmux, dazu: Die Sitzung überlebt das Beenden und ist nach dem Neustart wieder da. Offen: geklammertes Einfügen nach dem Wiederanhängen, siehe Nachtrag zu Probe 5)
 
 ## Meilenstein 2: SSH
 

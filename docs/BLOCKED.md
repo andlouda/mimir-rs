@@ -27,6 +27,9 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | Syntaxhervorhebung in Codeblöcken? | Nein. | Steht nicht in der Spezifikation. |
 | Einfügen, wenn das Programm kein geklammertes Einfügen kann? | Einzeiliger Text direkt; mehrzeiliger Text erst nach Rückfrage im Pane. Escape und Strg+C werden aus eingefügtem Text entfernt. | Nichts wird abgeschickt, bevor du Enter drückst. |
 | Weiter mit Meilenstein 1, obwohl in Meilenstein 0 zwei Häkchen fehlen? | Ja. | Deine Vorgabe: nicht anhalten. |
+| Laufen lokale Panes in tmux? | Ja, als Standard (`"persistence": "tmux"` in `settings.json`, abschaltbar mit `"none"`), auf einem eigenen tmux-Server von Mimir (`tmux -L mimir`, ohne deine `tmux.conf`). Fehlt tmux, öffnet Mimir einfache Panes und sagt das im Fenster. | Ein Absturz oder das Schließen von Mimir darf laufende Agenten nicht beenden. Die Spezifikation nennt das als unbestätigte Annahme. |
+| Was passiert beim Schließen? | "Pane schließen" beendet Sitzung und Programm. "Mimir beenden" lässt die Sitzungen laufen; der nächste Start zeigt sie wieder (Anordnung der Panes noch nicht). | Sitzungen sollen einen Neustart überstehen. |
+| Sichtbare Oberfläche schon jetzt? | Ja, auf deinen Wunsch vom 19. Dezember: gemeinsame Gestaltung in `crates/mimir-ui/src/theme.rs`; Sidebar, Inbox und Agent-Panel entstehen als Ansichten mit Beispieldaten, die Daten dazu kommen in Meilenstein 3. | Dein Wunsch; die Funktionen stehen in der Spezifikation. |
 
 Noch nicht entschieden, weil eine Messung fehlt: der Standardwert der Wartezeit der Einmal-Freigabe (Meilenstein 4, nach dem Versuch aus Probe 6).
 

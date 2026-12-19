@@ -305,10 +305,11 @@ class Run:
         with open(fixture, "w", encoding="utf-8", newline="") as file:
             file.write("\n".join(lines) + "\n")
         expected = "\n".join(lines).encode()
-        # `clear` also empties the scrollback, so the output starts at its top.
+        # The command first erases screen and scrollback (inside tmux `clear`
+        # leaves the scrollback), so the output starts at the very top.
         # Enter comes from the real keyboard: that is where the program
         # notes the start of a command's output.
-        self.mimir.type(self.pane, f"clear; cat {fixture}")
+        self.mimir.type(self.pane, f"printf '\\033[H\\033[2J\\033[3J'; cat {fixture}")
         self.mimir.wait_for(
             "the typed command", lambda: self.mimir.screen(self.pane).endswith("lines.txt")
         )
@@ -397,12 +398,41 @@ class Run:
             raise Failure(f"unexpected marks: {sorted(os.listdir(marks))}")
         return "nothing ran before Enter, all 40 lines after it"
 
+    def leave_a_mark(self):
+        """Something on the screen to find again after a restart."""
+        self.mimir.type(self.pane, "clear\r")
+        self.mimir.wait_for("an empty screen", lambda: self.mimir.screen(self.pane) == "$")
+        self.mimir.type(self.pane, "echo left-before-the-restart\r")
+        self.mimir.wait_for(
+            "the mark",
+            lambda: self.mimir.screen(self.pane).count("left-before-the-restart") == 2,
+        )
+        return "typed"
+
+    def found_again(self):
+        """After a restart the pane shows the session that was left."""
+        self.mimir.wait_for(
+            "the screen from before the restart",
+            lambda: self.mimir.screen(self.pane).count("left-before-the-restart") == 2,
+        )
+        self.mimir.type(self.pane, "echo still-alive\r")
+        self.mimir.wait_for(
+            "an answer of the shell from before",
+            lambda: self.mimir.screen(self.pane).count("still-alive") == 2,
+        )
+        return "the shell from before the restart shows its screen and answers"
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--kind", choices=["x11", "wayland"], required=True)
     parser.add_argument("--socket", required=True, help="the test socket of the program")
     parser.add_argument("--work", required=True, help="directory for fixtures and results")
+    parser.add_argument("--label", default="", help="put in front of the name of every check")
+    parser.add_argument(
+        "--phase", choices=["tests", "restored"], default="tests",
+        help="tests: the acceptance tests; restored: only whether the session of the last run is back",
+    )
     parser.add_argument("--window-x", type=int, default=0)
     parser.add_argument("--window-y", type=int, default=0)
     arguments = parser.parse_args()
@@ -412,12 +442,17 @@ def main():
     except Failure as failure:
         print(f"FAIL  {arguments.kind:<7}  start  {failure}", flush=True)
         return 1
+    label = arguments.label
     try:
-        if run.check("pane of 80 by 24 cells", run.prepare):
-            run.check("test 1: 300 characters by dragging", run.test_1)
-            run.check("test 2: 5000 lines by dragging", run.test_2_drag)
-            run.check("test 2: 5000 lines by command", run.test_2_command)
-            run.check("test 5: 40 pasted lines", run.test_5)
+        if arguments.phase == "restored":
+            run.check(f"{label}session is back after a restart", run.found_again)
+        elif run.check(f"{label}pane of 80 by 24 cells", run.prepare):
+            run.check(f"{label}test 1: 300 characters by dragging", run.test_1)
+            run.check(f"{label}test 2: 5000 lines by dragging", run.test_2_drag)
+            run.check(f"{label}test 2: 5000 lines by command", run.test_2_command)
+            run.check(f"{label}test 5: 40 pasted lines", run.test_5)
+            if label.startswith("tmux"):
+                run.check(f"{label}a mark for after the restart", run.leave_a_mark)
     finally:
         run.desktop.close()
     return 1 if run.failed else 0

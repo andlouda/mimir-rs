@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::pty::{Pty, PtyError, PtyEvent, PtySize};
+use crate::tmux::Tmux;
 
 /// Commands waiting for a pane.
 const COMMAND_QUEUE: usize = 64;
@@ -53,10 +54,61 @@ impl Command {
     }
 }
 
+/// What runs the program of a pane.
+pub(crate) enum Backend {
+    /// A terminal of its own. The program ends with the pane.
+    Pty(Pty),
+    /// A tmux session. The program can outlive the pane.
+    Tmux(Tmux),
+}
+
+/// What becomes of the program when its pane goes.
+#[derive(Clone, Copy)]
+pub(crate) enum Closing {
+    /// The pane was closed: the program ends.
+    End,
+    /// The core stops: a program in a tmux session keeps running, for the
+    /// next core to find it.
+    Leave,
+}
+
+impl Backend {
+    fn try_write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
+        match self {
+            Backend::Pty(pty) => pty.try_write(bytes),
+            Backend::Tmux(tmux) => tmux.try_write(bytes),
+        }
+    }
+
+    fn resize(&self, size: PtySize) -> Result<(), PtyError> {
+        match self {
+            Backend::Pty(pty) => pty.resize(size),
+            Backend::Tmux(tmux) => tmux.resize(size),
+        }
+    }
+
+    /// Whether Mimir is the terminal the program talks to and has to answer
+    /// its queries. In a tmux session tmux is, and answers itself.
+    fn answers_queries(&self) -> bool {
+        matches!(self, Backend::Pty(_))
+    }
+
+    fn close(self, closing: Closing) {
+        match (self, closing) {
+            (Backend::Pty(pty), _) => pty.close(),
+            (Backend::Tmux(tmux), Closing::End) => tmux.kill(),
+            (Backend::Tmux(tmux), Closing::Leave) => tmux.detach(),
+        }
+    }
+}
+
+/// The wish to close a pane, and where the answer goes.
+type CloseRequest = (Closing, oneshot::Sender<Response>);
+
 /// The core's end of a pane.
 pub(crate) struct PaneHandle {
     commands: mpsc::Sender<Command>,
-    close: oneshot::Sender<oneshot::Sender<Response>>,
+    close: oneshot::Sender<CloseRequest>,
 }
 
 impl PaneHandle {
@@ -75,17 +127,17 @@ impl PaneHandle {
         }
     }
 
-    /// Ends the program and the pane. `reply` gets `Response::Done` once the
-    /// program is gone.
-    pub(crate) fn close(self, reply: oneshot::Sender<Response>) {
-        let _ = self.close.send(reply);
+    /// Ends the pane, and its program as `closing` says. `reply` gets
+    /// `Response::Done` once that is done.
+    pub(crate) fn close(self, closing: Closing, reply: oneshot::Sender<Response>) {
+        let _ = self.close.send((closing, reply));
     }
 }
 
 pub(crate) fn start(
     id: PaneId,
     terminal: Terminal,
-    pty: Pty,
+    backend: Backend,
     pty_events: mpsc::Receiver<PtyEvent>,
     events: mpsc::Sender<Event>,
 ) -> PaneHandle {
@@ -100,7 +152,7 @@ pub(crate) fn start(
     let pane = Pane {
         id,
         terminal,
-        pty: Some(pty),
+        backend: Some(backend),
         outbox,
         exit_reported: false,
     };
@@ -112,7 +164,7 @@ struct Pane {
     id: PaneId,
     terminal: Terminal,
     /// `None` once the program has ended.
-    pty: Option<Pty>,
+    backend: Option<Backend>,
     /// Events for the client, oldest first.
     outbox: VecDeque<Event>,
     exit_reported: bool,
@@ -124,7 +176,7 @@ impl Pane {
         mut pty_events: mpsc::Receiver<PtyEvent>,
         events: mpsc::Sender<Event>,
         mut commands: mpsc::Receiver<Command>,
-        mut close: oneshot::Receiver<oneshot::Sender<Response>>,
+        mut close: oneshot::Receiver<CloseRequest>,
     ) {
         let reply = loop {
             let deadline = self.terminal.sync_deadline().map(Instant::from_std);
@@ -152,7 +204,7 @@ impl Pane {
                     Err(_) => break None,
                 },
                 event = pty_events.recv(),
-                    if self.pty.is_some() && self.outbox.len() < OUTBOX_LIMIT =>
+                    if self.backend.is_some() && self.outbox.len() < OUTBOX_LIMIT =>
                 {
                     match event {
                         Some(PtyEvent::Output(bytes)) => self.output(bytes, &mut pty_events),
@@ -209,10 +261,14 @@ impl Pane {
             }
         }
         if !answer.is_empty() {
-            if let Some(pty) = &self.pty {
+            if let Some(backend) = self
+                .backend
+                .as_ref()
+                .filter(|backend| backend.answers_queries())
+            {
                 // A program that asks without ever reading the answers gets
                 // no further ones once the queue is full.
-                let _ = pty.try_write(answer);
+                let _ = backend.try_write(answer);
             }
         }
         // Of many titles or bells in one piece of output only the last
@@ -229,7 +285,7 @@ impl Pane {
     }
 
     fn exited(&mut self, exit: Exit) {
-        self.pty = None;
+        self.backend = None;
         self.exit_reported = true;
         self.outbox.push_back(Event::PaneExited {
             pane: self.id,
@@ -262,8 +318,8 @@ impl Pane {
             } => {
                 self.terminal.resize(size.columns.into(), size.rows.into());
                 self.terminal.set_cell_size(cell_size.0, cell_size.1);
-                if let Some(pty) = &self.pty {
-                    let _ = pty.resize(size);
+                if let Some(backend) = &self.backend {
+                    let _ = backend.resize(size);
                 }
                 let resized = Event::Resized {
                     pane: self.id,
@@ -304,10 +360,10 @@ impl Pane {
             code: ErrorCode::Exited,
             message: "the program of the pane has ended".to_owned(),
         };
-        let Some(pty) = &self.pty else {
+        let Some(backend) = &self.backend else {
             return exited();
         };
-        match pty.try_write(bytes) {
+        match backend.try_write(bytes) {
             Ok(()) => Response::Done,
             Err(PtyError::Busy) => Response::Error {
                 code: ErrorCode::Busy,
@@ -320,17 +376,22 @@ impl Pane {
     /// Ends the program, answers the close request and tells the client.
     async fn close(
         mut self,
-        reply: Option<oneshot::Sender<Response>>,
+        request: Option<CloseRequest>,
         mut pty_events: mpsc::Receiver<PtyEvent>,
         events: mpsc::Sender<Event>,
     ) {
+        // Without a request the core is gone; what can go on without it does.
+        let (closing, reply) = match request {
+            Some((closing, reply)) => (closing, Some(reply)),
+            None => (Closing::Leave, None),
+        };
         let mut last_events: Vec<Event> = self
             .outbox
             .drain(..)
             .filter(|event| matches!(event, Event::PaneOpened { .. } | Event::PaneExited { .. }))
             .collect();
-        if let Some(pty) = self.pty.take() {
-            pty.close();
+        if let Some(backend) = self.backend.take() {
+            backend.close(closing);
             let exit = loop {
                 match pty_events.recv().await {
                     Some(PtyEvent::Exited(exit)) => break exit,

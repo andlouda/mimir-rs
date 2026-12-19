@@ -308,7 +308,7 @@ Aufwandsschätzungen fehlen bewusst: Sie hängen am Ergebnis von Meilenstein 0.
 - tmux ist reine Persistenzschicht; Maus, Auswahl und Verlauf gehören immer Mimir.
 - Mimir installiert tmux nie ohne Bestätigung je Host.
 - Allow/Deny-Knöpfe kommen über die Einmal-Freigabe wieder in den Umfang, obwohl sie in der Befragung nicht angekreuzt waren.
-- Lokale Panes laufen ebenfalls in tmux, bis der Kern ein eigener Prozess ist.
+- Lokale Panes laufen ebenfalls in tmux, bis der Kern ein eigener Prozess ist. Umgesetzt als Standard mit Abschalter: Mimir nutzt einen eigenen tmux-Server ohne die Konfiguration des Nutzers; ohne tmux auf dem Rechner laufen die Panes direkt und enden mit Mimir, und das Fenster sagt das.
 - Die Lizenz bleibt MIT, der Name bleibt Mimir.
 
 **Offene Punkte:**

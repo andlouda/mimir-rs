@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mimir_ui::startup::{
-    choose_render_path, parse_arguments, settings_path, Command, Graphics, Options, RenderPath,
-    Rendering, Settings, SettingsError,
+    choose_render_path, parse_arguments, settings_path, Command, Graphics, Options, Persistence,
+    RenderPath, Rendering, Settings, SettingsError,
 };
 
 fn arguments(list: &[&str]) -> Result<Command, String> {
@@ -146,7 +146,8 @@ fn the_settings_file_sets_the_rendering() {
     assert_eq!(
         Settings::load(&path),
         Ok(Settings {
-            rendering: Rendering::Software
+            rendering: Rendering::Software,
+            ..Settings::default()
         })
     );
 
@@ -266,4 +267,28 @@ fn an_explicit_choice_is_kept() {
         choose_render_path(Rendering::Software, &graphics(None, false)).is_err(),
         "software rendering was asked for and is not there"
     );
+}
+
+#[test]
+fn local_panes_are_kept_in_tmux_unless_the_settings_say_otherwise() {
+    assert_eq!(Settings::default().persistence, Persistence::Tmux);
+
+    let (_directory, path) = settings_file(r#"{"persistence": "none"}"#);
+    assert_eq!(
+        Settings::load(&path),
+        Ok(Settings {
+            persistence: Persistence::None,
+            ..Settings::default()
+        })
+    );
+    let (_directory, path) = settings_file(r#"{"persistence": "tmux", "rendering": "gpu"}"#);
+    assert_eq!(
+        Settings::load(&path),
+        Ok(Settings {
+            persistence: Persistence::Tmux,
+            rendering: Rendering::Gpu,
+        })
+    );
+    let (_directory, path) = settings_file(r#"{"persistence": "screen"}"#);
+    assert!(Settings::load(&path).is_err());
 }

@@ -16,7 +16,8 @@ use mimir_core::{Core, CoreOptions};
 use mimir_proto::{ControlRequest, ControlResponse, ErrorCode, Event, Response, UiRequest};
 use mimir_ui::client::CoreClient;
 use mimir_ui::startup::{
-    choose_render_path, parse_arguments, settings_path, Command, Graphics, RenderPath, Settings,
+    choose_render_path, parse_arguments, settings_path, Command, Graphics, Persistence, RenderPath,
+    Settings,
 };
 use mimir_ui::test_interface::answer;
 use mimir_ui::workspace::{self, Workspace, WorkspaceEvent};
@@ -158,6 +159,7 @@ fn main() -> ExitCode {
         test_position: control
             .as_ref()
             .map(|_| options.test_position.unwrap_or((0, 0))),
+        persistence: settings.persistence,
     };
 
     application().run(move |cx: &mut App| {
@@ -187,6 +189,8 @@ struct Start {
     quit: Receiver<()>,
     /// In test mode: where the window opens.
     test_position: Option<(u32, u32)>,
+    /// What keeps the programs of the panes alive.
+    persistence: Persistence,
 }
 
 /// Answers the requests of the test interface: those for the core by the
@@ -225,6 +229,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         mut questions,
         mut quit,
         test_position,
+        persistence,
     } = start;
     cx.spawn(async move |cx: &mut AsyncApp| {
         if quit.recv().await.is_some() {
@@ -251,7 +256,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
-            let workspace = cx.new(|cx| Workspace::new(client, cx));
+            let workspace = cx.new(|cx| Workspace::new(client, persistence, cx));
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)

@@ -21,6 +21,7 @@ async fn open(core: &Core, script: &str) -> PaneId {
     let request = Request::OpenPane {
         command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
         directory: None,
+        session: None,
         columns: 80,
         rows: 24,
     };
@@ -406,6 +407,7 @@ async fn a_program_that_cannot_start_is_an_error_and_leaves_no_pane() {
         .request(Request::OpenPane {
             command: Some(vec!["/nonexistent/mimir-test-program".into()]),
             directory: None,
+            session: None,
             columns: 80,
             rows: 24,
         })
@@ -430,6 +432,7 @@ async fn sizes_out_of_range_are_refused() {
             .request(Request::OpenPane {
                 command: None,
                 directory: None,
+                session: None,
                 columns,
                 rows,
             })
@@ -462,6 +465,7 @@ async fn an_empty_command_is_refused() {
         .request(Request::OpenPane {
             command: Some(Vec::new()),
             directory: None,
+            session: None,
             columns: 80,
             rows: 24,
         })
@@ -479,6 +483,7 @@ async fn without_a_command_the_shell_starts_in_the_given_directory() {
         .request(Request::OpenPane {
             command: None,
             directory: Some(path.to_str().unwrap().to_owned()),
+            session: None,
             columns: 80,
             rows: 24,
         })

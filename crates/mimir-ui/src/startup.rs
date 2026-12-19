@@ -82,11 +82,25 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
     Ok(command.unwrap_or(Command::Run(options)))
 }
 
+/// What keeps the program of a local pane alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Persistence {
+    /// Nothing: the program ends with the pane and with Mimir.
+    None,
+    /// A tmux session on Mimir's own tmux server: the program goes on when
+    /// Mimir is closed or ends by accident, and the next start shows it
+    /// again. Without tmux on the machine this falls back to `None`.
+    #[default]
+    Tmux,
+}
+
 /// The settings file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub rendering: Rendering,
+    pub persistence: Persistence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

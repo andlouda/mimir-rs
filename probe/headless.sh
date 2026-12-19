@@ -31,9 +31,11 @@ cleanup() {
 trap cleanup EXIT
 
 env_for() { # <work dir>: fills CLEAN with the command line of an empty environment
+  # TMUX_TMPDIR: a tmux server started in a test gets a socket of its own
+  # and never meets the tmux servers of the user.
   CLEAN=(env -i PATH=/usr/bin:/bin HOME="$1/home" XDG_RUNTIME_DIR="$1/xdg"
     XDG_CONFIG_HOME="$1/home/.config" XDG_CACHE_HOME="$1/home/.cache"
-    XDG_DATA_HOME="$1/home/.local/share" LC_ALL=C.UTF-8)
+    XDG_DATA_HOME="$1/home/.local/share" TMUX_TMPDIR="$1/tmux" LC_ALL=C.UTF-8)
   [ -n "$ICD" ] && CLEAN+=(VK_ICD_FILENAMES="$ICD")
 }
 clean_env() { # <work dir> <command...>
@@ -89,8 +91,8 @@ compare() { # <name> <expected file> <actual file> <detail>
 
 prepare_work_dir() {
   rm -rf "$W"
-  mkdir -p "$W/home" "$W/xdg"
-  chmod 700 "$W/xdg"
+  mkdir -p "$W/home" "$W/xdg" "$W/tmux"
+  chmod 700 "$W/xdg" "$W/tmux"
   : >"$W/helper.log"
 }
 

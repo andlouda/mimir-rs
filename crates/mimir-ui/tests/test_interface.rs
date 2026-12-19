@@ -9,6 +9,7 @@ use mimir_proto::{
     ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest, UiResponse,
 };
 use mimir_ui::client::CoreClient;
+use mimir_ui::startup::Persistence;
 use mimir_ui::test_interface::answer;
 use mimir_ui::workspace::{self, Workspace};
 
@@ -28,7 +29,8 @@ impl CoreClient for AgreeingCore {
 fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(workspace::init);
     let client: Rc<dyn CoreClient> = Rc::new(AgreeingCore);
-    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(client, cx));
+    let (workspace, cx) =
+        cx.add_window_view(|_window, cx| Workspace::new(client, Persistence::None, cx));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.handle_event(
             Event::PaneOpened {

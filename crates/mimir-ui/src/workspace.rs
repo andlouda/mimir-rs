@@ -16,12 +16,13 @@ use gpui::{
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
     Style, Subscription, Window,
 };
-use mimir_proto::{Event, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
 use crate::client::CoreClient;
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
+use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 
 actions!(
@@ -60,6 +61,8 @@ const NOTICE_TEXT: u32 = 0xf0d0d0;
 /// transparency so that the pane under it stays readable.
 pub const DROP_ZONE: u32 = 0x6cb6ff40;
 const HEADER_HEIGHT: f32 = 22.;
+/// What the names of the tmux sessions of panes begin with.
+const SESSION_PREFIX: &str = "pane-";
 /// The gap between neighbouring panes. The background shows through it as
 /// the divider.
 const GAP: f32 = 1.;
@@ -140,14 +143,25 @@ pub struct Workspace {
     /// pane, header and border is follows from it and the tree.
     room: Option<Bounds<Pixels>>,
     drag: Option<Drag>,
+    /// Whether new panes get a tmux session. Falls back to `None` for the
+    /// rest of the run when tmux turns out not to be there.
+    persistence: Persistence,
+    /// The number in the name of the next new session.
+    next_session: u64,
     focus_handle: FocusHandle,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
-    /// A workspace that asks the core for its first pane right away.
-    pub fn new(client: Rc<dyn CoreClient>, cx: &mut Context<Self>) -> Self {
+    /// A workspace that asks the core for its panes right away: with
+    /// `Persistence::Tmux` for those whose sessions are still there from the
+    /// last run, otherwise or without any for a first one.
+    pub fn new(
+        client: Rc<dyn CoreClient>,
+        persistence: Persistence,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut workspace = Self {
             client,
             panes: HashMap::new(),
@@ -157,10 +171,46 @@ impl Workspace {
             notice: None,
             room: None,
             drag: None,
+            persistence,
+            next_session: 1,
             focus_handle: cx.focus_handle(),
         };
-        workspace.open_pane(None, cx);
+        match persistence {
+            Persistence::None => workspace.open_pane(None, cx),
+            Persistence::Tmux => workspace.reopen_sessions(cx),
+        }
         workspace
+    }
+
+    /// Shows the sessions that are left from the last run, oldest first, or
+    /// opens a first pane if there are none.
+    fn reopen_sessions(&mut self, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::ListSessions {});
+        cx.spawn(async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut numbers: Vec<u64> = match &response {
+                    Response::Sessions { sessions } => sessions
+                        .iter()
+                        .filter_map(|name| session_number(name))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                numbers.sort_unstable();
+                match numbers.last() {
+                    Some(last) => {
+                        // A name is never used twice, so that a session that
+                        // is still ending cannot be mistaken for a new one.
+                        this.next_session = last.saturating_add(1);
+                        for number in numbers {
+                            this.request_pane(None, Some(session_name(number)), cx);
+                        }
+                    }
+                    None => this.open_pane(None, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn tree(&self) -> &SplitTree<PaneId> {
@@ -243,12 +293,29 @@ impl Workspace {
         }
     }
 
-    /// Asks the core for a pane; `placement` is the pane it goes next to
-    /// and on which side.
+    /// Asks the core for a new pane; `placement` is the pane it goes next
+    /// to and on which side.
     fn open_pane(&mut self, placement: Option<(PaneId, Edge)>, cx: &mut Context<Self>) {
+        let session = (self.persistence == Persistence::Tmux).then(|| {
+            let name = session_name(self.next_session);
+            self.next_session = self.next_session.saturating_add(1);
+            name
+        });
+        self.request_pane(placement, session, cx);
+    }
+
+    /// Asks the core for a pane, in the given tmux session if there is one.
+    fn request_pane(
+        &mut self,
+        placement: Option<(PaneId, Edge)>,
+        session: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let in_session = session.is_some();
         let response = self.client.send(Request::OpenPane {
             command: None,
             directory: None,
+            session,
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
         });
@@ -256,6 +323,17 @@ impl Workspace {
             let response = response.await;
             let _ = this.update(cx, |this, cx| match response {
                 Response::PaneOpened { pane } => this.place(pane, placement, cx),
+                Response::Error {
+                    code: ErrorCode::Spawn,
+                    message,
+                } if in_session && this.persistence == Persistence::Tmux => {
+                    // No tmux: the pane opens all the same, and so do the
+                    // ones after it. The user has to know what that means.
+                    this.persistence = Persistence::None;
+                    this.notice = Some(t!("notice.tmux_missing", reason = message).into_owned());
+                    this.request_pane(placement, None, cx);
+                    cx.notify();
+                }
                 Response::Error { message, .. } => {
                     this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                     cx.notify();
@@ -765,6 +843,18 @@ impl Workspace {
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
     }
+}
+
+/// The name of the tmux session of the pane with this number.
+fn session_name(number: u64) -> String {
+    format!("{SESSION_PREFIX}{number}")
+}
+
+/// The number in a session name of Mimir's making; `None` for any other.
+fn session_number(name: &str) -> Option<u64> {
+    let number: u64 = name.strip_prefix(SESSION_PREFIX)?.parse().ok()?;
+    // Only the name as Mimir writes it: no sign, no zeros in front.
+    (session_name(number) == name).then_some(number)
 }
 
 /// The header at the top of a pane.
