@@ -483,6 +483,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         Response::Host { name, .. } => name,
         _ => String::new(),
     };
+    // The sessions on hosts that the last run left, and the profiles they
+    // belong to: asked here for the same reason. Their panes come back
+    // with the window.
+    let left = match core.send(Request::ListHostSessions {}).await {
+        Response::HostSessions { sessions } => sessions,
+        _ => Vec::new(),
+    };
+    let profiles = match core.send(Request::ListProfiles {}).await {
+        Response::Profiles { profiles, .. } if !left.is_empty() => profiles,
+        _ => Vec::new(),
+    };
     let restored = layout.clone();
     let opened = cx
         .open_window(options, move |window, cx| {
@@ -494,6 +505,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 // Before the core has answered for the first pane.
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
+                }
+                // With the layout in place, so that each pane finds its
+                // place in it.
+                if !left.is_empty() {
+                    workspace.reopen_host_sessions(left, profiles, window, cx);
                 }
             });
             if !notices.is_empty() {

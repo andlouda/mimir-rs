@@ -14,7 +14,9 @@ use gpui::{
 use mimir_core::access::{Carried, ClientInfo, Confirmation, Refusal, Role};
 use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response, UploadSource};
+use mimir_proto::{
+    ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, UploadSource,
+};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
@@ -2995,6 +2997,7 @@ fn connect_opens_a_pane_on_the_host_of_the_profile(cx: &mut TestAppContext) {
         setup.core.take(),
         [Request::OpenSshPane {
             profile: id,
+            session: None,
             columns: 80,
             rows: 24,
         }]
@@ -3062,6 +3065,10 @@ fn the_panes_of_a_host_leave_the_sidebar_with_the_last_of_them(cx: &mut TestAppC
 
 /// Opens the page "SSH" and connects to the one profile there is. The new
 /// pane is pane 3.
+/// The name of a session on the host of the build box, as the core makes
+/// them.
+const SESSION_ON_HOST: &str = "mimir-00000000-0123456789ab";
+
 fn connect_to_build_box(setup: &mut Setup) {
     setup.core.profiles.borrow_mut().push(build_box());
     choose_in_sidebar(setup, SidebarEvent::SshRequested);
@@ -3116,7 +3123,8 @@ fn a_pane_whose_session_on_the_host_is_over_closes_like_any_other(cx: &mut TestA
     connect_to_build_box(&mut setup);
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: true,
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
     });
 
     // tmux does not say how the program of a session ended; that it has
@@ -3135,7 +3143,8 @@ fn a_pane_that_lost_the_way_to_its_session_stays_and_says_so(cx: &mut TestAppCon
     connect_to_build_box(&mut setup);
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: true,
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
     });
     setup.event(Event::Output {
         pane: PaneId(3),
@@ -3163,7 +3172,8 @@ fn a_pane_without_a_session_stays_when_nobody_says_how_it_ended(cx: &mut TestApp
     connect_to_build_box(&mut setup);
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: false,
+        session: None,
+        resumed: false,
     });
 
     setup.event(Event::PaneExited {
@@ -3215,7 +3225,8 @@ fn a_pane_on_a_host_that_cannot_keep_its_session_says_so(cx: &mut TestAppContext
     // The host has no tmux: the pane works, and ends with the connection.
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: false,
+        session: None,
+        resumed: false,
     });
 
     let notice = notice_of(&mut setup).expect("the user is told");
@@ -3233,7 +3244,8 @@ fn a_host_that_keeps_no_session_is_named_also_if_that_is_heard_first(cx: &mut Te
     // the window does not know yet whose pane that is.
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: false,
+        session: None,
+        resumed: false,
     });
     assert_eq!(notice_of(&mut setup), None);
 
@@ -3251,7 +3263,8 @@ fn a_pane_that_is_kept_in_a_session_on_its_host_needs_no_word(cx: &mut TestAppCo
 
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: true,
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
     });
 
     assert_eq!(notice_of(&mut setup), None);
@@ -3270,10 +3283,232 @@ fn a_profile_that_asks_for_no_session_is_not_told_that_it_has_none(cx: &mut Test
 
     setup.event(Event::PaneKept {
         pane: PaneId(3),
-        kept: false,
+        session: None,
+        resumed: false,
     });
 
     assert_eq!(notice_of(&mut setup), None);
+}
+
+/// The session on the build box that an earlier run left.
+fn left_on_build_box() -> HostSession {
+    HostSession {
+        profile: build_box().id,
+        session: SESSION_ON_HOST.to_owned(),
+    }
+}
+
+/// What the last run left: the session on the host at the left of the
+/// local pane.
+fn layout_with_host() -> mimir_ui::layout::Layout {
+    let pane = |name: &str| Node::Pane(name.to_owned());
+    mimir_ui::layout::Layout {
+        version: mimir_ui::layout::VERSION,
+        tree: Some(Node::Split {
+            axis: Axis::Row,
+            children: vec![pane(SESSION_ON_HOST), pane("pane-1")],
+            shares: vec![0.5, 0.5],
+        }),
+        minimized: Vec::new(),
+        isolated: Vec::new(),
+        sidebar_width: 186.,
+        sidebar_shown: true,
+    }
+}
+
+/// A workspace started the way the program starts it: on the local
+/// sessions, with the layout of the last run and the sessions on hosts
+/// that run left, all before the first answer of the core is read.
+fn open_with_host_sessions<'a>(
+    cx: &'a mut TestAppContext,
+    layout: mimir_ui::layout::Layout,
+    left: Vec<HostSession>,
+    profiles: Vec<SshProfile>,
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    let client: Rc<dyn CoreClient> = core.clone();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let local = vec!["pane-1".to_owned()];
+        let mut workspace = Workspace::new(client, FirstPanes::Sessions(local), window, cx);
+        workspace.restore_layout(layout, cx);
+        workspace.reopen_host_sessions(left, profiles, window, cx);
+        workspace
+    });
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+fn label_of(setup: &mut Setup, pane: u64) -> String {
+    let (rows, _) = sidebar_of(setup);
+    rows.iter()
+        .find(|(listed, _)| *listed == pane)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| panic!("pane {pane} is not listed"))
+}
+
+#[gpui::test]
+fn a_session_on_a_host_from_the_last_run_gets_its_pane_back_where_it_stood(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_with_host_sessions(
+        cx,
+        layout_with_host(),
+        vec![left_on_build_box()],
+        vec![build_box()],
+    );
+
+    // The pane is asked for by the name of its session, for its profile.
+    let asked = setup.core.take();
+    assert!(
+        asked.contains(&Request::OpenSshPane {
+            profile: build_box().id,
+            session: Some(SESSION_ON_HOST.to_owned()),
+            columns: 80,
+            rows: 24,
+        }),
+        "{asked:?}"
+    );
+    setup.announce(1);
+    setup.announce(2);
+
+    // The local pane is 1, the one on the host 2: it stands at the left,
+    // where the last run had it, and the next layout names it again.
+    assert_eq!(setup.shape(), "[2 1]");
+    assert_eq!(
+        sessions_shape(&layout_of(&mut setup).tree),
+        format!("[{SESSION_ON_HOST} pane-1]")
+    );
+    // The sidebar has it under its host, and nothing says that anything
+    // went wrong.
+    let hosts: Vec<String> = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview();
+        overview
+            .hosts
+            .iter()
+            .map(|group| group.host.clone())
+            .collect()
+    });
+    assert!(
+        hosts.iter().any(|host| host.contains("Build box")),
+        "{hosts:?}"
+    );
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_that_was_isolated_is_isolated_again_before_anybody_can_ask(
+    cx: &mut TestAppContext,
+) {
+    let layout = mimir_ui::layout::Layout {
+        isolated: vec![SESSION_ON_HOST.to_owned()],
+        ..layout_with_host()
+    };
+
+    let mut setup =
+        open_with_host_sessions(cx, layout, vec![left_on_build_box()], vec![build_box()]);
+
+    // Known from the answer of the core, before the pane is even shown.
+    assert_eq!(isolated(&mut setup), [2]);
+    setup.announce(1);
+    setup.announce(2);
+    assert_eq!(isolated(&mut setup), [2]);
+}
+
+#[gpui::test]
+fn a_pane_that_came_back_to_a_session_that_was_gone_says_that_it_was_started_anew(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_with_host_sessions(
+        cx,
+        layout_with_host(),
+        vec![left_on_build_box()],
+        vec![build_box()],
+    );
+    setup.announce(1);
+    setup.announce(2);
+    let plain = label_of(&mut setup, 2);
+
+    // The host lost the session; the pane has a new one of that name.
+    setup.event(Event::PaneKept {
+        pane: PaneId(2),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+
+    let label = label_of(&mut setup, 2);
+    assert_ne!(label, plain);
+    assert!(label.contains("anew"), "{label}");
+    // Until the pane is used: then the user has seen it.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(label_of(&mut setup, 2), plain);
+}
+
+#[gpui::test]
+fn a_pane_that_came_back_to_its_program_needs_no_word(cx: &mut TestAppContext) {
+    let mut setup = open_with_host_sessions(
+        cx,
+        layout_with_host(),
+        vec![left_on_build_box()],
+        vec![build_box()],
+    );
+    setup.announce(1);
+    setup.announce(2);
+    let plain = label_of(&mut setup, 2);
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(2),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: true,
+    });
+
+    assert_eq!(label_of(&mut setup, 2), plain);
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_new_pane_on_a_host_is_not_said_to_be_started_anew(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    let plain = label_of(&mut setup, 3);
+
+    // A session that was just made for a pane the user just opened.
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+
+    assert_eq!(label_of(&mut setup, 3), plain);
+    // The layout names the pane by its session from now on, so that the
+    // next run finds its place.
+    let tree = sessions_shape(&layout_of(&mut setup).tree);
+    assert!(tree.contains(SESSION_ON_HOST), "{tree}");
+}
+
+#[gpui::test]
+fn a_session_whose_profile_is_gone_is_not_asked_for_and_the_user_is_told(cx: &mut TestAppContext) {
+    // The profile was deleted; the session is still remembered.
+    let mut setup = open_with_host_sessions(
+        cx,
+        layout_with_host(),
+        vec![left_on_build_box()],
+        Vec::new(),
+    );
+
+    let asked = setup.core.take();
+    assert!(
+        !asked
+            .iter()
+            .any(|request| matches!(request, Request::OpenSshPane { .. })),
+        "{asked:?}"
+    );
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains('1'), "{notice}");
 }
 
 // ---------------------------------------------------------------------------

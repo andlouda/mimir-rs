@@ -28,8 +28,18 @@ pub enum PtyEvent {
     Output(Vec<u8>),
     Exited(Exit),
     /// Said once by a program on a host when it is known whether it runs
-    /// in a session there that outlives its pane and its connection.
-    Kept(bool),
+    /// in a session there that outlives its pane and its connection: the
+    /// session, or `None` if there is none.
+    Kept(Option<Kept>),
+}
+
+/// The session a program on a host is kept in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// Its name on Mimir's tmux server of the host.
+    pub session: String,
+    /// Whether it was there already when the pane entered it.
+    pub resumed: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

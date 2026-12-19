@@ -12,9 +12,10 @@ use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
+use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::profiles::Profiles;
-use crate::pty::{PtyEvent, PtySize};
+use crate::pty::{Kept, PtyEvent, PtySize};
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use mimir_proto::ssh::SshProfile;
 use mimir_proto::UploadSource;
@@ -117,6 +118,8 @@ enum Envelope {
     /// goes on with it where it left the request.
     OpenOnHost {
         profile: Box<SshProfile>,
+        /// A remembered session of the profile that the pane takes up.
+        session: Option<String>,
         size: PtySize,
         reply: oneshot::Sender<Response>,
     },
@@ -153,6 +156,7 @@ impl Core {
             retired: Vec::new(),
             pane_hosts: HashMap::new(),
             profiles: Profiles::open(options.data.as_deref()),
+            host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             options,
             host,
@@ -234,6 +238,8 @@ struct State {
     pane_hosts: HashMap<PaneId, Arc<SshHost>>,
     /// The SSH profiles on disk.
     profiles: Profiles,
+    /// The sessions on hosts that the next run opens again.
+    host_sessions: HostSessions,
     ssh_directory: Option<PathBuf>,
     /// The machine the programs run on.
     host: Arc<dyn Host>,
@@ -250,10 +256,11 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
             Some(Envelope::Request(request, reply)) => state.handle(request, reply),
             Some(Envelope::OpenOnHost {
                 profile,
+                session,
                 size,
                 reply,
             }) => {
-                let _ = reply.send(state.open_on_host(*profile, size));
+                let _ = reply.send(state.open_on_host(*profile, session, size));
             }
             Some(Envelope::Stop(done)) => break Some(done),
             // The last handle is gone.
@@ -387,8 +394,16 @@ impl State {
                 });
                 return;
             }
+            Request::ListHostSessions {} => {
+                let remembered = self.host_sessions.clone();
+                answer_later(reply, move || Response::HostSessions {
+                    sessions: remembered.list(),
+                });
+                return;
+            }
             Request::OpenSshPane {
                 profile,
+                session,
                 columns,
                 rows,
             } => {
@@ -399,9 +414,22 @@ impl State {
                 // The profile is read from the disk away from the core, and
                 // the core takes up the request again when it is there.
                 let profiles = self.profiles.clone();
+                let remembered = self.host_sessions.clone();
                 let back = self.back.clone();
                 tokio::spawn(async move {
-                    let read = tokio::task::spawn_blocking(move || profiles.get(&profile));
+                    let wanted = session.clone();
+                    let read = tokio::task::spawn_blocking(move || {
+                        let profile = profiles.get(&profile)?;
+                        // A name is a way into a session only if the core
+                        // itself remembers it for this profile.
+                        match &wanted {
+                            Some(name) if !remembered.knows(&profile.id, name) => Err(error(
+                                ErrorCode::Invalid,
+                                "no such session is remembered for this profile",
+                            )),
+                            _ => Ok(profile),
+                        }
+                    });
                     let profile = match read.await {
                         Ok(Ok(profile)) => Box::new(profile),
                         Ok(Err(response)) => {
@@ -423,6 +451,7 @@ impl State {
                         let _ = back
                             .send(Envelope::OpenOnHost {
                                 profile,
+                                session,
                                 size,
                                 reply,
                             })
@@ -603,7 +632,12 @@ impl State {
     /// Opens a pane with a shell on the host of a profile. The first pane
     /// of a host logs in in its own terminal; the later ones share its
     /// connection.
-    fn open_on_host(&mut self, profile: SshProfile, size: PtySize) -> Response {
+    fn open_on_host(
+        &mut self,
+        profile: SshProfile,
+        remembered: Option<String>,
+        size: PtySize,
+    ) -> Response {
         let Some(client) = self.options.ssh.clone() else {
             return error(
                 ErrorCode::Unavailable,
@@ -641,26 +675,28 @@ impl State {
             .ssh_hosts
             .get(host.profile_id())
             .is_some_and(|(profile, _)| profile.tmux);
-        if wants_session {
-            // The name is the session's for good: it says whose it is, and
-            // nobody can guess the rest.
-            let random = match crate::store::Store::new_id() {
-                Ok(random) => random,
-                Err(failure) => return error(ErrorCode::Unavailable, failure.to_string()),
+        // A session that is taken up is entered whatever the profile asks
+        // for by now: it is there.
+        if wants_session || remembered.is_some() {
+            // A new name is the session's for good.
+            let session = match remembered
+                .map(Ok)
+                .unwrap_or_else(|| host_sessions::new_name(host.profile_id()))
+            {
+                Ok(session) => session,
+                Err(failure) => return error(ErrorCode::Unavailable, failure),
             };
-            let owner = host.profile_id();
-            let session = format!(
-                "mimir-{}-{}",
-                &owner[..owner.len().min(8)],
-                &random[..random.len().min(12)]
-            );
             let (staged, stages) = Staged::new(size);
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
             let opened = Session::new(Backend::Staged(staged), from_stages);
             let pane = self.adopt(opened, size.columns, size.rows);
             self.pane_hosts.insert(pane, Arc::clone(&host));
-            let scrollback = self.options.scrollback;
-            tokio::spawn(run_stages(host, stages, to_pane, session, scrollback));
+            let plan = Plan {
+                session,
+                scrollback: self.options.scrollback,
+                remembered: self.host_sessions.clone(),
+            };
+            tokio::spawn(run_stages(host, stages, to_pane, plan));
             return Response::PaneOpened { pane };
         }
         let spec = SessionSpec {
@@ -715,18 +751,32 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
     let _ = pane.send(PtyEvent::Exited(Exit::Lost)).await;
 }
 
+/// What the steps of a pane on a host need to know.
+struct Plan {
+    /// The name of the pane's session: a new one, or one that is taken up.
+    session: String,
+    scrollback: usize,
+    /// Where the session is written down for the next run.
+    remembered: HostSessions,
+}
+
+/// Does something with the remembered sessions away from the runtime: it
+/// reads and writes files.
+async fn on_disk(work: impl FnOnce() + Send + 'static) {
+    let _ = tokio::task::spawn_blocking(work).await;
+}
+
 /// The two steps of a pane on a host whose profile asks for a session:
 /// `ssh` makes the connection in the pane, where the user sees and answers
 /// what it asks; then the pane goes into a session of its own on the
 /// host, which outlives the pane and the connection. A host that cannot
 /// keep sessions gets a plain shell, and the pane says so.
-async fn run_stages(
-    host: Arc<SshHost>,
-    stages: Stages,
-    pane: mpsc::Sender<PtyEvent>,
-    session: String,
-    scrollback: usize,
-) {
+///
+/// The session is remembered from the moment it is made until it is over:
+/// its program ended, or its pane was closed. A session that was lost, or
+/// left because the core stops, stays remembered: the next run takes it
+/// up.
+async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEvent>, plan: Plan) {
     // A connection that stands is used as it is, without a word.
     if !host.connected().await {
         let connecting = match host.connect(stages.size()).await {
@@ -748,9 +798,27 @@ async fn run_stages(
             None => return,
         }
     }
+    let Plan {
+        session,
+        scrollback,
+        remembered,
+    } = plan;
     let kept = host.capabilities().await.resume;
+    // Whether the pane comes back to a program that ran on, or gets a
+    // session that is new: asked before the session is touched.
+    let resumed = kept && host.sessions().await.contains(&session);
+    if kept {
+        // Written down before the session is made: a session nobody
+        // remembers would run on a host unseen.
+        let (remembered, profile, name) = (
+            remembered.clone(),
+            host.profile_id().to_owned(),
+            session.clone(),
+        );
+        on_disk(move || remembered.remember(&profile, &name)).await;
+    }
     let spec = SessionSpec {
-        session: kept.then_some(session),
+        session: kept.then(|| session.clone()),
         command: None,
         directory: None,
         size: stages.size(),
@@ -761,7 +829,10 @@ async fn run_stages(
         Err(failure) => return fail(&pane, &failure).await,
     };
     let (backend, mut events) = opened.into_parts();
+    // A session that is taken up brings its own picture: tmux clears the
+    // terminal and writes what the session shows.
     if kept
+        && !resumed
         && pane
             .send(PtyEvent::Output(SESSION_STARTS.to_vec()))
             .await
@@ -769,12 +840,30 @@ async fn run_stages(
     {
         // The pane is gone: the session that was just made goes with it.
         backend.close(Closing::End);
+        let name = session.clone();
+        on_disk(move || remembered.forget(&name)).await;
         return;
     }
-    if !stages.go_on(backend) || pane.send(PtyEvent::Kept(kept)).await.is_err() {
-        return;
+    let said = kept.then(|| Kept {
+        session: session.clone(),
+        resumed,
+    });
+    let heard = stages.go_on(backend) && pane.send(PtyEvent::Kept(said)).await.is_ok();
+    let exit = if heard {
+        relay(&mut events, &pane).await
+    } else {
+        // The pane was closed in the meantime; the step was closed the
+        // way the pane was.
+        Some(Exit::Unknown)
+    };
+    // The session is over when tmux says so and the pane was not just
+    // left running because the core stops. A session that was lost runs
+    // on, and so does one that was left.
+    if kept && exit == Some(Exit::Unknown) && !stages.was_left() {
+        let name = session.clone();
+        on_disk(move || remembered.forget(&name)).await;
     }
-    if let Some(exit) = relay(&mut events, &pane).await {
+    if let (true, Some(exit)) = (heard, exit) {
         let _ = pane.send(PtyEvent::Exited(exit)).await;
     }
 }

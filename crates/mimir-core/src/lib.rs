@@ -6,6 +6,7 @@ pub mod audit;
 pub mod control;
 mod core;
 pub mod host;
+mod host_sessions;
 pub mod mcp;
 mod pane;
 mod profiles;

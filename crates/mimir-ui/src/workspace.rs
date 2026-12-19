@@ -380,6 +380,12 @@ pub struct Workspace {
     wants_session: HashSet<PaneId>,
     /// The panes that are kept in a session on their host.
     kept: HashSet<PaneId>,
+    /// The panes that take up a session an earlier run left, until the
+    /// core says what they found there.
+    taken_up: HashSet<PaneId>,
+    /// The panes that came back to a session that was gone: their program
+    /// is a new one. Said until the pane is used.
+    restarted: HashSet<PaneId>,
     /// The panes whose host said that it keeps no session, before the
     /// window knew what their profile asks for.
     not_kept: HashSet<PaneId>,
@@ -449,6 +455,8 @@ impl Workspace {
             pane_hosts: HashMap::new(),
             wants_session: HashSet::new(),
             kept: HashSet::new(),
+            taken_up: HashSet::new(),
+            restarted: HashSet::new(),
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
@@ -646,6 +654,9 @@ impl Workspace {
             }
             Some(Exit::Unknown) => t!("pane.ended", title = label).into_owned(),
             Some(Exit::Lost) => t!("pane.unreachable", title = label).into_owned(),
+            None if self.restarted.contains(&pane) => {
+                t!("pane.restarted", title = label).into_owned()
+            }
             None => label,
         })
         .map(|label| {
@@ -863,10 +874,29 @@ impl Workspace {
             Event::Bell { .. } => {}
             // A pane that is kept in a session is what the profile asked
             // for and needs no word.
-            Event::PaneKept { pane, kept: true } => {
+            Event::PaneKept {
+                pane,
+                session: Some(name),
+                resumed,
+            } => {
                 self.kept.insert(pane);
+                // The layout names a pane by its session: with the name the
+                // next run finds the place of this one.
+                self.sessions.insert(pane, name);
+                // A pane that was to come back to its program and found
+                // the session gone has a new one. Nobody is to take that
+                // for what ran before.
+                if self.taken_up.remove(&pane) && !resumed {
+                    self.restarted.insert(pane);
+                }
+                self.update_sidebar(cx);
+                cx.notify();
             }
-            Event::PaneKept { pane, kept: false } => {
+            Event::PaneKept {
+                pane,
+                session: None,
+                ..
+            } => {
                 if self.wants_session.contains(&pane) {
                     self.say_not_kept(pane);
                     cx.notify();
@@ -1090,6 +1120,8 @@ impl Workspace {
         self.pane_hosts.remove(&id);
         self.wants_session.remove(&id);
         self.kept.remove(&id);
+        self.taken_up.remove(&id);
+        self.restarted.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
         self.uploads.remove(&id);
@@ -1425,6 +1457,7 @@ impl Workspace {
         page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
         let response = self.client.send(Request::OpenSshPane {
             profile: id.clone(),
+            session: None,
             columns: FIRST_COLUMNS,
             rows: FIRST_ROWS,
         });
@@ -1458,6 +1491,90 @@ impl Workspace {
                     }
                     _ => {}
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a pane for every session on a host that an earlier run left,
+    /// each in the session it had. The panes go where the layout of that
+    /// run has them, so this is to be called before the first answer of
+    /// the core is read. What `ssh` asks on the way is asked in the first
+    /// pane of each host.
+    ///
+    /// A session whose profile is gone cannot be reached; the user is told
+    /// how many there are.
+    pub fn reopen_host_sessions(
+        &mut self,
+        left: Vec<mimir_proto::HostSession>,
+        profiles: Vec<mimir_proto::ssh::SshProfile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.profiles = profiles;
+        let mut without_profile = 0;
+        for session in left {
+            let profile = self
+                .profiles
+                .iter()
+                .find(|profile| profile.id == session.profile);
+            match profile.map(|profile| profile.label()) {
+                Some(label) => self.take_up(session, label, window, cx),
+                None => without_profile += 1,
+            }
+        }
+        if without_profile > 0 {
+            self.notice =
+                Some(t!("notice.sessions_without_profile", count = without_profile).into_owned());
+            cx.notify();
+        }
+    }
+
+    /// Asks the core for a pane in a session that an earlier run left.
+    fn take_up(
+        &mut self,
+        session: mimir_proto::HostSession,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = session.session;
+        let response = self.client.send(Request::OpenSshPane {
+            profile: session.profile,
+            session: Some(name.clone()),
+            columns: FIRST_COLUMNS,
+            rows: FIRST_ROWS,
+        });
+        self.awaited += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.awaited = this.awaited.saturating_sub(1);
+                match response {
+                    Response::PaneOpened { pane } => {
+                        // A pane that was isolated in the last run is
+                        // isolated from the moment it is known, before
+                        // anybody can ask for it.
+                        let was_isolated = this
+                            .saved
+                            .as_ref()
+                            .is_some_and(|saved| saved.isolated.contains(&name));
+                        this.pane_hosts.insert(pane, label);
+                        this.wants_session.insert(pane);
+                        this.taken_up.insert(pane);
+                        this.sessions.insert(pane, name);
+                        if was_isolated {
+                            this.set_isolated(pane, true, cx);
+                        }
+                        this.update_sidebar(cx);
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                    }
+                    _ => {}
+                }
+                this.arrange_as_saved(window, cx);
                 cx.notify();
             });
         })
@@ -1845,6 +1962,12 @@ impl Workspace {
                     pane,
                     bytes: bytes.clone(),
                 }));
+                // Whoever types into a pane has seen what it says about
+                // itself.
+                if self.restarted.remove(&pane) {
+                    self.update_sidebar(cx);
+                    cx.notify();
+                }
             }
             TerminalViewEvent::Resize {
                 columns,

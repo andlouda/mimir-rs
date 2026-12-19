@@ -10,7 +10,7 @@ use mimir_term::{clean_paste, encode_paste, GridPoint, Paste, Terminal, Terminal
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::pty::{Pty, PtyError, PtyEvent, PtySize};
+use crate::pty::{Kept, Pty, PtyError, PtyEvent, PtySize};
 use crate::tmux::{PasteError, Tmux};
 
 /// Commands waiting for a pane.
@@ -139,6 +139,14 @@ impl Stages {
             .now
             .take();
         drop(ended);
+    }
+
+    /// Whether the pane was closed in a way that leaves its program
+    /// running: the core stopped. A pane that was closed for good, or not
+    /// at all, was not.
+    pub(crate) fn was_left(&self) -> bool {
+        let stage = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        matches!(stage.closed, Some(Closing::Leave))
     }
 
     /// The size the pane has now.
@@ -366,10 +374,7 @@ impl Pane {
                     match event {
                         Some(PtyEvent::Output(bytes)) => self.output(bytes, &mut pty_events),
                         Some(PtyEvent::Exited(exit)) => self.exited(exit),
-                        Some(PtyEvent::Kept(kept)) => self.outbox.push_back(Event::PaneKept {
-                            pane: self.id,
-                            kept,
-                        }),
+                        Some(PtyEvent::Kept(kept)) => self.kept(kept),
                         None => self.exited(Exit::Unknown),
                     }
                 }
@@ -408,14 +413,25 @@ impl Pane {
         });
         self.apply(requests);
         if let Some(kept) = kept {
-            self.outbox.push_back(Event::PaneKept {
-                pane: self.id,
-                kept,
-            });
+            self.kept(kept);
         }
         if let Some(exit) = exit {
             self.exited(exit);
         }
+    }
+
+    /// Tells the client whether the pane is kept in a session, and in
+    /// which.
+    fn kept(&mut self, kept: Option<Kept>) {
+        let (session, resumed) = match kept {
+            Some(kept) => (Some(kept.session), kept.resumed),
+            None => (None, false),
+        };
+        self.outbox.push_back(Event::PaneKept {
+            pane: self.id,
+            session,
+            resumed,
+        });
     }
 
     /// Carries out what the program asked of the terminal.

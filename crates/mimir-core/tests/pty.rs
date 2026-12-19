@@ -28,7 +28,7 @@ async fn run_to_end(events: &mut Receiver<PtyEvent>) -> (String, Exit) {
             }
             // Only a pane on a host says whether it is kept in a session.
             Ok(Some(PtyEvent::Kept(kept))) => {
-                panic!("a terminal of its own said that it is kept in a session: {kept}")
+                panic!("a terminal of its own said that it is kept in a session: {kept:?}")
             }
             Ok(None) => panic!("events ended without an exit, output so far: {output:?}"),
             Err(_) => panic!("no exit within {PATIENCE:?}, output so far: {output:?}"),

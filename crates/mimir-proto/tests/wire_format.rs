@@ -214,9 +214,73 @@ fn events() {
     assert_eq!(
         as_json(&Event::PaneKept {
             pane: PaneId(1),
-            kept: true,
+            session: Some("mimir-0123abcd-0123456789ab".to_owned()),
+            resumed: true,
         }),
-        json!({"type": "pane_kept", "pane": 1, "kept": true})
+        json!({
+            "type": "pane_kept",
+            "pane": 1,
+            "session": "mimir-0123abcd-0123456789ab",
+            "resumed": true
+        })
+    );
+    assert_eq!(
+        as_json(&Event::PaneKept {
+            pane: PaneId(1),
+            session: None,
+            resumed: false,
+        }),
+        json!({"type": "pane_kept", "pane": 1, "session": null, "resumed": false})
+    );
+    assert_eq!(
+        as_json(&Request::ListHostSessions {}),
+        json!({"type": "list_host_sessions"})
+    );
+    // A pane that takes up a session names it; a new one does not.
+    assert_eq!(
+        as_json(&Request::OpenSshPane {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            session: Some("mimir-01234567-0123456789ab".to_owned()),
+            columns: 80,
+            rows: 24,
+        }),
+        json!({
+            "type": "open_ssh_pane",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "session": "mimir-01234567-0123456789ab",
+            "columns": 80,
+            "rows": 24
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<Request>(json!({
+            "type": "open_ssh_pane",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "columns": 80,
+            "rows": 24
+        }))
+        .unwrap(),
+        Request::OpenSshPane {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            session: None,
+            columns: 80,
+            rows: 24,
+        }
+    );
+    assert_eq!(
+        as_json(&Response::HostSessions {
+            sessions: vec![mimir_proto::HostSession {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                session: "mimir-01234567-0123456789ab".to_owned(),
+            }]
+        }),
+        json!({
+            "type": "host_sessions",
+            "sessions": [{
+                "profile": "0123456789abcdef0123456789abcdef",
+                "session": "mimir-01234567-0123456789ab"
+            }]
+        })
     );
     assert_eq!(
         as_json(&Event::PaneClosed { pane: PaneId(1) }),

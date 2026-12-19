@@ -19,7 +19,9 @@ use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshAuth, SshProfile};
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response, UploadSource};
+use mimir_proto::{
+    ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, UploadSource,
+};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -760,6 +762,7 @@ async fn printed(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId, 
 async fn open_on_host(core: &Core, profile: &str) -> Response {
     let request = Request::OpenSshPane {
         profile: profile.to_owned(),
+        session: None,
         columns: 100,
         rows: 30,
     };
@@ -847,6 +850,7 @@ async fn a_pane_for_a_profile_that_is_not_there_is_refused_and_nothing_is_starte
     // A size no terminal has is refused before anything else.
     let request = Request::OpenSshPane {
         profile: kept.id,
+        session: None,
         columns: 0,
         rows: 30,
     };
@@ -1370,9 +1374,22 @@ async fn without_the_connection_no_session_is_opened_listed_or_ended() {
 /// Reads the events of the core until it says whether this pane is kept
 /// in a session on its host.
 async fn kept(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId) -> bool {
+    kept_in(events, pane).await.is_some()
+}
+
+/// The same, with the name of the session and whether it was there
+/// already.
+async fn kept_in(
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    pane: PaneId,
+) -> Option<(String, bool)> {
     loop {
         match timeout(PATIENCE, events.recv()).await {
-            Ok(Some(Event::PaneKept { pane: of, kept })) if of == pane => return kept,
+            Ok(Some(Event::PaneKept {
+                pane: of,
+                session,
+                resumed,
+            })) if of == pane => return session.map(|session| (session, resumed)),
             Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
                 panic!("the pane ended before it had a session: {exit:?}")
             }
@@ -1659,5 +1676,286 @@ async fn a_pane_says_whether_its_session_ended_or_the_way_to_it_was_cut() {
     let left = host.sessions().await;
     assert_eq!(left.len(), 1, "{left:?}");
     host.end_session(&left[0]).await.unwrap();
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// The sessions on hosts the core remembers.
+async fn remembered(core: &Core) -> Vec<HostSession> {
+    match timeout(PATIENCE, core.request(Request::ListHostSessions {})).await {
+        Ok(Response::HostSessions { sessions }) => sessions,
+        other => panic!("no list of the sessions: {other:?}"),
+    }
+}
+
+/// Waits until the core remembers exactly these sessions.
+async fn remembers(core: &Core, expected: &[HostSession]) {
+    let there = async {
+        while remembered(core).await != expected {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    if timeout(PATIENCE, there).await.is_err() {
+        panic!(
+            "the core remembers {:?}, not {expected:?}",
+            remembered(core).await
+        );
+    }
+}
+
+/// Asks for a pane that takes up a session of the profile.
+async fn take_up(core: &Core, profile: &str, session: &str) -> Response {
+    let request = Request::OpenSshPane {
+        profile: profile.to_owned(),
+        session: Some(session.to_owned()),
+        columns: 100,
+        rows: 30,
+    };
+    timeout(PATIENCE, core.request(request))
+        .await
+        .expect("an answer in time")
+}
+
+fn of(profile: &SshProfile, session: &str) -> HostSession {
+    HostSession {
+        profile: profile.id.clone(),
+        session: session.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_session_on_a_host_is_remembered_and_taken_up_by_the_next_run() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    assert_eq!(remembered(&core).await, []);
+
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (name, resumed) = kept_in(&mut events, pane).await.expect("kept");
+    assert!(!resumed, "the session was just made");
+    core.request(Request::Input {
+        pane,
+        bytes: b"marker=alive-$((3 + 4)); echo set-$marker\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "set-alive-7").await;
+    assert_eq!(remembered(&core).await, [of(&profile, &name)]);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    // The next run of the program: a new core over the same data.
+    let (core, mut events) = core_for(&server, data.path());
+    assert_eq!(remembered(&core).await, [of(&profile, &name)]);
+    let Response::PaneOpened { pane } = take_up(&core, &profile.id, &name).await else {
+        panic!("no pane");
+    };
+    // The pane is in the session that ran on, not in a new one: the shell
+    // there still has its variable.
+    assert_eq!(kept_in(&mut events, pane).await, Some((name.clone(), true)));
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo still-$marker\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "still-alive-7").await;
+    assert_eq!(server.logins(), 2);
+
+    // Closing the pane ends the session, and with that it is forgotten.
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    remembers(&core, &[]).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_remembered_session_that_is_gone_starts_anew_and_says_so() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (name, _) = kept_in(&mut events, pane).await.expect("kept");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    // The host loses the session while Mimir is not running, as it does
+    // when it is started anew.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    connect(&host).await;
+    let there = async {
+        while host.sessions().await != std::slice::from_ref(&name) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, there)
+        .await
+        .expect("the session was made");
+    host.end_session(&name).await.unwrap();
+    host.disconnect().await;
+
+    let (core, mut events) = core_for(&server, data.path());
+    let Response::PaneOpened { pane } = take_up(&core, &profile.id, &name).await else {
+        panic!("no pane");
+    };
+    // The pane has a session of that name again, and nobody is told that
+    // the program in it is the one from before.
+    assert_eq!(
+        kept_in(&mut events, pane).await,
+        Some((name.clone(), false))
+    );
+    assert_eq!(remembered(&core).await, [of(&profile, &name)]);
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    remembers(&core, &[]).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn only_a_session_remembered_for_the_profile_is_taken_up() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let other = stored(&core, &server, true).await;
+    assert_ne!(profile.id, other.id);
+
+    // A name nobody remembers is no way into a session, whatever it is.
+    for name in ["mimir-00000000-000000000000", "0", "", "not a name", "-t"] {
+        let refused = take_up(&core, &profile.id, name).await;
+        assert!(
+            matches!(
+                refused,
+                Response::Error {
+                    code: ErrorCode::Invalid,
+                    ..
+                }
+            ),
+            "{name:?}: {refused:?}"
+        );
+    }
+    assert_eq!(server.logins(), 0);
+
+    // A session of one profile is not entered in the name of another.
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (name, _) = kept_in(&mut events, pane).await.expect("kept");
+    let refused = take_up(&core, &other.id, &name).await;
+    assert!(
+        matches!(
+            refused,
+            Response::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        core.request(Request::ListPanes {}).await,
+        Response::Panes { panes: vec![pane] }
+    );
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    remembers(&core, &[]).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_session_that_is_over_is_forgotten_and_one_that_was_lost_is_not() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane: first } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (left, _) = kept_in(&mut events, first).await.expect("kept");
+    let Response::PaneOpened { pane: second } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (cut, _) = kept_in(&mut events, second).await.expect("kept");
+    let mut both = vec![of(&profile, &left), of(&profile, &cut)];
+    both.sort_by(|a, b| a.session.cmp(&b.session));
+    assert_eq!(remembered(&core).await, both);
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let made = async {
+        while host.sessions().await.len() != 2 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, made)
+        .await
+        .expect("two sessions are made");
+
+    // The shell of the first session is left: there is nothing to come
+    // back to.
+    core.request(Request::Input {
+        pane: first,
+        bytes: b"exit\n".to_vec(),
+    })
+    .await;
+    assert_eq!(ended(&mut events, first).await, Exit::Unknown);
+    remembers(&core, &[of(&profile, &cut)]).await;
+
+    // The way to the second is cut: it runs on, and Mimir still knows of
+    // it.
+    host.disconnect().await;
+    assert_eq!(ended(&mut events, second).await, Exit::Lost);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(remembered(&core).await, [of(&profile, &cut)]);
+
+    connect(&host).await;
+    host.end_session(&cut).await.unwrap();
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_pane_without_a_session_leaves_nothing_to_remember() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, false).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo plain-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "plain-42").await;
+
+    assert_eq!(remembered(&core).await, []);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }

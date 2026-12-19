@@ -72,6 +72,7 @@ impl Request {
             | Request::ReadPane { pane, .. } => Some(*pane),
             Request::OpenPane { .. }
             | Request::ListSessions {}
+            | Request::ListHostSessions {}
             | Request::Host {}
             | Request::ListProfiles {}
             | Request::SaveProfile { .. }
@@ -81,6 +82,16 @@ impl Request {
             | Request::ListPanes {} => None,
         }
     }
+}
+
+/// A session on a host that Mimir remembers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSession {
+    /// The id of the SSH profile the session belongs to.
+    pub profile: String,
+    /// The name of the session on Mimir's tmux server of the host.
+    pub session: String,
 }
 
 /// What a host can do. Asked, not assumed: the interface hides what a host
@@ -149,6 +160,10 @@ pub enum Request {
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
+    /// The sessions on hosts that Mimir remembers: made for a pane, and
+    /// nothing has said since that they are over. They are what a new run
+    /// opens again.
+    ListHostSessions {},
     /// What the machine the programs run on is called and what it can do.
     Host {},
     /// The SSH profiles, in the order of what they are called.
@@ -172,6 +187,11 @@ pub enum Request {
     OpenSshPane {
         /// The id of the profile.
         profile: String,
+        /// A session of this profile that Mimir remembers: the pane takes
+        /// it up. Without one the pane gets a new session, if the profile
+        /// asks for sessions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
         columns: u16,
         rows: u16,
     },
@@ -220,6 +240,11 @@ pub enum Response {
     /// The names of the tmux sessions, sorted.
     Sessions {
         sessions: Vec<String>,
+    },
+    /// The sessions on hosts that Mimir remembers, in the order of their
+    /// names.
+    HostSessions {
+        sessions: Vec<HostSession>,
     },
     Host {
         name: String,
@@ -281,12 +306,17 @@ pub enum Event {
     Bell {
         pane: PaneId,
     },
-    /// For a pane on a host, once it is known: whether its program runs in
-    /// a session there that outlives the pane and the connection. A host
-    /// without tmux keeps none, whatever the profile asks for.
+    /// For a pane on a host, once it is known: the session there that its
+    /// program runs in and that outlives the pane and the connection, or
+    /// that there is none. A host without tmux keeps none, whatever the
+    /// profile asks for.
     PaneKept {
         pane: PaneId,
-        kept: bool,
+        /// The name of the session; `None` if the pane is not kept.
+        session: Option<String>,
+        /// Whether the session was there already, with its program, when
+        /// the pane entered it. A session that was just made is not.
+        resumed: bool,
     },
     /// The program has ended. The pane stays until it is closed.
     PaneExited {
