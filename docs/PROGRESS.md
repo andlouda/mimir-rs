@@ -21,6 +21,7 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Einstellungsseite im Platz der Panes (von einem Unteragenten geschrieben, 8 und 12 Tests): Liste aller Tastenkürzel in drei Gruppen, dazu wie das Fenster gezeichnet wird, was Programme am Leben hält und wo die Einstellungsdatei liegt. Öffnen über die Sidebar oder Strg+Komma, zurück mit Esc oder über ein Pane in der Sidebar. Ein Test prüft, dass jedes gelistete Kürzel wirklich gebunden ist.
 - 19.12.2026 Nachtrag vom 19. Dezember 2026 eingearbeitet (`docs/NACHTRAG-2026-12-19.md`): Leitlinie "Lokal zuerst" neu gefasst in `SPEC.md` und `CLAUDE.md`, Ausblick unter "Später", "Regeln für den Kern" und erweiterte Liste "Nicht bauen" in `CLAUDE.md`, vier Aufgaben in `MILESTONES.md`. Der Code ist gegen die drei Regeln geprüft; die Abweichungen stehen unter "Erkenntnisse".
 - 19.12.2026 Knöpfe in der Kopfzeile jedes Panes (rechts teilen, unten teilen, ganzes Fenster, minimieren, schließen), Doppelklick auf die Kopfzeile schaltet auf das ganze Fenster; in der Sidebar unten der Weg zu den Einstellungen; Panes ohne bekanntes Verzeichnis stehen eine Stufe eingerückt unter ihrem Rechner.
 - 19.12.2026 Eingabeverzögerung gemessen und halbiert (Probe 8): schwarzer Terminalhintergrund, der mit Software-Rendering nicht gemalt wird; kein Neuzeichnen für den Tastendruck allein; Trenner als Linien statt Fensterhintergrund; Messwerkzeug `e2e/latency.sh`.

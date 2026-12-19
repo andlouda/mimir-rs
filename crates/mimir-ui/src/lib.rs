@@ -2,6 +2,8 @@
 
 pub mod client;
 pub mod markdown;
+pub mod settings_page;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod split;
 pub mod startup;

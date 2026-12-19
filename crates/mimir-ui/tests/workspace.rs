@@ -16,8 +16,8 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::workspace::{
-    self, ClosePane, FirstPanes, HeaderButton, MinimizePane, RestorePane, SplitDown, SplitRight,
-    ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
+    self, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane, SplitDown,
+    SplitRight, ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane, DROP_ZONE,
 };
 
 #[derive(Default)]
@@ -1883,4 +1883,177 @@ fn a_double_click_on_a_header_zooms_the_pane_and_another_takes_it_back(cx: &mut 
     let title = point(setup.header_bounds(1).left() + px(30.), setup.header(1).y);
     double_click(&mut setup, title);
     assert_eq!(zoomed(&mut setup), None);
+}
+
+fn settings_shown(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.settings_shown())
+}
+
+fn choose_in_sidebar(setup: &mut Setup, event: SidebarEvent) {
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+    sidebar.update(setup.cx, |_, cx| cx.emit(event));
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_settings_row_of_the_sidebar_opens_the_settings_in_the_place_of_the_panes(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let panes_began = setup.pane_bounds(1).left();
+    assert!(!settings_shown(&mut setup));
+
+    choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
+
+    assert!(settings_shown(&mut setup));
+    let page = setup
+        .cx
+        .debug_bounds("settings-page")
+        .expect("the page was painted");
+    assert_eq!(
+        page.left(),
+        panes_began,
+        "right of the sidebar, where the panes were"
+    );
+    // The panes are not shown, and nothing was said to the core: their
+    // programs run on behind the page.
+    let hidden = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)));
+    assert_eq!(hidden, None);
+    assert_eq!(setup.core.take(), []);
+    assert_eq!(setup.shape(), "[1 2]");
+    // What is typed now is not input for a program.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(setup.core.take(), []);
+    // A program may write while the page is shown.
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"behind the page".to_vec(),
+    });
+}
+
+#[gpui::test]
+fn the_key_for_the_settings_opens_them_and_escape_goes_back_to_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    setup.cx.simulate_keystrokes("ctrl-,");
+    assert!(settings_shown(&mut setup));
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(setup.core.take(), [], "the key was not input for a program");
+    // The pane that had the keyboard has it again.
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(2),
+            bytes: b"x".to_vec()
+        }]
+    );
+    assert!(setup.cx.debug_bounds("settings-page").is_none());
+    assert!(setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)))
+        .is_some());
+}
+
+#[gpui::test]
+fn choosing_a_pane_in_the_sidebar_leaves_the_settings(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(OpenSettings);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+}
+
+#[gpui::test]
+fn a_new_pane_leaves_the_settings(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(OpenSettings);
+
+    // The keys of the window work on the page too.
+    setup.cx.simulate_keystrokes("ctrl-shift-d");
+    assert!(matches!(setup.core.take()[..], [Request::OpenPane { .. }]));
+    setup.announce(3);
+
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+}
+
+#[gpui::test]
+fn the_settings_say_what_this_installation_does(cx: &mut TestAppContext) {
+    use mimir_ui::settings_page::SettingsInfo;
+    let setup = open(cx);
+    let info = SettingsInfo {
+        file: Some("/home/someone/.config/mimir-rs/settings.json".into()),
+        software: true,
+        ..SettingsInfo::default()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_settings_info(info.clone(), cx)
+    });
+
+    setup.cx.dispatch_action(OpenSettings);
+
+    let shown = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .settings_page()
+            .map(|page| page.read(cx).info().clone())
+    });
+    assert_eq!(shown, Some(info));
+}
+
+#[gpui::test]
+fn every_shortcut_the_settings_list_is_bound_to_its_keys(cx: &mut TestAppContext) {
+    let setup = open(cx);
+    let bound: Vec<String> = setup.cx.update(|_, cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        keymap
+            .bindings()
+            .map(|binding| {
+                binding
+                    .keystrokes()
+                    .iter()
+                    .map(|keystroke| {
+                        let modifiers = keystroke.modifiers();
+                        let mut keys = String::new();
+                        for (held, name) in [
+                            (modifiers.control, "ctrl-"),
+                            (modifiers.alt, "alt-"),
+                            (modifiers.shift, "shift-"),
+                        ] {
+                            if held {
+                                keys.push_str(name);
+                            }
+                        }
+                        keys + keystroke.key()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    });
+
+    for shortcut in mimir_ui::shortcuts::all() {
+        // Escape is handled where it is needed, not through the key map of
+        // the window.
+        if shortcut.keys == "escape" && shortcut.scope == mimir_ui::shortcuts::Scope::Window {
+            continue;
+        }
+        assert!(
+            bound.iter().any(|keys| keys == shortcut.keys),
+            "{} is listed but bound to nothing; bound are {bound:?}",
+            shortcut.keys
+        );
+    }
 }

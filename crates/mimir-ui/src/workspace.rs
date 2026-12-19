@@ -22,6 +22,7 @@ use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
 use crate::client::CoreClient;
+use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{self, AgentRow, DirectoryGroup, HostGroup, Overview, Sidebar, SidebarEvent};
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::startup::Persistence;
@@ -45,6 +46,8 @@ actions!(
         RestorePane,
         /// Gives the active pane the room of all panes, or takes it back.
         ZoomPane,
+        /// Shows the page with the settings in the place of the panes.
+        OpenSettings,
         /// Gives the keyboard to the pane left of the active one.
         FocusLeft,
         /// Gives the keyboard to the pane right of the active one.
@@ -89,7 +92,9 @@ const DRAG_DISTANCE: f32 = 4.;
 pub fn init(cx: &mut App) {
     terminal::init(cx);
     sidebar::init(cx);
+    settings_page::init(cx);
     cx.bind_keys([
+        KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-m", MinimizePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-o", RestorePane, Some(KEY_CONTEXT)),
@@ -259,6 +264,11 @@ pub struct Workspace {
     /// What the sidebar calls this machine.
     host: String,
     _sidebar_events: Subscription,
+    /// The page with the settings, while it is shown in the place of the
+    /// panes, and what tells the workspace that the user wants back.
+    settings: Option<(Entity<SettingsPage>, Subscription)>,
+    /// What the page says about this installation.
+    settings_info: SettingsInfo,
     focus_handle: FocusHandle,
 }
 
@@ -296,6 +306,8 @@ impl Workspace {
             sidebar_shown: true,
             host: local_host(),
             _sidebar_events: sidebar_events,
+            settings: None,
+            settings_info: SettingsInfo::default(),
             focus_handle: cx.focus_handle(),
         };
         match first {
@@ -333,6 +345,26 @@ impl Workspace {
 
     pub fn sidebar_shown(&self) -> bool {
         self.sidebar_shown
+    }
+
+    /// Whether the page with the settings is shown in the place of the
+    /// panes.
+    pub fn settings_shown(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    /// The page with the settings, while it is shown.
+    pub fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
+        self.settings.as_ref().map(|(page, _)| page)
+    }
+
+    /// Tells the workspace what the settings page says about this
+    /// installation.
+    pub fn set_settings_info(&mut self, info: SettingsInfo, cx: &mut Context<Self>) {
+        self.settings_info = info.clone();
+        if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| page.set_info(info, cx));
+        }
     }
 
     /// The panes that are minimised, the one minimised last at the end.
@@ -613,6 +645,9 @@ impl Workspace {
     /// Gives a pane the keyboard.
     fn activate(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.get(&id) {
+            // A pane that gets the keyboard is to be seen: a page in the
+            // place of the panes goes.
+            self.settings = None;
             // Another pane than the zoomed one is to be seen.
             if self.zoomed.is_some_and(|zoomed| zoomed != id) {
                 self.zoomed = None;
@@ -622,6 +657,47 @@ impl Workspace {
             self.update_sidebar(cx);
             cx.notify();
         }
+    }
+
+    /// Shows the page with the settings in the place of the panes. Their
+    /// programs run on behind it.
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            let info = self.settings_info.clone();
+            let page = cx.new(|cx| SettingsPage::new(info, cx));
+            let closed = cx.subscribe_in(
+                &page,
+                window,
+                |this, _, event: &SettingsPageEvent, window, cx| match event {
+                    SettingsPageEvent::Closed => this.close_settings(window, cx),
+                },
+            );
+            self.settings = Some((page, closed));
+        }
+        // Nothing the pointer held in the panes is there any more.
+        self.drag = None;
+        self.hovered = None;
+        if let Some((page, _)) = &self.settings {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes back from the settings to the panes; the pane that had the
+    /// keyboard has it again.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_none() {
+            return;
+        }
+        match self.active {
+            Some(active) => self.activate(active, window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
     }
 
     /// Takes a pane out of the arrangement. Its program runs on and its
@@ -769,8 +845,7 @@ impl Workspace {
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
             // There is no inbox yet.
             SidebarEvent::InboxRequested => {}
-            // The page is not there yet.
-            SidebarEvent::SettingsRequested => {}
+            SidebarEvent::SettingsRequested => self.show_settings(window, cx),
         }
     }
 
@@ -891,6 +966,10 @@ impl Workspace {
 
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
+        // Behind a page no pane is shown.
+        if self.settings.is_some() {
+            return Vec::new();
+        }
         match (self.room, self.zoomed) {
             // A zoomed pane has the room to itself; the others are not shown.
             (Some(room), Some(zoomed)) => vec![(zoomed, to_rect(room))],
@@ -1520,6 +1599,16 @@ impl Render for Workspace {
             .relative()
             .child(panes)
             .child(Arranger { view: cx.entity() });
+        // A page takes the place of the panes while it is shown.
+        let main = match &self.settings {
+            Some((page, _)) => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(page.clone())
+                .into_any_element(),
+            None => arrangement.into_any_element(),
+        };
         // The sidebar stands left of the panes; put away, it leaves them
         // its room.
         let beside = div()
@@ -1528,7 +1617,7 @@ impl Render for Workspace {
             .flex()
             .flex_row()
             .children(self.sidebar_shown.then(|| self.sidebar.clone()))
-            .child(arrangement);
+            .child(main);
         div()
             .size_full()
             .flex()
@@ -1542,6 +1631,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::minimize_active))
             .on_action(cx.listener(Self::restore_last))
             .on_action(cx.listener(Self::zoom_active))
+            .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::focus_left))
             .on_action(cx.listener(Self::focus_right))
             .on_action(cx.listener(Self::focus_up))

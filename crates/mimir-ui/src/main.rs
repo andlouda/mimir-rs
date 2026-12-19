@@ -17,6 +17,7 @@ use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
 use mimir_ui::client::CoreClient;
+use mimir_ui::settings_page::SettingsInfo;
 use mimir_ui::startup::{
     choose_render_path, parse_arguments, settings_path, Command, Graphics, Persistence, RenderPath,
     Settings,
@@ -166,6 +167,12 @@ fn main() -> ExitCode {
             .map(|_| options.test_position.unwrap_or((0, 0))),
         persistence: settings.persistence,
         software,
+        settings_info: SettingsInfo {
+            file: settings_path(variable),
+            rendering,
+            software,
+            persistence: settings.persistence,
+        },
     };
 
     application().run(move |cx: &mut App| {
@@ -199,6 +206,8 @@ struct Start {
     persistence: Persistence,
     /// Whether the window is drawn by the processor.
     software: bool,
+    /// What the settings page says about this installation.
+    settings_info: SettingsInfo,
 }
 
 /// Answers the requests of the test interface: those for the core by the
@@ -239,6 +248,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         test_position,
         persistence,
         software,
+        settings_info,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -282,6 +292,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
             let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_settings_info(settings_info, cx)
+            });
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)
