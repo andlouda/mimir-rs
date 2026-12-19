@@ -29,6 +29,7 @@ use tokio::time::timeout;
 use crate::host::{Answer, Capabilities, Host, HostError, Session, SessionSpec};
 use crate::pane::Backend;
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
+use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
 /// Seconds `ssh` waits for a host to answer.
 const CONNECT_TIMEOUT: &str = "10";
@@ -73,6 +74,44 @@ const READ: &str = r#"cd -- "$HOME" || exit 125; exec cat -- "$1""#;
 /// Starts the words after `$1` in the directory `$1`, or where the login
 /// put them if that is empty.
 const START: &str = r#"if [ -n "$1" ]; then cd -- "$1" || exit 125; fi; shift; exec "$@""#;
+/// What the tmux on the host calls itself; fails if there is none.
+const TMUX_VERSION: &str = r#"command -v tmux >/dev/null 2>&1 && exec tmux -V"#;
+
+/// The oldest tmux that sessions are kept in: the first that can hold
+/// output back for a client that does not keep up (probe 5). An older one
+/// is not used at all, rather than used without that limit.
+const OLDEST_TMUX: (u32, u32) = (3, 2);
+
+/// Whether a tmux that answers `tmux -V` with this can keep Mimir's
+/// sessions. A version that cannot be read counts as too old.
+pub(crate) fn tmux_keeps_sessions(answer: &str) -> bool {
+    let Some(version) = answer.trim().strip_prefix("tmux ") else {
+        return false;
+    };
+    // A build on the way to a version calls itself `next-3.4`.
+    let version = version.strip_prefix("next-").unwrap_or(version);
+    let Some((major, minor)) = version.split_once('.') else {
+        return false;
+    };
+    // The second number may have a letter after it, as in `3.2a`.
+    let digits = minor
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(minor.len());
+    if major.is_empty() || !major.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    match (major.parse::<u32>(), minor[..digits].parse::<u32>()) {
+        (Ok(major), Ok(minor)) => (major, minor) >= OLDEST_TMUX,
+        _ => false,
+    }
+}
+/// The sessions on Mimir's own tmux server on the host. A server that
+/// does not run has none.
+const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null list-sessions -F "#{session_name}" 2>/dev/null"##;
+/// Ends the session `$1` on that server, this one and no other whose name
+/// starts like it.
+const END_SESSION: &str =
+    r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null kill-session -t "=$1" 2>/dev/null"#;
 /// Starts the user's shell in the directory `$1`.
 const SHELL_IN: &str = r#"cd -- "$1" || exit 125; exec "${SHELL:-/bin/sh}" -l"#;
 
@@ -194,6 +233,11 @@ impl SshHost {
         })
     }
 
+    /// The id of the profile this host belongs to.
+    pub(crate) fn profile_id(&self) -> &str {
+        &self.profile.id
+    }
+
     /// What every call of `ssh` for this host starts with.
     fn options(&self) -> Vec<OsString> {
         let mut options = Vec::new();
@@ -276,6 +320,48 @@ impl SshHost {
             .fold(start, |command, word| command.arg(word))
             .env("TERM", "xterm-256color");
         Pty::spawn(command, size).map_err(|failure| HostError::Spawn(failure.to_string()))
+    }
+
+    /// A session of Mimir's own tmux server on the host: started if there
+    /// is none of that name, entered if there is. The tmux client runs
+    /// over the shared connection and never makes one: without it the
+    /// session ends at once, and nobody is asked for anything.
+    fn open_in_tmux(&self, session: &str, spec: SessionSpec) -> Result<Session, HostError> {
+        let mut transport: Vec<OsString> = vec![(&self.client.program).into()];
+        transport.extend(self.options());
+        transport.extend(
+            [
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ProxyCommand=false",
+                "-T",
+                "--",
+            ]
+            .map(OsString::from),
+        );
+        transport.push((&self.profile.host).into());
+        let mut tmux = TmuxCommand::new(session)
+            .history_limit(spec.scrollback)
+            .env("COLORTERM", "truecolor")
+            .env("TERM_PROGRAM", "mimir")
+            .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
+            .via(transport);
+        if let Some(command) = spec.command {
+            tmux = tmux.program(command);
+        }
+        if let Some(directory) = spec.directory {
+            tmux = tmux.current_dir(directory);
+        }
+        let (tmux, events) = Tmux::spawn(tmux, spec.size).map_err(|failure| match failure {
+            TmuxError::NotFound { .. } | TmuxError::Spawn { .. } => {
+                HostError::Spawn(failure.to_string())
+            }
+            _ => invalid(failure.to_string()),
+        })?;
+        Ok(Session::new(Backend::Tmux(tmux), events))
     }
 
     /// A question to the shared connection (`ssh -O`), answered by its
@@ -468,11 +554,17 @@ impl Host for SshHost {
                 return Capabilities::default();
             }
             Capabilities {
+                // Sessions are kept by tmux on the host: without it
+                // nothing is taken up again.
+                resume: self
+                    .side(TMUX_VERSION, &[], None)
+                    .await
+                    .is_ok_and(|answer| tmux_keeps_sessions(&String::from_utf8_lossy(&answer))),
                 read_files: true,
                 upload: true,
                 run: true,
-                // Sessions and hooks over SSH are not built yet.
-                ..Capabilities::default()
+                // Hooks over SSH are not built yet.
+                hooks: false,
             }
         })
     }
@@ -481,8 +573,8 @@ impl Host for SshHost {
     /// named. The first one logs in in its own terminal and makes the
     /// connection that the later ones share.
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
-        if spec.session.is_some() {
-            return Err(HostError::NotSupported("keep sessions yet"));
+        if let Some(session) = spec.session.clone() {
+            return self.open_in_tmux(&session, spec);
         }
         let directory = match &spec.directory {
             Some(directory) => directory
@@ -517,12 +609,34 @@ impl Host for SshHost {
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
+    /// The sessions on Mimir's own tmux server on the host; none without
+    /// the connection or without that server.
     fn sessions(&self) -> Answer<'_, Vec<String>> {
-        Box::pin(async { Vec::new() })
+        Box::pin(async move {
+            let Ok(listed) = self.side(SESSIONS, &[], None).await else {
+                return Vec::new();
+            };
+            let mut sessions: Vec<String> = String::from_utf8_lossy(&listed)
+                .lines()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect();
+            sessions.sort();
+            sessions
+        })
     }
 
-    fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
-        Box::pin(async { Err(HostError::NotSupported("keep sessions yet")) })
+    fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async move {
+            // The name goes into a tmux target: only a plain one may.
+            check_session(name).map_err(|failure| invalid(failure.to_string()))?;
+            match self.side(END_SESSION, &[name], None).await {
+                // tmux says no when the session or its server is not
+                // there: then it is gone already, which is what was asked.
+                Ok(_) | Err(HostError::Failed(_)) => Ok(()),
+                Err(other) => Err(other),
+            }
+        })
     }
 
     /// Puts a local file on the host, for its owner only. A path that does
@@ -608,7 +722,7 @@ fn option_path(path: &Path) -> Result<String, HostError> {
 /// The command line for the shell of the host: `/bin/sh` runs `script`
 /// with `arguments`. Every word is quoted, so that the user's login shell,
 /// whichever it is, hands it on unchanged.
-fn remote_command(script: &str, arguments: &[&str]) -> Result<String, HostError> {
+pub(crate) fn remote_command(script: &str, arguments: &[&str]) -> Result<String, HostError> {
     let mut line = String::from("exec /bin/sh -c ");
     line.push_str(&quoted(script)?);
     // The name of the script, for its messages.
@@ -631,6 +745,44 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_are_kept_only_by_a_tmux_that_is_new_enough() {
+        for new_enough in [
+            "tmux 3.2",
+            "tmux 3.2a\n",
+            "tmux 3.3a",
+            "tmux 3.10",
+            "tmux 4.0",
+            "tmux next-3.4",
+        ] {
+            assert!(tmux_keeps_sessions(new_enough), "{new_enough}");
+        }
+        for too_old in [
+            "tmux 3.1c",
+            "tmux 3.0a",
+            "tmux 2.9a",
+            "tmux 1.8",
+            "tmux next-3.1",
+        ] {
+            assert!(!tmux_keeps_sessions(too_old), "{too_old}");
+        }
+        // What cannot be read is not trusted: not a name without a
+        // number, not another program, not nothing.
+        for unreadable in [
+            "tmux master",
+            "tmux openbsd-7.4",
+            "tmux",
+            "",
+            "screen 4.9",
+            "tmux x3.4",
+            "tmux 3",
+            "tmux .4",
+            "3.4",
+        ] {
+            assert!(!tmux_keeps_sessions(unreadable), "{unreadable}");
+        }
+    }
 
     #[test]
     fn a_word_is_quoted_so_that_a_shell_gives_it_back_unchanged() {

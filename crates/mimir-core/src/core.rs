@@ -6,15 +6,15 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mimir_proto::{ErrorCode, Event, HostCapabilities, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, HostCapabilities, PaneId, Request, Response};
 
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
-use crate::pane::{self, Closing, Command, PaneHandle};
+use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::profiles::Profiles;
-use crate::pty::PtySize;
+use crate::pty::{PtyEvent, PtySize};
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use mimir_proto::ssh::SshProfile;
 use mimir_proto::UploadSource;
@@ -637,6 +637,32 @@ impl State {
                 host
             }
         };
+        let wants_session = self
+            .ssh_hosts
+            .get(host.profile_id())
+            .is_some_and(|(profile, _)| profile.tmux);
+        if wants_session {
+            // The name is the session's for good: it says whose it is, and
+            // nobody can guess the rest.
+            let random = match crate::store::Store::new_id() {
+                Ok(random) => random,
+                Err(failure) => return error(ErrorCode::Unavailable, failure.to_string()),
+            };
+            let owner = host.profile_id();
+            let session = format!(
+                "mimir-{}-{}",
+                &owner[..owner.len().min(8)],
+                &random[..random.len().min(12)]
+            );
+            let (staged, stages) = Staged::new(size);
+            let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
+            let opened = Session::new(Backend::Staged(staged), from_stages);
+            let pane = self.adopt(opened, size.columns, size.rows);
+            self.pane_hosts.insert(pane, Arc::clone(&host));
+            let scrollback = self.options.scrollback;
+            tokio::spawn(run_stages(host, stages, to_pane, session, scrollback));
+            return Response::PaneOpened { pane };
+        }
         let spec = SessionSpec {
             session: None,
             command: None,
@@ -653,6 +679,103 @@ impl State {
             Err(HostError::Spawn(message)) => error(ErrorCode::Spawn, message),
             Err(refused) => error(ErrorCode::Invalid, refused.to_string()),
         }
+    }
+}
+
+/// How many pieces of output of a step wait for the pane.
+const STAGE_QUEUE: usize = 64;
+
+/// Written into the pane before a session starts: what stood there from
+/// connecting moves up into the scrollback, where it can still be read,
+/// and the screen starts empty with the cursor at the top, the way tmux
+/// sees the pane of a new session. Without that, the two would disagree
+/// about where on the screen everything is.
+const SESSION_STARTS: &[u8] = b"\x1b[0m\x1b[2J\x1b[H";
+
+/// Hands what a step reports to the pane until the step has ended. Gives
+/// back how it ended, without having told the pane; `None` if nobody
+/// listens any more.
+async fn relay(
+    events: &mut mpsc::Receiver<PtyEvent>,
+    pane: &mpsc::Sender<PtyEvent>,
+) -> Option<Exit> {
+    loop {
+        match events.recv().await {
+            Some(PtyEvent::Exited(exit)) => return Some(exit),
+            Some(event) => pane.send(event).await.ok()?,
+            None => return Some(Exit::Unknown),
+        }
+    }
+}
+
+/// Ends a pane whose step could not start, with the reason in it.
+async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
+    let line = format!("{failure}\r\n").into_bytes();
+    let _ = pane.send(PtyEvent::Output(line)).await;
+    let _ = pane.send(PtyEvent::Exited(Exit::Unknown)).await;
+}
+
+/// The two steps of a pane on a host whose profile asks for a session:
+/// `ssh` makes the connection in the pane, where the user sees and answers
+/// what it asks; then the pane goes into a session of its own on the
+/// host, which outlives the pane and the connection. A host that cannot
+/// keep sessions gets a plain shell, and the pane says so.
+async fn run_stages(
+    host: Arc<SshHost>,
+    stages: Stages,
+    pane: mpsc::Sender<PtyEvent>,
+    session: String,
+    scrollback: usize,
+) {
+    // A connection that stands is used as it is, without a word.
+    if !host.connected().await {
+        let connecting = match host.connect(stages.size()).await {
+            Ok(connecting) => connecting,
+            Err(failure) => return fail(&pane, &failure).await,
+        };
+        let (backend, mut events) = connecting.into_parts();
+        if !stages.go_on(backend) {
+            return;
+        }
+        match relay(&mut events, &pane).await {
+            Some(Exit::Code(0)) => stages.pause(),
+            // No connection: the pane ends the way `ssh` did, with its
+            // words in it.
+            Some(exit) => {
+                let _ = pane.send(PtyEvent::Exited(exit)).await;
+                return;
+            }
+            None => return,
+        }
+    }
+    let kept = host.capabilities().await.resume;
+    let spec = SessionSpec {
+        session: kept.then_some(session),
+        command: None,
+        directory: None,
+        size: stages.size(),
+        scrollback,
+    };
+    let opened = match host.open(spec) {
+        Ok(opened) => opened,
+        Err(failure) => return fail(&pane, &failure).await,
+    };
+    let (backend, mut events) = opened.into_parts();
+    if kept
+        && pane
+            .send(PtyEvent::Output(SESSION_STARTS.to_vec()))
+            .await
+            .is_err()
+    {
+        // The pane is gone: the session that was just made goes with it.
+        backend.close(Closing::End);
+        return;
+    }
+    if !stages.go_on(backend) || pane.send(PtyEvent::Kept(kept)).await.is_err() {
+        return;
+    }
+    if let Some(exit) = relay(&mut events, &pane).await {
+        let _ = pane.send(PtyEvent::Exited(exit)).await;
     }
 }
 

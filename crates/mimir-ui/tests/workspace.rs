@@ -3123,39 +3123,75 @@ fn a_local_pane_whose_program_failed_still_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_profile_that_asks_for_tmux_on_the_host_is_told_that_this_is_not_there_yet(
-    cx: &mut TestAppContext,
-) {
+fn a_pane_on_a_host_that_cannot_keep_its_session_says_so(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     // `tmux` is on for a new profile, and the page says what that is for.
     assert!(build_box().tmux);
-
     connect_to_build_box(&mut setup);
+    assert_eq!(notice_of(&mut setup), None, "nothing is known yet");
 
-    // Until sessions are kept on the host, nobody is to rely on it.
-    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
-        workspace.notice().map(str::to_owned)
+    // The host has no tmux: the pane works, and ends with the connection.
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: false,
     });
-    let notice = notice.expect("the user is told");
+
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("tmux"), "{notice}");
+    // It says which host, in the words the sidebar uses for it.
+    assert!(notice.contains(&build_box().label()), "{notice}");
+}
+
+#[gpui::test]
+fn a_host_that_keeps_no_session_is_named_also_if_that_is_heard_first(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    // The core's word about the pane overtakes its answer to the request:
+    // the window does not know yet whose pane that is.
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: false,
+    });
+    assert_eq!(notice_of(&mut setup), None);
+
+    press(&mut setup, "ssh-connect-0");
+    setup.announce(3);
+
+    let notice = notice_of(&mut setup).expect("the user is told");
     assert!(notice.contains("tmux"), "{notice}");
 }
 
 #[gpui::test]
-fn a_profile_without_tmux_connects_without_a_word(cx: &mut TestAppContext) {
+fn a_pane_that_is_kept_in_a_session_on_its_host_needs_no_word(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: true,
+    });
+
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_profile_that_asks_for_no_session_is_not_told_that_it_has_none(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.core.profiles.borrow_mut().push(SshProfile {
         tmux: false,
         ..build_box()
     });
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
-
     press(&mut setup, "ssh-connect-0");
     setup.announce(3);
 
-    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
-        workspace.notice().map(str::to_owned)
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        kept: false,
     });
-    assert_eq!(notice, None);
+
+    assert_eq!(notice_of(&mut setup), None);
 }
 
 // ---------------------------------------------------------------------------

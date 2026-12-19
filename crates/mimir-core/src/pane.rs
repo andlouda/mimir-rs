@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::pending;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Response};
@@ -60,6 +61,93 @@ pub(crate) enum Backend {
     Pty(Pty),
     /// A tmux session. The program can outlive the pane.
     Tmux(Tmux),
+    /// A program that comes in two steps, one after the other in the same
+    /// pane: first `ssh` making the connection in a terminal of its own,
+    /// where the user sees what it asks, then the session on the host.
+    Staged(Staged),
+}
+
+/// The step a staged program is at, shared with whoever moves it on.
+struct Stage {
+    /// What runs right now; nothing before the first step has started.
+    now: Option<Backend>,
+    /// The size the pane has, for the step that comes next.
+    size: PtySize,
+    /// How the pane was closed, if it was: a step that comes later is
+    /// closed the same way instead of being started.
+    closed: Option<Closing>,
+}
+
+/// The pane's end of a staged program.
+pub(crate) struct Staged {
+    stage: Arc<Mutex<Stage>>,
+}
+
+/// The end of whoever starts the steps.
+pub(crate) struct Stages {
+    stage: Arc<Mutex<Stage>>,
+}
+
+impl Staged {
+    /// A staged program without a step yet, for a pane of this size.
+    pub(crate) fn new(size: PtySize) -> (Self, Stages) {
+        let stage = Arc::new(Mutex::new(Stage {
+            now: None,
+            size,
+            closed: None,
+        }));
+        (
+            Self {
+                stage: Arc::clone(&stage),
+            },
+            Stages { stage },
+        )
+    }
+
+    fn stage(&self) -> MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Stages {
+    /// Makes `next` the step that runs. If the pane was closed meanwhile,
+    /// `next` is closed the way the pane was and `false` comes back.
+    pub(crate) fn go_on(&self, next: Backend) -> bool {
+        let mut stage = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        match stage.closed {
+            Some(closing) => {
+                drop(stage);
+                next.close(closing);
+                false
+            }
+            None => {
+                // The pane may have changed its size during the step before.
+                let _ = next.resize(stage.size);
+                stage.now = Some(next);
+                true
+            }
+        }
+    }
+
+    /// The step that ran has ended: until the next one runs, nothing
+    /// takes input.
+    pub(crate) fn pause(&self) {
+        let ended = self
+            .stage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .now
+            .take();
+        drop(ended);
+    }
+
+    /// The size the pane has now.
+    pub(crate) fn size(&self) -> PtySize {
+        self.stage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .size
+    }
 }
 
 /// What becomes of the program when its pane goes.
@@ -77,6 +165,11 @@ impl Backend {
         match self {
             Backend::Pty(pty) => pty.try_write(bytes),
             Backend::Tmux(tmux) => tmux.try_write(bytes),
+            Backend::Staged(staged) => match &staged.stage().now {
+                Some(now) => now.try_write(bytes),
+                // Between two steps nothing reads.
+                None => Err(PtyError::Busy),
+            },
         }
     }
 
@@ -84,13 +177,52 @@ impl Backend {
         match self {
             Backend::Pty(pty) => pty.resize(size),
             Backend::Tmux(tmux) => tmux.resize(size),
+            Backend::Staged(staged) => {
+                let mut stage = staged.stage();
+                stage.size = size;
+                match &stage.now {
+                    Some(now) => now.resize(size),
+                    None => Ok(()),
+                }
+            }
         }
     }
 
     /// Whether Mimir is the terminal the program talks to and has to answer
     /// its queries. In a tmux session tmux is, and answers itself.
     fn answers_queries(&self) -> bool {
-        matches!(self, Backend::Pty(_))
+        match self {
+            Backend::Pty(_) => true,
+            Backend::Tmux(_) => false,
+            Backend::Staged(staged) => staged
+                .stage()
+                .now
+                .as_ref()
+                .is_some_and(Backend::answers_queries),
+        }
+    }
+
+    /// Whether the program is in a tmux session right now.
+    fn in_tmux(&self) -> bool {
+        match self {
+            Backend::Pty(_) => false,
+            Backend::Tmux(_) => true,
+            Backend::Staged(staged) => staged.stage().now.as_ref().is_some_and(Backend::in_tmux),
+        }
+    }
+
+    /// Hands text to tmux as pasted text; `None` if the program is in no
+    /// tmux session.
+    fn paste_through_tmux(&self, text: Vec<u8>) -> Option<Result<(), PasteError>> {
+        match self {
+            Backend::Pty(_) => None,
+            Backend::Tmux(tmux) => Some(tmux.paste(text)),
+            Backend::Staged(staged) => staged
+                .stage()
+                .now
+                .as_ref()
+                .and_then(|now| now.paste_through_tmux(text)),
+        }
     }
 
     pub(crate) fn close(self, closing: Closing) {
@@ -98,6 +230,16 @@ impl Backend {
             (Backend::Pty(pty), _) => pty.close(),
             (Backend::Tmux(tmux), Closing::End) => tmux.kill(),
             (Backend::Tmux(tmux), Closing::Leave) => tmux.detach(),
+            (Backend::Staged(staged), closing) => {
+                let now = {
+                    let mut stage = staged.stage();
+                    stage.closed = Some(closing);
+                    stage.now.take()
+                };
+                if let Some(now) = now {
+                    now.close(closing);
+                }
+            }
         }
     }
 }
@@ -224,6 +366,10 @@ impl Pane {
                     match event {
                         Some(PtyEvent::Output(bytes)) => self.output(bytes, &mut pty_events),
                         Some(PtyEvent::Exited(exit)) => self.exited(exit),
+                        Some(PtyEvent::Kept(kept)) => self.outbox.push_back(Event::PaneKept {
+                            pane: self.id,
+                            kept,
+                        }),
                         None => self.exited(Exit::Unknown),
                     }
                 }
@@ -239,11 +385,17 @@ impl Pane {
     /// Takes output of the program: into the grid, and on to the client.
     fn output(&mut self, mut bytes: Vec<u8>, pty_events: &mut mpsc::Receiver<PtyEvent>) {
         let mut exit = None;
+        let mut kept = None;
         while bytes.len() < COALESCE_LIMIT {
             match pty_events.try_recv() {
                 Ok(PtyEvent::Output(more)) => bytes.extend_from_slice(&more),
                 Ok(PtyEvent::Exited(status)) => {
                     exit = Some(status);
+                    break;
+                }
+                // Said after the output before it, and before any after.
+                Ok(PtyEvent::Kept(is_kept)) => {
+                    kept = Some(is_kept);
                     break;
                 }
                 Err(_) => break,
@@ -255,6 +407,12 @@ impl Pane {
             bytes,
         });
         self.apply(requests);
+        if let Some(kept) = kept {
+            self.outbox.push_back(Event::PaneKept {
+                pane: self.id,
+                kept,
+            });
+        }
         if let Some(exit) = exit {
             self.exited(exit);
         }
@@ -374,14 +532,14 @@ impl Pane {
     /// Pastes text by the rules of `mimir_term::encode_paste`.
     fn paste(&mut self, text: &str, confirmed: bool) -> Response {
         let bracketed = self.terminal.bracketed_paste();
-        let Some(Backend::Tmux(tmux)) = &self.backend else {
+        if !self.backend.as_ref().is_some_and(Backend::in_tmux) {
             return match encode_paste(text, bracketed) {
                 Paste::Send(bytes) if bytes.is_empty() => Response::Done,
                 Paste::Send(bytes) => self.write(bytes),
                 Paste::AskFirst(bytes) if confirmed => self.write(bytes),
                 Paste::AskFirst(_) => Response::PasteNeedsConfirmation,
             };
-        };
+        }
         // In a session tmux puts the marks around the text, if the program
         // asked for them. Only tmux knows that for sure: this terminal saw
         // the program ask only if it was there at the time, not after
@@ -394,7 +552,11 @@ impl Pane {
         } else if clean.contains('\r') && !bracketed && !confirmed {
             Response::PasteNeedsConfirmation
         } else {
-            match tmux.paste(clean.into_bytes()) {
+            let pasted = self
+                .backend
+                .as_ref()
+                .and_then(|backend| backend.paste_through_tmux(clean.into_bytes()));
+            match pasted.unwrap_or(Err(PasteError::Session(PtyError::Closed))) {
                 Ok(()) => Response::Done,
                 Err(PasteError::Session(failure)) => written(Err(failure)),
                 Err(refused @ PasteError::Refused(_)) => Response::Error {
@@ -427,7 +589,7 @@ impl Pane {
             let exit = loop {
                 match pty_events.recv().await {
                     Some(PtyEvent::Exited(exit)) => break exit,
-                    Some(PtyEvent::Output(_)) => {}
+                    Some(PtyEvent::Output(_) | PtyEvent::Kept(_)) => {}
                     None => break Exit::Unknown,
                 }
             };
@@ -451,5 +613,109 @@ impl Pane {
             }
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pty::PtyCommand;
+
+    const SIZE: PtySize = PtySize {
+        columns: 80,
+        rows: 24,
+    };
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// Reads what a program writes until it has written `needle`.
+    async fn written_until(events: &mut mpsc::Receiver<PtyEvent>, needle: &str) -> String {
+        let mut all = String::new();
+        let read = async {
+            while !all.contains(needle) {
+                match events.recv().await {
+                    Some(PtyEvent::Output(bytes)) => all.push_str(&String::from_utf8_lossy(&bytes)),
+                    other => panic!("ended before {needle:?}: {other:?} after {all:?}"),
+                }
+            }
+        };
+        timeout(PATIENCE, read).await.expect("written in time");
+        all
+    }
+
+    /// Waits until a program has ended.
+    async fn ended(events: &mut mpsc::Receiver<PtyEvent>) {
+        let read = async {
+            loop {
+                if let Some(PtyEvent::Exited(_)) | None = events.recv().await {
+                    break;
+                }
+            }
+        };
+        timeout(PATIENCE, read).await.expect("ended in time");
+    }
+
+    #[tokio::test]
+    async fn a_staged_program_gives_input_and_size_to_the_step_that_runs() {
+        let (staged, stages) = Staged::new(SIZE);
+        let backend = Backend::Staged(staged);
+
+        // Before the first step nothing reads; the size is kept for it.
+        assert!(matches!(
+            backend.try_write(b"too early\n".to_vec()),
+            Err(PtyError::Busy)
+        ));
+        let larger = PtySize {
+            columns: 100,
+            rows: 30,
+        };
+        backend.resize(larger).unwrap();
+        assert_eq!(stages.size(), larger);
+
+        // The step is started for another size; it looks at its size
+        // only when it is told to, after it has become the step that runs.
+        let step = PtyCommand::new("/bin/sh")
+            .arg("-c")
+            .arg("read line; stty size; cat");
+        let (pty, mut events) = Pty::spawn(step, SIZE).unwrap();
+        assert!(stages.go_on(Backend::Pty(pty)));
+        backend.try_write(b"look\n".to_vec()).unwrap();
+        written_until(&mut events, "30 100").await;
+        backend.try_write(b"for this step\n".to_vec()).unwrap();
+        written_until(&mut events, "for this step").await;
+        assert!(backend.answers_queries() && !backend.in_tmux());
+
+        // The step is over: its program ends, and nothing reads until the
+        // next one runs.
+        stages.pause();
+        ended(&mut events).await;
+        assert!(matches!(
+            backend.try_write(b"between\n".to_vec()),
+            Err(PtyError::Busy)
+        ));
+        assert!(!backend.answers_queries());
+    }
+
+    #[tokio::test]
+    async fn a_step_that_comes_after_the_pane_was_closed_is_closed_and_never_runs() {
+        let (staged, stages) = Staged::new(SIZE);
+        Backend::Staged(staged).close(Closing::End);
+
+        let step = PtyCommand::new("/bin/sleep").arg("600");
+        let (pty, mut events) = Pty::spawn(step, SIZE).unwrap();
+
+        assert!(!stages.go_on(Backend::Pty(pty)));
+        ended(&mut events).await;
+    }
+
+    #[tokio::test]
+    async fn closing_a_staged_program_closes_the_step_that_runs() {
+        let (staged, stages) = Staged::new(SIZE);
+        let step = PtyCommand::new("/bin/sleep").arg("600");
+        let (pty, mut events) = Pty::spawn(step, SIZE).unwrap();
+        assert!(stages.go_on(Backend::Pty(pty)));
+
+        Backend::Staged(staged).close(Closing::End);
+
+        ended(&mut events).await;
     }
 }

@@ -113,6 +113,12 @@ const BUFFER_QUERY: &[u8] = b"list-buffers -F '#{buffer_name} #{buffer_size}'\n"
 /// A fixed script for `sh -c` that starts the words after it as a program.
 const RUN_ARGUMENTS: &str = r#"exec "$0" "$@""#;
 
+/// Runs the tmux client on another machine: in the directory `$1` if that
+/// is named, outside any tmux the login may be in, and then the words
+/// after it.
+const REMOTE_CLIENT: &str =
+    r#"unset TMUX TMUX_PANE; if [ -n "$1" ]; then cd -- "$1" || exit 125; fi; shift; exec "$@""#;
+
 /// How a session is found or started: which tmux, which server, which
 /// session, and what a new session runs.
 #[derive(Debug, Clone)]
@@ -126,6 +132,10 @@ pub struct TmuxCommand {
     /// Changes to the environment in order: a value, or `None` to remove.
     env: Vec<(OsString, Option<OsString>)>,
     history_limit: usize,
+    /// The words of a command that reaches another machine and runs what
+    /// follows them there as one line for a shell. With it the session is
+    /// on that machine.
+    transport: Option<Vec<OsString>>,
 }
 
 impl TmuxCommand {
@@ -145,7 +155,19 @@ impl TmuxCommand {
             current_dir: None,
             env: Vec::new(),
             history_limit: 10_000,
+            transport: None,
         }
+    }
+
+    /// Puts the session on another machine: `transport` is a command that
+    /// reaches it and runs its last argument there as a line for a shell,
+    /// such as `ssh` with its options and the host. tmux, its socket and
+    /// the directory of the session are then those of that machine. What
+    /// is taken away from the environment here stays as it is there: it is
+    /// another environment.
+    pub fn via(mut self, transport: Vec<OsString>) -> Self {
+        self.transport = Some(transport);
+        self
     }
 
     /// The tmux to start instead of the `tmux` on the search path.
@@ -226,9 +248,12 @@ impl TmuxCommand {
 
     /// Whether a new session has a place to start in.
     fn has_directory(&self) -> bool {
-        self.current_dir
-            .as_ref()
-            .is_none_or(|directory| directory.is_dir())
+        // A directory on another machine cannot be looked at from here.
+        self.transport.is_some()
+            || self
+                .current_dir
+                .as_ref()
+                .is_none_or(|directory| directory.is_dir())
     }
 
     /// The changes to the environment with the last word on every variable.
@@ -325,12 +350,47 @@ impl TmuxCommand {
         for (name, _) in environment.iter().filter(|(_, value)| value.is_none()) {
             command.env_remove(name);
         }
+        let mut command = match &self.transport {
+            None => command,
+            Some(transport) => self.over(transport, &command, start),
+        };
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // If the runtime goes down, only the client goes with it.
             .kill_on_drop(true);
+        command
+    }
+
+    /// The same client on another machine: the words of the local command
+    /// become one line for the shell there, each word quoted, run by
+    /// `/bin/sh` whatever the login shell is.
+    fn over(&self, transport: &[OsString], local: &Command, start: Start) -> Command {
+        let local = local.as_std();
+        // A new session starts in its directory, which is one of that
+        // machine.
+        let directory = match (start, &self.current_dir) {
+            (Start::Create, Some(directory)) => directory.to_string_lossy().into_owned(),
+            _ => String::new(),
+        };
+        let mut words = vec![
+            directory,
+            local.get_program().to_string_lossy().into_owned(),
+        ];
+        words.extend(
+            local
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned()),
+        );
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        // A word that cannot be handed over makes a line that fails at
+        // once, never one that leaves the shell of the host reading what
+        // is meant for tmux.
+        let line = crate::ssh::remote_command(REMOTE_CLIENT, &words)
+            .unwrap_or_else(|_| "exit 126".to_owned());
+        let mut command = Command::new(transport.first().cloned().unwrap_or_default());
+        command.args(transport.iter().skip(1)).arg(line);
         command
     }
 }

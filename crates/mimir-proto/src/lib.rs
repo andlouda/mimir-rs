@@ -277,6 +277,13 @@ pub enum Event {
     Bell {
         pane: PaneId,
     },
+    /// For a pane on a host, once it is known: whether its program runs in
+    /// a session there that outlives the pane and the connection. A host
+    /// without tmux keeps none, whatever the profile asks for.
+    PaneKept {
+        pane: PaneId,
+        kept: bool,
+    },
     /// The program has ended. The pane stays until it is closed.
     PaneExited {
         pane: PaneId,

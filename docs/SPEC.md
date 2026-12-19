@@ -214,6 +214,15 @@ Jedes SSH-Profil legt fest, wie die Sitzung gehalten wird; tmux ist der Standard
 | Nackt | nur die Shell, nichts wird angelegt | nein; der Pane-Kopf sagt das deutlich |
 | Helfer (später) | ein Mimir-Programm im Home-Verzeichnis hält die Sitzung | ja, ohne tmux und ohne root |
 
+**So kommt ein Pane in seine Sitzung** (festgelegt am 19. Dezember 2026 beim Bau):
+
+- Ein Pane eines Profils mit tmux kommt in zwei Schritten, beide im selben Pane. Erst baut `ssh` dort die Verbindung auf; was es fragt (Host-Schlüssel, Passwort, Passphrase), steht im Pane und wird dort beantwortet. Steht die Verbindung schon, entfällt der Schritt ohne ein Wort. Dann betritt das Pane seine Sitzung über die geteilte Verbindung; dafür meldet sich niemand ein zweites Mal an.
+- Die Sitzung liegt auf Mimirs eigenem tmux-Server des Hosts (`tmux -L mimir`, ohne die tmux-Konfiguration des Nutzers), getrennt von den Sitzungen, die der Nutzer dort selbst führt. Mimir legt dafür keine Datei auf dem Host an.
+- Die Sitzung heißt `mimir-`, die ersten acht Zeichen der Profil-ID, ein Bindestrich und zwölf zufällige Zeichen. Beendet wird immer genau diese eine Sitzung, nie eine mit ähnlichem Namen.
+- Was beim Verbinden im Pane stand, rückt beim Wechsel in den Verlauf und bleibt dort lesbar; die Sitzung beginnt auf einem leeren Bildschirm, so wie tmux ihn sieht.
+- Mimir hält Sitzungen nur in einem tmux ab Version 3.2 (dem ersten, das die Ausgabe für einen langsamen Client anhalten kann, siehe Probe 5). Ein älteres tmux, eine nicht lesbare Versionsangabe und ein fehlendes tmux gelten gleich: Das Pane bekommt eine Shell ohne Sitzung, und Mimir sagt das, mit dem Namen des Hosts.
+- Ohne die Verbindung öffnet, listet und beendet Mimir keine Sitzung auf dem Host und fragt dabei nie im Hintergrund nach einem Passwort.
+
 **Keine verlorenen Sitzungen** (ergänzt am 19. Dezember 2026; in der Go-Version blieben nach verlorenen oder falsch geschlossenen Panes tmux-Sitzungen auf den Hosts zurück, die niemand mehr sah):
 
 - Jede Sitzung auf Mimirs tmux-Server eines Hosts ist in Mimir zu sehen, lokal wie über SSH. Hat sie kein Pane, steht sie in der Sidebar unter ihrem Host als "läuft ohne Pane", mit dem Programm darin und seit wann. Die Zahl solcher Sitzungen steht am Host, auch wenn er eingeklappt ist.

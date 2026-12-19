@@ -807,6 +807,22 @@ Entscheidung:
 
 - Verhalten bei Abbruch der Verbindung (Lebenszeichen, Wiederaufnahme der tmux-Sitzung), Jump Host, Passwort-Anmeldung über die eingebaute Bibliothek, Hosts mit anderer Login-Shell (zsh, fish).
 
+### Dritter Nachtrag am selben Tag: tmux im Steuermodus über die geteilte Verbindung
+
+**Befehl:** `cargo test -p mimir-core --test ssh` (34 Tests gegen den privaten `sshd`, fünfmal hintereinander bestanden) und `target/m2/ssh-tmux-app-run.sh` am gebauten Programm. Der tmux-Client ist `ssh -o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false -T -- <host> 'exec /bin/sh -c … tmux -L mimir -f /dev/null -u -C new-session …'`, also ohne Terminal auf dem Host.
+
+**Beobachtung:**
+
+- Der Steuermodus von tmux braucht kein Terminal: Er läuft über die Pipes von `ssh -T` so wie lokal. Der Code des lokalen tmux-Panes läuft unverändert, nur mit `ssh` und einer Zeile für die Shell des Hosts davor.
+- Über die geteilte Verbindung meldet sich für eine Sitzung niemand an: zwei Panes, zwei Sitzungen, eine Anmeldung. Ohne die Verbindung endet der Client sofort mit einem Fehler und fragt nichts.
+- Die Sitzung überlebt das Ende der Verbindung (`ssh -O exit`) und das Ende von Mimir; die Shell darin ist danach dieselbe (eine vorher gesetzte Variable ist noch da).
+- `kill-session -t "=name"` beendet genau die eine Sitzung; für ein Pane-Ziel (`send-keys`, `capture-pane`) braucht es `=name:`.
+- Die Shell einer tmux-Sitzung ist eine Login-Shell: Sie liest `.bash_profile`, nicht `.bashrc`, und schreibt ohne weiteres eine `.bash_history`. Das ist die Shell, nicht Mimir; Mimir legt auf dem Host keine Datei an.
+
+**Entscheidung:** Sitzungen auf einem Host laufen über denselben Steuermodus wie lokal, auf einem eigenen tmux-Server (`-L mimir`). Verlangt ist tmux ab 3.2; alles darunter und jede nicht lesbare Versionsangabe gilt als "kein tmux".
+
+**Noch offen:** Hosts mit tmux zwischen 3.2 und 3.3a (geprüft ist nur 3.3a); wie sich ein Abbruch der Verbindung im Client zeigt und wie das Pane danach wieder in seine Sitzung kommt.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |

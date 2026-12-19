@@ -375,6 +375,12 @@ pub struct Workspace {
     /// What the sidebar calls the host of a pane that is not on this
     /// machine.
     pane_hosts: HashMap<PaneId, String>,
+    /// The panes whose profile asks for a session on the host that
+    /// outlives the connection.
+    wants_session: HashSet<PaneId>,
+    /// The panes whose host said that it keeps no session, before the
+    /// window knew what their profile asks for.
+    not_kept: HashSet<PaneId>,
     /// The panes that stay although their program has ended, and how it
     /// ended.
     ended: HashMap<PaneId, Exit>,
@@ -439,6 +445,8 @@ impl Workspace {
             audit_now: None,
             profiles: Vec::new(),
             pane_hosts: HashMap::new(),
+            wants_session: HashSet::new(),
+            not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
             uploads: HashMap::new(),
@@ -849,6 +857,19 @@ impl Workspace {
             }
             // Neither a sound nor a flash yet.
             Event::Bell { .. } => {}
+            // A pane that is kept in a session is what the profile asked
+            // for and needs no word.
+            Event::PaneKept { kept: true, .. } => {}
+            Event::PaneKept { pane, kept: false } => {
+                if self.wants_session.contains(&pane) {
+                    self.say_not_kept(pane);
+                    cx.notify();
+                } else {
+                    // The answer that says whose pane this is may still be
+                    // on its way.
+                    self.not_kept.insert(pane);
+                }
+            }
             Event::PaneExited { pane, exit } => {
                 if !self.panes.contains_key(&pane) {
                     return;
@@ -1044,12 +1065,14 @@ impl Workspace {
     }
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.not_kept.remove(&id);
         if self.panes.remove(&id).is_none() {
             return;
         }
         self.minimized.retain(|entry| entry.pane != id);
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
+        self.wants_session.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
         self.uploads.remove(&id);
@@ -1376,11 +1399,9 @@ impl Workspace {
     fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let profile = self.profiles.iter().find(|profile| profile.id == id);
         let label = profile.map(|profile| profile.label()).unwrap_or_default();
-        // The profile asks for sessions that outlive the connection. That
-        // is not built yet, and nobody is to rely on it in the meantime.
-        if profile.is_some_and(|profile| profile.tmux) {
-            self.notice = Some(t!("notice.ssh_without_tmux").into_owned());
-        }
+        // Whether the profile asks for a session that outlives the
+        // connection. If the host cannot keep one, the user is told.
+        let wants_session = profile.is_some_and(|profile| profile.tmux);
         let Some(page) = self.ssh_page().cloned() else {
             return;
         };
@@ -1399,6 +1420,13 @@ impl Workspace {
                 match response {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
+                        let not_kept = this.not_kept.remove(&pane);
+                        if wants_session {
+                            this.wants_session.insert(pane);
+                            if not_kept {
+                                this.say_not_kept(pane);
+                            }
+                        }
                         // The pane may be there already, announced by the
                         // core's event before this answer was read.
                         if this.panes.contains_key(&pane) {
@@ -1417,6 +1445,14 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Tells the user that the host of this pane keeps no session for it,
+    /// although its profile asks for one: nobody is to rely on a program
+    /// that ends with the connection.
+    fn say_not_kept(&mut self, pane: PaneId) {
+        let host = self.pane_hosts.get(&pane).cloned().unwrap_or_default();
+        self.notice = Some(t!("notice.ssh_without_tmux", host = host).into_owned());
     }
 
     /// Takes a pane out of the arrangement. Its program runs on and its

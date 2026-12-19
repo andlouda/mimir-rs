@@ -58,8 +58,8 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [x] Weg 1: System-OpenSSH im PTY, ControlMaster als Seitenkanal (`crates/mimir-core/tests/ssh.rs` gegen einen privaten `sshd`; Probe 9. Der Seitenkanal ist im Kern gebaut und geprüft; Upload und Lesen sind noch an keine Funktion des Fensters angeschlossen)
 - [ ] Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort, Host-Schlüssel-Bestätigung
 - [ ] Jump Hosts, lokale und entfernte Port-Weiterleitung (Kern; Oberfläche in Meilenstein 6)
-- [ ] Persistenz-Modus je Profil: tmux (Standard) oder nackt
-- [ ] SSH nackt und SSH mit tmux als Implementierungen der Host-Schnittstelle; Fähigkeiten abfragbar (Nachtrag vom 19. Dezember 2026)
+- [x] Persistenz-Modus je Profil: tmux (Standard) oder nackt (`crates/mimir-core/tests/ssh.rs`; am gebauten Programm geprüft. Dass ein Pane ohne Sitzung das am Pane selbst sagt, steht noch aus und ist in `docs/GO-ABGLEICH.md` offen)
+- [x] SSH nackt und SSH mit tmux als Implementierungen der Host-Schnittstelle; Fähigkeiten abfragbar (Nachtrag vom 19. Dezember 2026; eine Implementierung `SshHost`, die mit und ohne Sitzung öffnet; "kann wieder aufnehmen" heißt tmux ab 3.2 auf dem Host; `crates/mimir-core/tests/ssh.rs`)
 - [ ] Schnittstelle für Geheimnisse mit den Quellen Schlüsselbund und Vault-Datei; Quelle je Profil (Nachtrag vom 19. Dezember 2026)
 - [ ] Lokale Panes nach einem Neustart des Rechners: gemerkte Panes am alten Platz im alten Verzeichnis neu öffnen, deutlich als neu gekennzeichnet; Arbeitsverzeichnis je Pane verfolgen (lokal und über tmux)
 - [ ] Keine verlorenen Sitzungen: Sitzungen ohne Pane je Host in der Sidebar, öffnen oder beenden; Rückfrage beim Schließen eines Panes mit laufendem Programm; Pane trennen (lokal und über SSH)

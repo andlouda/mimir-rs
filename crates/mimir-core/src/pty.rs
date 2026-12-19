@@ -27,6 +27,9 @@ pub struct PtySize {
 pub enum PtyEvent {
     Output(Vec<u8>),
     Exited(Exit),
+    /// Said once by a program on a host when it is known whether it runs
+    /// in a session there that outlives its pane and its connection.
+    Kept(bool),
 }
 
 #[derive(Debug, thiserror::Error)]

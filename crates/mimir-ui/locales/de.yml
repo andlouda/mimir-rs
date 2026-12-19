@@ -207,7 +207,7 @@ settings.places_note: "Nichts, was ein Pane zeigt, und nichts, was du in ein Pan
 pane.ended_code: "%{title} (beendet mit %{code})"
 pane.ended_signal: "%{title} (beendet durch Signal %{signal})"
 pane.ended: "%{title} (beendet)"
-notice.ssh_without_tmux: "Mimir hält Sitzungen auf einem Host noch nicht in tmux, auch wenn das Profil es verlangt: Das Programm in diesem Pane endet mit der Verbindung."
+notice.ssh_without_tmux: "Auf %{host} gibt es kein tmux ab Version 3.2. Das Pane funktioniert, aber was darin läuft, endet mit der Verbindung oder mit Mimir."
 keys.toggle_isolation: "Pane von KI-Clients isolieren oder die Isolation beenden"
 pane.isolated: "%{title} (isoliert)"
 notice.ai_wrote: "Ein KI-Client hat in Pane %{pane} geschrieben."

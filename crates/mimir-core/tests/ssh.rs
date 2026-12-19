@@ -19,7 +19,7 @@ use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshAuth, SshProfile};
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response, UploadSource};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response, UploadSource};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -42,20 +42,39 @@ impl Server {
     /// Starts the server with its host key known to the client already.
     fn start() -> Option<Self> {
         let server = Self::start_unknown()?;
-        let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
+        server.know_host_key();
+        Some(server)
+    }
+
+    /// Lets the client know the host key of this server.
+    fn know_host_key(&self) {
+        let host_key = std::fs::read_to_string(self.path("host_key.pub")).unwrap();
         let mut words = host_key.split_whitespace();
         let line = format!(
             "[127.0.0.1]:{} {} {}\n",
-            server.port,
+            self.port,
             words.next().unwrap(),
             words.next().unwrap()
         );
-        std::fs::write(server.path("known_hosts"), line).unwrap();
+        std::fs::write(self.path("known_hosts"), line).unwrap();
+    }
+
+    /// Starts a server on a "host" without tmux: programs are looked for
+    /// in a place where there are none. The shell and what it has built
+    /// in still work.
+    fn start_without_tmux() -> Option<Self> {
+        let server = Self::start_with("/nonexistent")?;
+        server.know_host_key();
         Some(server)
     }
 
     /// Starts the server; the client has never seen its host key.
     fn start_unknown() -> Option<Self> {
+        Self::start_with("/usr/local/bin:/usr/bin:/bin")
+    }
+
+    /// Starts the server with this as the `PATH` of its sessions.
+    fn start_with(path: &str) -> Option<Self> {
         if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
             eprintln!("skipped: sshd or ssh-keygen is not installed");
             return None;
@@ -73,7 +92,10 @@ impl Server {
         std::fs::copy(at("user_key.pub"), at("authorized_keys")).unwrap();
         std::fs::create_dir(at("home")).unwrap();
         std::fs::create_dir(at("control")).unwrap();
-        for private in ["home", "control"] {
+        // Where tmux on the "host" keeps its sockets: never where the tmux
+        // servers of the user are.
+        std::fs::create_dir(at("tmux")).unwrap();
+        for private in ["home", "control", "tmux"] {
             std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let port = {
@@ -85,7 +107,7 @@ impl Server {
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
-             PrintLastLog no\nSetEnv HOME={d}/home\n"
+             PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux PATH={path}\n"
         );
         std::fs::write(at("sshd_config"), config).unwrap();
         let log = std::fs::File::create(at("sshd.log")).unwrap();
@@ -182,6 +204,14 @@ impl Drop for Server {
                 .stderr(Stdio::null())
                 .status();
         }
+        // Sessions on the "host" outlive their connection, as they should:
+        // the tmux server of this test is ended by its own socket.
+        let _ = Command::new("tmux")
+            .args(["-L", "mimir", "-f", "/dev/null", "kill-server"])
+            .env("TMUX_TMPDIR", self.path("tmux"))
+            .env_remove("TMUX")
+            .stderr(Stdio::null())
+            .status();
         let _ = Command::new("kill")
             .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
             .stderr(Stdio::null())
@@ -442,9 +472,11 @@ async fn a_connected_host_says_what_it_can_do() {
     let can = host.capabilities().await;
 
     assert!(can.run && can.upload && can.read_files);
-    // Sessions over SSH are not built yet: not claimed, whatever is
-    // installed on the host.
-    assert!(!can.resume && !can.hooks);
+    // Sessions are kept by tmux on the host: there if tmux is. Hooks are
+    // not built yet and not claimed.
+    let tmux_there = Command::new("tmux").arg("-V").output().is_ok();
+    assert_eq!(can.resume, tmux_there);
+    assert!(!can.hooks);
     assert_eq!(
         host.name(),
         format!("{}@127.0.0.1:{}", server.user, server.port)
@@ -689,8 +721,14 @@ fn core_for(server: &Server, data: &Path) -> (Core, tokio::sync::mpsc::Receiver<
 
 /// Stores the profile of the test server in the core; the core gives the id.
 async fn stored_profile(core: &Core, server: &Server) -> SshProfile {
+    stored(core, server, false).await
+}
+
+/// The same, with or without sessions in tmux on the host.
+async fn stored(core: &Core, server: &Server, tmux: bool) -> SshProfile {
     let profile = Box::new(SshProfile {
         id: String::new(),
+        tmux,
         ..server.profile()
     });
     match core.request(Request::SaveProfile { profile }).await {
@@ -1004,7 +1042,7 @@ async fn shown(core: &Core, pane: PaneId, needle: &str) {
         loop {
             let request = Request::ReadPane {
                 pane,
-                scope: mimir_proto::ReadScope::All,
+                scope: ReadScope::All,
             };
             if let Response::PaneContent { text, .. } = core.request(request).await {
                 // Rows that the terminal broke are read as one line.
@@ -1192,5 +1230,370 @@ async fn what_cannot_be_uploaded_is_refused_and_nothing_is_typed() {
     ));
     // Nothing arrived on the host.
     assert!(!server.path("home/.cache").exists());
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// Ends a script and everything it started after ten minutes, in case a
+/// test run is cut off and cannot end its tmux server.
+const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
+
+fn tmux_is_installed() -> bool {
+    let installed = Command::new("tmux").arg("-V").output().is_ok();
+    if !installed {
+        eprintln!("skipped: tmux is not installed");
+    }
+    installed
+}
+
+fn in_session(name: &str, script: &str) -> SessionSpec {
+    SessionSpec {
+        session: Some(name.to_owned()),
+        command: Some(words(&["/bin/sh", "-c", &format!("{WATCHDOG}{script}")])),
+        directory: None,
+        size: SIZE,
+        scrollback: 1000,
+    }
+}
+
+#[tokio::test]
+async fn a_session_on_the_host_outlives_the_connection_and_is_taken_up_again() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let host = server.host();
+    connect(&host).await;
+    assert!(host.capabilities().await.resume, "the host has tmux");
+
+    let mut session = host
+        .open(in_session("mimir-t-1", "echo first-$((40 + 2)); cat"))
+        .expect("the session starts");
+    output_until(&mut session, "first-42").await;
+    session.try_write(b"typed in\n".to_vec()).unwrap();
+    output_until(&mut session, "typed in").await;
+    assert_eq!(host.sessions().await, ["mimir-t-1"]);
+    assert_eq!(
+        server.logins(),
+        1,
+        "the session came over the shared connection"
+    );
+
+    // The connection goes away altogether. The pane ends; the program on
+    // the host does not.
+    host.disconnect().await;
+    let (_, exit) = to_the_end(&mut session).await;
+    assert_ne!(exit, Exit::Code(0));
+
+    // Connected again, the session is taken up: its program is the one
+    // that ran, not a new one, and what stood on its screen stands there.
+    connect(&host).await;
+    assert_eq!(host.sessions().await, ["mimir-t-1"]);
+    let mut again = host
+        .open(in_session("mimir-t-1", "echo a-new-program"))
+        .expect("the session is entered");
+    let shown = output_until(&mut again, "typed in").await;
+    assert!(!shown.contains("a-new-program"), "{shown}");
+    again.try_write(b"and more\n".to_vec()).unwrap();
+    output_until(&mut again, "and more").await;
+
+    // Let go of, the session stays; it is ended by its name, without a pane.
+    again.leave();
+    host.end_session("mimir-t-1").await.unwrap();
+    assert_eq!(host.sessions().await, Vec::<String>::new());
+    // Ending what is gone is no failure.
+    host.end_session("mimir-t-1").await.unwrap();
+    assert_eq!(server.logins(), 2);
+}
+
+#[tokio::test]
+async fn ending_a_session_with_its_pane_ends_its_program_on_the_host() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let host = server.host();
+    connect(&host).await;
+    let mut session = host
+        .open(in_session("mimir-t-2", "echo started; sleep 600"))
+        .unwrap();
+    output_until(&mut session, "started").await;
+    assert_eq!(host.sessions().await, ["mimir-t-2"]);
+
+    session.end();
+
+    let gone = async {
+        while !host.sessions().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, gone).await.expect("the session is gone");
+}
+
+#[tokio::test]
+async fn without_the_connection_no_session_is_opened_listed_or_ended() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let host = server.host();
+
+    // The program starts, finds no connection and ends: nothing asks, and
+    // nobody logs in for it.
+    let mut session = host
+        .open(in_session("mimir-t-3", "echo never"))
+        .expect("ssh itself starts");
+    let (output, exit) = to_the_end(&mut session).await;
+    assert_ne!(exit, Exit::Code(0), "{output}");
+    assert!(!output.contains("never"));
+
+    assert_eq!(host.sessions().await, Vec::<String>::new());
+    assert!(matches!(
+        host.end_session("mimir-t-3").await,
+        Err(HostError::NotConnected)
+    ));
+    assert!(matches!(
+        host.end_session("not a name").await,
+        Err(HostError::Invalid(_))
+    ));
+    assert_eq!(server.logins(), 0);
+}
+
+/// Reads the events of the core until it says whether this pane is kept
+/// in a session on its host.
+async fn kept(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId) -> bool {
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::PaneKept { pane: of, kept })) if of == pane => return kept,
+            Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
+                panic!("the pane ended before it had a session: {exit:?}")
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the core never said whether the pane is kept: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pane_of_a_profile_with_tmux_runs_in_a_session_that_outlives_the_core() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    // The pane logs in in its own terminal and then goes into its session.
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert!(kept(&mut events, pane).await);
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo kept-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "kept-42").await;
+    assert_eq!(server.logins(), 1);
+    // The session is Mimir's, named after the profile it belongs to.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let sessions = host.sessions().await;
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let name = sessions[0].clone();
+    assert!(
+        name.starts_with(&format!("mimir-{}-", &profile.id[..8])),
+        "{name}"
+    );
+
+    // The core stops: no connection stays, and the session does.
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    assert!(!host.connected().await);
+    connect(&host).await;
+    assert_eq!(host.sessions().await, std::slice::from_ref(&name));
+    host.end_session(&name).await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_a_pane_ends_its_session_on_the_host() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert!(kept(&mut events, pane).await);
+    // The pane knows that it gets a session before tmux on the host has
+    // made it: the test waits until it is there.
+    let host = SshHost::new(profile, server.client()).unwrap();
+    let there = async {
+        while host.sessions().await.len() != 1 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, there).await.expect("the session is made");
+
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+
+    let gone = async {
+        while !host.sessions().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, gone)
+        .await
+        .expect("no session is left behind");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn on_a_host_without_tmux_the_pane_gets_a_shell_and_says_that_it_is_not_kept() {
+    let Some(server) = Server::start_without_tmux() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+
+    // The profile asks for a session; the host cannot keep one. The pane
+    // works all the same, and the core says what that means.
+    assert!(!kept(&mut events, pane).await);
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo plain-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "plain-42").await;
+    assert_eq!(server.logins(), 1);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_pane_closed_while_it_connects_leaves_no_session_and_no_program() {
+    let Some(server) = Server::start_unknown() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    // ssh asks about the host key it has never seen; the user closes the
+    // pane instead of answering.
+    printed(&mut events, pane, "(yes/no").await;
+
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.logins(), 0);
+    let host = SshHost::new(profile, server.client()).unwrap();
+    assert!(!host.connected().await);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn what_ssh_asked_while_connecting_stays_readable_above_the_session() {
+    let Some(server) = Server::start_unknown() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    // The question about the host key is asked in the pane and answered
+    // there; nobody has logged in before the answer.
+    printed(&mut events, pane, "(yes/no").await;
+    assert_eq!(server.logins(), 0);
+    core.request(Request::Input {
+        pane,
+        bytes: b"yes\n".to_vec(),
+    })
+    .await;
+    assert!(kept(&mut events, pane).await);
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo in-the-session-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "in-the-session-42").await;
+
+    let read = |scope| core.request(Request::ReadPane { pane, scope });
+    let Response::PaneContent { text: screen, .. } = read(ReadScope::Screen).await else {
+        panic!("the screen is not read");
+    };
+    let Response::PaneContent { text: all, .. } = read(ReadScope::All).await else {
+        panic!("the pane is not read");
+    };
+    // The session starts on an empty screen, as tmux sees it; the
+    // question is above it, not gone.
+    assert!(!screen.contains("(yes/no"), "{screen}");
+    assert!(screen.contains("in-the-session-42"), "{screen}");
+    assert!(all.contains("(yes/no"), "{all}");
+
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_pane_closed_before_its_session_is_made_leaves_none_behind() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    // Closed at once, at the moment the pane has heard that it gets a
+    // session: tmux on the host may or may not have made it by now.
+    assert!(kept(&mut events, pane).await);
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+
+    let host = SshHost::new(profile, server.client()).unwrap();
+    // Long enough for a session that was on its way to show up.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(host.sessions().await, Vec::<String>::new());
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
