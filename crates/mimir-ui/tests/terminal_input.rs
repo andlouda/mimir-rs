@@ -42,12 +42,13 @@ fn input(events: &Events) -> Vec<u8> {
         .collect()
 }
 
-fn pastes(events: &Events) -> Vec<String> {
+/// The paste requests so far: the text and whether the user confirmed it.
+fn pastes(events: &Events) -> Vec<(String, bool)> {
     events
         .borrow()
         .iter()
         .filter_map(|event| match event {
-            TerminalViewEvent::Paste(text) => Some(text.clone()),
+            TerminalViewEvent::Paste { text, confirmed } => Some((text.clone(), *confirmed)),
             _ => None,
         })
         .collect()
@@ -169,7 +170,7 @@ fn ctrl_shift_v_asks_to_paste_the_clipboard(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("ctrl-shift-v");
 
-    assert_eq!(pastes(&events), ["one\ntwo"]);
+    assert_eq!(pastes(&events), [("one\ntwo".to_owned(), false)]);
     assert_eq!(input(&events), b"", "the key itself is not typed");
 }
 
@@ -195,5 +196,58 @@ fn a_middle_click_asks_to_paste_the_primary_selection(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
     cx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
 
-    assert_eq!(pastes(&events), ["selected"]);
+    assert_eq!(pastes(&events), [("selected".to_owned(), false)]);
+}
+
+#[gpui::test]
+fn a_held_back_paste_is_shown_as_a_question(cx: &mut TestAppContext) {
+    let (view, cx, _events) = open(cx, Terminal::new(80, 24, 100));
+    assert!(cx.debug_bounds("paste-question").is_none());
+
+    view.update(cx, |view, cx| view.ask_to_paste("one\ntwo".into(), cx));
+
+    assert_eq!(
+        view.read_with(cx, |view, _| view.held_back_paste().map(str::to_owned)),
+        Some("one\ntwo".to_owned())
+    );
+    assert!(cx.debug_bounds("paste-question").is_some());
+}
+
+#[gpui::test]
+fn enter_sends_a_held_back_paste_as_confirmed(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, Terminal::new(80, 24, 100));
+    view.update(cx, |view, cx| view.ask_to_paste("one\ntwo".into(), cx));
+
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(pastes(&events), [("one\ntwo".to_owned(), true)]);
+    assert_eq!(input(&events), b"", "the Enter is the answer, not input");
+    assert!(view.read_with(cx, |view, _| view.held_back_paste().is_none()));
+    assert!(cx.debug_bounds("paste-question").is_none());
+}
+
+#[gpui::test]
+fn escape_drops_a_held_back_paste(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, Terminal::new(80, 24, 100));
+    view.update(cx, |view, cx| view.ask_to_paste("one\ntwo".into(), cx));
+
+    cx.simulate_keystrokes("escape");
+
+    assert_eq!(*events.borrow(), []);
+    assert!(view.read_with(cx, |view, _| view.held_back_paste().is_none()));
+}
+
+#[gpui::test]
+fn nothing_else_gets_through_while_a_paste_is_held_back(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, Terminal::new(80, 24, 100));
+    view.update(cx, |view, cx| view.ask_to_paste("one\ntwo".into(), cx));
+    cx.write_to_clipboard(ClipboardItem::new_string("other".into()));
+
+    cx.simulate_keystrokes("x ctrl-c ctrl-shift-v");
+
+    assert_eq!(*events.borrow(), [], "neither keys nor another paste");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.held_back_paste().map(str::to_owned)),
+        Some("one\ntwo".to_owned())
+    );
 }

@@ -19,6 +19,7 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Fehlerbehandlung | `thiserror` | 2.0.21 | In Bibliotheken. |
 | Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | `serde` mit `derive`. |
 | Tests | `tempfile` | 3.27.0 | Nur als Dev-Abhängigkeit. |
+| Übersetzungen | `rust-i18n` | 4.2.4 | YAML-Dateien je Sprache in `crates/mimir-ui/locales/`, beim Bauen eingebunden. |
 
 ## Festgelegt, noch nicht eingetragen
 
@@ -27,7 +28,6 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Fehlerbehandlung in Programmen | `anyhow` | 1.0.105 | M1 | In Programmen und Tests. |
 | Diagnose-Ausgaben | `log` | 0.4.35 | M1 | GPUI, `alacritty_terminal` und `russh` schreiben ebenfalls über `log`. |
 | Link-Erkennung, Schwärzung | `regex` | 1.13.2 | M1 |  |
-| Übersetzungen | `rust-i18n` | 4.2.4 | M1 | YAML-Dateien, beim Bauen eingebunden. |
 | SSH, eingebaut | `russh` | 0.66.2 | M2 | Ohne Standard-Features, Krypto über `aws-lc-rs`. Altverfahren (AES-CBC, SHA-1-Verfahren, DSA, 3DES) werden nicht mitgebaut. |
 | System-Schlüsselbund | `oo7` | 0.7.3 | M2 | Features `async-std` und `native_crypto`, genau wie GPUI sie einschaltet. Mit `tokio` daneben bricht der Build ab (`compile_error!` in der Crate). |
 | Master-Passwort | `argon2` | 0.6.0 | M2 | Argon2id. |
@@ -61,7 +61,6 @@ procfs = { version = "=0.18.0", default-features = false }
 tokio-util = { version = "=0.7.20", features = ["codec"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
 sha2 = "=0.11.3"
-rust-i18n = "=4.2.4"
 ```
 
 ## Geprüft am 19. Dezember 2026

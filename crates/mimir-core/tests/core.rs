@@ -154,6 +154,39 @@ async fn input_reaches_the_program() {
 }
 
 #[tokio::test]
+async fn requests_sent_without_waiting_keep_their_order() {
+    let (core, mut events) = start();
+    let script = r#"stty -echo; printf ready; read line; printf 'got:%s.' "$line""#;
+    let pane = open(&core, script).await;
+    output_until(&mut events, pane, "ready").await;
+
+    // A client that cannot wait, like a user interface, sends and goes on.
+    let mut responses = Vec::new();
+    for byte in b"abcdefghijklmnopqrstuvwxyz\n" {
+        responses.push(core.send(Request::Input {
+            pane,
+            bytes: vec![*byte],
+        }));
+    }
+
+    output_until(&mut events, pane, "got:abcdefghijklmnopqrstuvwxyz.").await;
+    for response in responses {
+        assert_eq!(response.await, Response::Done);
+    }
+}
+
+#[tokio::test]
+async fn a_request_sent_after_the_core_stopped_is_answered_with_an_error() {
+    let (core, _events) = start();
+    let other = core.clone();
+    core.stop().await;
+
+    let response = other.send(Request::ClosePane { pane: PaneId(1) }).await;
+
+    assert!(is_error(&response, ErrorCode::Stopped), "{response:?}");
+}
+
+#[tokio::test]
 async fn a_query_of_the_program_is_answered() {
     let (core, mut events) = start();
     // Asks for the cursor position and prints the six bytes of the answer.

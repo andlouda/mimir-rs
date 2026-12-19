@@ -12,6 +12,8 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
     StrikethroughStyle, Style, Task, TextAlign, TextRun, UnderlineStyle, Window,
 };
+use rust_i18n::t;
+
 use mimir_term::{
     encode_key, GridPoint, KeyModifiers, Run, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
@@ -37,7 +39,8 @@ pub enum TerminalViewEvent {
     /// Typed input for the program.
     Input(Vec<u8>),
     /// Text the user wants to paste; the owner applies the paste rules.
-    Paste(String),
+    /// `confirmed` is the user's yes to a question from `ask_to_paste`.
+    Paste { text: String, confirmed: bool },
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -60,6 +63,8 @@ const FOREGROUND: u32 = 0xd0d4dc;
 pub const CURSOR_COLOR: u32 = 0xd0d4dc80;
 /// Background of selected cells.
 pub const SELECTION_BACKGROUND: u32 = 0x264f78;
+const QUESTION_BACKGROUND: u32 = 0x2a2210;
+const QUESTION_BORDER: u32 = 0xd0a040;
 /// How often the view scrolls while a drag is held outside the pane.
 const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -111,6 +116,8 @@ pub struct TerminalView {
     scroll_remainder: f32,
     /// Columns and rows the pane has room for, as last told to the owner.
     fitting: Option<(u16, u16)>,
+    /// Pasted text that waits for the user's yes or no.
+    held_back_paste: Option<String>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -126,6 +133,7 @@ impl TerminalView {
             autoscroll: None,
             scroll_remainder: 0.,
             fitting: None,
+            held_back_paste: None,
         }
     }
 
@@ -151,6 +159,18 @@ impl TerminalView {
     /// Columns and rows the pane has room for; `None` before the first frame.
     pub fn fitting_size(&self) -> Option<(u16, u16)> {
         self.fitting
+    }
+
+    /// Holds pasted text back and asks the user whether to paste it. Until
+    /// the answer, no key and no other paste reaches the program.
+    pub fn ask_to_paste(&mut self, text: String, cx: &mut Context<Self>) {
+        self.held_back_paste = Some(text);
+        cx.notify();
+    }
+
+    /// The pasted text that waits for an answer.
+    pub fn held_back_paste(&self) -> Option<&str> {
+        self.held_back_paste.as_deref()
     }
 
     /// Feeds program output into the grid. This grid is a copy for painting
@@ -201,6 +221,23 @@ impl TerminalView {
         if keystroke.modifiers.platform {
             return;
         }
+        if self.held_back_paste.is_some() {
+            match keystroke.key.as_str() {
+                "enter" => {
+                    if let Some(text) = self.held_back_paste.take() {
+                        cx.emit(TerminalViewEvent::Paste {
+                            text,
+                            confirmed: true,
+                        });
+                    }
+                }
+                "escape" => self.held_back_paste = None,
+                _ => {}
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let modifiers = KeyModifiers {
             shift: keystroke.modifiers.shift,
             control: keystroke.modifiers.control,
@@ -232,11 +269,56 @@ impl TerminalView {
     }
 
     fn request_paste(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        if self.held_back_paste.is_some() {
+            return;
+        }
         if let Some(text) = text.filter(|text| !text.is_empty()) {
             self.terminal.scroll_to_bottom();
-            cx.emit(TerminalViewEvent::Paste(text));
+            cx.emit(TerminalViewEvent::Paste {
+                text,
+                confirmed: false,
+            });
             cx.notify();
         }
+    }
+
+    /// The question about a held back paste, laid over the pane.
+    fn paste_question(&self) -> Option<impl IntoElement> {
+        let text = self.held_back_paste.as_ref()?;
+        let lines = text.lines().count();
+        let question = if lines == 1 {
+            t!("paste.question_one")
+        } else {
+            t!("paste.question_many", lines = lines)
+        };
+        Some(
+            div()
+                .debug_selector(|| "paste-question".into())
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .bg(rgb(QUESTION_BACKGROUND))
+                .border_t_1()
+                .border_color(rgb(QUESTION_BORDER))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(question.into_owned()),
+                )
+                .child(t!("paste.reason").into_owned())
+                .child(
+                    div()
+                        .flex()
+                        .gap_4()
+                        .child(t!("paste.confirm").into_owned())
+                        .child(t!("paste.cancel").into_owned()),
+                ),
+        )
     }
 
     fn scroll_page_up(&mut self, _: &ScrollPageUp, _window: &mut Window, cx: &mut Context<Self>) {
@@ -469,7 +551,9 @@ impl Render for TerminalView {
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .text_color(rgb(FOREGROUND))
+            .relative()
             .child(TerminalElement { view: cx.entity() })
+            .children(self.paste_question())
     }
 }
 

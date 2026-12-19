@@ -1,6 +1,7 @@
 //! The core: owns the panes and answers the requests of its clients.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 
 use mimir_proto::{ErrorCode, Event, PaneId, Request, Response};
@@ -78,7 +79,27 @@ impl Core {
         (Self { envelopes }, events_receiver)
     }
 
-    /// Sends a request and waits for its response.
+    /// Queues a request now and returns the future of its response, for
+    /// clients that cannot wait, like a user interface. Requests sent this
+    /// way reach the core in the order of the calls, whether or not anyone
+    /// awaits the responses. If too many requests are waiting already, the
+    /// response is an error.
+    pub fn send(&self, request: Request) -> impl Future<Output = Response> + Send + 'static {
+        let (reply, response) = oneshot::channel();
+        let queued = self.envelopes.try_send(Envelope::Request(request, reply));
+        async move {
+            match queued {
+                Ok(()) => response.await.unwrap_or_else(|_| stopped()),
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    error(ErrorCode::Busy, "the core has too many requests waiting")
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => stopped(),
+            }
+        }
+    }
+
+    /// Sends a request and waits for its response. Waits, too, while many
+    /// requests are queued already.
     pub async fn request(&self, request: Request) -> Response {
         let (reply, response) = oneshot::channel();
         if self
