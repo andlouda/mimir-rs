@@ -25,6 +25,13 @@ alacritty_terminal = "=0.26.0"
 gpui = "=0.3.0"
 # Markdown parser for agent answers; only the parser, no HTML output.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
+# Versions and feature lists as checked in docs/VERSIONS.md.
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
+pty-process = { version = "=0.5.4", features = ["async"] }
+# Safe system calls; the same version pty-process brings along.
+rustix = { version = "=1.1.6", features = ["termios"] }
+thiserror = "=2.0.21"
+tempfile = "=3.27.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

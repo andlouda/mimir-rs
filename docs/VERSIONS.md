@@ -13,18 +13,20 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Oberfläche, Linux-Backend | `gpui_platform` | 0.3.0 | Features `font-kit`, `wayland`, `x11`. Bisher nur in `probe/`; das Programm braucht es für `application()`. |
 | Terminal-Zustand | `alacritty_terminal` | 0.26.0 | Nutzt `vte` 0.15.0 (Zeichenverlust bei geteilten Zeichen, in `Terminal::feed` abgefangen, siehe Probe 5). Verträgt kein Gitter mit einer Spalte; `Terminal` hält mindestens zwei (siehe Probe 2, Nachtrag). |
 | Markdown zerlegen | `pulldown-cmark` | 0.13.6 | Ohne Standard-Features, also nur der Parser. |
+| Laufzeit | `tokio` | 1.54.2 | Nur die benötigten Features. |
+| PTY für lokale Panes | `pty-process` | 0.5.4 | Feature `async`. Hält den `unsafe`-Teil des Prozessstarts in der Crate; der Workspace verbietet `unsafe`. |
+| Systemaufrufe ohne `unsafe` | `rustix` | 1.1.6 | Feature `termios`, für den UTF-8-Modus des Terminals. Dieselbe Version bringt `pty-process` ohnehin mit. |
+| Fehlerbehandlung | `thiserror` | 2.0.21 | In Bibliotheken. |
+| Tests | `tempfile` | 3.27.0 | Nur als Dev-Abhängigkeit. |
 
 ## Festgelegt, noch nicht eingetragen
 
 | Baustein | Crate | Version | Ab | Bemerkung |
 | --- | --- | --- | --- | --- |
-| Laufzeit | `tokio` | 1.54.2 | M1 | Nur die benötigten Features. |
-| PTY für lokale Panes | `pty-process` | 0.5.4 | M1 | Feature `async`. Hält den `unsafe`-Teil des Prozessstarts in der Crate; der Workspace verbietet `unsafe`. |
 | Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | M1 | `serde` mit `derive`. |
-| Fehlerbehandlung | `thiserror`, `anyhow` | 2.0.21, 1.0.105 | M1 | `thiserror` in Bibliotheken, `anyhow` in Programmen und Tests. |
+| Fehlerbehandlung in Programmen | `anyhow` | 1.0.105 | M1 | In Programmen und Tests. |
 | Diagnose-Ausgaben | `log` | 0.4.35 | M1 | GPUI, `alacritty_terminal` und `russh` schreiben ebenfalls über `log`. |
 | Link-Erkennung, Schwärzung | `regex` | 1.13.2 | M1 |  |
-| Tests | `tempfile` | 3.27.0 | M1 | Nur als Dev-Abhängigkeit. |
 | Übersetzungen | `rust-i18n` | 4.2.4 | M1 | YAML-Dateien, beim Bauen eingebunden. |
 | SSH, eingebaut | `russh` | 0.66.2 | M2 | Ohne Standard-Features, Krypto über `aws-lc-rs`. Altverfahren (AES-CBC, SHA-1-Verfahren, DSA, 3DES) werden nicht mitgebaut. |
 | System-Schlüsselbund | `oo7` | 0.7.3 | M2 | Features `async-std` und `native_crypto`, genau wie GPUI sie einschaltet. Mit `tokio` daneben bricht der Build ab (`compile_error!` in der Crate). |
@@ -43,15 +45,11 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 Die Einträge mit ihren Feature-Listen, so wie sie geprüft wurden. Sie wandern beim ersten Gebrauch nach `[workspace.dependencies]`:
 
 ```toml
-tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
-pty-process = { version = "=0.5.4", features = ["async"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-thiserror = "=2.0.21"
 anyhow = "=1.0.105"
 log = "=0.4.35"
 regex = "=1.13.2"
-tempfile = "=3.27.0"
 russh = { version = "=0.66.2", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
 oo7 = { version = "=0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }

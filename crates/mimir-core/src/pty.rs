@@ -1,0 +1,323 @@
+//! A program attached to a pseudo terminal.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::Duration;
+
+use pty_process::{OwnedReadPty, OwnedWritePty};
+use rustix::termios::{tcgetattr, tcsetattr, InputModes, OptionalActions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Child;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{timeout, Instant};
+
+/// Size of the terminal in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySize {
+    pub columns: u16,
+    pub rows: u16,
+}
+
+/// How a program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// It returned this exit code.
+    Code(i32),
+    /// A signal with this number ended it.
+    Signal(i32),
+    /// The system did not say how it ended.
+    Unknown,
+}
+
+/// What a PTY reports, in order. `Exited` is always the last event.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PtyEvent {
+    Output(Vec<u8>),
+    Exited(Exit),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PtyError {
+    #[error("cannot open a pseudo terminal: {0}")]
+    Open(#[source] pty_process::Error),
+    #[error("cannot start {program}: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: pty_process::Error,
+    },
+    #[error("the program has ended")]
+    Closed,
+}
+
+/// The program to start, its arguments, directory and environment.
+#[derive(Debug, Clone)]
+pub struct PtyCommand {
+    program: OsString,
+    args: Vec<OsString>,
+    current_dir: Option<PathBuf>,
+    env_clear: bool,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl PtyCommand {
+    pub fn new(program: impl AsRef<OsStr>) -> Self {
+        Self {
+            program: program.as_ref().to_owned(),
+            args: Vec::new(),
+            current_dir: None,
+            env_clear: false,
+            env: Vec::new(),
+        }
+    }
+
+    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
+        self.args.push(arg.as_ref().to_owned());
+        self
+    }
+
+    pub fn current_dir(mut self, directory: impl AsRef<Path>) -> Self {
+        self.current_dir = Some(directory.as_ref().to_owned());
+        self
+    }
+
+    /// Starts from an empty environment instead of the one of this process.
+    pub fn env_clear(mut self) -> Self {
+        self.env_clear = true;
+        self
+    }
+
+    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.env
+            .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
+    }
+}
+
+/// Output chunks waiting for the consumer. Reading stops while the queue is
+/// full, so a program that floods the terminal is slowed down by the kernel
+/// instead of filling memory.
+const EVENT_QUEUE: usize = 64;
+/// Writes waiting for the program.
+const INPUT_QUEUE: usize = 64;
+/// No further write is taken from the queue while this much input is
+/// waiting for a program that does not read.
+const MAX_PENDING_INPUT: usize = 1 << 20;
+const READ_BUFFER: usize = 1 << 16;
+/// After the program has ended: how long to wait for more of its output, and
+/// for how long in total. A background process may hold the terminal open
+/// and write for ever.
+const DRAIN_IDLE: Duration = Duration::from_millis(50);
+const DRAIN_TOTAL: Duration = Duration::from_secs(2);
+/// How long a program gets to end after the hangup before it is killed.
+const HANGUP_GRACE: Duration = Duration::from_secs(2);
+
+/// A running program in a PTY.
+///
+/// Dropping it closes the terminal: the program gets a hangup, and a kill if
+/// it is still there two seconds later.
+pub struct Pty {
+    input: mpsc::Sender<Vec<u8>>,
+    size: watch::Sender<PtySize>,
+}
+
+impl Pty {
+    /// Starts `command` in a new terminal of the given size. Must be called
+    /// inside a tokio runtime; the events arrive from a task of that runtime.
+    pub fn spawn(
+        command: PtyCommand,
+        size: PtySize,
+    ) -> Result<(Self, mpsc::Receiver<PtyEvent>), PtyError> {
+        let (pty, pts) = pty_process::open().map_err(PtyError::Open)?;
+        pty.resize(size.into()).map_err(PtyError::Open)?;
+        // A new terminal erases single bytes; Mimir only speaks UTF-8.
+        let mut modes = tcgetattr(&pty).map_err(|error| PtyError::Open(error.into()))?;
+        modes.input_modes |= InputModes::IUTF8;
+        tcsetattr(&pty, OptionalActions::Now, &modes)
+            .map_err(|error| PtyError::Open(error.into()))?;
+
+        let mut process = pty_process::Command::new(&command.program).args(&command.args);
+        if command.env_clear {
+            process = process.env_clear();
+        }
+        process = process.envs(command.env.iter().map(|(key, value)| (key, value)));
+        if let Some(directory) = &command.current_dir {
+            process = process.current_dir(directory);
+        }
+        // `spawn` takes the program's end of the terminal and closes it in
+        // this process, so that the end of the program is seen as end of file.
+        let child = process.spawn(pts).map_err(|source| PtyError::Spawn {
+            program: command.program.to_string_lossy().into_owned(),
+            source,
+        })?;
+
+        let (reader, writer) = pty.into_split();
+        let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
+        let (input, input_receiver) = mpsc::channel(INPUT_QUEUE);
+        let (size_sender, size_receiver) = watch::channel(size);
+        tokio::spawn(run(Session {
+            reader,
+            writer,
+            child,
+            input: input_receiver,
+            size: size_receiver,
+            events,
+        }));
+        Ok((
+            Self {
+                input,
+                size: size_sender,
+            },
+            events_receiver,
+        ))
+    }
+
+    /// Sends input to the program. Waits while the program is not reading
+    /// and too much input is queued already.
+    pub async fn write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
+        self.input.send(bytes).await.map_err(|_| PtyError::Closed)
+    }
+
+    /// Tells the program the new size of the terminal. Never waits; of
+    /// several sizes in quick succession the last one counts.
+    pub fn resize(&self, size: PtySize) -> Result<(), PtyError> {
+        self.size.send(size).map_err(|_| PtyError::Closed)
+    }
+
+    /// Closes the terminal, see the type.
+    pub fn close(self) {}
+}
+
+impl From<PtySize> for pty_process::Size {
+    fn from(size: PtySize) -> Self {
+        Self::new(size.rows, size.columns)
+    }
+}
+
+struct Session {
+    reader: OwnedReadPty,
+    writer: OwnedWritePty,
+    child: Child,
+    input: mpsc::Receiver<Vec<u8>>,
+    size: watch::Receiver<PtySize>,
+    events: mpsc::Sender<PtyEvent>,
+}
+
+/// Why the main loop of a session ended.
+enum End {
+    /// The program ended by itself.
+    Exited(io::Result<ExitStatus>),
+    /// The owner dropped the `Pty` or stopped reading the events.
+    Closed,
+}
+
+async fn run(session: Session) {
+    let Session {
+        mut reader,
+        mut writer,
+        mut child,
+        mut input,
+        mut size,
+        events,
+    } = session;
+    let mut buffer = vec![0; READ_BUFFER];
+    // Output that was read but is not in the event queue yet.
+    let mut outgoing: Option<Vec<u8>> = None;
+    // Input that was accepted but is not written yet, from `written` on.
+    let mut pending: Vec<u8> = Vec::new();
+    let mut written = 0;
+    let mut readable = true;
+    let mut input_open = true;
+
+    let end = loop {
+        tokio::select! {
+            status = child.wait() => break End::Exited(status),
+            changed = size.changed() => match changed {
+                Ok(()) => {
+                    let new_size = *size.borrow_and_update();
+                    // Fails only if the terminal is gone; then the exit follows.
+                    let _ = writer.resize(new_size.into());
+                }
+                // The `Pty` was dropped.
+                Err(_) => break End::Closed,
+            },
+            message = input.recv(), if input_open && pending.len() - written < MAX_PENDING_INPUT => {
+                match message {
+                    Some(bytes) => pending.extend_from_slice(&bytes),
+                    None => input_open = false,
+                }
+            }
+            result = writer.write(&pending[written..]), if written < pending.len() => {
+                match result {
+                    Ok(count) => written += count,
+                    // Nobody has the terminal open any more; drop the input.
+                    Err(_) => written = pending.len(),
+                }
+                if written == pending.len() {
+                    pending.clear();
+                    written = 0;
+                }
+            }
+            permit = events.reserve(), if outgoing.is_some() => match permit {
+                Ok(permit) => {
+                    if let Some(bytes) = outgoing.take() {
+                        permit.send(PtyEvent::Output(bytes));
+                    }
+                }
+                Err(_) => break End::Closed,
+            },
+            read = reader.read(&mut buffer), if readable && outgoing.is_none() => match read {
+                Ok(count) if count > 0 => outgoing = Some(buffer[..count].to_vec()),
+                // End of file, or the error Linux reports once every process
+                // has closed the terminal. The program itself may live on.
+                _ => readable = false,
+            },
+        }
+    };
+
+    let status = match end {
+        End::Exited(status) => {
+            // What the program wrote before it ended is still on its way.
+            let deadline = Instant::now() + DRAIN_TOTAL;
+            loop {
+                if let Some(bytes) = outgoing.take() {
+                    if events.send(PtyEvent::Output(bytes)).await.is_err() {
+                        return;
+                    }
+                }
+                if !readable || Instant::now() >= deadline {
+                    break;
+                }
+                match timeout(DRAIN_IDLE, reader.read(&mut buffer)).await {
+                    Ok(Ok(count)) if count > 0 => outgoing = Some(buffer[..count].to_vec()),
+                    _ => break,
+                }
+            }
+            status
+        }
+        End::Closed => {
+            // Closing the terminal sends the hangup.
+            drop(reader);
+            drop(writer);
+            match timeout(HANGUP_GRACE, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    let _ = child.start_kill();
+                    child.wait().await
+                }
+            }
+        }
+    };
+    let exit = match status {
+        Ok(status) => match (status.code(), status.signal()) {
+            (Some(code), _) => Exit::Code(code),
+            (None, Some(signal)) => Exit::Signal(signal),
+            (None, None) => Exit::Unknown,
+        },
+        Err(_) => Exit::Unknown,
+    };
+    let _ = events.send(PtyEvent::Exited(exit)).await;
+}
