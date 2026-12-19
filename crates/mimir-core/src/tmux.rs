@@ -17,9 +17,15 @@
 //! What the program wrote in between reaches the consumer only as far as
 //! tmux's history and screen still show it.
 //!
+//! Pasted text goes to the program through a paste buffer of tmux and not
+//! as keys, because of the paste marks: only tmux knows at all times whether
+//! the program asked for them. The consumer's terminal has forgotten it
+//! after coming back to a session and after its picture was rebuilt.
+//!
 //! What this module knows about control mode was measured in probe 5
 //! (docs/PROBE-RESULTS.md) with `crates/mimir-term/tests/tmux_control.rs`.
-//! Pausing was not part of the probe; it follows tmux's manual.
+//! Pausing and pasting were not part of the probe; they follow tmux's
+//! manual.
 //!
 //! [`Tmux`] has the shape of [`crate::pty::Pty`], with the same events, sizes
 //! and errors, so that a pane can use either.
@@ -57,6 +63,10 @@ const INPUT_QUEUE: usize = 64;
 const READ_BUFFER: usize = 1 << 16;
 /// Bytes of input in one `send-keys` command, as in probe 5.
 const KEYS_PER_COMMAND: usize = 256;
+/// The longest command line this client writes. A `send-keys` line with
+/// `KEYS_PER_COMMAND` bytes is a little shorter, and the pieces of a paste
+/// keep to the same length: longer lines were never tried on tmux.
+const LINE_LIMIT: usize = 800;
 /// No further command is put together while this many bytes of commands
 /// wait to be written to tmux.
 const COMMAND_BUFFER: usize = 1 << 14;
@@ -98,6 +108,8 @@ const EXTENDED_OUTPUT: &[u8] = b"%extended-output %";
 const RESET: &[u8] = b"\x1bc";
 /// Asks which session and pane this client is in.
 const IDENTITY_QUERY: &[u8] = b"display-message -p '#{session_id} #{pane_id} #{session_name}'\n";
+/// Asks for the paste buffers of the server, one per line with its size.
+const BUFFER_QUERY: &[u8] = b"list-buffers -F '#{buffer_name} #{buffer_size}'\n";
 /// A fixed script for `sh -c` that starts the words after it as a program.
 const RUN_ARGUMENTS: &str = r#"exec "$0" "$@""#;
 
@@ -344,6 +356,20 @@ pub enum TmuxError {
     },
 }
 
+/// Why `Tmux::paste` did not take a text.
+#[derive(Debug, thiserror::Error)]
+pub enum PasteError {
+    /// The text has something in it that tmux cannot carry or that must not
+    /// reach a program as pasted text. The caller is expected to have
+    /// removed it.
+    #[error("the text cannot be pasted: {0}")]
+    Refused(&'static str),
+    /// The session did not take it: `PtyError::Busy` or `PtyError::Closed`,
+    /// as for `Tmux::try_write`.
+    #[error(transparent)]
+    Session(PtyError),
+}
+
 /// A tmux session with a program in it, as its control mode client.
 ///
 /// The events are those of a PTY and end with `PtyEvent::Exited`, so that a
@@ -361,7 +387,7 @@ pub enum TmuxError {
 ///
 /// Dropping the handle is the same as `detach`.
 pub struct Tmux {
-    input: mpsc::Sender<Vec<u8>>,
+    input: mpsc::Sender<Input>,
     size: watch::Sender<PtySize>,
     /// Carries the wish to end the session. Dropped without a word it says
     /// that the owner has left.
@@ -421,13 +447,40 @@ impl Tmux {
     /// Sends input to the program. Waits while too much input is queued
     /// already.
     pub async fn write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
-        self.input.send(bytes).await.map_err(|_| PtyError::Closed)
+        let input = Input::Keys(bytes);
+        self.input.send(input).await.map_err(|_| PtyError::Closed)
     }
 
     /// Like `write`, but never waits: if too much input is queued already,
     /// the bytes are refused with `PtyError::Busy`.
     pub fn try_write(&self, bytes: Vec<u8>) -> Result<(), PtyError> {
-        self.input.try_send(bytes).map_err(|error| match error {
+        self.queue(Input::Keys(bytes))
+    }
+
+    /// Hands text to the program as pasted text. tmux puts it between the
+    /// paste marks (`ESC [ 200 ~` and `ESC [ 201 ~`) if and only if the
+    /// program asked for them. tmux knows that also after this client came
+    /// back to a session or had its pane rebuilt, when the consumer's
+    /// terminal does not.
+    ///
+    /// Never waits, and keeps its place among the writes before and after
+    /// it. The program gets the text whole or not at all; which of the two,
+    /// the caller does not learn.
+    ///
+    /// The text has to be what `mimir_term::encode_paste` leaves: UTF-8
+    /// without control characters other than tab and carriage return. Any
+    /// other text is refused; nothing of it is sent. An empty text is taken
+    /// and sends nothing.
+    pub fn paste(&self, text: Vec<u8>) -> Result<(), PasteError> {
+        let text = pasteable(text)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.queue(Input::Paste(text)).map_err(PasteError::Session)
+    }
+
+    fn queue(&self, input: Input) -> Result<(), PtyError> {
+        self.input.try_send(input).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => PtyError::Busy,
             mpsc::error::TrySendError::Closed(_) => PtyError::Closed,
         })
@@ -467,9 +520,27 @@ enum Wish {
     Kill,
 }
 
+/// What the owner hands over for the program. It goes to tmux in the order
+/// it was handed over.
+enum Input {
+    /// Bytes as a keyboard sends them.
+    Keys(Vec<u8>),
+    /// Text for the program to take as pasted, checked by `pasteable`.
+    Paste(String),
+}
+
+impl Input {
+    /// Whether all of it is with tmux once `sent` bytes of it are in
+    /// commands. A paste is not: it stays in hand until tmux has been told
+    /// what to do with its buffer, and makes room for the next input then.
+    fn is_done(&self, sent: usize) -> bool {
+        matches!(self, Self::Keys(bytes) if sent == bytes.len())
+    }
+}
+
 /// The ends of the channels that the session task holds.
 struct Links {
-    input: mpsc::Receiver<Vec<u8>>,
+    input: mpsc::Receiver<Input>,
     size: watch::Receiver<PtySize>,
     end: oneshot::Receiver<()>,
     events: mpsc::Sender<PtyEvent>,
@@ -602,9 +673,12 @@ async fn serve(
     let mut commands: Vec<u8> = Vec::new();
     let mut written = 0;
     let mut stdin_open = true;
-    // Input that was accepted but is not in a command yet, from `sent` on.
-    let mut message: Vec<u8> = Vec::new();
+    // The input in hand: accepted, but not in commands yet from `sent` on.
+    let mut current = Input::Keys(Vec::new());
     let mut sent = 0;
+    // A paste whose pieces are all in commands waits here, with its length,
+    // for tmux to say what its buffer holds.
+    let mut checking: Option<usize> = None;
     let mut input_open = true;
     let mut size_open = true;
     // The size tmux knows of. A new session was started with one.
@@ -647,7 +721,7 @@ async fn serve(
                 let deadline =
                     *leave_deadline.get_or_insert_with(|| Instant::now() + LEAVE_PATIENCE);
                 let flushed = !input_open
-                    && sent == message.len()
+                    && current.is_done(sent)
                     && written == commands.len()
                     && stream.unanswered() == 0;
                 if flushed || !stdin_open || Instant::now() >= deadline {
@@ -688,13 +762,44 @@ async fn serve(
                         stream.expect(reply);
                     }
                     seed_due = false;
-                } else if sent < message.len() {
-                    let end = message.len().min(sent + KEYS_PER_COMMAND);
-                    send_keys(&mut commands, identity.pane, &message[sent..end]);
+                } else if let Some(length) = checking {
+                    // The buffer is pasted only if it holds the text and
+                    // nothing else. It goes in any case, on a line of its
+                    // own: a command that fails stops the rest of its line.
+                    let Some(whole) = stream.buffer_is_whole(length) else {
+                        break;
+                    };
+                    if whole {
+                        paste_buffer(&mut commands, &stream.buffer, identity.pane);
+                        stream.expect(Reply::Ignored);
+                    }
+                    delete_buffer(&mut commands, &stream.buffer);
                     stream.expect(Reply::Ignored);
-                    sent = end;
+                    checking = None;
+                    current = Input::Keys(Vec::new());
+                    sent = 0;
                 } else {
-                    break;
+                    match &current {
+                        Input::Keys(bytes) if sent < bytes.len() => {
+                            let end = bytes.len().min(sent + KEYS_PER_COMMAND);
+                            send_keys(&mut commands, identity.pane, &bytes[sent..end]);
+                            stream.expect(Reply::Ignored);
+                            sent = end;
+                        }
+                        Input::Keys(_) => break,
+                        Input::Paste(text) if sent < text.len() => {
+                            // The first piece replaces what the buffer
+                            // held, the others are added to it.
+                            let piece = &text[sent..];
+                            sent += set_buffer(&mut commands, &stream.buffer, piece, sent > 0);
+                            stream.expect(Reply::PastePiece);
+                        }
+                        Input::Paste(text) => {
+                            commands.extend_from_slice(BUFFER_QUERY);
+                            stream.expect(Reply::BufferSize);
+                            checking = Some(text.len());
+                        }
+                    }
                 }
             }
         }
@@ -743,11 +848,11 @@ async fn serve(
                 }
             }
             next = links.input.recv(),
-                if input_open && identity.is_some() && sent == message.len() =>
+                if input_open && identity.is_some() && current.is_done(sent) =>
             {
                 match next {
-                    Some(bytes) => {
-                        message = bytes;
+                    Some(input) => {
+                        current = input;
                         sent = 0;
                     }
                     None => input_open = false,
@@ -782,6 +887,18 @@ async fn serve(
             },
         }
     };
+
+    // A paste that did not get to its end may have left its buffer on the
+    // server, and buffers belong to the server, not to the session.
+    let unfinished_paste = matches!(current, Input::Paste(_));
+    if unfinished_paste && stdin_open && matches!(end, End::Detach | End::Unheard) {
+        // Whether tmux still reads this line from a client that leaves is
+        // not known. If it does not, the next paste into the session
+        // replaces what is left.
+        drop_unwritten(&mut commands, written);
+        delete_buffer(&mut commands, &stream.buffer);
+        let _ = timeout(LEAVE_PATIENCE, stdin.write_all(&commands[written..])).await;
+    }
 
     let served = match end {
         End::Gone => {
@@ -821,15 +938,10 @@ async fn serve(
             }
         }
         End::Kill(identity) => {
-            // A command line that is half written has to be finished first.
-            let whole = match commands[..written].last() {
-                Some(byte) if *byte != b'\n' => commands[written..]
-                    .iter()
-                    .position(|byte| *byte == b'\n')
-                    .map_or(commands.len(), |end| written + end + 1),
-                _ => written,
-            };
-            commands.truncate(whole);
+            drop_unwritten(&mut commands, written);
+            if unfinished_paste {
+                delete_buffer(&mut commands, &stream.buffer);
+            }
             commands.extend_from_slice(kill_command(identity.session).as_bytes());
             let farewell = async {
                 if stdin_open && stdin.write_all(&commands[written..]).await.is_ok() {
@@ -884,6 +996,10 @@ enum Reply {
     Pacing,
     /// A paused pane gives output again.
     Continue,
+    /// A piece of a paste went into the buffer.
+    PastePiece,
+    /// The buffers of the server with their sizes.
+    BufferSize,
     /// Alternate screen, size of the history and the two cursors.
     PaneState,
     /// History and screen as lines.
@@ -957,6 +1073,115 @@ fn send_keys(commands: &mut Vec<u8>, pane: u32, bytes: &[u8]) {
 
 fn kill_command(session: u32) -> String {
     format!("kill-session -t '${session}'\n")
+}
+
+/// Cuts off the command lines that are not written to tmux yet. A line that
+/// is half written stays, so that what comes next begins a line.
+fn drop_unwritten(commands: &mut Vec<u8>, written: usize) {
+    let whole = match commands[..written].last() {
+        Some(byte) if *byte != b'\n' => commands[written..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(commands.len(), |end| written + end + 1),
+        _ => written,
+    };
+    commands.truncate(whole);
+}
+
+/// The paste buffer of a client on its server. Buffers belong to the
+/// server, so the name has the session in it: no other pane uses it. A
+/// session name has nothing in it that tmux's parser reads as anything but
+/// a name (`check_session`), so the buffer name needs no quotes.
+fn buffer_name(session: &str) -> String {
+    format!("mimir-{session}")
+}
+
+/// Checks a text before it goes to tmux as a paste: UTF-8 without control
+/// characters other than tab and carriage return. This is the second fence
+/// behind the caller's cleaning (`mimir_term::encode_paste`), with the same
+/// rule. A line feed would end the command line the text travels in, a NUL
+/// would end the text for tmux, and an escape could close the paste marks
+/// from inside the text.
+fn pasteable(text: Vec<u8>) -> Result<String, PasteError> {
+    let text = String::from_utf8(text).map_err(|_| PasteError::Refused("it is not UTF-8"))?;
+    let plain = |character: char| !character.is_control() || matches!(character, '\t' | '\r');
+    if text.chars().all(plain) {
+        Ok(text)
+    } else {
+        Err(PasteError::Refused(
+            "it has a control character other than tab and carriage return",
+        ))
+    }
+}
+
+/// Appends the command line that puts the start of `text` into the buffer,
+/// as much of it as a line takes, and returns how many bytes that is. With
+/// `append` the piece is added to the buffer; without, it replaces what the
+/// buffer held, so that nothing left over from another paste goes along.
+///
+/// The piece stands in single quotes, and this is why tmux can only read it
+/// as one argument that is the piece (tmux(1), PARSING SYNTAX):
+///
+/// The replacements tmux makes in an argument, for `$`, `~` and backslash,
+/// are made "outside of quotes and inside double quotes", so inside single
+/// quotes there are none. A `;` ends a command and a `#` starts a comment
+/// only where they are not quoted. What single quotes cannot hold is a
+/// single quote: it goes between two quoted parts as `\'`, which outside of
+/// quotes is the character itself ("any other characters preceded by \ are
+/// replaced by themselves"). Parts with no blank between them are one
+/// argument. A quoted string "cannot span multiple lines", and a backslash
+/// as "the last character of a line" would join it to the next one: the
+/// text has no line feed (`pasteable`), and every line ends with the quote
+/// that closes it.
+///
+/// `--` stands in front so that a piece that begins with a dash is not read
+/// as flags of `set-buffer`.
+fn set_buffer(commands: &mut Vec<u8>, buffer: &str, text: &str, append: bool) -> usize {
+    let start = commands.len();
+    let flags = if append { "-a " } else { "" };
+    commands.extend_from_slice(format!("set-buffer {flags}-b {buffer} -- '").as_bytes());
+    let mut taken = 0;
+    for character in text.chars() {
+        let quote = character == '\'';
+        let cost = if quote { 4 } else { character.len_utf8() };
+        // Two more bytes close the quotes and end the line.
+        if taken > 0 && commands.len() - start + cost + 2 > LINE_LIMIT {
+            break;
+        }
+        if quote {
+            commands.extend_from_slice(b"'\\''");
+        } else {
+            let mut bytes = [0; 4];
+            commands.extend_from_slice(character.encode_utf8(&mut bytes).as_bytes());
+        }
+        taken += character.len_utf8();
+    }
+    commands.extend_from_slice(b"'\n");
+    taken
+}
+
+/// Has tmux hand the buffer to the program as pasted text. `-p`: between
+/// the paste marks if and only if the program asked for them. `-r`: no byte
+/// is replaced; without it tmux turns line feeds into carriage returns, and
+/// the text has none.
+fn paste_buffer(commands: &mut Vec<u8>, buffer: &str, pane: u32) {
+    let line = format!("paste-buffer -p -r -b {buffer} -t %{pane}\n");
+    commands.extend_from_slice(line.as_bytes());
+}
+
+fn delete_buffer(commands: &mut Vec<u8>, buffer: &str) {
+    commands.extend_from_slice(format!("delete-buffer -b {buffer}\n").as_bytes());
+}
+
+/// Reads a line of the answer to `BUFFER_QUERY`: the size of the buffer
+/// `name`, if the line is about that one.
+fn buffer_size_in(line: &[u8], name: &str) -> Option<usize> {
+    let (listed, size) = std::str::from_utf8(line).ok()?.rsplit_once(' ')?;
+    if listed == name {
+        size.parse().ok()
+    } else {
+        None
+    }
 }
 
 /// A word for a command of tmux on the command line of its client. tmux
@@ -1177,6 +1402,8 @@ enum Use {
     Joined,
     /// Rows of the screen, each to be written at its place.
     Rows,
+    /// Lines of a list, each read by itself when it is complete.
+    Listed,
 }
 
 /// An answer of tmux, between its `%begin` line and its `%end` or `%error`.
@@ -1221,6 +1448,14 @@ struct Stream {
     started: usize,
     identity: Option<Identity>,
     pane_state: Option<PaneState>,
+    /// The name of the paste buffer of this client.
+    buffer: String,
+    /// Whether tmux refused a piece of the paste in hand.
+    piece_refused: bool,
+    /// The size tmux gave for the buffer in its list of buffers, and whether
+    /// that list is complete.
+    buffer_size: Option<usize>,
+    buffer_listed: bool,
     /// The reason tmux gave when it sent the client away.
     exit: Option<String>,
     /// Why this client is of no use any more.
@@ -1247,6 +1482,10 @@ impl Stream {
             started: 0,
             identity: None,
             pane_state: None,
+            buffer: buffer_name(session),
+            piece_refused: false,
+            buffer_size: None,
+            buffer_listed: false,
             exit: None,
             failure: None,
         }
@@ -1308,6 +1547,20 @@ impl Stream {
             self.expect(Reply::Continue);
         }
         paused
+    }
+
+    /// Whether the buffer holds the paste in hand and nothing else: tmux took
+    /// every piece, and the buffer has as many bytes as the text. `None` as
+    /// long as tmux has not said what the buffer holds. A piece that tmux's
+    /// parser read as something shorter or longer than it is shows here,
+    /// before anything reaches the program.
+    fn buffer_is_whole(&mut self, length: usize) -> Option<bool> {
+        if !self.buffer_listed {
+            return None;
+        }
+        self.buffer_listed = false;
+        let refused = std::mem::take(&mut self.piece_refused);
+        Some(!refused && self.buffer_size.take() == Some(length))
     }
 
     /// Whether tmux let the client into the session: all the commands it
@@ -1487,6 +1740,7 @@ impl Stream {
         match block.reply {
             None => Use::Kept,
             Some(Reply::Identity | Reply::Pacing | Reply::PaneState | Reply::Modes) => Use::Kept,
+            Some(Reply::BufferSize) => Use::Listed,
             Some(Reply::Everything) if state.is_some_and(|state| !state.alternate) => Use::Joined,
             Some(Reply::History)
                 if state.is_some_and(|state| state.alternate && state.history > 0) =>
@@ -1519,7 +1773,7 @@ impl Stream {
         }
         match usage {
             Use::Joined | Use::Rows => out.extend_from_slice(bytes),
-            Use::Kept => keep(&mut block.text, bytes),
+            Use::Kept | Use::Listed => keep(&mut block.text, bytes),
             Use::Dropped => {}
         }
     }
@@ -1527,9 +1781,17 @@ impl Stream {
     fn body_line_end(&mut self, out: &mut Vec<u8>) {
         // An empty line is a line as well.
         self.body_bytes(&[], out);
+        let listed = self.usage() == Use::Listed;
         if let Some(block) = self.block.as_mut() {
             block.line_open = false;
             block.lines += 1;
+            if listed {
+                // One buffer on every line; only that of this client counts.
+                let line = std::mem::take(&mut block.text);
+                if let Some(size) = buffer_size_in(&line, &self.buffer) {
+                    self.buffer_size = Some(size);
+                }
+            }
         }
     }
 
@@ -1572,6 +1834,16 @@ impl Stream {
             // What the consumer's terminal shows is out of date by what
             // tmux dropped. It is emptied before the pane is shown again.
             (Some(Reply::Continue), true) => out.extend_from_slice(RESET),
+            (Some(Reply::PastePiece), true) => {}
+            (Some(Reply::PastePiece), false) => self.piece_refused = true,
+            // A list that tmux refused counts like one without the buffer
+            // of this client: there is nothing to paste then.
+            (Some(Reply::BufferSize), _) => {
+                if !done {
+                    self.buffer_size = None;
+                }
+                self.buffer_listed = true;
+            }
             (Some(Reply::PaneState), true) => {
                 self.pane_state = pane_state_in(&block.text);
                 if self.pane_state.is_none() {
@@ -2279,5 +2551,260 @@ mod tests {
         }
         let fine = TmuxCommand::new("a").env("_A1", "x").env_remove("B");
         assert!(fine.check().is_ok());
+    }
+
+    /// The arguments tmux makes of a command line, by the rules of its
+    /// manual (PARSING SYNTAX) as far as the lines of a paste use them:
+    /// blanks part the arguments, single quotes hold everything but
+    /// themselves, and a backslash outside of them stands for the character
+    /// behind it. A line of a paste uses that for the single quote only, and
+    /// has nothing outside of quotes that the manual gives another meaning.
+    fn arguments_of(line: &str) -> Vec<String> {
+        let mut arguments = Vec::new();
+        let mut argument: Option<String> = None;
+        let mut quoted = false;
+        let mut characters = line.chars();
+        while let Some(character) = characters.next() {
+            match character {
+                '\'' => {
+                    quoted = !quoted;
+                    argument.get_or_insert_with(String::new);
+                }
+                _ if quoted => argument.get_or_insert_with(String::new).push(character),
+                '\\' => {
+                    assert_eq!(characters.next(), Some('\''), "an escape in {line:?}");
+                    argument.get_or_insert_with(String::new).push('\'');
+                }
+                ' ' => arguments.extend(argument.take()),
+                ';' | '#' | '$' | '~' | '"' | '{' | '}' | '\t' | '\r' | '\n' => {
+                    panic!("{character:?} stands outside of quotes in {line:?}")
+                }
+                _ => argument.get_or_insert_with(String::new).push(character),
+            }
+        }
+        assert!(!quoted, "the quotes stay open in {line:?}");
+        arguments.extend(argument);
+        arguments
+    }
+
+    /// What the buffer holds after the command lines of a paste of `text`,
+    /// with every line read the way `arguments_of` reads it.
+    fn pasted_through_lines(text: &str) -> String {
+        let mut buffer = String::new();
+        let mut sent = 0;
+        while sent < text.len() {
+            let append = sent > 0;
+            let mut line = Vec::new();
+            let taken = set_buffer(&mut line, "mimir-pane-7", &text[sent..], append);
+            assert!(taken > 0, "nothing of {text:?} went into a line");
+            assert!(line.len() <= LINE_LIMIT, "a line of {} bytes", line.len());
+            let line = String::from_utf8(line).expect("a line in UTF-8");
+            let line = line.strip_suffix('\n').expect("a line with an end");
+            assert!(!line.contains('\n'), "a line feed in {line:?}");
+            assert!(!line.ends_with('\\'), "a backslash ends {line:?}");
+
+            let mut arguments = arguments_of(line);
+            let piece = arguments.pop().expect("the piece");
+            let mut command = vec!["set-buffer"];
+            if append {
+                command.push("-a");
+            }
+            command.extend(["-b", "mimir-pane-7", "--"]);
+            assert_eq!(arguments, command, "in {line:?}");
+            assert_eq!(piece, &text[sent..sent + taken], "in {line:?}");
+            if !append {
+                buffer.clear();
+            }
+            buffer.push_str(&piece);
+            sent += taken;
+        }
+        buffer
+    }
+
+    #[test]
+    fn tmux_can_read_a_piece_of_a_paste_only_as_the_text_it_is() {
+        // Long enough for several lines, with the places where a line may
+        // end falling on quotes and inside of characters of several bytes.
+        let quotes = "'".repeat(1000);
+        let mixed = "a'b\\c;d#{e}$f~g%h{i}j\"k\tl\rm ünï ✓ 日本語 ".repeat(100);
+        let texts = [
+            "plain",
+            "-a",
+            "--",
+            "-",
+            "'",
+            "''",
+            "\\",
+            "\\'",
+            "'\\''",
+            "it's",
+            ";",
+            "a;",
+            "; b",
+            "#",
+            "#{pane_id}",
+            "$HOME",
+            "~",
+            "~root",
+            "%if",
+            "%0",
+            "{",
+            "}",
+            "{a}",
+            "\"",
+            "\"quoted\"",
+            "A=B",
+            " ",
+            " leading and trailing ",
+            "tab\there",
+            "line one\rline two",
+            "ünïcödé ✓ 日本語",
+            "\\e\\r\\n\\t\\033\\u00e4",
+            quotes.as_str(),
+            mixed.as_str(),
+        ];
+        for text in texts {
+            assert!(
+                pasted_through_lines(text) == text,
+                "{text:?} is read as other text"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_buffer_in_lines_and_to_the_program_as_a_whole() {
+        let mut commands = Vec::new();
+
+        assert_eq!(set_buffer(&mut commands, "mimir-pane-7", "it's", false), 4);
+        assert_eq!(set_buffer(&mut commands, "mimir-pane-7", "-x", true), 2);
+        paste_buffer(&mut commands, "mimir-pane-7", 4);
+        delete_buffer(&mut commands, "mimir-pane-7");
+
+        assert_eq!(
+            String::from_utf8_lossy(&commands),
+            "set-buffer -b mimir-pane-7 -- 'it'\\''s'\n\
+             set-buffer -a -b mimir-pane-7 -- '-x'\n\
+             paste-buffer -p -r -b mimir-pane-7 -t %4\n\
+             delete-buffer -b mimir-pane-7\n"
+        );
+        assert_eq!(buffer_name("pane-7"), "mimir-pane-7");
+
+        // A piece of a paste makes no longer line than keys do.
+        let mut keys = Vec::new();
+        send_keys(&mut keys, u32::MAX, &[0; KEYS_PER_COMMAND]);
+        assert!(keys.len() <= LINE_LIMIT, "{} bytes", keys.len());
+    }
+
+    #[test]
+    fn only_text_that_is_clean_is_taken_for_a_paste() {
+        let clean = [
+            "",
+            "plain",
+            "tab\tand\rreturn",
+            "ünïcödé ✓ 日本語",
+            "'\"\\;#{x}$HOME~%-",
+        ];
+        for text in clean {
+            let taken = pasteable(text.as_bytes().to_vec());
+            assert_eq!(taken.ok().as_deref(), Some(text));
+        }
+        let unclean: [&[u8]; 8] = [
+            b"a\nb",
+            b"a\0b",
+            b"a\x1b[201~b",
+            b"a\x03",
+            b"a\x7f",
+            "a\u{85}b".as_bytes(),
+            b"\xff",
+            b"a\xc3",
+        ];
+        for text in unclean {
+            assert!(
+                matches!(pasteable(text.to_vec()), Err(PasteError::Refused(_))),
+                "{:?}",
+                String::from_utf8_lossy(text)
+            );
+        }
+    }
+
+    /// What the stream says about the buffer after tmux's answers to the
+    /// pieces of a paste and to the list of buffers, with the answers cut
+    /// into pieces of `step` bytes.
+    fn buffer_after(answers: &[u8], pieces: usize, length: usize, step: usize) -> Option<bool> {
+        let mut stream = flowing();
+        for _ in 0..pieces {
+            stream.expect(Reply::PastePiece);
+        }
+        stream.expect(Reply::BufferSize);
+        let output = fed(&mut stream, answers, step);
+        assert!(output.is_empty(), "answers are no output");
+        let whole = stream.buffer_is_whole(length);
+        assert_eq!(
+            stream.buffer_is_whole(length),
+            None,
+            "the answer is used up"
+        );
+        whole
+    }
+
+    /// `buffer_after` for every way of cutting the answers.
+    fn buffer_after_any_cut(answers: &[u8], pieces: usize, length: usize) -> Option<bool> {
+        let whole = buffer_after(answers, pieces, length, answers.len());
+        for step in 1..answers.len() {
+            assert_eq!(
+                buffer_after(answers, pieces, length, step),
+                whole,
+                "pieces of {step} bytes"
+            );
+        }
+        whole
+    }
+
+    #[test]
+    fn a_buffer_is_pasted_only_if_it_holds_the_text_and_nothing_else() {
+        // Two pieces went in, and the server has buffers of other panes.
+        let listed = b"%begin 1 1 1\n%end 1 1 1\n%begin 1 2 1\n%end 1 2 1\n\
+            %begin 1 3 1\nbuffer0001 12\nmimir-pane-70 1048576\nmimir-pane-7 1048576\n\
+            x mimir-pane-7 3\n%end 1 3 1\n";
+        assert_eq!(buffer_after_any_cut(listed, 2, 1_048_576), Some(true));
+        assert_eq!(buffer_after_any_cut(listed, 2, 1_048_575), Some(false));
+
+        // tmux refused a piece, and by chance the size is right all the same.
+        let refused = b"%begin 1 1 1\nno\n%error 1 1 1\n%begin 1 2 1\n%end 1 2 1\n\
+            %begin 1 3 1\nmimir-pane-7 5\n%end 1 3 1\n";
+        assert_eq!(buffer_after_any_cut(refused, 2, 5), Some(false));
+
+        let missing = b"%begin 1 1 1\n%end 1 1 1\n%begin 1 2 1\nmimir-pane-70 5\n%end 1 2 1\n";
+        assert_eq!(buffer_after_any_cut(missing, 1, 5), Some(false));
+
+        let no_list = b"%begin 1 1 1\n%end 1 1 1\n%begin 1 2 1\nmimir-pane-7 5\n%error 1 2 1\n";
+        assert_eq!(buffer_after_any_cut(no_list, 1, 5), Some(false));
+
+        // As long as the list is not complete, nothing is known.
+        let open = b"%begin 1 1 1\n%end 1 1 1\n%begin 1 2 1\nmimir-pane-7 5\n";
+        assert_eq!(buffer_after_any_cut(open, 1, 5), None);
+    }
+
+    #[test]
+    fn command_lines_that_are_not_written_are_cut_off_at_the_end_of_a_line() {
+        let cut = |written: usize| {
+            let mut commands = b"a\nbb\nccc\n".to_vec();
+            drop_unwritten(&mut commands, written);
+            String::from_utf8_lossy(&commands).into_owned()
+        };
+
+        assert_eq!(cut(0), "");
+        assert_eq!(cut(2), "a\n");
+        // In the middle of the second line: that one has to be finished.
+        assert_eq!(cut(3), "a\nbb\n");
+        assert_eq!(cut(4), "a\nbb\n");
+        assert_eq!(cut(5), "a\nbb\n");
+        assert_eq!(cut(9), "a\nbb\nccc\n");
+
+        // Keys are with tmux when they are in commands; a paste stays in
+        // hand until tmux has been told what to do with its buffer.
+        assert!(Input::Keys(b"abc".to_vec()).is_done(3));
+        assert!(!Input::Keys(b"abc".to_vec()).is_done(2));
+        assert!(!Input::Paste("abc".to_owned()).is_done(3));
     }
 }

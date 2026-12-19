@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mimir_core::pty::{Exit, PtyEvent, PtySize};
-use mimir_core::tmux::{Tmux, TmuxCommand, TmuxError};
+use mimir_core::tmux::{PasteError, Tmux, TmuxCommand, TmuxError};
 use mimir_term::Terminal;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{sleep, timeout, timeout_at, Instant};
@@ -308,6 +308,47 @@ fn numbers(range: std::ops::RangeInclusive<u32>) -> String {
         .map(|number| number.to_string())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a terminal puts around pasted text for a program that asked for it.
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+/// How long a paste may take to arrive: a megabyte goes through tmux in
+/// well over a thousand commands and into the file of the test byte by byte.
+const PASTE_PATIENCE: Duration = Duration::from_secs(60);
+
+/// A program that takes `count` bytes exactly as they come, puts every one
+/// into `file` as it gets it, and says `end.` when it has them all. With
+/// `marks` it first asks for pasted text to be marked.
+fn reader(file: &Path, count: usize, marks: bool) -> String {
+    let ask = if marks { r"printf '\033[?2004h'; " } else { "" };
+    format!(
+        "stty raw -echo; {ask}printf ready; dd bs=1 count={count} of='{}' 2>/dev/null; \
+         printf 'end.'; exec sleep 600",
+        file.display()
+    )
+}
+
+/// Waits until a `reader` has all the bytes it waits for and gives back
+/// what it got. If they do not come, what did come is in the message.
+async fn read_by_program(events: &mut Receiver<PtyEvent>, file: &Path) -> Vec<u8> {
+    let deadline = Instant::now() + PASTE_PATIENCE;
+    let mut output = Vec::new();
+    while !output.ends_with(b"end.") {
+        match timeout_at(deadline, events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
+            other => panic!(
+                "the program still waits for input ({other:?}); so far it got {:?}",
+                text(&std::fs::read(file).unwrap_or_default())
+            ),
+        }
+    }
+    std::fs::read(file).expect("the file of the reader")
+}
+
+/// The paste buffers of the server, as tmux lists them.
+fn buffers(server: &Server) -> String {
+    server.tmux(&["list-buffers", "-F", "#{buffer_name}"])
 }
 
 #[tokio::test]
@@ -1115,4 +1156,261 @@ async fn a_session_whose_output_nobody_reads_can_still_be_killed() {
     );
     assert!(!server.has_session("unread"));
     wait_until("the end of the flooding program", || !process_exists(pid)).await;
+}
+
+#[tokio::test]
+async fn a_paste_has_the_marks_for_a_program_that_asked_for_them() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let pasted = "first line\rsecond line";
+    let expected = [PASTE_START, pasted.as_bytes(), PASTE_END].concat();
+    let file = server.path("received");
+    let script = reader(&file, expected.len(), true);
+    let (tmux, mut events) = Tmux::spawn(server.sh("marked", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    tmux.paste(pasted.as_bytes().to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), text(&expected));
+    wait_until("the buffer to be gone", || buffers(&server).is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_paste_has_no_marks_for_a_program_that_did_not_ask() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let pasted = "first line\rsecond line";
+    let file = server.path("received");
+    let script = reader(&file, pasted.len(), false);
+    let (tmux, mut events) = Tmux::spawn(server.sh("plain", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    tmux.paste(pasted.as_bytes().to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), pasted);
+    wait_until("the buffer to be gone", || buffers(&server).is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_paste_still_has_the_marks_after_coming_back_to_the_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let pasted = "pasted after coming back";
+    let expected = [PASTE_START, pasted.as_bytes(), PASTE_END].concat();
+    let file = server.path("received");
+    let command = server.sh("back", &reader(&file, expected.len(), true));
+    let (tmux, mut events) = Tmux::spawn(command.clone(), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+    tmux.detach();
+    run_to_end(&mut events).await;
+
+    // This client never saw the program ask for the marks. tmux did.
+    let (tmux, mut events) = Tmux::spawn(command, SIZE).unwrap();
+    tmux.paste(pasted.as_bytes().to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), text(&expected));
+}
+
+#[tokio::test]
+async fn a_paste_still_has_the_marks_after_tmux_paused_the_pane() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let pasted = "pasted after a pause";
+    let expected = [PASTE_START, pasted.as_bytes(), PASTE_END].concat();
+    let file = server.path("received");
+    let script = reader(&file, expected.len(), true);
+    let (tmux, mut events) = Tmux::spawn(server.sh("rebuilt", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    // The consumer's terminal is emptied and filled again, and with that
+    // it forgets what the program asked for.
+    server.pause("rebuilt");
+    tmux.paste(pasted.as_bytes().to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), text(&expected));
+}
+
+#[tokio::test]
+async fn text_that_tmux_could_read_as_something_else_is_pasted_byte_for_byte() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // Flags, quotes, the end of a command, a comment, a format, a variable,
+    // a home directory, a condition, braces, an assignment, escapes.
+    let texts = [
+        "-a",
+        "--",
+        "-",
+        "'",
+        "''",
+        "\\",
+        "\\'",
+        "'\\''",
+        "a'b\\'c",
+        ";",
+        "a;",
+        "; b",
+        "#",
+        "#{pane_id}",
+        "$HOME",
+        "~",
+        "~root",
+        "%if",
+        "%0",
+        "{",
+        "}",
+        "\"",
+        "A=B",
+        " leading and trailing ",
+        "tab\there",
+        "line one\rline two",
+        "ünïcödé ✓ 日本語",
+        "\\e\\r\\n\\t\\033",
+    ];
+    let expected = texts.concat();
+    let file = server.path("received");
+    let script = reader(&file, expected.len(), false);
+    let (tmux, mut events) = Tmux::spawn(server.sh("hostile", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    for pasted in texts {
+        tmux.paste(pasted.as_bytes().to_vec()).unwrap();
+    }
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), expected);
+    wait_until("the buffer to be gone", || buffers(&server).is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_paste_keeps_its_place_between_the_keys_before_and_after_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let expected = [
+        &b"<"[..],
+        PASTE_START,
+        &b"pasted"[..],
+        PASTE_END,
+        &b">\r"[..],
+    ]
+    .concat();
+    let file = server.path("received");
+    let script = reader(&file, expected.len(), true);
+    let (tmux, mut events) = Tmux::spawn(server.sh("order", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    tmux.try_write(b"<".to_vec()).unwrap();
+    tmux.paste(b"pasted".to_vec()).unwrap();
+    tmux.try_write(b">\r".to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), text(&expected));
+}
+
+#[tokio::test]
+async fn a_large_paste_arrives_whole_and_as_one() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // A megabyte, with what the quoting has to take care of in every line.
+    let mut pasted = String::new();
+    let mut line = 0;
+    while pasted.len() < 1024 * 1024 {
+        let tail = "x".repeat(line % 50);
+        pasted.push_str(&format!(
+            "{line:06} it's a \"paste\"; \\ # $ ~ ünï ✓ 日本語 {tail}\r"
+        ));
+        line += 1;
+    }
+    let expected = [PASTE_START, pasted.as_bytes(), PASTE_END].concat();
+    let file = server.path("received");
+    let script = reader(&file, expected.len(), true);
+    let (tmux, mut events) = Tmux::spawn(server.sh("large", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    tmux.paste(pasted.into_bytes()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(received.len(), expected.len());
+    assert!(
+        received == expected,
+        "the program got other text than was pasted"
+    );
+    wait_until("the buffer to be gone", || buffers(&server).is_empty()).await;
+}
+
+#[tokio::test]
+async fn an_empty_paste_sends_nothing() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = server.path("received");
+    let script = reader(&file, 1, true);
+    let (tmux, mut events) = Tmux::spawn(server.sh("empty", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    tmux.paste(Vec::new()).unwrap();
+    tmux.try_write(b"x".to_vec()).unwrap();
+
+    // The key is the first and only byte the program gets: no marks.
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), "x");
+    assert!(buffers(&server).is_empty());
+}
+
+#[tokio::test]
+async fn text_that_is_not_clean_is_refused_and_nothing_of_it_is_sent() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = server.path("received");
+    let script = reader(&file, 1, true);
+    let (tmux, mut events) = Tmux::spawn(server.sh("unclean", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+
+    // A line feed would end the command the text travels in, an escape
+    // could close the marks from inside, a NUL ends a text for tmux.
+    let unclean: [&[u8]; 4] = [b"one\ntwo", b"\x1b[201~out", b"nul\0", b"\xff"];
+    for pasted in unclean {
+        assert!(
+            matches!(tmux.paste(pasted.to_vec()), Err(PasteError::Refused(_))),
+            "{:?} was taken",
+            text(pasted)
+        );
+    }
+    tmux.try_write(b"x".to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), "x");
+    assert!(buffers(&server).is_empty());
+}
+
+#[tokio::test]
+async fn what_another_paste_left_in_the_buffer_is_not_pasted_along() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = server.path("received");
+    let script = reader(&file, 3, false);
+    let (tmux, mut events) = Tmux::spawn(server.sh("leftover", &script), SIZE).unwrap();
+    output_until(&mut events, "ready").await;
+    // What a client leaves behind that went away in the middle of a paste:
+    // a buffer under the name the client of this session uses.
+    server.tmux(&["set-buffer", "-b", "mimir-leftover", "left over"]);
+    assert_eq!(buffers(&server).trim(), "mimir-leftover");
+
+    tmux.paste(b"new".to_vec()).unwrap();
+
+    let received = read_by_program(&mut events, &file).await;
+    assert_eq!(text(&received), "new");
+    wait_until("the buffer to be gone", || buffers(&server).is_empty()).await;
 }

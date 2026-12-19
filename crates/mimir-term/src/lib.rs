@@ -19,7 +19,7 @@ pub use copy::{as_one_line, without_box_frame};
 pub use keys::{encode_key, KeyModifiers};
 pub use mouse::{encode_mouse, MouseAction, MouseButton, MouseModes, MouseReporting};
 pub use palette::{default_color, Rgb};
-pub use paste::{encode_paste, Paste};
+pub use paste::{clean_paste, encode_paste, Paste};
 pub use search::{search, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{

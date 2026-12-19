@@ -14,18 +14,12 @@ pub enum Paste {
 const BRACKET_START: &[u8] = b"\x1b[200~";
 const BRACKET_END: &[u8] = b"\x1b[201~";
 
-/// Turns pasted text into what the program gets. `bracketed` says whether
-/// the program asked for pasted text to be marked (`Terminal::bracketed_paste`).
-///
-/// - Control characters are removed, all but the tab. An escape could end
-///   the brackets from inside the text, and others act like key presses
-///   (Ctrl+C, Ctrl+D).
-/// - Every line break becomes a carriage return, which is what Enter sends.
-/// - With `bracketed` the text goes between the paste markers, so the
-///   program takes it as text and runs nothing.
-/// - Without it, one line goes as it is; text with a line break is held
-///   back, see `Paste::AskFirst`.
-pub fn encode_paste(text: &str, bracketed: bool) -> Paste {
+/// Pasted text as it may reach a program: without control characters other
+/// than the tab, and with a carriage return for every line break. This is
+/// the first two rules of `encode_paste`, for whoever leaves the brackets
+/// to someone else: in a tmux session tmux adds them, because only tmux
+/// knows for sure whether the program asked for them.
+pub fn clean_paste(text: &str) -> String {
     let mut clean = String::with_capacity(text.len());
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
@@ -43,7 +37,22 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Paste {
             character => clean.push(character),
         }
     }
+    clean
+}
 
+/// Turns pasted text into what the program gets. `bracketed` says whether
+/// the program asked for pasted text to be marked (`Terminal::bracketed_paste`).
+///
+/// - Control characters are removed, all but the tab. An escape could end
+///   the brackets from inside the text, and others act like key presses
+///   (Ctrl+C, Ctrl+D).
+/// - Every line break becomes a carriage return, which is what Enter sends.
+/// - With `bracketed` the text goes between the paste markers, so the
+///   program takes it as text and runs nothing.
+/// - Without it, one line goes as it is; text with a line break is held
+///   back, see `Paste::AskFirst`.
+pub fn encode_paste(text: &str, bracketed: bool) -> Paste {
+    let clean = clean_paste(text);
     if clean.is_empty() {
         Paste::Send(Vec::new())
     } else if bracketed {

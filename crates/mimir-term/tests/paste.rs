@@ -1,7 +1,7 @@
 //! Pasting (docs/SPEC.md, "Einfügen"): pasted text never runs anything by
 //! itself and cannot leave the paste brackets.
 
-use mimir_term::{encode_paste, Paste};
+use mimir_term::{clean_paste, encode_paste, Paste};
 
 const START: &str = "\x1b[200~";
 const END: &str = "\x1b[201~";
@@ -106,4 +106,17 @@ fn nothing_is_nothing() {
     assert_eq!(sent("", true), "");
     assert_eq!(sent("\x1b\x03", true), "");
     assert_eq!(sent("", false), "");
+}
+
+#[test]
+fn the_cleaned_text_is_what_goes_between_the_brackets() {
+    let text = "one\r\ntwo\nthree\rfour\x1b[201~\x03\ttab\u{9b}end";
+    let clean = clean_paste(text);
+
+    assert_eq!(clean, "one\rtwo\rthree\rfour[201~\ttabend");
+    assert_eq!(
+        encode_paste(text, true),
+        Paste::Send(format!("\x1b[200~{clean}\x1b[201~").into_bytes())
+    );
+    assert_eq!(clean_paste("\x1b\x07"), "");
 }

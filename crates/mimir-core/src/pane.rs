@@ -5,12 +5,12 @@ use std::future::pending;
 use std::time::Duration;
 
 use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Response};
-use mimir_term::{encode_paste, GridPoint, Paste, Terminal, TerminalEvent};
+use mimir_term::{clean_paste, encode_paste, GridPoint, Paste, Terminal, TerminalEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::pty::{Pty, PtyError, PtyEvent, PtySize};
-use crate::tmux::Tmux;
+use crate::tmux::{PasteError, Tmux};
 
 /// Commands waiting for a pane.
 const COMMAND_QUEUE: usize = 64;
@@ -99,6 +99,21 @@ impl Backend {
             (Backend::Tmux(tmux), Closing::End) => tmux.kill(),
             (Backend::Tmux(tmux), Closing::Leave) => tmux.detach(),
         }
+    }
+}
+
+/// What became of bytes for the program, as the client hears it.
+fn written(result: Result<(), PtyError>) -> Response {
+    match result {
+        Ok(()) => Response::Done,
+        Err(PtyError::Busy) => Response::Error {
+            code: ErrorCode::Busy,
+            message: "the program does not read its input".to_owned(),
+        },
+        Err(_) => Response::Error {
+            code: ErrorCode::Exited,
+            message: "the program of the pane has ended".to_owned(),
+        },
     }
 }
 
@@ -303,13 +318,7 @@ impl Pane {
                 confirmed,
                 reply,
             } => {
-                let response = match encode_paste(&text, self.terminal.bracketed_paste()) {
-                    Paste::Send(bytes) if bytes.is_empty() => Response::Done,
-                    Paste::Send(bytes) => self.write(bytes),
-                    Paste::AskFirst(bytes) if confirmed => self.write(bytes),
-                    Paste::AskFirst(_) => Response::PasteNeedsConfirmation,
-                };
-                let _ = reply.send(response);
+                let _ = reply.send(self.paste(&text, confirmed));
             }
             Command::Resize {
                 size,
@@ -356,20 +365,43 @@ impl Pane {
 
     /// Sends bytes to the program without waiting.
     fn write(&mut self, bytes: Vec<u8>) -> Response {
-        let exited = || Response::Error {
-            code: ErrorCode::Exited,
-            message: "the program of the pane has ended".to_owned(),
+        match &self.backend {
+            Some(backend) => written(backend.try_write(bytes)),
+            None => written(Err(PtyError::Closed)),
+        }
+    }
+
+    /// Pastes text by the rules of `mimir_term::encode_paste`.
+    fn paste(&mut self, text: &str, confirmed: bool) -> Response {
+        let bracketed = self.terminal.bracketed_paste();
+        let Some(Backend::Tmux(tmux)) = &self.backend else {
+            return match encode_paste(text, bracketed) {
+                Paste::Send(bytes) if bytes.is_empty() => Response::Done,
+                Paste::Send(bytes) => self.write(bytes),
+                Paste::AskFirst(bytes) if confirmed => self.write(bytes),
+                Paste::AskFirst(_) => Response::PasteNeedsConfirmation,
+            };
         };
-        let Some(backend) = &self.backend else {
-            return exited();
-        };
-        match backend.try_write(bytes) {
-            Ok(()) => Response::Done,
-            Err(PtyError::Busy) => Response::Error {
-                code: ErrorCode::Busy,
-                message: "the program does not read its input".to_owned(),
-            },
-            Err(_) => exited(),
+        // In a session tmux puts the marks around the text, if the program
+        // asked for them. Only tmux knows that for sure: this terminal saw
+        // the program ask only if it was there at the time, not after
+        // coming back to a session or after a pause. Where it did not see
+        // it, the user is asked before lines are pasted, as for a program
+        // that cannot tell pasted text from typed text.
+        let clean = clean_paste(text);
+        if clean.is_empty() {
+            Response::Done
+        } else if clean.contains('\r') && !bracketed && !confirmed {
+            Response::PasteNeedsConfirmation
+        } else {
+            match tmux.paste(clean.into_bytes()) {
+                Ok(()) => Response::Done,
+                Err(PasteError::Session(failure)) => written(Err(failure)),
+                Err(refused @ PasteError::Refused(_)) => Response::Error {
+                    code: ErrorCode::Invalid,
+                    message: refused.to_string(),
+                },
+            }
         }
     }
 

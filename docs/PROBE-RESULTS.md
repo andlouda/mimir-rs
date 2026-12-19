@@ -301,7 +301,8 @@ Vier Dinge, die die Umsetzung wissen muss:
 
 **Noch offen:**
 
-- Nach dem Zurücksetzen (wie nach dem Wiederanhängen) kennt Mimir die Modi des Programms nicht mehr, darunter geklammertes Einfügen; tmux gibt sie nicht her. Mimir fragt dann vor mehrzeiligem Einfügen nach und sendet ohne Klammern. Besser: tmux selbst einfügen lassen (`paste-buffer -p`), denn tmux kennt den Modus. Das ist vor der Abnahme von Meilenstein 1 "mit tmux" zu lösen.
+- Gelöst am 19. Dezember 2026: Nach dem Zurücksetzen (wie nach dem Wiederanhängen) kennt Mimir die Modi des Programms nicht mehr, darunter geklammertes Einfügen; tmux gibt sie nicht her. Mimir lässt deshalb tmux einfügen (`set-buffer` in Stücken, Prüfung der Größe über `list-buffers`, dann `paste-buffer -p -r`, danach `delete-buffer`); tmux setzt die Klammern, wenn das Programm sie verlangt hat. Solange Mimir den Modus nicht selbst gesehen hat, fragt es vor mehrzeiligem Einfügen nach (eine Frage zu viel statt einer zu wenig). Nachweis: `crates/mimir-core/tests/tmux.rs` (10 Tests zum Einfügen, darunter 28 heikle Texte Byte für Byte und 1 MiB am Stück) und `crates/mimir-core/tests/core_tmux.rs` (4 Tests).
+- Große Einfügungen in tmux-Sitzungen: `set-buffer -a` kopiert bei jedem Stück den ganzen Puffer; bei 8 MiB wären das rund 12.000 Befehle. Zu messen, ob tmux längere Befehlszeilen annimmt, oder die Größe für tmux-Panes zu begrenzen.
 - Ein Programm, das länger als eine Sekunde schneller schreibt, als tmux weitergeben kann, wird auch bei lesendem Empfänger pausiert; die Ausgabe erscheint dann in Sprüngen.
 
 ## Probe 6: Hook-Verhalten im Automodus
