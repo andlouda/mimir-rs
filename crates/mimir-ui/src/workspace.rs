@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     actions, div, prelude::*, px, rgb, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, KeyBinding, Subscription, Window,
+    Focusable, KeyBinding, MouseButton, Subscription, Window,
 };
 use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
@@ -115,9 +115,15 @@ impl Workspace {
         self.panes.get(&pane)?.title.as_deref()
     }
 
-    /// What went wrong last, if the user has not been told otherwise.
+    /// What went wrong last; it stays until the user clicks it away.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// Tells the user about something that went wrong.
+    pub fn show_notice(&mut self, notice: String, cx: &mut Context<Self>) {
+        self.notice = Some(notice);
+        cx.notify();
     }
 
     /// Takes an event of the core.
@@ -447,6 +453,13 @@ impl Render for Workspace {
                     .bg(rgb(NOTICE_BACKGROUND))
                     .text_color(rgb(NOTICE_TEXT))
                     .text_size(px(12.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        }),
+                    )
                     .child(notice)
             }))
     }

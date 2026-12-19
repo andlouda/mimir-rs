@@ -69,7 +69,7 @@ GPUI zeichnet über die Pi-GPU (V3D, Vulkan) beim Scrollen fehlerhaft. Mit Softw
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json
 ```
 
-Mimir selbst bekommt dafür eine Einstellung und einen Startschalter; auf der Pi-GPU ist Software-Rendering der Standard.
+Das Programm `mimir` braucht die Variable nicht: Es wählt auf der Pi-GPU von selbst Software-Rendering (Einstellung `rendering` in `settings.json`, Startschalter `--render auto|software|gpu`) und gibt die Wahl nicht an die Programme in den Panes weiter. Die Probe-Programme in `probe/` brauchen sie weiterhin.
 
 ### Wichtig: Last auf dem Pi
 

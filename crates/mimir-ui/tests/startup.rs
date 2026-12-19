@@ -1,0 +1,250 @@
+//! What is decided before the window opens: the arguments, the settings
+//! file, and whether the GPU or the CPU draws.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mimir_ui::startup::{
+    choose_render_path, parse_arguments, settings_path, Command, Graphics, Options, RenderPath,
+    Rendering, Settings, SettingsError,
+};
+
+fn arguments(list: &[&str]) -> Result<Command, String> {
+    parse_arguments(list.iter().map(|argument| argument.to_string()))
+}
+
+#[test]
+fn without_arguments_the_program_just_runs() {
+    assert_eq!(arguments(&[]), Ok(Command::Run(Options::default())));
+}
+
+#[test]
+fn the_rendering_can_be_chosen_at_start() {
+    for (value, rendering) in [
+        ("software", Rendering::Software),
+        ("gpu", Rendering::Gpu),
+        ("auto", Rendering::Auto),
+    ] {
+        let expected = Options {
+            rendering: Some(rendering),
+            ..Options::default()
+        };
+        assert_eq!(
+            arguments(&["--render", value]),
+            Ok(Command::Run(expected.clone()))
+        );
+        assert_eq!(
+            arguments(&[&format!("--render={value}")]),
+            Ok(Command::Run(expected))
+        );
+    }
+}
+
+#[test]
+fn the_test_socket_is_an_argument() {
+    assert_eq!(
+        arguments(&["--test-socket", "/run/user/1000/mimir-test.sock"]),
+        Ok(Command::Run(Options {
+            test_socket: Some(PathBuf::from("/run/user/1000/mimir-test.sock")),
+            ..Options::default()
+        }))
+    );
+}
+
+#[test]
+fn help_and_version_win_over_everything_else() {
+    assert_eq!(arguments(&["--help"]), Ok(Command::Help));
+    assert_eq!(arguments(&["-h"]), Ok(Command::Help));
+    assert_eq!(arguments(&["--version"]), Ok(Command::Version));
+    assert_eq!(arguments(&["--render", "gpu", "--help"]), Ok(Command::Help));
+}
+
+#[test]
+fn wrong_arguments_are_refused_by_name() {
+    assert_eq!(arguments(&["--frobnicate"]), Err("--frobnicate".to_owned()));
+    assert_eq!(arguments(&["--render"]), Err("--render".to_owned()));
+    assert_eq!(
+        arguments(&["--render", "fast"]),
+        Err("--render fast".to_owned())
+    );
+    assert_eq!(
+        arguments(&["--test-socket"]),
+        Err("--test-socket".to_owned())
+    );
+    assert_eq!(arguments(&["stray"]), Err("stray".to_owned()));
+}
+
+#[test]
+fn the_settings_file_is_in_the_configuration_directory() {
+    let from = |pairs: &[(&str, &str)]| {
+        settings_path(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    };
+    assert_eq!(
+        from(&[("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/u")]),
+        Some(PathBuf::from("/cfg/mimir-rs/settings.json"))
+    );
+    assert_eq!(
+        from(&[("HOME", "/home/u")]),
+        Some(PathBuf::from("/home/u/.config/mimir-rs/settings.json"))
+    );
+    assert_eq!(
+        from(&[("XDG_CONFIG_HOME", ""), ("HOME", "/home/u")]),
+        Some(PathBuf::from("/home/u/.config/mimir-rs/settings.json"))
+    );
+    // A relative path there is ignored, as the XDG rules say.
+    assert_eq!(
+        from(&[("XDG_CONFIG_HOME", "cfg"), ("HOME", "/home/u")]),
+        Some(PathBuf::from("/home/u/.config/mimir-rs/settings.json"))
+    );
+    assert_eq!(from(&[]), None);
+}
+
+fn settings_file(content: &str) -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    fs::write(&path, content).unwrap();
+    (directory, path)
+}
+
+#[test]
+fn a_missing_settings_file_means_the_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+
+    let settings = Settings::load(&directory.path().join("settings.json"));
+
+    assert_eq!(settings, Ok(Settings::default()));
+    assert_eq!(Settings::default().rendering, Rendering::Auto);
+}
+
+#[test]
+fn the_settings_file_sets_the_rendering() {
+    let (_directory, path) = settings_file(r#"{"rendering": "software"}"#);
+    assert_eq!(
+        Settings::load(&path),
+        Ok(Settings {
+            rendering: Rendering::Software
+        })
+    );
+
+    let (_directory, path) = settings_file("{}");
+    assert_eq!(Settings::load(&path), Ok(Settings::default()));
+}
+
+#[test]
+fn a_broken_settings_file_is_an_error_that_names_the_file() {
+    for content in [
+        "not json",
+        r#"{"rendering": "fast"}"#,
+        r#"{"renderng": "gpu"}"#,
+        "[]",
+    ] {
+        let (_directory, path) = settings_file(content);
+        match Settings::load(&path) {
+            Err(SettingsError::Invalid { path: named, .. }) => assert_eq!(named, path),
+            other => panic!("{content:?} gave {other:?}"),
+        }
+    }
+}
+
+/// A fake file system root with the given files.
+fn root_with(files: &[&str]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for file in files {
+        let path = root.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "{}").unwrap();
+    }
+    root
+}
+
+fn software(root: &Path, file: &str) -> Option<PathBuf> {
+    Some(root.join(file))
+}
+
+#[test]
+fn the_software_driver_is_found_where_vulkan_keeps_its_drivers() {
+    let root = root_with(&[
+        "usr/share/vulkan/icd.d/broadcom_icd.aarch64.json",
+        "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+    ]);
+    assert_eq!(
+        Graphics::detect(root.path()).software_driver,
+        software(root.path(), "usr/share/vulkan/icd.d/lvp_icd.aarch64.json")
+    );
+
+    let root = root_with(&["etc/vulkan/icd.d/lvp_icd.x86_64.json"]);
+    assert_eq!(
+        Graphics::detect(root.path()).software_driver,
+        software(root.path(), "etc/vulkan/icd.d/lvp_icd.x86_64.json")
+    );
+
+    let root = root_with(&["usr/share/vulkan/icd.d/radeon_icd.x86_64.json"]);
+    assert_eq!(Graphics::detect(root.path()).software_driver, None);
+    assert_eq!(
+        Graphics::detect(Path::new("/nonexistent")).software_driver,
+        None
+    );
+}
+
+#[test]
+fn the_gpu_of_the_raspberry_pi_is_known_to_draw_wrongly() {
+    let pi = root_with(&["sys/module/v3d/version"]);
+    assert!(Graphics::detect(pi.path()).gpu_draws_wrongly);
+
+    let laptop = root_with(&["sys/module/i915/version"]);
+    assert!(!Graphics::detect(laptop.path()).gpu_draws_wrongly);
+}
+
+fn graphics(software_driver: Option<&str>, gpu_draws_wrongly: bool) -> Graphics {
+    Graphics {
+        software_driver: software_driver.map(PathBuf::from),
+        gpu_draws_wrongly,
+    }
+}
+
+#[test]
+fn auto_takes_the_gpu_unless_it_is_known_to_draw_wrongly() {
+    let lvp = "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json";
+    assert_eq!(
+        choose_render_path(Rendering::Auto, &graphics(Some(lvp), false)),
+        Ok(RenderPath::Gpu)
+    );
+    assert_eq!(
+        choose_render_path(Rendering::Auto, &graphics(Some(lvp), true)),
+        Ok(RenderPath::Software {
+            driver: PathBuf::from(lvp)
+        })
+    );
+}
+
+#[test]
+fn auto_on_a_faulty_gpu_without_the_software_driver_says_so() {
+    assert_eq!(
+        choose_render_path(Rendering::Auto, &graphics(None, true)),
+        Ok(RenderPath::FaultyGpu)
+    );
+}
+
+#[test]
+fn an_explicit_choice_is_kept() {
+    let lvp = "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json";
+    assert_eq!(
+        choose_render_path(Rendering::Gpu, &graphics(Some(lvp), true)),
+        Ok(RenderPath::Gpu)
+    );
+    assert_eq!(
+        choose_render_path(Rendering::Software, &graphics(Some(lvp), false)),
+        Ok(RenderPath::Software {
+            driver: PathBuf::from(lvp)
+        })
+    );
+    assert!(
+        choose_render_path(Rendering::Software, &graphics(None, false)).is_err(),
+        "software rendering was asked for and is not there"
+    );
+}

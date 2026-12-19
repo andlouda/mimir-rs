@@ -32,7 +32,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] "Ausgabe des letzten Befehls kopieren", "Als eine Zeile kopieren"
 - [ ] Splits als Baum, per Drag umsortieren
 - [ ] Suche im Verlauf
-- [ ] Einstellung und Startschalter für den Zeichenweg (GPU oder Software)
+- [x] Einstellung und Startschalter für den Zeichenweg (GPU oder Software) (`rendering` in `settings.json`, Schalter `--render`; auf der Pi-GPU wählt `auto` Software-Rendering)
 - [ ] Steuerschnittstelle im Testmodus: Pane öffnen, Text senden, Inhalt lesen, Zwischenablage abfragen
 - [ ] Gesamt-App-Test unter unsichtbarem Bildschirm-Server
 

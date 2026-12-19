@@ -5,7 +5,7 @@ Aktueller Meilenstein: 1
 Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen anhalten, selbst nach "Sicherheit und Stabilität zuerst" entscheiden. Meilenstein 0 ist bis auf zwei Punkte fertig, die sein Ja brauchen (Remote für die CI, Einreichen des Fehlerberichts); die Abnahme von Meilenstein 0 durch den Nutzer steht aus. Meilenstein 1 hat begonnen.
 
 ## In Arbeit
-- Meilenstein 1, Programm `mimir` (`crates/mimir-ui/src/main.rs`): Fenster mit Arbeitsbereich, Kern in eigenen tokio-Threads. Nächste Schritte in dieser Reihenfolge: erster Start unter unsichtbarem Bildschirm-Server mit Bildschirmfoto; Einstellung und Startschalter für den Zeichenweg; Steuerschnittstelle im Testmodus (Unix-Socket, JSON-Zeilen aus `mimir-proto`); Gesamt-App-Test mit den Abnahmetests 1, 2 und 5.
+- Meilenstein 1, nächste Schritte in dieser Reihenfolge: Steuerschnittstelle im Testmodus (Schalter `--test-socket`, Unix-Socket, JSON-Zeilen aus `mimir-proto`; Fragen an die Oberfläche wie die Zwischenablage beantwortet das Programm selbst); Gesamt-App-Test mit den Abnahmetests 1, 2 und 5 unter X11 und Wayland, Mauseingabe über einen echten virtuellen Zeiger (XTEST, `zwlr_virtual_pointer_v1`) im Python-Helfer.
 - Danach offen in Meilenstein 1: tmux-Sitzung als zweite Art von Pane im Kern (Vorlage: `crates/mimir-term/tests/tmux_control.rs`), Rechtsklick-Menü, "Ausgabe des letzten Befehls kopieren" und "Als eine Zeile kopieren", Rahmenzeichen von Agenten-Boxen beim Kopieren entfernen, Auswahl mitwandern lassen bei neuer Ausgabe, Maus-Meldungen an Programme und Shift+Ziehen, Suche im Verlauf, Panes per Ziehen umsortieren und Trenner ziehen, Tastaturprotokoll von kitty für Shift+Enter in Claude Code.
 
 ## Stand von Meilenstein 1 (Häkchen erst nach dem Gesamt-App-Test)
@@ -20,6 +20,8 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - Versuch zu Probe 6 mit der Anmeldung des Nutzers: erste Aufgabe von Meilenstein 4.
 
 ## Erledigt (neueste zuerst)
+- 19.12.2026 Zeichenweg: Einstellung `rendering` und Schalter `--render` (`crates/mimir-ui/src/startup.rs`), Hilfe und Fehlermeldungen der Kommandozeile zweisprachig, Hinweiszeile im Fenster.
+- 19.12.2026 Programm `mimir` (`crates/mimir-ui/src/main.rs`): Fenster mit Arbeitsbereich, Kern in eigenen Threads.
 - 19.12.2026 Arbeitsbereich (`workspace.rs`) mit Panes im Split-Baum, Anbindung an den Kern über `CoreClient`; Rückfrage vor mehrzeiligem Einfügen; Übersetzungsdateien Deutsch und Englisch.
 - 19.12.2026 Terminal-Ansicht: Tasten, Einfügewunsch, passende Gittergröße, Farben und Attribute, Cursor.
 - 19.12.2026 Kern (`mimir-core`) mit Panes hinter Anfragen, Antworten und Ereignissen; Nachrichten in `mimir-proto` mit festgelegter JSON-Form.
@@ -37,6 +39,9 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 - 18.12.2026 Probe 2, Teilschritt 1 und Cargo-Workspace: `mimir-term` mit `Terminal`, `Selection`, `GridPoint`; 13 Tests in `crates/mimir-term/tests/copy_rules.rs`.
 
 ## Erkenntnisse
+- Das Konfigurationsverzeichnis heißt `mimir-rs` (`$XDG_CONFIG_HOME/mimir-rs/settings.json`), getrennt von `mimir/` der Go-Version. Eigene Entscheidung vom 19.12.2026; der Nutzer kann den Namen ändern.
+- Start der App für Versuche: immer mit leerer Umgebung und eigenem `HOME` unter einem eigenen Xvfb oder labwc (`probe/headless.sh`), nie in der Sitzung des Nutzers. `pgrep -n -x mimir` findet den Prozess; die Kinder von `timeout` sind nicht die Panes.
+- `probe/headless.sh` setzt `LC_ALL=C.UTF-8`; die Oberfläche ist dort deshalb Englisch, auch wenn `LANG` Deutsch sagt.
 - **Vor jedem Commit `ci/check.sh` und nur bei Erfolg committen:** `if ci/check.sh > target/check.log 2>&1; then git commit ...; else grep -n error -A8 target/check.log; fi`. Eine Pipe (`| tail`) oder ein `;` dahinter verschluckt den Fehlerstatus; das ist am 19.12.2026 zweimal passiert und wurde per `--amend` berichtigt.
 - Der Parser (vte 0.15.0) hält eine Steuersequenz (OSC) ohne Grenze im Speicher, bis sie endet. `Terminal::feed` lässt deshalb höchstens 1 MiB davon durch.
 - Der Kern rechnet mit, die Oberfläche hält nur eine Kopie des Gitters. Beide bekommen dieselben Bytes; eine Größenänderung kommt als Ereignis `Resized` an der Stelle im Ausgabestrom, ab der sie gilt. Antworten an Programme (Cursor-Abfrage und so weiter) schreibt nur der Kern.
@@ -71,4 +76,5 @@ Letzter Durchlauf: 19. Dezember 2026. Der Nutzer hat vorgegeben: nicht an Fragen
 
 ## Nachweise
 - CI-Prüfungen im frischen Debian-12-Container auf dem Pi (aarch64), 19.12.2026: `ci/run-in-container.sh` -> Rust 1.100.1, `fmt` und `clippy` ohne Befund, 51 Tests bestanden, 1 von Hand zu startender Test übersprungen. Baut als Nutzer nach `target/ci-container/` (3,9 GB), Docker-Image `mimir-ci:debian12` (897 MB).
-- (noch keine)
+- Meilenstein 1, Zeichenweg, 19.12.2026: 14 Tests in `crates/mimir-ui/tests/startup.rs`. Dazu Starts unter eigenem Xvfb ohne gesetztes `VK_ICD_FILENAMES`: ohne Schalter und mit `{"rendering": "software"}` läuft die App ohne Meldung des GPU-Wegs; mit `--render gpu` und mit `{"rendering": "gpu"}` meldet Vulkan "No DRI3 support detected" (der GPU-Weg wurde genommen); eine fehlerhafte Einstellungsdatei erscheint als Hinweiszeile im Fenster. Die Shell im Pane hat `TERM=xterm-256color` und kein `VK_ICD_FILENAMES` (`/proc/<pid>/environ`).
+- Meilenstein 1, erster Start, 19.12.2026: `target/debug/mimir` unter eigenem Xvfb zeigt ein Pane mit Bash-Prompt und Cursor (Bildschirmfoto geprüft).

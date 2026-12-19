@@ -3343,6 +3343,10 @@ dependencies = [
  "mimir-term",
  "pulldown-cmark",
  "rust-i18n",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

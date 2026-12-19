@@ -26,6 +26,9 @@ pub struct CoreOptions {
     pub shell: PathBuf,
     /// Rows of history per pane.
     pub scrollback: usize,
+    /// Where the environment of the programs differs from the one of this
+    /// process: a variable with its value, or `None` to take it away.
+    pub environment: Vec<(String, Option<String>)>,
 }
 
 impl Default for CoreOptions {
@@ -33,6 +36,7 @@ impl Default for CoreOptions {
         Self {
             shell: PathBuf::from("/bin/sh"),
             scrollback: 10_000,
+            environment: Vec::new(),
         }
     }
 }
@@ -260,6 +264,12 @@ impl State {
             },
             None => PtyCommand::new(&self.options.shell),
         };
+        for (name, value) in &self.options.environment {
+            process = match value {
+                Some(value) => process.env(name, value),
+                None => process.env_remove(name),
+            };
+        }
         process = process
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")

@@ -1,0 +1,199 @@
+//! What is decided before the window opens: the arguments, the settings
+//! file, and whether the GPU or the CPU draws.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// Who draws the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rendering {
+    /// The GPU, unless it is known to draw wrongly.
+    #[default]
+    Auto,
+    /// The CPU, through the software driver of Mesa.
+    Software,
+    Gpu,
+}
+
+/// The arguments of a start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Overrides the setting.
+    pub rendering: Option<Rendering>,
+    /// Test mode: the socket of the control interface.
+    pub test_socket: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Run(Options),
+    Help,
+    Version,
+}
+
+/// Reads the arguments after the program name. The error is the argument
+/// that is wrong, for the message to the user.
+pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut options = Options::default();
+    let mut command = None;
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        // `--name value` and `--name=value` are the same.
+        let (name, mut value) = match argument.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
+            _ => (argument.as_str(), None),
+        };
+        let mut value_of = |name: &str| {
+            value
+                .take()
+                .or_else(|| arguments.next())
+                .ok_or_else(|| name.to_owned())
+        };
+        match name {
+            "--help" | "-h" => command = Some(Command::Help),
+            "--version" => command = command.or(Some(Command::Version)),
+            "--render" => {
+                let value = value_of(name)?;
+                options.rendering = Some(match value.as_str() {
+                    "auto" => Rendering::Auto,
+                    "software" => Rendering::Software,
+                    "gpu" => Rendering::Gpu,
+                    _ => return Err(format!("--render {value}")),
+                });
+            }
+            "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
+            _ => return Err(argument),
+        }
+    }
+    Ok(command.unwrap_or(Command::Run(options)))
+}
+
+/// The settings file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub rendering: Rendering,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsError {
+    #[error("{path}: {reason}")]
+    Invalid { path: PathBuf, reason: String },
+}
+
+impl Settings {
+    /// Reads the settings; a file that is not there means the defaults.
+    pub fn load(path: &Path) -> Result<Self, SettingsError> {
+        let invalid = |reason: String| SettingsError::Invalid {
+            path: path.to_owned(),
+            reason,
+        };
+        match std::fs::read_to_string(path) {
+            Ok(content) => {
+                // A list would pass for a struct whose fields all have
+                // defaults; the file has to be an object.
+                let value: serde_json::Value =
+                    serde_json::from_str(&content).map_err(|error| invalid(error.to_string()))?;
+                if !value.is_object() {
+                    return Err(invalid("the settings are not a JSON object".to_owned()));
+                }
+                serde_json::from_value(value).map_err(|error| invalid(error.to_string()))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(invalid(error.to_string())),
+        }
+    }
+}
+
+/// Where the settings file is, from the environment. `variable` looks up an
+/// environment variable. Mimir in Rust has a directory of its own; the files
+/// of the Go version in `mimir/` stay untouched.
+pub fn settings_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        variable(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let configuration = absolute("XDG_CONFIG_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".config")))?;
+    Some(configuration.join("mimir-rs").join("settings.json"))
+}
+
+/// What the machine offers for drawing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Graphics {
+    /// The description file of Mesa's software driver for Vulkan.
+    pub software_driver: Option<PathBuf>,
+    /// The GPU is one that draws wrongly with GPUI (docs/PROBE-RESULTS.md,
+    /// probe 1).
+    pub gpu_draws_wrongly: bool,
+}
+
+impl Graphics {
+    /// Looks at the machine; `root` is `/` outside of tests.
+    pub fn detect(root: &Path) -> Self {
+        // Where the Vulkan loader looks for driver descriptions.
+        const DRIVER_DIRECTORIES: [&str; 3] = [
+            "etc/vulkan/icd.d",
+            "usr/local/share/vulkan/icd.d",
+            "usr/share/vulkan/icd.d",
+        ];
+        let software_driver = DRIVER_DIRECTORIES.iter().find_map(|directory| {
+            let mut drivers: Vec<PathBuf> = std::fs::read_dir(root.join(directory))
+                .ok()?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| {
+                    let name = path.file_name().and_then(|name| name.to_str());
+                    name.is_some_and(|name| name.starts_with("lvp_icd") && name.ends_with(".json"))
+                })
+                .collect();
+            drivers.sort();
+            drivers.into_iter().next()
+        });
+        Self {
+            software_driver,
+            // The kernel driver of the Raspberry Pi's GPU.
+            gpu_draws_wrongly: root.join("sys/module/v3d").is_dir(),
+        }
+    }
+}
+
+/// How the window is drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderPath {
+    Gpu,
+    Software {
+        driver: PathBuf,
+    },
+    /// The GPU, although it draws wrongly: the software driver is missing.
+    /// The user has to be told.
+    FaultyGpu,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RenderError {
+    #[error("software rendering was asked for, but its driver is not installed")]
+    NoSoftwareDriver,
+}
+
+pub fn choose_render_path(
+    wanted: Rendering,
+    graphics: &Graphics,
+) -> Result<RenderPath, RenderError> {
+    let software = || {
+        graphics
+            .software_driver
+            .clone()
+            .map(|driver| RenderPath::Software { driver })
+    };
+    match wanted {
+        Rendering::Gpu => Ok(RenderPath::Gpu),
+        Rendering::Software => software().ok_or(RenderError::NoSoftwareDriver),
+        Rendering::Auto if graphics.gpu_draws_wrongly => {
+            Ok(software().unwrap_or(RenderPath::FaultyGpu))
+        }
+        Rendering::Auto => Ok(RenderPath::Gpu),
+    }
+}

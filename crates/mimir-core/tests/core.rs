@@ -501,6 +501,28 @@ async fn without_a_command_the_shell_starts_in_the_given_directory() {
 }
 
 #[tokio::test]
+async fn the_environment_of_the_panes_can_differ_from_the_one_of_the_core() {
+    // The interface sets variables for itself that programs in the panes
+    // must not inherit, such as the choice of the graphics driver.
+    let (core, mut events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        environment: vec![
+            ("MIMIR_TEST_SET".into(), Some("yes".into())),
+            // Cargo sets this one for every test program.
+            ("CARGO_MANIFEST_DIR".into(), None),
+        ],
+        ..CoreOptions::default()
+    });
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let script = r#"printf '%s|%s|%s.' "$MIMIR_TEST_SET" "${CARGO_MANIFEST_DIR-unset}" "$TERM""#;
+    let pane = open(&core, script).await;
+
+    let (output, _) = output_until_exit(&mut events, pane).await;
+
+    assert_eq!(output, "yes|unset|xterm-256color.");
+}
+
+#[tokio::test]
 async fn a_synchronized_update_that_never_ends_is_shown_after_its_deadline() {
     let (core, mut events) = start();
     let pane = open(&core, r"printf '\033[?2026hstuck'; sleep 60").await;

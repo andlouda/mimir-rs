@@ -469,3 +469,33 @@ fn the_title_of_a_program_is_kept(cx: &mut TestAppContext) {
         Some("vim notes.txt".to_owned())
     );
 }
+
+#[gpui::test]
+fn a_notice_stays_until_it_is_clicked_away(cx: &mut TestAppContext) {
+    let setup = open(cx);
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.show_notice("something went wrong".into(), cx)
+    });
+    let notice = setup
+        .cx
+        .debug_bounds("notice")
+        .expect("the notice is shown");
+
+    setup.cx.simulate_keystrokes("x");
+    assert!(
+        setup.cx.debug_bounds("notice").is_some(),
+        "typing leaves it"
+    );
+
+    setup
+        .cx
+        .simulate_click(notice.center(), gpui::Modifiers::none());
+
+    assert!(setup.cx.debug_bounds("notice").is_none());
+    assert_eq!(
+        setup.workspace.read_with(setup.cx, |workspace, _| workspace
+            .notice()
+            .map(str::to_owned)),
+        None
+    );
+}

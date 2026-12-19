@@ -52,7 +52,8 @@ pub struct PtyCommand {
     args: Vec<OsString>,
     current_dir: Option<PathBuf>,
     env_clear: bool,
-    env: Vec<(OsString, OsString)>,
+    /// Changes to the environment in order: a value, or `None` to remove.
+    env: Vec<(OsString, Option<OsString>)>,
 }
 
 impl PtyCommand {
@@ -84,7 +85,13 @@ impl PtyCommand {
 
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         self.env
-            .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+            .push((key.as_ref().to_owned(), Some(value.as_ref().to_owned())));
+        self
+    }
+
+    /// Takes a variable out of the environment of the program.
+    pub fn env_remove(mut self, key: impl AsRef<OsStr>) -> Self {
+        self.env.push((key.as_ref().to_owned(), None));
         self
     }
 }
@@ -136,7 +143,12 @@ impl Pty {
         if command.env_clear {
             process = process.env_clear();
         }
-        process = process.envs(command.env.iter().map(|(key, value)| (key, value)));
+        for (key, value) in &command.env {
+            process = match value {
+                Some(value) => process.env(key, value),
+                None => process.env_remove(key),
+            };
+        }
         if let Some(directory) = &command.current_dir {
             process = process.current_dir(directory);
         }

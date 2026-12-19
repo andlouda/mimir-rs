@@ -3,6 +3,7 @@
 pub mod client;
 pub mod markdown;
 pub mod split;
+pub mod startup;
 pub mod terminal;
 pub mod workspace;
 
