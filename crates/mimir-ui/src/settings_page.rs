@@ -40,7 +40,7 @@ actions!(
 const KEY_CONTEXT: &str = "SettingsPage";
 /// How wide the text of the page gets at most: 80 cells of the terminal's
 /// type.
-const COLUMN_WIDTH: f32 = INDENT * 40.;
+pub(crate) const COLUMN_WIDTH: f32 = INDENT * 40.;
 /// The first column of a list: 26 cells, room for the longest keys and for
 /// the longest name.
 const FIRST_COLUMN: f32 = INDENT * 13.;
@@ -187,7 +187,7 @@ impl SettingsPage {
 /// One row of a list: what stands in the first column, and beside it what
 /// belongs to it. Text that does not fit takes another line; nothing is cut
 /// short.
-fn row(first: String, first_colour: u32, second: String, second_colour: u32) -> Div {
+pub(crate) fn row(first: String, first_colour: u32, second: String, second_colour: u32) -> Div {
     div()
         .min_h(px(ROW_HEIGHT))
         .py(px(ROW_INSET))
@@ -211,7 +211,7 @@ fn row(first: String, first_colour: u32, second: String, second_colour: u32) -> 
 }
 
 /// A row with a name and its value. The value is what is read.
-fn value_row(name: String, value: String, value_colour: u32) -> Div {
+pub(crate) fn value_row(name: String, value: String, value_colour: u32) -> Div {
     row(name, TEXT_MUTED, value, value_colour)
 }
 
@@ -261,7 +261,7 @@ fn shortcut_groups() -> Vec<Div> {
 }
 
 /// The name of a section. Sections are set apart by room, not by a line.
-fn section_title(title: String) -> Div {
+pub(crate) fn section_title(title: String) -> Div {
     div()
         .mt(px(2. * PAD))
         .h(px(ROW_HEIGHT))
@@ -287,7 +287,7 @@ fn group_name(name: String) -> Div {
 }
 
 /// The line between two groups.
-fn hairline() -> Div {
+pub(crate) fn hairline() -> Div {
     div()
         // Room above and below, so that the line belongs to neither group.
         .my(px(PAD_SMALL))

@@ -365,6 +365,8 @@ pub enum SidebarEvent {
     InboxRequested,
     /// The user wants the page with the settings.
     SettingsRequested,
+    /// The user wants the page about AI.
+    AiRequested,
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
@@ -673,12 +675,16 @@ impl Sidebar {
             })
     }
 
-    /// The last row: the way to the settings, where the keyboard shortcuts
-    /// are listed too.
-    fn settings_row(cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A row at the bottom of the sidebar that leads to a page.
+    fn page_row(
+        selector: &'static str,
+        label: String,
+        event: SidebarEvent,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         div()
-            .id("sidebar-settings")
-            .debug_selector(|| "sidebar-settings".into())
+            .id(selector)
+            .debug_selector(move || selector.into())
             .h(px(ROW_HEIGHT))
             .flex_none()
             .px(px(PAD))
@@ -686,19 +692,14 @@ impl Sidebar {
             .items_center()
             .text_color(rgb(TEXT_MUTED))
             .hover(|row| row.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(t!("sidebar.settings").into_owned()),
-            )
+            .child(div().min_w_0().truncate().child(label))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
+                cx.listener(move |_, _, window, cx| {
                     // The owner shows the page; the keyboard does not stop
                     // at the sidebar on the way.
                     window.prevent_default();
-                    cx.emit(SidebarEvent::SettingsRequested);
+                    cx.emit(event.clone());
                 }),
             )
     }
@@ -955,6 +956,17 @@ impl Render for Sidebar {
                     .children(rows),
             )
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
-            .child(Self::settings_row(cx))
+            .child(Self::page_row(
+                "sidebar-ai",
+                t!("sidebar.ai").into_owned(),
+                SidebarEvent::AiRequested,
+                cx,
+            ))
+            .child(Self::page_row(
+                "sidebar-settings",
+                t!("sidebar.settings").into_owned(),
+                SidebarEvent::SettingsRequested,
+                cx,
+            ))
     }
 }

@@ -1103,3 +1103,21 @@ fn the_sidebar_ends_with_the_way_to_the_settings(cx: &mut TestAppContext) {
     click(cx, row);
     assert_eq!(*events.borrow(), [SidebarEvent::SettingsRequested]);
 }
+
+#[gpui::test]
+fn the_way_to_the_page_about_ai_stands_above_the_settings(cx: &mut TestAppContext) {
+    let (_sidebar, cx, events) = open(cx, overview());
+
+    let ai = cx
+        .debug_bounds("sidebar-ai")
+        .expect("the row for the page about AI was painted");
+    let settings = cx
+        .debug_bounds("sidebar-settings")
+        .expect("the row for the settings was painted");
+
+    assert!(near(ai.bottom(), settings.top()));
+    assert_eq!(ai.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+
+    click(cx, ai);
+    assert_eq!(*events.borrow(), [SidebarEvent::AiRequested]);
+}

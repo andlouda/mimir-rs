@@ -2245,3 +2245,71 @@ fn a_layout_waits_until_every_session_has_its_pane(cx: &mut TestAppContext) {
     assert_eq!(minimised(&mut setup), [3]);
     assert_eq!(setup.shape(), "[1 2]");
 }
+
+fn ai_shown(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ai_shown())
+}
+
+#[gpui::test]
+fn the_ai_row_of_the_sidebar_opens_the_page_about_ai_in_the_place_of_the_panes(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let panes_began = setup.pane_bounds(1).left();
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+
+    assert!(ai_shown(&mut setup));
+    let page = setup
+        .cx
+        .debug_bounds("ai-page")
+        .expect("the page was painted");
+    assert_eq!(page.left(), panes_began);
+    assert_eq!(setup.core.take(), [], "nothing is said to the core");
+    // The keys are not input for a program, and Escape leads back.
+    setup.cx.simulate_keystrokes("x escape");
+    assert_eq!(setup.core.take(), []);
+    assert!(!ai_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+}
+
+#[gpui::test]
+fn one_page_stands_in_the_place_of_the_panes_at_a_time(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
+    assert!(settings_shown(&mut setup));
+    assert!(!ai_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("ai-page").is_none());
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    assert!(ai_shown(&mut setup));
+    assert!(!settings_shown(&mut setup));
+
+    // A pane chosen in the sidebar leaves whichever page is shown.
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+    assert!(!ai_shown(&mut setup) && !settings_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+}
+
+#[gpui::test]
+fn the_page_about_ai_says_whether_the_test_interface_is_open(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::AiInfo;
+    let mut setup = open(cx);
+    let open_interface = AiInfo {
+        test_interface: true,
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_info(open_interface, cx)
+    });
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+
+    let shown = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.ai_page().map(|page| page.read(cx).info())
+    });
+    assert_eq!(shown, Some(open_interface));
+}

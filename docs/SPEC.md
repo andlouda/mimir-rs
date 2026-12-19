@@ -296,6 +296,14 @@ Die Zeitleiste übernimmt das Format der Go-Version: eine JSONL-Datei je Sitzung
 
 Die eingebaute KI ist ein gewöhnlicher API-Aufruf an ein Modell deiner Wahl, das über feste Werkzeuge des Kerns Panes und App bedienen darf. Sie ist kein Coding-Agent und ersetzt weder Claude Code noch OpenCode.
 
+**Von Anfang an mitgezogen** (Vorgabe vom 19. Dezember 2026): Die Steuerschnittstelle und ihr MCP-Zugang wachsen mit jeder Funktion mit, statt am Ende nachgerüstet zu werden.
+
+- Jede Funktion, die du mit Maus oder Tastatur auslösen kannst, bekommt mit ihrem Bau ein Werkzeug der Steuerschnittstelle mit einer Stufe. Ein Test hält fest, dass kein Tastenkürzel und kein Knopf ohne Werkzeug bleibt, außer es steht mit Grund auf einer Ausnahmeliste.
+- Der Zugang für Clients außerhalb von Mimir ist `mimir mcp`: ein kleiner Befehl, den ein Agent als MCP-Server startet und der sich mit dem laufenden Mimir über dessen Socket verbindet. Der Umbau "Kern als eigener Prozess" ist dafür nicht nötig.
+- Zwei Schichten, damit der Zugang stabil bleibt (Vorgabe vom 19. Dezember 2026: MCP oder API-Aufrufe, je nachdem, was stabiler und sicherer ist). Die Steuerschnittstelle selbst ist Mimirs eigenes, versioniertes Protokoll auf dem Unix-Socket: wenige Nachrichten, jede mit Test, nur für den eigenen Nutzer erreichbar. Sie ist der Vertrag, an dem Stufen, Isolation und Audit-Log hängen. MCP ist ein dünner Adapter darauf (`mimir mcp`), weil Claude Code und andere Agenten MCP sprechen. Die eingebaute KI und später die Sprachsteuerung rufen die Schnittstelle direkt auf. Ändert sich MCP, ändert sich nur der Adapter.
+- Der Zugang ist aus, bis du ihn auf der KI-Seite einschaltest. Stufen, isolierte Panes und das Audit-Log gelten vom ersten Werkzeug an; ohne sie wird kein Werkzeug freigeschaltet.
+- Sprachsteuerung muss später über denselben Weg gehen: Sie ist ein weiterer Client der Steuerschnittstelle mit denselben Stufen und Regeln, kein eigener Zugang.
+
 **Anbieter:** ein OpenAI-kompatibler Endpunkt (deckt lokale Modelle wie Ollama ab) und die Claude-API. Der Verbindungstest aus v0.8.47 bleibt.
 
 **Werkzeuge der Schnittstelle:** Inbox lesen, Agentenstatus und Zeitleiste abfragen, eine wartende Freigabe erklären, Pane öffnen, schließen oder in den Vordergrund holen, sichtbaren Text eines Panes lesen, Text in ein Pane schreiben, Freigabe beantworten.

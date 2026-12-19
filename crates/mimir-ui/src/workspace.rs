@@ -21,6 +21,7 @@ use mimir_proto::{ErrorCode, Event, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
+use crate::ai_page::{self, AiInfo, AiPage, AiPageEvent};
 use crate::client::CoreClient;
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
@@ -94,6 +95,7 @@ pub fn init(cx: &mut App) {
     terminal::init(cx);
     sidebar::init(cx);
     settings_page::init(cx);
+    ai_page::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
@@ -278,6 +280,10 @@ pub struct Workspace {
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// What the page says about this installation.
     settings_info: SettingsInfo,
+    /// The page about AI, while it is shown in the place of the panes. Of
+    /// the two pages one is shown at a time.
+    ai: Option<(Entity<AiPage>, Subscription)>,
+    ai_info: AiInfo,
     focus_handle: FocusHandle,
 }
 
@@ -320,6 +326,8 @@ impl Workspace {
             _sidebar_events: sidebar_events,
             settings: None,
             settings_info: SettingsInfo::default(),
+            ai: None,
+            ai_info: AiInfo::default(),
             focus_handle: cx.focus_handle(),
         };
         match first {
@@ -380,6 +388,24 @@ impl Workspace {
     pub fn set_settings_info(&mut self, info: SettingsInfo, cx: &mut Context<Self>) {
         self.settings_info = info.clone();
         if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| page.set_info(info, cx));
+        }
+    }
+
+    /// Whether the page about AI is shown in the place of the panes.
+    pub fn ai_shown(&self) -> bool {
+        self.ai.is_some()
+    }
+
+    /// The page about AI, while it is shown.
+    pub fn ai_page(&self) -> Option<&Entity<AiPage>> {
+        self.ai.as_ref().map(|(page, _)| page)
+    }
+
+    /// Tells the workspace what the page about AI says about this run.
+    pub fn set_ai_info(&mut self, info: AiInfo, cx: &mut Context<Self>) {
+        self.ai_info = info;
+        if let Some((page, _)) = &self.ai {
             page.update(cx, |page, cx| page.set_info(info, cx));
         }
     }
@@ -686,6 +712,7 @@ impl Workspace {
             // A pane that gets the keyboard is to be seen: a page in the
             // place of the panes goes.
             self.settings = None;
+            self.ai = None;
             // Another pane than the zoomed one is to be seen.
             if self.zoomed.is_some_and(|zoomed| zoomed != id) {
                 self.zoomed = None;
@@ -700,6 +727,7 @@ impl Workspace {
     /// Shows the page with the settings in the place of the panes. Their
     /// programs run on behind it.
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai = None;
         if self.settings.is_none() {
             let info = self.settings_info.clone();
             let page = cx.new(|cx| SettingsPage::new(info, cx));
@@ -721,12 +749,35 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Goes back from the settings to the panes; the pane that had the
-    /// keyboard has it again.
+    /// Shows the page about AI in the place of the panes.
+    fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        if self.ai.is_none() {
+            let info = self.ai_info;
+            let page = cx.new(|cx| AiPage::new(info, cx));
+            let closed =
+                cx.subscribe_in(&page, window, |this, _, event: &AiPageEvent, window, cx| {
+                    match event {
+                        AiPageEvent::Closed => this.close_settings(window, cx),
+                    }
+                });
+            self.ai = Some((page, closed));
+        }
+        self.drag = None;
+        self.hovered = None;
+        if let Some((page, _)) = &self.ai {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes back from a page to the panes; the pane that had the keyboard
+    /// has it again.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_none() {
+        if self.settings.take().is_none() && self.ai.take().is_none() {
             return;
         }
+        self.ai = None;
         match self.active {
             Some(active) => self.activate(active, window, cx),
             None => self.focus_handle.focus(window, cx),
@@ -1018,6 +1069,7 @@ impl Workspace {
             // There is no inbox yet.
             SidebarEvent::InboxRequested => {}
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
+            SidebarEvent::AiRequested => self.show_ai(window, cx),
         }
     }
 
@@ -1139,7 +1191,7 @@ impl Workspace {
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
         // Behind a page no pane is shown.
-        if self.settings.is_some() {
+        if self.settings.is_some() || self.ai.is_some() {
             return Vec::new();
         }
         match (self.room, self.zoomed) {
@@ -1772,12 +1824,17 @@ impl Render for Workspace {
             .child(panes)
             .child(Arranger { view: cx.entity() });
         // A page takes the place of the panes while it is shown.
-        let main = match &self.settings {
-            Some((page, _)) => div()
+        let page = match (&self.settings, &self.ai) {
+            (Some((page, _)), _) => Some(page.clone().into_any_element()),
+            (None, Some((page, _))) => Some(page.clone().into_any_element()),
+            (None, None) => None,
+        };
+        let main = match page {
+            Some(page) => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(page.clone())
+                .child(page)
                 .into_any_element(),
             None => arrangement.into_any_element(),
         };

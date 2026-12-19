@@ -35,6 +35,9 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Sidebar mit Logo, ziehbarer Breite und Ausblenden; Ziffern und Strg+Shift+Ziffer (vorgezogen am 19. Dezember 2026 auf Wunsch des Nutzers; die Agentendaten folgen in Meilenstein 3)
 - [x] Panes minimieren und zurückholen; ein Pane auf das ganze Fenster; Knöpfe in der Kopfzeile (vorgezogen aus Meilenstein 6)
 - [ ] Eingabe ohne spürbare Verzögerung: Ziel aus der Spezifikation mit `e2e/latency.sh` nachgewiesen
+- [ ] Steuerschnittstelle als Funktion des Programms: Stufen 1 bis 4 im Kern geprüft, Merkmal "isoliert" je Pane, Audit-Log (nur Metadaten), Schalter auf der KI-Seite (vorgezogen aus Meilenstein 5, Vorgabe vom 19. Dezember 2026)
+- [ ] `mimir mcp`: MCP-Server über Standard-Ein- und -Ausgabe, verbunden mit dem laufenden Mimir; Werkzeuge für alles, was es bis dahin gibt (Panes auflisten, lesen, öffnen, teilen, minimieren, zurückholen, ganzes Fenster, schließen, Text einfügen, Eingabetaste); Leitfaden in den Server-Hinweisen
+- [ ] Test: Jede auslösbare Funktion hat ein Werkzeug oder steht mit Grund auf der Ausnahmeliste
 - [ ] Offenlegung auf der Einstellungsseite: welche Dateien Mimir schreibt, mit Pfad und Art des Inhalts; Test, dass Terminal-Inhalt in keiner davon und in keiner Meldung des Programms steht
 - [x] Anordnung der Panes, minimierte Panes und Breite der Sidebar überstehen einen Neustart von Mimir (`layout.json` im Zustandsverzeichnis; die Panes sind darin nach ihrer tmux-Sitzung benannt, bis es die Sitzungsliste als Einträge gibt)
 - [ ] Host-Schnittstelle in `mimir-core` definieren; lokale Implementierung (PTY) dahinter (Nachtrag vom 19. Dezember 2026)

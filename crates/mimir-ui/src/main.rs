@@ -16,6 +16,7 @@ use mimir_core::{Core, CoreOptions};
 use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
+use mimir_ui::ai_page::AiInfo;
 use mimir_ui::client::CoreClient;
 use mimir_ui::layout::{layout_path, Layout};
 use mimir_ui::settings_page::SettingsInfo;
@@ -321,6 +322,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
             workspace.update(cx, |workspace, cx| {
                 workspace.set_settings_info(settings_info, cx);
+                workspace.set_ai_info(
+                    AiInfo {
+                        test_interface: test_position.is_some(),
+                    },
+                    cx,
+                );
                 // Before the core has answered for the first pane.
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
