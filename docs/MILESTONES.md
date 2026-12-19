@@ -52,9 +52,9 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 **Fertig, wenn:** Abnahmetests 1 bis 5 über SSH bestehen und eine Sitzung App-Neustart und Verbindungsabbruch übersteht.
 
 - [ ] SSH-Profile (Datei), Import von `ssh_profiles.json` und `known_hosts` der Go-Version
-- [ ] SSH-Profile anlegen und bearbeiten als ganze Seite im Platz der Panes, nicht als Dialog (Wunsch des Nutzers vom 19. Dezember 2026; SSH war die meistgenutzte Funktion der Go-Version); Eintrag "SSH" in der Sidebar über "KI"
+- [x] SSH-Profile anlegen und bearbeiten als ganze Seite im Platz der Panes, nicht als Dialog (Wunsch des Nutzers vom 19. Dezember 2026; SSH war die meistgenutzte Funktion der Go-Version); Eintrag "SSH" in der Sidebar über "KI" (`crates/mimir-ui/tests/ssh_page.rs`, `workspace.rs`; am gebauten Programm mit echten Tasten geprüft, `target/m2/ssh-app-run.sh`)
 - [ ] Alle SSH-Funktionen der Go-Version nach der Liste in `docs/GO-ABGLEICH.md` (Abschnitt "SSH: vollständige Liste"); jede Zeile dort ist abgehakt oder begründet anders gelöst
-- [ ] Weg 1: System-OpenSSH im PTY, ControlMaster als Seitenkanal
+- [x] Weg 1: System-OpenSSH im PTY, ControlMaster als Seitenkanal (`crates/mimir-core/tests/ssh.rs` gegen einen privaten `sshd`; Probe 9. Der Seitenkanal ist im Kern gebaut und geprüft; Upload und Lesen sind noch an keine Funktion des Fensters angeschlossen)
 - [ ] Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort, Host-Schlüssel-Bestätigung
 - [ ] Jump Hosts, lokale und entfernte Port-Weiterleitung (Kern; Oberfläche in Meilenstein 6)
 - [ ] Persistenz-Modus je Profil: tmux (Standard) oder nackt

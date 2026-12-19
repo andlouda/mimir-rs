@@ -17,7 +17,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, SharedString, Style, Subscription,
     TextAlign, TextRun, Window,
 };
-use mimir_proto::{ErrorCode, Event, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
@@ -333,6 +333,9 @@ pub struct Workspace {
     /// What the sidebar calls the host of a pane that is not on this
     /// machine.
     pane_hosts: HashMap<PaneId, String>,
+    /// The panes that stay although their program has ended, and how it
+    /// ended.
+    ended: HashMap<PaneId, Exit>,
     focus_handle: FocusHandle,
 }
 
@@ -382,6 +385,7 @@ impl Workspace {
             ssh_shown: false,
             profiles: Vec::new(),
             pane_hosts: HashMap::new(),
+            ended: HashMap::new(),
             ai: None,
             ai_info: AiInfo::default(),
             focus_handle: cx.focus_handle(),
@@ -525,9 +529,20 @@ impl Workspace {
     /// the pane is if the program set none.
     pub fn pane_label(&self, pane: PaneId) -> Option<String> {
         let title = self.panes.get(&pane)?.title.as_deref().map(str::trim);
-        Some(match title {
+        let label = match title {
             Some(title) if !title.is_empty() => title.to_owned(),
             _ => t!("pane.shell").into_owned(),
+        };
+        // A pane that stays although its program has ended says so.
+        Some(match self.ended.get(&pane) {
+            Some(Exit::Code(code)) => {
+                t!("pane.ended_code", title = label, code = code).into_owned()
+            }
+            Some(Exit::Signal(signal)) => {
+                t!("pane.ended_signal", title = label, signal = signal).into_owned()
+            }
+            Some(Exit::Unknown) => t!("pane.ended", title = label).into_owned(),
+            None => label,
         })
     }
 
@@ -604,11 +619,21 @@ impl Workspace {
             }
             // Neither a sound nor a flash yet.
             Event::Bell { .. } => {}
-            Event::PaneExited { pane, .. } => {
-                // A pane whose program has ended has nothing left to do.
-                if self.panes.contains_key(&pane) {
-                    drop(self.client.send(Request::ClosePane { pane }));
+            Event::PaneExited { pane, exit } => {
+                if !self.panes.contains_key(&pane) {
+                    return;
                 }
+                // A connection that ended badly leaves its pane: what ssh
+                // said there is the only place that says why, and it must
+                // not vanish with the pane. The user closes it.
+                if self.pane_hosts.contains_key(&pane) && exit != Exit::Code(0) {
+                    self.ended.insert(pane, exit);
+                    self.update_sidebar(cx);
+                    cx.notify();
+                    return;
+                }
+                // A pane whose program has ended has nothing left to do.
+                drop(self.client.send(Request::ClosePane { pane }));
             }
             Event::PaneClosed { pane } => self.remove_pane(pane, window, cx),
         }
@@ -763,6 +788,7 @@ impl Workspace {
         self.minimized.retain(|entry| entry.pane != id);
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
+        self.ended.remove(&id);
         if self.zoomed == Some(id) {
             self.zoomed = None;
         }
@@ -1020,12 +1046,13 @@ impl Workspace {
     /// Opens a pane with a shell on the host of a profile. What `ssh` asks
     /// on the way is asked in that pane.
     fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let label = self
-            .profiles
-            .iter()
-            .find(|profile| profile.id == id)
-            .map(|profile| profile.label())
-            .unwrap_or_default();
+        let profile = self.profiles.iter().find(|profile| profile.id == id);
+        let label = profile.map(|profile| profile.label()).unwrap_or_default();
+        // The profile asks for sessions that outlive the connection. That
+        // is not built yet, and nobody is to rely on it in the meantime.
+        if profile.is_some_and(|profile| profile.tmux) {
+            self.notice = Some(t!("notice.ssh_without_tmux").into_owned());
+        }
         let Some(page) = self.ssh_page().cloned() else {
             return;
         };

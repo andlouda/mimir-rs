@@ -92,6 +92,9 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
         .map(|home| home.join(".ssh"));
+    if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
+        ssh.config = Some(config.clone());
+    }
     let data_directory = core_options.data.clone();
     let ssh_sockets = core_options
         .ssh

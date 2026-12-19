@@ -649,6 +649,17 @@ fn values_that_ssh_would_read_as_something_else_are_refused() {
         assert!(matches!(refused, Err(HostError::Invalid(_))), "{what}");
     }
 
+    // A directory so deep that `ssh` could not make the socket in it: said
+    // here, instead of a connection that fails without a pane to say why.
+    let deep = SshClient {
+        control_directory: format!("/run/user/1000/{}", "x".repeat(60)).into(),
+        ..client()
+    };
+    match SshHost::new(good.clone(), deep) {
+        Err(HostError::Invalid(why)) => assert!(why.contains("too long"), "{why}"),
+        other => panic!("{:?}", other.err()),
+    }
+
     // A directory for the control sockets that ssh would take apart.
     for directory in [
         "/tmp/with space",
@@ -878,4 +889,46 @@ async fn a_core_without_a_place_for_connections_refuses_panes_on_hosts() {
         ),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn the_socket_of_a_connection_may_be_as_long_as_ssh_takes_and_no_longer() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // `ssh` takes a path of at most 90 bytes for the socket of a shared
+    // connection (probe 9). The directory is made exactly so deep that the
+    // socket gets there.
+    let name_of_socket = 16 + 1 + 16;
+    let room = mimir_core::ssh::MAX_SOCKET_PATH - 1 - name_of_socket;
+    let base = server.path("control");
+    let base_length = base.as_os_str().len();
+    if base_length + 2 > room {
+        eprintln!("skipped: the temporary directory is too deep already");
+        return;
+    }
+    let deepest = base.join("x".repeat(room - base_length - 1));
+    std::fs::create_dir(&deepest).unwrap();
+    std::fs::set_permissions(&deepest, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let at_the_limit = SshClient {
+        control_directory: deepest.clone(),
+        ..server.client()
+    };
+    let one_more = SshClient {
+        control_directory: base.join("x".repeat(room - base_length)),
+        ..server.client()
+    };
+
+    let host = SshHost::new(server.profile(), at_the_limit).expect("it fits exactly");
+    connect(&host).await;
+    assert_eq!(
+        host.run(&words(&["echo", "at the limit"])).await.unwrap(),
+        b"at the limit\n"
+    );
+    host.disconnect().await;
+
+    assert!(matches!(
+        SshHost::new(server.profile(), one_more),
+        Err(HostError::Invalid(_))
+    ));
 }

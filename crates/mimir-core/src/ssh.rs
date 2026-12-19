@@ -43,6 +43,10 @@ const PERSIST: &str = "60";
 const CHECK_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a command or a file over the side channel may take.
 const SIDE_PATIENCE: Duration = Duration::from_secs(30);
+/// The longest path `ssh` takes for the socket of a shared connection. A
+/// Unix socket has room for 107 bytes, and `ssh` makes the socket under a
+/// longer name first (probe 9: 90 bytes work, 91 do not).
+pub const MAX_SOCKET_PATH: usize = 90;
 /// The most a command or a file may give back.
 pub const MAX_OUTPUT: usize = 1 << 20;
 /// The largest file that is put on a host.
@@ -155,6 +159,7 @@ impl SshHost {
         // the connection that was made before the change.
         let mut how = std::collections::hash_map::DefaultHasher::new();
         (
+            &profile.id,
             &profile.host,
             profile.port,
             &profile.user,
@@ -162,8 +167,18 @@ impl SshHost {
             &profile.key_path,
         )
             .hash(&mut how);
-        let name = format!("{}-{:016x}", profile.id, how.finish());
+        // Short, because `ssh` takes only a short path: the start of the id
+        // for whoever looks into the directory, the rest is in the hash.
+        let start: String = profile.id.chars().take(16).collect();
+        let name = format!("{start}-{:016x}", how.finish());
         let socket = option_path(&client.control_directory.join(name))?;
+        if socket.len() > MAX_SOCKET_PATH {
+            return Err(invalid(format!(
+                "the path for the socket of the connection is too long for ssh \
+                 ({} bytes, at most {MAX_SOCKET_PATH})",
+                socket.len()
+            )));
+        }
         Ok(Self {
             profile,
             client,

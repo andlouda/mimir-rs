@@ -351,3 +351,23 @@ fn the_socket_of_mimirs_own_tmux_is_where_tmux_puts_it() {
         PathBuf::from("/run/user/1000/tmux-1000/mimir")
     );
 }
+
+#[test]
+fn a_test_can_give_ssh_a_configuration_of_its_own() {
+    let expected = Options {
+        test_ssh_config: Some(PathBuf::from("/work/ssh/config")),
+        ..Options::default()
+    };
+    assert_eq!(
+        arguments(&["--test-ssh-config", "/work/ssh/config"]),
+        Ok(Command::Run(expected.clone()))
+    );
+    assert_eq!(
+        arguments(&["--test-ssh-config=/work/ssh/config"]),
+        Ok(Command::Run(expected))
+    );
+    assert_eq!(
+        arguments(&["--test-ssh-config"]),
+        Err("--test-ssh-config".to_owned())
+    );
+}

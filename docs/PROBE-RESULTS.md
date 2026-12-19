@@ -785,6 +785,24 @@ Entscheidung:
 - Der Seitenkanal läuft immer mit `ProxyCommand=false`: Nur eine Sitzung im Terminal stellt eine Verbindung her, weil der Nutzer nur dort sieht, was gefragt wird.
 - `ControlPersist` steht auf 60 Sekunden: Eine Verbindung, die niemand nutzt, bleibt nicht lange offen.
 
+### Zweiter Nachtrag am selben Tag: Der Pfad des Sockets darf höchstens 90 Bytes lang sein
+
+Aufgefallen am gebauten Programm im Testbildschirm (`target/m2/ssh-app-run.sh`): "Verbinden" öffnete kein Pane, obwohl alle Tests bestanden. Das Arbeitsverzeichnis des Skripts war tief, der Pfad des Sockets 109 Bytes lang, `ssh` endete sofort, und das Fenster schloss das Pane, wie es jedes Pane schließt, dessen Programm endet. Gemessen mit `target/m2/ssh-probe4.sh`:
+
+| Länge von `ControlPath` | Ergebnis |
+| --- | --- |
+| 86 bis 90 Bytes | Verbindung steht |
+| 91 bis 107 Bytes | `unix_listener: path ... too long for Unix domain socket` |
+| 108 Bytes | `ControlPath too long` |
+
+Ein Unix-Socket fasst 107 Bytes, und `ssh` legt den Socket zuerst unter einem um 17 Zeichen längeren Namen an.
+
+Entscheidung:
+
+- Der Name des Sockets ist kurz (16 Zeichen der Profil-ID, ein Strich, 16 Zeichen Prüfwert über ID und Verbindungsdaten), und `SshHost::new` lehnt einen Pfad über 90 Bytes mit einer klaren Meldung ab. Ein Test verbindet genau an der Grenze.
+- Ein Pane auf einem Host, dessen `ssh` mit einem Fehler endet, bleibt stehen und sagt in Kopfzeile und Sidebar, wie es endete: Was `ssh` dort geschrieben hat, ist die einzige Stelle, die den Grund nennt. Nur ein Ende mit 0 schließt das Pane wie ein lokales.
+- Neue Wege werden weiter am gebauten Programm mit echten Tasten geprüft; die Tests allein hätten das nicht gezeigt.
+
 ### Noch offen
 
 - Verhalten bei Abbruch der Verbindung (Lebenszeichen, Wiederaufnahme der tmux-Sitzung), Jump Host, Passwort-Anmeldung über die eingebaute Bibliothek, Hosts mit anderer Login-Shell (zsh, fish).

@@ -27,6 +27,9 @@ pub struct Options {
     /// Test mode: where on the screen the window opens, as far as the
     /// window system lets a program decide (X11 does, Wayland does not).
     pub test_position: Option<(u32, u32)>,
+    /// Test mode: the configuration file `ssh` reads in the place of the
+    /// user's own, so that a test touches nothing of the user's SSH files.
+    pub test_ssh_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,9 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 });
             }
             "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
+            "--test-ssh-config" => {
+                options.test_ssh_config = Some(PathBuf::from(value_of(name)?));
+            }
             "--test-position" => {
                 let value = value_of(name)?;
                 let position = value.split_once(',').and_then(|(x, y)| {

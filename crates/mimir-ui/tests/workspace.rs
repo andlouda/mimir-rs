@@ -2915,3 +2915,101 @@ fn the_panes_of_a_host_leave_the_sidebar_with_the_last_of_them(cx: &mut TestAppC
     assert_eq!(hosts.len(), 1, "{hosts:?}");
     assert_eq!(hosts[0].1, [1, 2]);
 }
+
+/// Opens the page "SSH" and connects to the one profile there is. The new
+/// pane is pane 3.
+fn connect_to_build_box(setup: &mut Setup) {
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-connect-0");
+    setup.announce(3);
+    setup.core.take();
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_whose_connection_failed_stays_and_says_how_it_ended(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::Output {
+        pane: PaneId(3),
+        bytes: b"dev@10.0.0.5: Permission denied (publickey).\r\n".to_vec(),
+    });
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(255),
+    });
+
+    // Nothing is closed: what ssh said is the only place that says why.
+    assert_eq!(setup.core.take(), []);
+    assert!(setup.pane_bounds(3).size.width > px(0.));
+    assert!(setup.row(3, 0).contains("Permission denied"));
+    // The sidebar says that it has ended, and how.
+    let (rows, _) = sidebar_of(&mut setup);
+    let label = &rows.iter().find(|(pane, _)| *pane == 3).expect("listed").1;
+    assert!(label.contains("255"), "{label}");
+    // Closing it is the user's, with the key for it.
+    setup.cx.dispatch_action(ClosePane);
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_that_was_left_in_good_order_closes_like_any_other(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(0),
+    });
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+}
+
+#[gpui::test]
+fn a_local_pane_whose_program_failed_still_closes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(2),
+        exit: Exit::Code(1),
+    });
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(2) }]);
+}
+
+#[gpui::test]
+fn a_profile_that_asks_for_tmux_on_the_host_is_told_that_this_is_not_there_yet(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    // `tmux` is on for a new profile, and the page says what that is for.
+    assert!(build_box().tmux);
+
+    connect_to_build_box(&mut setup);
+
+    // Until sessions are kept on the host, nobody is to rely on it.
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    let notice = notice.expect("the user is told");
+    assert!(notice.contains("tmux"), "{notice}");
+}
+
+#[gpui::test]
+fn a_profile_without_tmux_connects_without_a_word(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(SshProfile {
+        tmux: false,
+        ..build_box()
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    press(&mut setup, "ssh-connect-0");
+    setup.announce(3);
+
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    assert_eq!(notice, None);
+}
