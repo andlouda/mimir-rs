@@ -1,0 +1,427 @@
+#!/usr/bin/python3 -I
+"""Acceptance tests of docs/SPEC.md against the running program.
+
+Runs inside a private X11 or Wayland server (see e2e/run.sh). Talks to the
+program through its test socket, moves the real pointer and presses real
+keys through e2e/input-helper.py, and reads the clipboard as a separate
+client through probe/clipboard-helper.py. Prints one line per check and
+exits with 1 if a check failed.
+"""
+
+import argparse
+import json
+import math
+import os
+import socket
+import subprocess
+import sys
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PYTHON = "/usr/bin/python3"
+INPUT_HELPER = os.path.join(REPO, "e2e", "input-helper.py")
+CLIPBOARD_HELPER = os.path.join(REPO, "probe", "clipboard-helper.py")
+COLUMNS = 80
+ROWS = 24
+
+
+class Failure(Exception):
+    """A check that did not hold; the message says what was seen."""
+
+
+class Mimir:
+    """The test socket of the program."""
+
+    def __init__(self, path, patience):
+        deadline = time.monotonic() + patience
+        while True:
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self.socket.connect(path)
+                break
+            except OSError as error:
+                self.socket.close()
+                if time.monotonic() > deadline:
+                    raise Failure(f"no test socket at {path}: {error}")
+                time.sleep(0.2)
+        self.socket.settimeout(30)
+        self.stream = self.socket.makefile("rwb")
+
+    def ask(self, **request):
+        self.stream.write(json.dumps(request).encode() + b"\n")
+        self.stream.flush()
+        line = self.stream.readline()
+        if not line:
+            raise Failure(f"the program closed the test socket after {request['type']}")
+        return json.loads(line)
+
+    def must(self, **request):
+        response = self.ask(**request)
+        if response["type"] == "error":
+            raise Failure(f"{request['type']} failed: {response['message']}")
+        return response
+
+    def first_pane(self, patience=30):
+        deadline = time.monotonic() + patience
+        while time.monotonic() < deadline:
+            panes = self.must(type="list_panes")["panes"]
+            if panes:
+                return panes[0]
+            time.sleep(0.2)
+        raise Failure("the program opened no pane")
+
+    def geometry(self, pane, patience=30):
+        """Where the grid of the pane is; waits until it has been painted."""
+        deadline = time.monotonic() + patience
+        while True:
+            response = self.ask(type="pane_geometry", pane=pane)
+            if response["type"] == "pane_geometry":
+                return response
+            if time.monotonic() > deadline:
+                raise Failure(f"no geometry for pane {pane}: {response}")
+            time.sleep(0.2)
+
+    def window(self):
+        return self.must(type="window_info")
+
+    def type(self, pane, text):
+        self.must(type="input", pane=pane, bytes=list(text.encode()))
+
+    def screen(self, pane):
+        return self.must(type="read_pane", pane=pane, scope="screen")["text"]
+
+    def wait_for(self, what, condition, patience=30):
+        """Polls `condition` until it returns something true."""
+        deadline = time.monotonic() + patience
+        while True:
+            value = condition()
+            if value:
+                return value
+            if time.monotonic() > deadline:
+                raise Failure(f"waited {patience} s for {what}")
+            time.sleep(0.1)
+
+
+class Desktop:
+    """The private server: real input and an independent view of the clipboard."""
+
+    def __init__(self, kind, work):
+        self.kind = kind
+        self.work = work
+        self.prefix = "x" if kind == "x11" else "wl"
+        self.text_type = "UTF8_STRING" if kind == "x11" else "text/plain;charset=utf-8"
+        self.serving = []
+
+    def _run(self, helper, *arguments, timeout=180):
+        command = [PYTHON, "-I", helper, *[str(argument) for argument in arguments]]
+        done = subprocess.run(command, capture_output=True, timeout=timeout)
+        if done.returncode != 0:
+            raise Failure(
+                f"{os.path.basename(helper)} {arguments[0]} failed with {done.returncode}: "
+                f"{done.stderr.decode(errors='replace').strip()}"
+            )
+        return done.stdout
+
+    def pointer(self, *steps):
+        self._run(INPUT_HELPER, f"{self.prefix}-pointer", *steps)
+
+    def hold_until(self, steps, done, what, patience):
+        """Runs pointer steps that end with a button down and keeps it down
+        until `done` says so. One call of the helper: under Wayland a virtual
+        pointer cannot hold a button beyond the call that made it. The helper
+        releases what it holds when it is told to stop.
+        """
+        command = [PYTHON, "-I", INPUT_HELPER, f"{self.prefix}-pointer"]
+        command += [str(step) for step in steps]
+        command += ["wait", str(int(patience * 1000) + 60000)]
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + patience
+        try:
+            while not done():
+                if process.poll() is not None:
+                    raise Failure(
+                        f"the pointer helper ended early: {process.stderr.read().decode().strip()}"
+                    )
+                if time.monotonic() > deadline:
+                    raise Failure(f"waited {patience} s for {what}")
+                time.sleep(0.1)
+        finally:
+            process.terminate()
+            process.wait(timeout=30)
+
+    def keys(self, *arguments):
+        self._run(INPUT_HELPER, f"{self.prefix}-key", *arguments)
+
+    def clipboard(self, selection):
+        """The content of a selection as another program gets it."""
+        out = os.path.join(self.work, f"{selection}.out")
+        if os.path.exists(out):
+            os.remove(out)
+        self._run(
+            CLIPBOARD_HELPER, f"{self.prefix}-paste", "--selection", selection,
+            "--type", self.text_type, "--wait-ms", "5000", "--out", out,
+        )
+        with open(out, "rb") as file:
+            return file.read()
+
+    def offer(self, data):
+        """Puts `data` into the clipboard as another program would."""
+        source = os.path.join(self.work, "offer.txt")
+        ready = os.path.join(self.work, "offer.ready")
+        with open(source, "wb") as file:
+            file.write(data)
+        if os.path.exists(ready):
+            os.remove(ready)
+        process = subprocess.Popen(
+            [PYTHON, "-I", CLIPBOARD_HELPER, f"{self.prefix}-copy", "--type", self.text_type,
+             "--file", source, "--hold-ms", "120000", "--ready-file", ready],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        self.serving.append(process)
+        deadline = time.monotonic() + 20
+        while not os.path.exists(ready):
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise Failure(f"cannot offer clipboard content: {process.stderr.read().decode()}")
+            time.sleep(0.1)
+
+    def close(self):
+        for process in self.serving:
+            process.terminate()
+            process.wait()
+
+
+class Run:
+    def __init__(self, arguments):
+        self.work = arguments.work
+        self.mimir = Mimir(arguments.socket, 60)
+        self.desktop = Desktop(arguments.kind, arguments.work)
+        self.kind = arguments.kind
+        self.origin = (arguments.window_x, arguments.window_y)
+        self.failed = 0
+        self.pane = self.mimir.first_pane()
+
+    def check(self, name, action):
+        started = time.monotonic()
+        try:
+            detail = action() or ""
+            verdict = "PASS"
+        except Failure as failure:
+            detail = str(failure)
+            verdict = "FAIL"
+            self.failed += 1
+        except subprocess.TimeoutExpired as expired:
+            detail = f"timed out: {expired.cmd[2:4]}"
+            verdict = "FAIL"
+            self.failed += 1
+        seconds = time.monotonic() - started
+        print(f"{verdict}  {self.kind:<7}  {name:<46}  {detail}  ({seconds:.1f} s)", flush=True)
+        return verdict == "PASS"
+
+    # Where things are on the screen.
+
+    def cell(self, row, column):
+        """The middle of a cell of the pane in screen coordinates."""
+        geometry = self.mimir.geometry(self.pane)
+        x = self.origin[0] + geometry["x"] + (column + 0.5) * geometry["cell_width"]
+        y = self.origin[1] + geometry["y"] + (row + 0.5) * geometry["line_height"]
+        return f"{round(x)},{round(y)}"
+
+    def rows_of(self, line):
+        """How many rows a line takes in a grid of COLUMNS columns."""
+        return max(1, math.ceil(len(line) / COLUMNS))
+
+    def prompt_row(self):
+        """The row of the screen on which the last line of the pane starts."""
+        geometry = self.mimir.geometry(self.pane)
+        if geometry["history"] > 0:
+            lines = self.mimir.screen(self.pane).split("\n")
+            return geometry["rows"] - self.rows_of(lines[-1])
+        lines = self.mimir.screen(self.pane).split("\n")
+        return sum(self.rows_of(line) for line in lines[:-1])
+
+    def expect_clipboard(self, expected, what):
+        for selection in ("clipboard", "primary"):
+            got = self.desktop.clipboard(selection)
+            if got != expected:
+                dump = os.path.join(self.work, f"{what}-{selection}.got")
+                with open(dump, "wb") as file:
+                    file.write(got)
+                raise Failure(
+                    f"{selection}: expected {len(expected)} bytes, got {len(got)} (kept in {dump})"
+                )
+        own = self.mimir.must(type="read_clipboard")["text"]
+        if own is None or own.encode() != expected:
+            raise Failure("the program itself reports another clipboard content")
+
+    # The steps.
+
+    def prepare(self):
+        """A pane of exactly 80 by 24 cells with a prompt."""
+        geometry = self.mimir.geometry(self.pane)
+        width = int(COLUMNS * geometry["cell_width"] + geometry["cell_width"] / 2)
+        height = int(geometry["y"] + ROWS * geometry["line_height"] + geometry["line_height"] / 2)
+        self.mimir.must(type="resize_window", width=width, height=height)
+
+        def sized():
+            now = self.mimir.geometry(self.pane)
+            return (now["columns"], now["rows"]) == (COLUMNS, ROWS)
+
+        self.mimir.wait_for("a grid of 80 by 24", sized)
+        self.mimir.wait_for("the prompt", lambda: self.mimir.screen(self.pane).endswith("$"))
+        # A click gives the window the keyboard where focus follows a click.
+        self.desktop.pointer("move", self.cell(ROWS - 1, COLUMNS - 1), "press", 1, "release", 1)
+        return f"window {width} by {height} pixels"
+
+    def test_1(self):
+        """300 characters of command line in 80 columns: copied as one line."""
+        command = "".join(chr(ord("a") + index % 26) for index in range(300))
+        self.mimir.type(self.pane, "clear\r")
+        self.mimir.wait_for("an empty screen", lambda: self.mimir.screen(self.pane) == "$")
+        # The first character comes from the real keyboard: under Wayland a
+        # program may only set a selection after a real key press.
+        self.desktop.keys("type", command[0])
+        self.mimir.wait_for(
+            "the typed key", lambda: self.mimir.screen(self.pane) == "$ " + command[0]
+        )
+        self.mimir.type(self.pane, command[1:])
+        self.mimir.wait_for(
+            "the command line", lambda: self.mimir.screen(self.pane) == "$ " + command
+        )
+        last = 2 + len(command) - 1
+        self.desktop.pointer(
+            "move", self.cell(0, 2), "press", 1,
+            "move", self.cell(last // COLUMNS, last % COLUMNS), "--steps", 25, "--step-ms", 8,
+            "wait", 200, "release", 1,
+        )
+        self.expect_clipboard(command.encode(), "test-1")
+        # Leave a fresh prompt.
+        self.mimir.type(self.pane, "\x03")
+        return "300 bytes on one line in clipboard and primary"
+
+    def test_2_drag(self):
+        """5,000 lines of output selected by dragging into the scrollback."""
+        lines = [f"{index:05d} | äöü ✓ → │ {'x' * (10 + (index * 7) % 150)}" for index in range(5000)]
+        fixture = os.path.join(self.work, "lines.txt")
+        with open(fixture, "w", encoding="utf-8", newline="") as file:
+            file.write("\n".join(lines) + "\n")
+        expected = "\n".join(lines).encode()
+        # `clear` also empties the scrollback, so the output starts at its top.
+        # Enter comes from the real keyboard: that is where the program
+        # notes the start of a command's output.
+        self.mimir.type(self.pane, f"clear; cat {fixture}")
+        self.mimir.wait_for(
+            "the typed command", lambda: self.mimir.screen(self.pane).endswith("lines.txt")
+        )
+        self.desktop.keys("key", "Return")
+        ending = lines[-1] + "\n$"
+        self.mimir.wait_for(
+            "the end of the output", lambda: self.mimir.screen(self.pane).endswith(ending), 120
+        )
+        geometry = self.mimir.geometry(self.pane)
+        history = geometry["history"]
+        # From the last cell of the last output row to far above the pane;
+        # the view scrolls by itself while the pointer stays there.
+        above = f"{self.origin[0] + 40},{max(0, self.origin[1] - 400)}"
+        started = time.monotonic()
+        self.desktop.hold_until(
+            ["move", self.cell(self.prompt_row() - 1, COLUMNS - 1), "press", 1,
+             "move", above, "--steps", 20, "--step-ms", 8],
+            lambda: self.mimir.geometry(self.pane)["display_offset"] == history,
+            "the top of the scrollback",
+            240,
+        )
+        seconds = time.monotonic() - started
+        time.sleep(0.5)
+        self.expect_clipboard(expected, "test-2-drag")
+        return f"{len(expected)} bytes identical; {history} rows scrolled in {seconds:.0f} s"
+
+    def test_2_command(self):
+        """The same 5,000 lines through "copy output of the last command"."""
+        with open(os.path.join(self.work, "lines.txt"), "rb") as file:
+            expected = file.read().rstrip(b"\n")
+        # Something else in the clipboard, so that the result is new.
+        self.desktop.offer(b"not the output")
+        # After the drag the pointer is above the window, and without a
+        # window manager the keys go to the window under the pointer.
+        self.desktop.pointer("move", self.cell(5, 5))
+        # A key press brings the live screen back; End only moves the cursor.
+        self.desktop.keys("key", "End")
+        self.mimir.wait_for(
+            "the live screen", lambda: self.mimir.geometry(self.pane)["display_offset"] == 0
+        )
+        # The menu opens at the pointer; its third entry is this command.
+        geometry = self.mimir.geometry(self.pane)
+        x = round(self.origin[0] + geometry["x"] + 80)
+        y = round(self.origin[1] + geometry["y"] + 60)
+        entry = f"{x + 30},{y + 1 + 4 + 2 * 26 + 13}"
+        self.desktop.pointer(
+            "move", f"{x},{y}", "press", 3, "release", 3, "wait", 300,
+            "move", entry, "--steps", 5, "--step-ms", 10, "press", 1, "release", 1,
+        )
+
+        def copied():
+            return self.mimir.must(type="read_clipboard")["text"] not in (None, "not the output")
+
+        self.mimir.wait_for("the copy", copied)
+        got = self.desktop.clipboard("clipboard")
+        if got != expected:
+            dump = os.path.join(self.work, "test-2-command.got")
+            with open(dump, "wb") as file:
+                file.write(got)
+            raise Failure(f"expected {len(expected)} bytes, got {len(got)} (kept in {dump})")
+        self.mimir.type(self.pane, "\x03")
+        return f"{len(expected)} bytes identical"
+
+    def test_5(self):
+        """40 pasted lines: nothing runs before Enter."""
+        marks = os.path.join(self.work, "marks")
+        os.makedirs(marks, exist_ok=True)
+        for name in os.listdir(marks):
+            os.remove(os.path.join(marks, name))
+        text = "".join(f"touch {marks}/{index:02d}\n" for index in range(40))
+        self.mimir.type(self.pane, "clear\r")
+        self.mimir.wait_for("an empty screen", lambda: self.mimir.screen(self.pane) == "$")
+        self.desktop.offer(text.encode())
+        self.desktop.pointer("move", self.cell(5, 5), "press", 1, "release", 1)
+        self.desktop.keys("chord", "ctrl+shift+v")
+        self.mimir.wait_for(
+            "the pasted text on the screen",
+            lambda: f"touch {marks}/39" in self.mimir.screen(self.pane).replace("\n", ""),
+        )
+        time.sleep(1.5)
+        if os.listdir(marks):
+            raise Failure(f"{len(os.listdir(marks))} of the pasted lines ran before Enter")
+        self.desktop.keys("key", "Return")
+        self.mimir.wait_for("the 40 commands", lambda: len(os.listdir(marks)) == 40, 30)
+        if sorted(os.listdir(marks)) != [f"{index:02d}" for index in range(40)]:
+            raise Failure(f"unexpected marks: {sorted(os.listdir(marks))}")
+        return "nothing ran before Enter, all 40 lines after it"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--kind", choices=["x11", "wayland"], required=True)
+    parser.add_argument("--socket", required=True, help="the test socket of the program")
+    parser.add_argument("--work", required=True, help="directory for fixtures and results")
+    parser.add_argument("--window-x", type=int, default=0)
+    parser.add_argument("--window-y", type=int, default=0)
+    arguments = parser.parse_args()
+
+    try:
+        run = Run(arguments)
+    except Failure as failure:
+        print(f"FAIL  {arguments.kind:<7}  start  {failure}", flush=True)
+        return 1
+    try:
+        if run.check("pane of 80 by 24 cells", run.prepare):
+            run.check("test 1: 300 characters by dragging", run.test_1)
+            run.check("test 2: 5000 lines by dragging", run.test_2_drag)
+            run.check("test 2: 5000 lines by command", run.test_2_command)
+            run.check("test 5: 40 pasted lines", run.test_5)
+    finally:
+        run.desktop.close()
+    return 1 if run.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

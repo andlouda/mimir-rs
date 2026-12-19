@@ -1,0 +1,61 @@
+# e2e: Eingabe für die Gesamt-App-Tests
+
+`input-helper.py` schickt echte Maus- und Tastatureingaben an einen eigenen Testserver: an einen Xvfb über die Erweiterung XTEST, an ein labwc ohne Bildschirm über einen virtuellen Zeiger und eine virtuelle Tastatur. Es ersetzt `xdotool` und `wtype`, die auf dem Entwicklungsrechner fehlen, und braucht nur Python 3.11 ohne Zusatzpakete. Die Server startet `probe/headless.sh`.
+
+## Sicherheitsregel
+
+Die Sitzung des Nutzers (`:0`, `wayland-0` unter `/run/user`) darf nie künstliche Eingaben bekommen.
+
+- `DISPLAY=:0` und jeder Wayland-Socket unter `/run/user` werden immer abgelehnt, auch mit Schalter.
+- X-Displays unter `:90` und Wayland-Sockets außerhalb von `target/` und `/tmp` werden abgelehnt, solange `--i-know-this-is-a-test-server` fehlt.
+- Bei Wayland entscheidet der Ort des Sockets, nicht sein Name: Auch ein eigenes labwc nennt seinen Socket `wayland-0`.
+- Immer mit leerer Umgebung aufrufen, wie es `run` aus `probe/headless.sh` tut. Ablehnung endet mit Status 4 und einer Zeile Begründung.
+
+## Aufruf
+
+```sh
+. probe/headless.sh        # danach W setzen, prepare_work_dir, start_x11 oder start_wayland
+input() { run timeout 60 "$PY" -I "$REPO/e2e/input-helper.py" "$@" 2>>"$W/helper.log"; }
+```
+
+| Befehl | Zweck |
+| --- | --- |
+| `x-pointer SCHRITTE` | Zeiger unter X11 |
+| `x-key SCHRITTE` | Tasten unter X11, nach der Tastaturbelegung des Servers |
+| `x-window TEXT [--wait-ms MS]` | Lage und Größe des Fensters, dessen `WM_CLASS` oder Titel `TEXT` enthält, als JSON |
+| `wl-pointer SCHRITTE` | Zeiger unter Wayland |
+| `wl-key SCHRITTE` | Tasten unter Wayland, mit eigener Tastaturbelegung (US, dazu jedes Zeichen des Skripts) |
+
+Zeigerschritte:
+
+- `move X,Y [--steps N] [--step-ms MS]`: absolute Bildschirmposition. Mit `--steps` wird der Weg von der vorigen Position in N Bewegungen zerlegt; ein Ziehen besteht aus vielen kleinen Bewegungen.
+- `press B`, `release B`, `click B`: 1 links, 2 Mitte, 3 rechts, 8 zurück, 9 vor. 4, 5, 6, 7 sind das Rad nach oben, unten, links, rechts: `press` und `click` drehen eine Raste, `release` tut nichts.
+- `wait MS`
+
+Tastenschritte:
+
+- `chord ctrl+shift+v`: Taste mit Umschalttasten (`shift`, `ctrl`, `alt`, `super`).
+- `key Return`: eine Taste. Ein Zeichen oder ein Name: `Return`, `Escape`, `Tab`, `BackSpace`, `Delete`, `Insert`, `Home`, `End`, `Page_Up`, `Page_Down`, `Left`, `Right`, `Up`, `Down`, `F1` bis `F12`, `space`.
+- `type "text"`: jedes Zeichen als Tastendruck; ein Zeilenumbruch ist `Return`.
+- `wait MS`
+
+Schalter (vor, zwischen oder nach den Schritten): `--settle-ms MS` wartet nach dem Skript; `--press-ms MS` und `--gap-ms MS` regeln das Tempo; `--hold shift` hält Umschalttasten während eines Zeigerskripts; `--bind-ms MS` (Wayland, Standard 400) wartet vor dem ersten Ereignis, bis die Programme das neue Gerät kennen; `--extent BxH` (Wayland) gibt die Bildschirmgröße vor.
+
+```sh
+input x-window Mimir --wait-ms 20000
+input x-pointer move 100,200 press 1 move 100,300 --steps 20 --step-ms 10 release 1
+input x-key chord ctrl+shift+v
+input wl-pointer move 100,200 press 1 move 100,300 --steps 20 release 1 --settle-ms 200
+input wl-key type "echo hallo" key Return
+```
+
+Status: 0 erledigt, 2 Aufruf- oder Protokollfehler, 3 nicht vorhanden (kein solches Fenster, dem Server fehlt die Erweiterung, Zeichen nicht auf der Tastatur), 4 Ziel abgelehnt, 5 Zeit abgelaufen. Bei Erfolg schreibt nur `x-window` etwas aus.
+
+## Grenzen
+
+- Der Zeiger bleibt auf dem Bildschirm: X11 und labwc setzen eine Position außerhalb auf den Rand. Über den Fensterrand hinaus ziehen geht nur, wenn das Fenster kleiner als der Bildschirm ist.
+- X11: `x-key` findet nur Zeichen, die in der Belegung des Servers ohne oder mit Shift liegen (bei Xvfb: US). Fehlt eines, bricht der Befehl vor dem ersten Tastendruck ab.
+- X11: Ohne Fenstermanager gehen Tasten an das Fenster unter dem Zeiger. Zuerst den Zeiger ins Fenster bewegen.
+- X11: Was ein Skript gedrückt lässt, bleibt im Server gedrückt. Unter Wayland endet das Gerät mit dem Aufruf; ein Skript, das eine Maustaste gedrückt lässt, ist dort ein Fehler.
+- Wayland: Die Position des Zeigers ist nicht abfragbar; die erste Bewegung eines Aufrufs kann nicht zerlegt werden. Die Lage eines Fensters lässt sich nicht erfragen (`x-window` gibt es nur für X11).
+- Wayland: Tastenkürzel, die labwc selbst belegt (etwa Alt+F4, Alt+Tab), kommen nicht im Programm an.

@@ -224,3 +224,97 @@ fn the_scrollback_never_holds_more_rows_than_asked_for() {
         assert!(output.text.trim().is_empty(), "{:?}", output.text);
     }
 }
+
+/// What `clear` sends: home, erase the screen, erase the scrollback.
+const CLEAR: &str = "\x1b[H\x1b[2J\x1b[3J";
+
+#[test]
+fn a_command_that_clears_first_gives_what_it_wrote_after_the_clearing() {
+    for rows_before in [0, 3, 500] {
+        let mut term = Terminal::new(80, 24, 1000);
+        term.feed(numbered(rows_before).join("\r\n").as_bytes());
+        term.feed(b"\r\n");
+
+        // `clear; cat file`: everything arrives in one piece.
+        run(
+            &mut term,
+            "clear; cat file",
+            &format!("{CLEAR}one\r\ntwo\r\n$ "),
+        );
+
+        assert_eq!(
+            term.last_command_output(),
+            complete("one\ntwo"),
+            "with {rows_before} rows before the command"
+        );
+    }
+}
+
+#[test]
+fn a_long_output_after_clearing_is_complete() {
+    let mut term = Terminal::new(80, 24, 10_000);
+    term.feed(format!("{}\r\n", numbered(40).join("\r\n")).as_bytes());
+    let lines = numbered(5000);
+
+    run(
+        &mut term,
+        "clear; cat lines.txt",
+        &format!("{CLEAR}{}\r\n$ ", lines.join("\r\n")),
+    );
+
+    let output = term.last_command_output().expect("the output is there");
+    assert!(output.complete);
+    assert!(
+        output.text == lines.join("\n"),
+        "{} lines came back, the first is {:?}",
+        output.text.lines().count(),
+        output.text.lines().next()
+    );
+}
+
+#[test]
+fn clearing_does_not_confuse_the_commands_after_it() {
+    let mut term = Terminal::new(80, 24, 1000);
+    term.feed(format!("{}\r\n", numbered(60).join("\r\n")).as_bytes());
+    run(&mut term, "clear", CLEAR);
+
+    run(&mut term, "ls", "one\r\ntwo\r\n$ ");
+    assert_eq!(term.last_command_output(), complete("one\ntwo"));
+
+    // The commands are found again after the rows were rearranged.
+    term.resize(40, 24);
+    assert_eq!(term.last_command_output(), complete("one\ntwo"));
+    run(&mut term, "pwd", "/home\r\n$ ");
+    assert_eq!(term.last_command_output(), complete("/home"));
+}
+
+#[test]
+fn the_clearing_is_seen_wherever_the_output_is_cut() {
+    let output = format!("{CLEAR}one\r\ntwo\r\n$ ");
+    for cut in 1..output.len() {
+        let mut term = Terminal::new(80, 24, 1000);
+        term.feed(format!("{}\r\n$ clear; cat", numbered(30).join("\r\n")).as_bytes());
+        term.mark_command_submitted();
+        term.feed(b"\r\n");
+
+        term.feed(&output.as_bytes()[..cut]);
+        term.feed(&output.as_bytes()[cut..]);
+
+        assert_eq!(
+            term.last_command_output(),
+            complete("one\ntwo"),
+            "cut after {cut} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_full_reset_forgets_the_commands() {
+    let mut term = Terminal::new(80, 24, 1000);
+    term.feed(format!("{}\r\n", numbered(60).join("\r\n")).as_bytes());
+    run(&mut term, "ls", "one\r\ntwo\r\n$ ");
+
+    term.feed(b"\x1bc$ ");
+
+    assert_eq!(term.last_command_output(), None);
+}

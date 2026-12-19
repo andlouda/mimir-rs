@@ -65,14 +65,110 @@ impl EventListener for Requests {
     }
 }
 
-/// Follows the byte stream to know when the parser is inside a control
-/// string and how long that string is already.
+/// Follows the byte stream the way the parser does, as far as it takes to
+/// know what the parser does not tell: how long a control string is
+/// already, and that the screen or the scrollback has just been erased.
 #[derive(Default)]
-struct ControlString {
-    inside: bool,
-    length: usize,
-    /// The previous byte was an escape; `]` after it starts a string.
-    after_escape: bool,
+enum Scan {
+    #[default]
+    Text,
+    /// After an escape.
+    Escape,
+    /// Inside a control sequence (`ESC [`), with the parameter so far.
+    Sequence(Parameter),
+    /// Inside a control string (`ESC ]`) of this length.
+    String(usize),
+}
+
+/// The parameter of a control sequence, as far as it matters here.
+#[derive(Clone, Copy, PartialEq)]
+enum Parameter {
+    None,
+    Two,
+    Three,
+    Other,
+}
+
+/// What a byte means for the terminal beyond what the parser does with it.
+enum Step {
+    Nothing,
+    /// The byte is beyond the limit of a control string and is left out.
+    Drop,
+    /// With this byte the screen is erased (`CSI 2 J`).
+    ScreenErased,
+    /// With this byte the scrollback is gone (`CSI 3 J` or a full reset).
+    ScrollbackErased,
+}
+
+impl Scan {
+    fn step(&mut self, byte: u8) -> Step {
+        match (&mut *self, byte) {
+            // The bytes that end a control string in the parser.
+            (Scan::String(_), 0x07 | 0x18 | 0x1A) => *self = Scan::Text,
+            // An escape starts over from anywhere.
+            (_, 0x1B) => *self = Scan::Escape,
+            (Scan::String(length), _) => {
+                if *length >= MAX_CONTROL_STRING {
+                    return Step::Drop;
+                }
+                *length += 1;
+            }
+            (Scan::Escape, b']') => *self = Scan::String(0),
+            (Scan::Escape, b'[') => *self = Scan::Sequence(Parameter::None),
+            (Scan::Escape, b'c') => {
+                *self = Scan::Text;
+                return Step::ScrollbackErased;
+            }
+            (Scan::Escape, _) => *self = Scan::Text,
+            (Scan::Sequence(parameter), b'0'..=b'?') => {
+                *parameter = match (*parameter, byte) {
+                    (Parameter::None, b'2') => Parameter::Two,
+                    (Parameter::None, b'3') => Parameter::Three,
+                    _ => Parameter::Other,
+                };
+            }
+            // A byte between parameter and final byte makes it another sequence.
+            (Scan::Sequence(parameter), 0x20..=0x2F) => *parameter = Parameter::Other,
+            (Scan::Sequence(parameter), 0x40..=0x7E) => {
+                let parameter = *parameter;
+                *self = Scan::Text;
+                match (parameter, byte) {
+                    (Parameter::Two, b'J') => return Step::ScreenErased,
+                    (Parameter::Three, b'J') => return Step::ScrollbackErased,
+                    _ => {}
+                }
+            }
+            (Scan::Sequence(_), 0x18 | 0x1A) => *self = Scan::Text,
+            // Other control characters act without ending the sequence.
+            (Scan::Sequence(_) | Scan::Text, _) => {}
+        }
+        Step::Nothing
+    }
+}
+
+/// A place from which the output of a command can be found again.
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    /// The user sent off a line on this row; the output follows the line.
+    Sent(u64),
+    /// The screen or the scrollback was erased; what the running command
+    /// writes from then on starts on this row.
+    Erased(u64),
+}
+
+impl Command {
+    fn row(self) -> u64 {
+        match self {
+            Command::Sent(row) | Command::Erased(row) => row,
+        }
+    }
+
+    fn at(self, row: u64) -> Self {
+        match self {
+            Command::Sent(_) => Command::Sent(row),
+            Command::Erased(_) => Command::Erased(row),
+        }
+    }
 }
 
 struct Size {
@@ -178,7 +274,7 @@ pub struct Terminal {
     parser: Processor,
     /// Start of a multi-byte character whose remaining bytes are still to come.
     partial: Vec<u8>,
-    control_string: ControlString,
+    scan: Scan,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
     /// Rows of history the owner asked for. The grid itself is allowed
@@ -189,9 +285,8 @@ pub struct Terminal {
     evicted: u64,
     /// Rows of history after the last look, to notice a cleared scrollback.
     settled_history: usize,
-    /// The numbers of the rows on which the user sent off a line, oldest
-    /// first.
-    commands: VecDeque<u64>,
+    /// Where the output of the last commands starts, oldest first.
+    commands: VecDeque<Command>,
 }
 
 impl Terminal {
@@ -223,7 +318,7 @@ impl Terminal {
             requests,
             parser: Processor::new(),
             partial: Vec::new(),
-            control_string: ControlString::default(),
+            scan: Scan::default(),
             cell_size: (0, 0),
             scrollback: options.scrollback,
             evicted: 0,
@@ -407,38 +502,68 @@ impl Terminal {
     }
 
     /// Hands bytes to the parser, without the part of a control string that
-    /// goes beyond `MAX_CONTROL_STRING`.
+    /// goes beyond `MAX_CONTROL_STRING`, and notes where the program erases
+    /// the screen or the scrollback.
     fn advance(&mut self, bytes: &[u8]) {
         // Start of the bytes that are not handed to the parser yet.
         let mut start = 0;
         for (index, &byte) in bytes.iter().enumerate() {
-            let state = &mut self.control_string;
-            if state.inside {
-                match byte {
-                    // The bytes that end a control string in the parser.
-                    0x07 | 0x18 | 0x1A => state.inside = false,
-                    0x1B => {
-                        state.inside = false;
-                        state.after_escape = true;
-                    }
-                    _ if state.length < MAX_CONTROL_STRING => state.length += 1,
-                    _ => {
-                        if start < index {
-                            self.parse(start, index, bytes);
-                        }
-                        start = index + 1;
-                    }
+            match self.scan.step(byte) {
+                Step::Nothing => {}
+                Step::Drop => {
+                    self.parse(start, index, bytes);
+                    start = index + 1;
                 }
-            } else {
-                if state.after_escape && byte == b']' {
-                    state.inside = true;
-                    state.length = 0;
+                // The grid has to be in the state right after the erasing.
+                Step::ScreenErased => {
+                    self.parse(start, index + 1, bytes);
+                    start = index + 1;
+                    self.screen_erased();
                 }
-                state.after_escape = byte == 0x1B;
+                Step::ScrollbackErased => {
+                    // Asked before the parser acts: the look at the
+                    // scrollback after it forgets the commands already.
+                    let was_running = !self.commands.is_empty();
+                    self.parse(start, index + 1, bytes);
+                    start = index + 1;
+                    self.scrollback_erased(was_running);
+                }
             }
         }
-        if start < bytes.len() {
-            self.parse(start, bytes.len(), bytes);
+        self.parse(start, bytes.len(), bytes);
+    }
+
+    /// The program erased the screen. The grid library moves the rows of
+    /// the screen into the scrollback instead, so the commands so far stay
+    /// where they are; what a running command writes next starts at the
+    /// cursor.
+    fn screen_erased(&mut self) {
+        if self.alternate_screen_active() || self.commands.is_empty() {
+            return;
+        }
+        let rest = Command::Erased(self.row_number(self.term.grid().cursor.point.line.0));
+        match self.commands.back_mut() {
+            // A program that erases over and over leaves one place, not many.
+            Some(last @ Command::Erased(_)) => *last = rest,
+            _ => self.commands.push_back(rest),
+        }
+        if self.commands.len() > MAX_COMMANDS {
+            self.commands.pop_front();
+        }
+    }
+
+    /// The program erased the scrollback or reset the terminal: the rows
+    /// have new numbers and the commands so far cannot be found again. What
+    /// a running command writes next starts at the cursor.
+    fn scrollback_erased(&mut self, was_running: bool) {
+        if self.alternate_screen_active() {
+            return;
+        }
+        self.commands.clear();
+        self.settled_history = self.term.history_size();
+        if was_running {
+            let cursor = self.row_number(self.term.grid().cursor.point.line.0);
+            self.commands.push_back(Command::Erased(cursor));
         }
     }
 
@@ -498,7 +623,7 @@ impl Terminal {
     /// Drops the commands whose rows and whose output have left the grid: of
     /// those that scrolled out, only the newest can still have output here.
     fn forget_evicted_commands(&mut self) {
-        while self.commands.len() > 1 && self.commands[1] < self.evicted {
+        while self.commands.len() > 1 && self.commands[1].row() < self.evicted {
             self.commands.pop_front();
         }
     }
@@ -538,9 +663,9 @@ impl Terminal {
         if self.alternate_screen_active() {
             return;
         }
-        let row = self.row_number(self.term.grid().cursor.point.line.0);
-        if self.commands.back() != Some(&row) {
-            self.commands.push_back(row);
+        let sent = Command::Sent(self.row_number(self.term.grid().cursor.point.line.0));
+        if self.commands.back() != Some(&sent) {
+            self.commands.push_back(sent);
         }
         if self.commands.len() > MAX_COMMANDS {
             self.commands.pop_front();
@@ -560,14 +685,16 @@ impl Terminal {
         // next prompt or a line the program is still writing.
         let mut end = self.line_start(self.row_number(self.term.grid().cursor.point.line.0));
         for &command in self.commands.iter().rev() {
-            let complete = command >= self.evicted;
-            let mut start = command.max(self.evicted);
-            // Past the rest of the command line or, if the start is gone,
-            // past a line of which only the end may be left.
-            while start < end && self.number_wraps(start) {
+            let complete = command.row() >= self.evicted;
+            let mut start = command.row().max(self.evicted);
+            if !complete || matches!(command, Command::Sent(_)) {
+                // Past the rest of the command line or, if the start is
+                // gone, past a line of which only the end may be left.
+                while start < end && self.number_wraps(start) {
+                    start += 1;
+                }
                 start += 1;
             }
-            start += 1;
             if start < end {
                 let text = self.text_between(
                     GridPoint::new(self.line_of(start) as i32, 0),
@@ -584,7 +711,7 @@ impl Terminal {
             if !complete {
                 break;
             }
-            end = self.line_start(command);
+            end = self.line_start(command.row());
         }
         None
     }
@@ -656,10 +783,10 @@ impl Terminal {
         // A new width rearranges the rows, so the commands are found again
         // by the number of lines above them. Nothing may fall out of the
         // scrollback while the grid does that.
-        let lines_above: Vec<usize> = self.lines_above_commands();
+        let lines_above = self.lines_above_commands();
         self.term.grid_mut().update_history(usize::MAX / 4);
         self.term.resize(size);
-        self.commands = self.rows_after_lines(&lines_above);
+        self.commands = self.commands_after_lines(&lines_above);
 
         let limit = self.scrollback;
         let history = self.term.history_size();
@@ -674,19 +801,19 @@ impl Terminal {
     }
 
     /// For every command still in the grid: how many lines end above it.
-    fn lines_above_commands(&self) -> Vec<usize> {
+    fn lines_above_commands(&self) -> Vec<(Command, usize)> {
         let top = self.evicted;
         let bottom = self.row_number(self.screen_lines() as i32 - 1);
         let mut wanted = self
             .commands
             .iter()
-            .filter(|command| **command >= top && **command <= bottom)
+            .filter(|command| (top..=bottom).contains(&command.row()))
             .peekable();
         let mut lines_above = Vec::new();
         let mut lines = 0;
         for row in top..=bottom {
-            while wanted.next_if(|command| **command == row).is_some() {
-                lines_above.push(lines);
+            while let Some(command) = wanted.next_if(|command| command.row() == row) {
+                lines_above.push((*command, lines));
             }
             if wanted.peek().is_none() {
                 break;
@@ -698,17 +825,17 @@ impl Terminal {
         lines_above
     }
 
-    /// The numbers of the rows that have the given numbers of lines above
-    /// them, which must be in rising order.
-    fn rows_after_lines(&self, lines_above: &[usize]) -> VecDeque<u64> {
+    /// The commands again, each on the first row that has the given number
+    /// of lines above it. The numbers must be in rising order.
+    fn commands_after_lines(&self, lines_above: &[(Command, usize)]) -> VecDeque<Command> {
         let top = self.evicted;
         let bottom = self.row_number(self.screen_lines() as i32 - 1);
         let mut wanted = lines_above.iter().peekable();
-        let mut rows = VecDeque::new();
+        let mut commands = VecDeque::new();
         let mut lines = 0;
         for row in top..=bottom {
-            while wanted.next_if(|above| **above == lines).is_some() {
-                rows.push_back(row);
+            while let Some((command, _)) = wanted.next_if(|(_, above)| *above == lines) {
+                commands.push_back(command.at(row));
             }
             if wanted.peek().is_none() {
                 break;
@@ -717,7 +844,7 @@ impl Terminal {
                 lines += 1;
             }
         }
-        rows
+        commands
     }
 
     pub fn columns(&self) -> usize {
