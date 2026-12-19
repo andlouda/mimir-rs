@@ -1,5 +1,8 @@
 //! Sessions, PTY, SSH, agent data, rules and permissions. Must never depend on `gpui`.
 
+pub mod access;
+pub mod access_server;
+pub mod audit;
 pub mod control;
 mod core;
 pub mod host;

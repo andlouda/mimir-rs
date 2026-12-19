@@ -1,0 +1,858 @@
+//! The audit log of the control interface: who called which tool on which
+//! pane and what became of it. Metadata only, never what a tool carried.
+//!
+//! On disk:
+//!
+//! ```text
+//! <directory>/audit.log      the entries written last
+//! <directory>/audit.1.log    the ones before them
+//! <directory>/audit.2.log    and so on; the highest number holds the oldest
+//! ```
+//!
+//! One entry is one line of JSON with its keys in this order:
+//!
+//! ```text
+//! {"time":1766160000000,"role":"mcp","client":"claude-code","tool":"read_pane","level":1,"pane":3,"outcome":"done"}
+//! {"time":1766160000001,"role":"built_in","client":"mimir","tool":"hello","outcome":"refused","code":"disabled"}
+//! ```
+//!
+//! `level` and `pane` are left out when there is none. `code` stands behind
+//! a refusal and nowhere else, as `RefusalCode` is written on the wire.
+//!
+//! **Terminal content never gets here.** An entry has no field for it, and
+//! `AuditSink::record` checks every field again, although the gate that
+//! makes the entries has cleaned them: the role and the tool have to be one
+//! of the fixed words, the level one of the four, and the name of the client
+//! short and without control characters. An entry that fails is refused and
+//! nothing of it is written.
+//!
+//! **An entry is on disk before `record` returns,** and an entry that cannot
+//! be written is an error. The caller then refuses the call, so nothing
+//! happens that the log does not know of.
+//!
+//! A file that an entry would make larger than its limit is moved to
+//! `audit.1.log` first, the older files move one number up, the one beyond
+//! the last number is removed, and a new `audit.log` starts.
+//!
+//! Several windows write into the same directory. Inside one `AuditLog` a
+//! mutex puts writing, rotating and reading in a row. Between the logs of
+//! several windows a lock on the directory does the same (`flock`, which the
+//! system releases when a program ends, however it ends). Under that lock a
+//! log looks whether the file it has open is still the one under the name
+//! `audit.log` (device and inode), and opens the one that is if another
+//! window has rotated in the meantime. So no entry goes into a file that was
+//! moved away, no two windows rotate at once, and a line is never cut in two
+//! by another one. A file system that cannot lock a directory cannot hold
+//! the log: opening it fails there.
+//!
+//! What is on disk is data. A line that is no entry is counted and left out,
+//! never trusted and never a reason to panic. Nothing is kept in memory:
+//! every `recent` reads the disk.
+//!
+//! The directory and the files are for their owner alone (modes 0700 and
+//! 0600). A link, a directory or anything else that is no regular file in
+//! the place of a log file is refused and not followed.
+
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use mimir_proto::control::{RefusalCode, Tool};
+use serde_json::Value;
+
+/// The roles a client can have, as they stand in `AuditEntry::role`.
+pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
+/// What stands in `AuditEntry::tool` for the first message of a client.
+pub const HELLO: &str = "hello";
+/// The most characters the name of a client may have.
+pub const MAX_CLIENT_CHARS: usize = 64;
+/// The most entries one `AuditLog::recent` returns.
+pub const MAX_READ: usize = 1000;
+
+/// A line with more bytes is no entry. The longest line `record` writes has
+/// about 420 bytes.
+const MAX_LINE_BYTES: usize = 4096;
+/// The most bytes of a fixed word (role, tool, code of a refusal) in a line
+/// that is read.
+const MAX_WORD_BYTES: usize = 32;
+/// The largest limit for one file that is taken. As much is read into
+/// memory at once.
+const MAX_FILE_BYTES: u64 = 16 << 20;
+/// The most old files that are kept.
+const MAX_OLD_FILES: usize = 100;
+/// The file with the entries written last.
+const CURRENT_FILE: &str = "audit.log";
+/// How often a name is looked at again when the file behind it changes
+/// while it is being opened.
+const OPEN_ATTEMPTS: usize = 8;
+
+/// One line of the log. Every field is a number, a fixed word or the name a
+/// client gave itself (cut and cleaned by the gate): there is no field that
+/// could hold terminal content or the text of a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// Milliseconds since the Unix epoch.
+    pub time: u64,
+    /// "mcp", "built_in", "voice" or "test".
+    pub role: &'static str,
+    /// What the client calls itself.
+    pub client: String,
+    /// The name of the tool, or "hello" for the first message of a client.
+    pub tool: &'static str,
+    /// The level the call needs, 1 to 4; none for "hello".
+    pub level: Option<u8>,
+    pub pane: Option<u64>,
+    pub outcome: AuditOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditOutcome {
+    /// The call passed every check and is carried out now.
+    Allowed,
+    /// It was carried out.
+    Done,
+    Refused(RefusalCode),
+}
+
+/// Why an entry could not be written.
+#[derive(Debug, thiserror::Error)]
+#[error("the audit log cannot be written")]
+pub struct AuditError;
+
+/// Where entries go.
+pub trait AuditSink: Send + Sync + 'static {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError>;
+}
+
+/// How large the log may grow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes one file may have. A file always takes one entry,
+    /// however small this is; more than 16 MiB count as 16 MiB.
+    pub file_bytes: u64,
+    /// How many old files are kept beside the current one; more than 100
+    /// count as 100.
+    pub old_files: usize,
+}
+
+impl Default for Limits {
+    /// 1 MiB a file and four old files.
+    fn default() -> Self {
+        Self {
+            file_bytes: 1 << 20,
+            old_files: 4,
+        }
+    }
+}
+
+/// What `AuditLog::recent` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recent {
+    /// The newest last.
+    pub entries: Vec<ReadEntry>,
+    /// How many of the lines that were looked at are no entries.
+    pub damaged: usize,
+}
+
+/// An entry as read back: the same fields, with owned words (what is on disk
+/// is data and is not trusted to be one of the fixed words).
+///
+/// Only the form is checked: `role`, `tool` and the code of a refusal are up
+/// to 32 characters of a-z, 0-9 and `_`, `client` is what `record` would
+/// take, and `level` is 1 to 4. A line of any other form is damaged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadEntry {
+    pub time: u64,
+    pub role: String,
+    pub client: String,
+    pub tool: String,
+    pub level: Option<u8>,
+    pub pane: Option<u64>,
+    pub outcome: ReadOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOutcome {
+    Allowed,
+    Done,
+    /// With the code as it stands in the line.
+    Refused(String),
+}
+
+/// Why the log could not be opened or read. The messages name the path,
+/// never a line of the log.
+#[derive(Debug, thiserror::Error)]
+pub enum AuditOpenError {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    /// What is at the path is not what the log uses: a link or a directory
+    /// in the place of a file, or something of another user's. The reason is
+    /// one of a few fixed sentences.
+    #[error("{path}: {reason}")]
+    Refused { path: PathBuf, reason: &'static str },
+}
+
+/// The log as files in a directory of the user's.
+#[derive(Debug)]
+pub struct AuditLog {
+    /// Absolute, so that the log stays where it is when the program changes
+    /// its working directory.
+    directory: PathBuf,
+    limits: Limits,
+    state: Mutex<State>,
+}
+
+/// What one writer or reader at a time has in its hands.
+#[derive(Debug)]
+struct State {
+    /// The directory, open for the lock on it. The lock belongs to this
+    /// handle, so only one thread may use it at a time.
+    handle: File,
+    /// The file that had the name of the log when the last entry was
+    /// written, open for appending. Whether it still has the name is looked
+    /// up before every entry.
+    current: Option<File>,
+}
+
+impl AuditLog {
+    /// Opens the log in `directory`, creating it (mode 0700) if needed.
+    ///
+    /// The directory is for its owner alone: one that is there already and
+    /// open to others is closed to them, one that belongs to another user is
+    /// refused. No file is made before the first entry. If something that
+    /// is no regular file stands in the place of the log, or the directory
+    /// cannot be locked, that is an error here already.
+    pub fn open(directory: &Path) -> Result<Self, AuditOpenError> {
+        Self::open_with(directory, Limits::default())
+    }
+
+    /// The same with limits of the caller's, for tests: the most bytes one
+    /// file may have and how many old files are kept.
+    pub fn open_with(directory: &Path, limits: Limits) -> Result<Self, AuditOpenError> {
+        let directory = std::path::absolute(directory).map_err(|source| AuditOpenError::Io {
+            path: directory.to_owned(),
+            source,
+        })?;
+        let failed = |source| AuditOpenError::Io {
+            path: directory.clone(),
+            source,
+        };
+        let refused = |reason| AuditOpenError::Refused {
+            path: directory.clone(),
+            reason,
+        };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)
+            .map_err(failed)?;
+        // Asked of the open directory and not of its name, so that what is
+        // checked is what is closed to others and what is locked later.
+        let handle = File::open(&directory).map_err(failed)?;
+        let metadata = handle.metadata().map_err(failed)?;
+        if !metadata.is_dir() {
+            return Err(refused("it is not a directory"));
+        }
+        if metadata.uid() != rustix::process::getuid().as_raw() {
+            return Err(refused("the directory belongs to another user"));
+        }
+        // Nobody else gets in, so nobody else reads the log or puts a file
+        // in the place of one.
+        if metadata.mode() & 0o077 != 0 {
+            handle
+                .set_permissions(Permissions::from_mode(0o700))
+                .map_err(failed)?;
+        }
+        let log = Self {
+            limits: Limits {
+                file_bytes: limits.file_bytes.min(MAX_FILE_BYTES),
+                old_files: limits.old_files.min(MAX_OLD_FILES),
+            },
+            state: Mutex::new(State {
+                handle,
+                current: None,
+            }),
+            directory,
+        };
+        log.look()?;
+        Ok(log)
+    }
+
+    /// The directory of the log, as an absolute path.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The newest entries, the newest last, at most `count` (and at most
+    /// `MAX_READ`), read from the current file and the old ones as far as
+    /// needed. Lines that are no entries are counted in `damaged` and left
+    /// out.
+    ///
+    /// Only the lines that were looked at are counted: reading stops with
+    /// the entry that makes `count` full. Of a file that is larger than a
+    /// file of the log may be, only the end is read. Something that is no
+    /// regular file in the place of a file that has to be read is an error.
+    pub fn recent(&self, count: usize) -> Result<Recent, AuditOpenError> {
+        let wanted = count.min(MAX_READ);
+        let mut entries = Vec::new();
+        let mut damaged: usize = 0;
+        if wanted > 0 {
+            let state = self.state();
+            // No writer adds a line or moves a file while the files are
+            // read, so no entry is seen twice and none is missed.
+            let _among_readers =
+                Held::among_readers(&state.handle).map_err(|source| self.at_directory(source))?;
+            'files: for number in 0..=self.limits.old_files {
+                let Some(bytes) = read_end(&self.file(number), self.read_limit())? else {
+                    continue;
+                };
+                if bytes.is_empty() {
+                    continue;
+                }
+                // From the newest line to the oldest.
+                for line in lines(&bytes).rev() {
+                    match decode(line) {
+                        Some(entry) => {
+                            entries.push(entry);
+                            if entries.len() >= wanted {
+                                break 'files;
+                            }
+                        }
+                        None => damaged = damaged.saturating_add(1),
+                    }
+                }
+            }
+        }
+        entries.reverse();
+        Ok(Recent { entries, damaged })
+    }
+
+    /// Takes the lock once and looks at the current file, so that a log that
+    /// cannot be used is known when it is opened and not with the first call
+    /// of a client. A file that is open to others is closed to them here.
+    fn look(&self) -> Result<(), AuditOpenError> {
+        let state = self.state();
+        let _among_readers =
+            Held::among_readers(&state.handle).map_err(|source| self.at_directory(source))?;
+        open_existing(&self.file(0), false)?;
+        Ok(())
+    }
+
+    /// What the mutex guards. A thread that panicked with it in its hands
+    /// leaves nothing behind that is trusted: whether the open file is still
+    /// the log is looked up before every entry.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The path of a file of the log: number 0 is the current one, the
+    /// higher the number the older the entries.
+    fn file(&self, number: usize) -> PathBuf {
+        if number == 0 {
+            self.directory.join(CURRENT_FILE)
+        } else {
+            self.directory.join(format!("audit.{number}.log"))
+        }
+    }
+
+    /// The most bytes that are read of one file. The files this log writes
+    /// are never larger: a file has more than its limit only if its one
+    /// entry alone is longer, and no line is longer than `MAX_LINE_BYTES`.
+    fn read_limit(&self) -> u64 {
+        self.limits.file_bytes.max(length_of(MAX_LINE_BYTES))
+    }
+
+    fn at_directory(&self, source: io::Error) -> AuditOpenError {
+        AuditOpenError::Io {
+            path: self.directory.clone(),
+            source,
+        }
+    }
+
+    /// Adds a line to the log and brings it to the disk.
+    fn append(&self, state: &mut State, line: &[u8]) -> Result<(), AuditOpenError> {
+        let path = self.file(0);
+        let failed = |source| AuditOpenError::Io {
+            path: path.clone(),
+            source,
+        };
+        let file = {
+            let _alone = Held::alone(&state.handle).map_err(|source| self.at_directory(source))?;
+            // The file that is open is used only while it has the name of
+            // the log. Another window may have moved it away since.
+            let kept = match state.current.take() {
+                Some(file) if has_name(&file, &path).map_err(failed)? => Some(file),
+                _ => None,
+            };
+            let mut file = match kept {
+                Some(file) => file,
+                None => open_for_appending(&path, &self.directory)?,
+            };
+            let mut end = End::of(&file).map_err(failed)?;
+            if end.size > 0 && end.size.saturating_add(end.needed(line)) > self.limits.file_bytes {
+                drop(file);
+                self.rotate()?;
+                file = open_for_appending(&path, &self.directory)?;
+                end = End::of(&file).map_err(failed)?;
+            }
+            // One call for the whole line. A line that a writer was cut off
+            // in is closed in the same call, so that it is one damaged line
+            // and does not take this entry with it.
+            let written = if end.torn {
+                write_whole(&file, &[b"\n".as_slice(), line].concat())
+            } else {
+                write_whole(&file, line)
+            };
+            written.map_err(failed)?;
+            file
+        };
+        file.sync_data().map_err(failed)?;
+        state.current = Some(file);
+        Ok(())
+    }
+
+    /// Makes the name of the log free: the old files move one number up
+    /// into the first number that is free, and the full log becomes number
+    /// one. If every number is taken, the file with the highest goes first.
+    /// Only called with the lock on the directory.
+    ///
+    /// Moving into the first free number, and not always the whole row,
+    /// keeps a rotation that failed half way from costing an old file when
+    /// it is tried again.
+    fn rotate(&self) -> Result<(), AuditOpenError> {
+        let keep = self.limits.old_files;
+        if keep == 0 {
+            remove(&self.file(0))?;
+        } else {
+            let free = match self.first_free()? {
+                Some(free) => free,
+                None => {
+                    remove(&self.file(keep))?;
+                    keep
+                }
+            };
+            for number in (1..free).rev() {
+                move_up(&self.file(number), &self.file(number + 1))?;
+            }
+            move_up(&self.file(0), &self.file(1))?;
+        }
+        sync_directory(&self.directory);
+        Ok(())
+    }
+
+    /// The lowest number of an old file that nothing has.
+    fn first_free(&self) -> Result<Option<usize>, AuditOpenError> {
+        for number in 1..=self.limits.old_files {
+            if !is_there(&self.file(number))? {
+                return Ok(Some(number));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl AuditSink for AuditLog {
+    /// Writes the entry as one line and brings it to the disk. Fails, and
+    /// writes nothing, if the entry holds anything but the fixed words, a
+    /// level from 1 to 4 and a name of up to 64 characters without control
+    /// characters.
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        let line = encode(entry).ok_or(AuditError)?;
+        let mut state = self.state();
+        self.append(&mut state, line.as_bytes())
+            .map_err(|_| AuditError)
+    }
+}
+
+/// The lock on the directory of the log, held until this is dropped.
+struct Held<'a> {
+    directory: &'a File,
+}
+
+impl<'a> Held<'a> {
+    /// For a writer: nobody else writes, rotates or reads meanwhile. Waits
+    /// until the others are done.
+    fn alone(directory: &'a File) -> io::Result<Self> {
+        uninterrupted(|| directory.lock())?;
+        Ok(Self { directory })
+    }
+
+    /// For a reader: other readers may read, no writer writes or rotates.
+    fn among_readers(directory: &'a File) -> io::Result<Self> {
+        uninterrupted(|| directory.lock_shared())?;
+        Ok(Self { directory })
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let _ = self.directory.unlock();
+    }
+}
+
+/// Calls again what a signal interrupted while it waited.
+fn uninterrupted(mut call: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match call() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
+/// What an entry meets at the end of a file.
+struct End {
+    size: u64,
+    /// The last line has no line break: a writer was cut off in it.
+    torn: bool,
+}
+
+impl End {
+    fn of(file: &File) -> io::Result<Self> {
+        let size = file.metadata()?.len();
+        let torn = if size > 0 {
+            let mut last = [0u8; 1];
+            file.read_exact_at(&mut last, size.saturating_sub(1))?;
+            last != *b"\n"
+        } else {
+            false
+        };
+        Ok(Self { size, torn })
+    }
+
+    /// The bytes that writing `line` adds to the file.
+    fn needed(&self, line: &[u8]) -> u64 {
+        length_of(line.len()).saturating_add(u64::from(self.torn))
+    }
+}
+
+/// The line of an entry with its line break, or nothing if the entry holds
+/// what the log does not take.
+fn encode(entry: &AuditEntry) -> Option<String> {
+    let time = entry.time;
+    let role = entry.role;
+    let tool = entry.tool;
+    // The lists decide. The form is asked for as well, so that a word that
+    // is added to a list one day cannot break the line either.
+    let role_is_known = ROLES.contains(&role) && is_word(role);
+    let tool_is_known = (tool == HELLO || Tool::NAMES.contains(&tool)) && is_word(tool);
+    let level_is_known = entry.level.is_none_or(|level| (1..=4).contains(&level));
+    if !(role_is_known && tool_is_known && level_is_known && is_client_name(&entry.client)) {
+        return None;
+    }
+    // The one text of free form. Written as a JSON string, so that a
+    // quotation mark or a backslash in it stays inside of it.
+    let client = serde_json::to_string(&entry.client).ok()?;
+    let level = entry
+        .level
+        .map(|level| format!(r#","level":{level}"#))
+        .unwrap_or_default();
+    let pane = entry
+        .pane
+        .map(|pane| format!(r#","pane":{pane}"#))
+        .unwrap_or_default();
+    let (outcome, code) = match entry.outcome {
+        AuditOutcome::Allowed => ("allowed", String::new()),
+        AuditOutcome::Done => ("done", String::new()),
+        AuditOutcome::Refused(code) => {
+            let word = wire_word(code)?;
+            ("refused", format!(r#","code":"{word}""#))
+        }
+    };
+    let mut line = format!(
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane},"outcome":"{outcome}"{code}}}"#
+    );
+    line.push('\n');
+    (line.len() <= MAX_LINE_BYTES).then_some(line)
+}
+
+/// The word of a refusal as `RefusalCode` is written on the wire.
+fn wire_word(code: RefusalCode) -> Option<String> {
+    let written = serde_json::to_string(&code).ok()?;
+    let word = written.strip_prefix('"')?.strip_suffix('"')?;
+    is_word(word).then(|| word.to_owned())
+}
+
+/// Reads a line as an entry. `None` for every line that is not one: no
+/// JSON object, a key missing, a key no entry has, a value of another form.
+///
+/// A key that is written twice counts once, with what was written last.
+fn decode(line: &[u8]) -> Option<ReadEntry> {
+    if line.len() > MAX_LINE_BYTES {
+        return None;
+    }
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
+        return None;
+    };
+    let time = fields.remove("time")?.as_u64()?;
+    let role = word(fields.remove("role")?)?;
+    let client = match fields.remove("client")? {
+        Value::String(name) if is_client_name(&name) => name,
+        _ => return None,
+    };
+    let tool = word(fields.remove("tool")?)?;
+    let level = match fields.remove("level") {
+        Some(level) => Some(
+            level
+                .as_u64()
+                .and_then(|level| u8::try_from(level).ok())
+                .filter(|level| (1..=4).contains(level))?,
+        ),
+        None => None,
+    };
+    let pane = match fields.remove("pane") {
+        Some(pane) => Some(pane.as_u64()?),
+        None => None,
+    };
+    let outcome = fields.remove("outcome")?;
+    let code = fields.remove("code");
+    if !fields.is_empty() {
+        return None;
+    }
+    let outcome = match (outcome.as_str()?, code) {
+        ("allowed", None) => ReadOutcome::Allowed,
+        ("done", None) => ReadOutcome::Done,
+        ("refused", Some(code)) => ReadOutcome::Refused(word(code)?),
+        _ => return None,
+    };
+    Some(ReadEntry {
+        time,
+        role,
+        client,
+        tool,
+        level,
+        pane,
+        outcome,
+    })
+}
+
+/// The text of a JSON value if it has the form of a fixed word.
+fn word(value: Value) -> Option<String> {
+    match value {
+        Value::String(word) if is_word(&word) => Some(word),
+        _ => None,
+    }
+}
+
+/// The form of the fixed words: 1 to 32 characters of a-z, 0-9 and `_`.
+fn is_word(text: &str) -> bool {
+    (1..=MAX_WORD_BYTES).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// What the name of a client may be: 1 to 64 characters, none of them a
+/// control character. That keeps out the line break and the escape.
+fn is_client_name(name: &str) -> bool {
+    // A character has at most four bytes: a longer text is not walked
+    // through.
+    (1..=MAX_CLIENT_CHARS * 4).contains(&name.len())
+        && name.chars().count() <= MAX_CLIENT_CHARS
+        && name.chars().all(|character| !character.is_control())
+}
+
+fn length_of(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+/// The lines of what was read of a file, without their line breaks. What
+/// stands behind the last line break is a line too: one that was cut off.
+/// `bytes` is not empty.
+fn lines(bytes: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    bytes
+        .strip_suffix(b"\n")
+        .unwrap_or(bytes)
+        .split(|byte| *byte == b'\n')
+}
+
+/// The end of a file of the log: all of it if it has at most `limit` bytes,
+/// else the last `limit` bytes from the first line break in them on. `None`
+/// if there is no such file.
+fn read_end(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, AuditOpenError> {
+    let Some(mut file) = open_existing(path, false)? else {
+        return Ok(None);
+    };
+    let failed = |source| AuditOpenError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let size = file.metadata().map_err(failed)?.len();
+    let start = size.saturating_sub(limit);
+    file.seek(SeekFrom::Start(start)).map_err(failed)?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).map_err(failed)?;
+    if start > 0 {
+        // What stands before the first line break began before the part
+        // that was read: it is no line.
+        let whole_from = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |at| at + 1);
+        bytes.drain(..whole_from);
+    }
+    Ok(Some(bytes))
+}
+
+/// Opens a file of the log that is there, for reading and with `append`
+/// for adding to it. `None` if nothing has the name.
+///
+/// Only a regular file of this user's is opened: not a link, not a
+/// directory, nothing that could keep the reader waiting. The name is
+/// looked at first and the open file is compared with what was seen, so a
+/// link that takes the name in between is not followed either. A file that
+/// is open to others is closed to them.
+fn open_existing(path: &Path, append: bool) -> Result<Option<File>, AuditOpenError> {
+    let failed = |source| AuditOpenError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let refused = |reason| AuditOpenError::Refused {
+        path: path.to_owned(),
+        reason,
+    };
+    for _ in 0..OPEN_ATTEMPTS {
+        let named = match std::fs::symlink_metadata(path) {
+            Ok(named) => named,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(failed(source)),
+        };
+        if !named.is_file() {
+            return Err(refused("it is not a regular file"));
+        }
+        let file = match OpenOptions::new().read(true).append(append).open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(failed(source)),
+        };
+        let open = file.metadata().map_err(failed)?;
+        if open.dev() != named.dev() || open.ino() != named.ino() {
+            // Another file took the name between the look at it and the
+            // opening: look again.
+            continue;
+        }
+        if open.uid() != rustix::process::getuid().as_raw() {
+            return Err(refused("the file belongs to another user"));
+        }
+        if open.mode() & 0o077 != 0 {
+            file.set_permissions(Permissions::from_mode(0o600))
+                .map_err(failed)?;
+        }
+        return Ok(Some(file));
+    }
+    Err(refused("it changed while it was being opened"))
+}
+
+/// Opens the current file for adding to it and makes it (mode 0600) if it
+/// is not there. Only called with the lock on the directory.
+fn open_for_appending(path: &Path, directory: &Path) -> Result<File, AuditOpenError> {
+    for _ in 0..OPEN_ATTEMPTS {
+        if let Some(file) = open_existing(path, true)? {
+            return Ok(file);
+        }
+        // Fails if anything has the name by now, a link included: nothing
+        // is followed and nothing is replaced.
+        let made = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path);
+        match made {
+            Ok(file) => {
+                sync_directory(directory);
+                return Ok(file);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(AuditOpenError::Io {
+                    path: path.to_owned(),
+                    source,
+                })
+            }
+        }
+    }
+    Err(AuditOpenError::Refused {
+        path: path.to_owned(),
+        reason: "it changed while it was being opened",
+    })
+}
+
+/// Whether the open `file` is what `path` names right now.
+fn has_name(file: &File, path: &Path) -> io::Result<bool> {
+    let named = match std::fs::symlink_metadata(path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let open = file.metadata()?;
+    Ok(named.dev() == open.dev() && named.ino() == open.ino())
+}
+
+/// Writes `bytes` with one call, so that the lines of two writers never
+/// mix. A call that took only a part is an error: the rest is not sent
+/// after it, and the next entry closes the line that was cut off.
+fn write_whole(file: &File, bytes: &[u8]) -> io::Result<()> {
+    let mut target = file;
+    loop {
+        match target.write(bytes) {
+            Ok(written) if written == bytes.len() => return Ok(()),
+            Ok(_) => return Err(io::ErrorKind::WriteZero.into()),
+            // Nothing was written yet.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Whether anything has this name, a link that leads nowhere included.
+fn is_there(path: &Path) -> Result<bool, AuditOpenError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(AuditOpenError::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Removes a file of the log. A link goes itself, not what it points to; a
+/// directory is an error and stays.
+fn remove(path: &Path) -> Result<(), AuditOpenError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(AuditOpenError::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Gives a file of the log the name of the next older one, which is free.
+fn move_up(from: &Path, to: &Path) -> Result<(), AuditOpenError> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(AuditOpenError::Io {
+            path: from.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Brings the names in a directory to the disk, so that a new file or a
+/// rotation is still there after a power cut. A file system that cannot do
+/// this is no reason to fail a write that has happened.
+fn sync_directory(directory: &Path) {
+    if let Ok(handle) = File::open(directory) {
+        let _ = handle.sync_all();
+    }
+}

@@ -1,0 +1,836 @@
+//! The control interface on a Unix socket: where AI clients talk to Mimir.
+//!
+//! The adapter behind `mimir mcp`, later the built-in agent and the voice
+//! control connect here and speak `mimir_proto::control`, version 1: one
+//! JSON object per line. This server only moves the messages and keeps the
+//! rules of a connection. Every decision (who is admitted, which call is
+//! allowed, what the user has to confirm, what goes into the audit log) is
+//! made by the gate behind `crate::access::Service`.
+//!
+//! The program binds the path that `crate::mcp::socket_path` names,
+//! `$XDG_RUNTIME_DIR/mimir-rs/control.sock`, in a directory it has made for
+//! this user alone. The checks of `AccessServer::bind` are the ones the
+//! client repeats in `crate::mcp::SocketConnection::connect`.
+//!
+//! # Who can connect
+//!
+//! Only the user who runs Mimir: the directory of the socket must be this
+//! user's and closed to everyone else, the socket itself is, and every
+//! client is asked who it is by its peer credentials. A connection of
+//! another user is closed without a word.
+//!
+//! # The rules of a connection
+//!
+//! - A message is one line of at most `MAX_LINE` bytes. A longer line is
+//!   refused as soon as it is too long and the connection is closed, because
+//!   where the next message starts is not known any more. A line of nothing
+//!   but blanks is ignored.
+//! - A line must be a JSON object, and the tool of a call as well, though
+//!   serde would also read these types from lists. A line that is no JSON
+//!   object or no message is refused with `Protocol` and the connection is
+//!   closed. The refusal carries the `"id"` of the line if it has one that
+//!   fits a `u64`. A line with more than `MAX_COMMAS` commas outside of its
+//!   strings is refused the same way without being parsed and without an id,
+//!   so that a line of many small values cannot be blown up into a tree many
+//!   times its size.
+//! - The first message is `Hello`, complete within `Limits::hello_patience`;
+//!   after that time the connection is closed without a word. The gate
+//!   admits or refuses; a refused client is told and disconnected. A second
+//!   `Hello` is refused with `Protocol` and the connection is closed.
+//! - After the welcome every `Call` is answered by exactly one message with
+//!   its id, in the order the calls arrived. A connection has one call at a
+//!   time: while a call waits (for the user's confirmation, for minutes),
+//!   no further line of that client is taken and nothing more is read from
+//!   its socket, so a client cannot pile up work. What came in along with
+//!   the line of the call, at most the 8 KiB of the read buffer, waits
+//!   there.
+//! - The id of a call must be greater than the id of every call before it
+//!   on the same connection. That is how no id is used twice without the
+//!   server remembering all of them. A call that breaks the rule is refused
+//!   with `Protocol` under its own id and never reaches the gate; the
+//!   connection stays open, because here it is known where the next message
+//!   starts.
+//! - The server sends an answer of the gate only if it carries the id of
+//!   the call. Otherwise, and if the answer is longer than a line may be,
+//!   the client gets `Refused` with `Busy` for that id. The server never
+//!   invents a `Done`.
+//! - Every message goes out as one line. serde_json escapes the control
+//!   characters inside texts, so a line break in the content of a pane does
+//!   not end a line. A client that does not take a line within
+//!   `WRITE_PATIENCE` is disconnected.
+//! - At most `Limits::connections` clients at once. A further one is told
+//!   `Busy` and disconnected.
+//!
+//! # A call can be cancelled at any time
+//!
+//! When a client closes its side while its call is still being answered,
+//! the future of `Service::call` is dropped, so that a question to the user
+//! does not stay behind a client that is gone. The same happens on
+//! `disconnect_all`, on `close` and when the server is dropped. The gate has
+//! to tolerate being cancelled at every `await`: what it has not done by
+//! then must stay undone, and what it shows the user must go away with its
+//! future.
+//!
+//! Closing the writing side alone counts as gone: a client that wants its
+//! answers keeps its side open until it has them.
+//!
+//! The server sets no limit to the time the gate takes for a call. The gate
+//! does, and a client that gives up closes its connection.
+//!
+//! # Who is connected
+//!
+//! `AccessServer::clients` and `AccessServer::watch_clients` tell which
+//! clients are connected right now, for the window to show.
+//! `AccessServer::disconnect_all` ends all of them at once, for the moment
+//! the user switches access off.
+//!
+//! # Bounds
+//!
+//! A connection holds one line of at most `MAX_LINE` bytes, what the JSON
+//! parser makes of it (bounded by the rule of the commas above), and one
+//! answer of at most `MAX_LINE` bytes. There is no queue anywhere.
+//!
+//! # Nothing is logged
+//!
+//! This server writes nothing to standard output, to standard error or to a
+//! file, and its refusals are fixed sentences: nothing a client sent and
+//! nothing a pane shows is repeated in them.
+
+use std::io::Write as _;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use mimir_proto::control::{ClientMessage, RefusalCode, ServerMessage, MAX_LINE};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Interest};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
+
+use crate::access::{ClientInfo, Service};
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccessError {
+    #[error("the path of the socket is not absolute: {0}")]
+    PathNotAbsolute(PathBuf),
+    #[error("the directory of the socket is open to other users: {0}")]
+    DirectoryNotPrivate(PathBuf),
+    #[error("there is something at the path of the socket already: {0}")]
+    PathExists(PathBuf),
+    #[error("the control interface was started outside of a tokio runtime")]
+    NoRuntime,
+    #[error("cannot listen on {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// How long a client may take to accept a line.
+const WRITE_PATIENCE: Duration = Duration::from_secs(10);
+/// How long accepting rests after it failed.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// How often a client that has sent further lines while its call waits is
+/// asked again whether it is still there.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// The most commas a line may have outside of its strings. No message of
+/// version 1 has more than four. A message that ever needs more needs a
+/// higher number here.
+const MAX_COMMAS: usize = 64;
+
+// What a client is told. Fixed sentences: nothing a client sent is repeated
+// in them, and nothing the JSON parser said about it.
+const NOT_OBJECT: &str = "a message is one JSON object on one line";
+const NOT_MESSAGE: &str = "this line is not a message of the control interface";
+const HELLO_FIRST: &str = "the first message of a client is hello";
+const SECOND_HELLO: &str = "hello was said on this connection already";
+const ID_ORDER: &str =
+    "the id of a call must be greater than the id of every call before it on this connection";
+const NO_ANSWER: &str =
+    "Mimir has no answer that belongs to this call; whether it was carried out is not known";
+const ANSWER_TOO_LONG: &str =
+    "the answer to this call is longer than a message may be and was not sent";
+const NOT_ADMITTED: &str = "Mimir cannot admit a client right now";
+const FULL: &str = "as many clients are connected as Mimir serves at once";
+
+/// Tells the time in milliseconds since the Unix epoch.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The limits of a server. `Limits::default()` is what the program runs
+/// with; tests choose smaller ones.
+#[derive(Clone)]
+pub struct Limits {
+    /// Clients served at once; further ones are turned away.
+    pub connections: usize,
+    /// How long a client may take for its complete `Hello`.
+    pub hello_patience: Duration,
+    /// How long a client may take for its next complete message after the
+    /// welcome or after an answer. The time a call takes does not count.
+    /// `Duration::MAX` is no limit.
+    pub idle_patience: Duration,
+    /// Where `Connected::since` comes from. `None` is the clock of the
+    /// system; tests give their own.
+    pub clock: Option<Clock>,
+}
+
+impl Default for Limits {
+    /// Four clients, five seconds for the hello, no limit for a client that
+    /// is silent between its calls (the adapter of an agent stays connected
+    /// for as long as the agent runs), the clock of the system.
+    fn default() -> Self {
+        Self {
+            connections: 4,
+            hello_patience: Duration::from_secs(5),
+            idle_patience: Duration::MAX,
+            clock: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Limits {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Limits")
+            .field("connections", &self.connections)
+            .field("hello_patience", &self.hello_patience)
+            .field("idle_patience", &self.idle_patience)
+            .field("clock", &self.clock.as_ref().map(|_| "given"))
+            .finish()
+    }
+}
+
+/// A client that is connected right now, for showing it to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connected {
+    pub client: ClientInfo,
+    /// Milliseconds since the Unix epoch at which its hello was admitted.
+    pub since: u64,
+}
+
+/// The clients that were admitted and are still connected, in the order
+/// they came, each with the number of its connection. Two clients may be
+/// equal in everything else.
+#[derive(Default)]
+struct Roll {
+    /// The number of the next connection that is admitted. Never reused.
+    next: u64,
+    entries: Vec<(u64, Connected)>,
+}
+
+/// What the server and its connections share.
+struct Shared {
+    service: Arc<dyn Service>,
+    limits: Limits,
+    /// The user who runs Mimir.
+    me: u32,
+    roll: Mutex<Roll>,
+    /// The list of `roll` for whoever watches it.
+    clients: watch::Sender<Vec<Connected>>,
+    /// Counts the calls of `disconnect_all`. A connection ends when it
+    /// changes.
+    cut: watch::Sender<u64>,
+}
+
+impl Shared {
+    fn now(&self) -> u64 {
+        match &self.limits.clock {
+            Some(clock) => clock(),
+            None => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                }),
+        }
+    }
+
+    fn roll(&self) -> MutexGuard<'_, Roll> {
+        // Nothing panics while it is held. If something ever did, the list
+        // as it stands is still the best there is.
+        self.roll.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Shows the list as it is now to whoever watches it. Called with the
+    /// roll held, so that the lists arrive in the order of the changes.
+    fn publish(&self, roll: &Roll) {
+        let list: Vec<Connected> = roll
+            .entries
+            .iter()
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        self.clients.send_modify(|clients| *clients = list);
+    }
+}
+
+/// A client in the list of the connected ones, for as long as this lives.
+/// Dropping it takes the client out, however its connection ended.
+struct Listed<'a> {
+    shared: &'a Shared,
+    connection: u64,
+    client: ClientInfo,
+}
+
+impl<'a> Listed<'a> {
+    fn enter(shared: &'a Shared, client: ClientInfo) -> Self {
+        let since = shared.now();
+        let mut roll = shared.roll();
+        let connection = roll.next;
+        roll.next = roll.next.wrapping_add(1);
+        let entry = Connected {
+            client: client.clone(),
+            since,
+        };
+        roll.entries.push((connection, entry));
+        shared.publish(&roll);
+        drop(roll);
+        Self {
+            shared,
+            connection,
+            client,
+        }
+    }
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        let mut roll = self.shared.roll();
+        roll.entries
+            .retain(|(connection, _)| *connection != self.connection);
+        self.shared.publish(&roll);
+    }
+}
+
+/// The running server. Dropping it stops it and removes the socket.
+pub struct AccessServer {
+    path: PathBuf,
+    /// Device and inode of the socket this server made. Only that one is
+    /// removed in the end.
+    socket: (u64, u64),
+    shared: Arc<Shared>,
+    stop: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl AccessServer {
+    /// Starts to listen on `path`. Must be called inside a tokio runtime.
+    ///
+    /// Only the user who runs the program can connect: the directory of the
+    /// socket must be this user's and closed to everyone else, the socket
+    /// itself is, and every client is asked who it is. What is at `path`
+    /// already is never removed or replaced, also not a socket that an
+    /// earlier run left behind.
+    pub fn bind(path: &Path, service: Arc<dyn Service>) -> Result<Self, AccessError> {
+        Self::bind_with(path, service, Limits::default())
+    }
+
+    /// Like `bind`, with other limits. For tests.
+    pub fn bind_with(
+        path: &Path,
+        service: Arc<dyn Service>,
+        limits: Limits,
+    ) -> Result<Self, AccessError> {
+        if !path.is_absolute() {
+            return Err(AccessError::PathNotAbsolute(path.to_owned()));
+        }
+        let io = |source| AccessError::Io {
+            path: path.to_owned(),
+            source,
+        };
+        // Asked before anything is made at the path.
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| AccessError::NoRuntime)?;
+        let me = rustix::process::getuid().as_raw();
+        let directory = path
+            .parent()
+            .ok_or_else(|| AccessError::PathNotAbsolute(path.to_owned()))?;
+        let around = std::fs::metadata(directory).map_err(io)?;
+        if !around.is_dir() || around.uid() != me || around.mode() & 0o077 != 0 {
+            return Err(AccessError::DirectoryNotPrivate(directory.to_owned()));
+        }
+        // Never remove or replace what someone else put there.
+        if path.symlink_metadata().is_ok() {
+            return Err(AccessError::PathExists(path.to_owned()));
+        }
+
+        let listener = std::os::unix::net::UnixListener::bind(path).map_err(io)?;
+        let made = match std::fs::symlink_metadata(path) {
+            Ok(made) if made.file_type().is_socket() && made.uid() == me => made,
+            // Not what was made here a moment ago: it is left alone.
+            Ok(_) => return Err(AccessError::PathExists(path.to_owned())),
+            Err(source) => return Err(io(source)),
+        };
+        let socket = (made.dev(), made.ino());
+        // Until its mode is set the socket is open as the umask says. That
+        // is why the directory has to be closed to everyone else.
+        let listener = match adopt(path, listener) {
+            Ok(listener) => listener,
+            Err(source) => {
+                remove_socket(path, socket);
+                return Err(io(source));
+            }
+        };
+
+        let shared = Arc::new(Shared {
+            service,
+            limits,
+            me,
+            roll: Mutex::new(Roll::default()),
+            clients: watch::Sender::new(Vec::new()),
+            cut: watch::Sender::new(0),
+        });
+        let (stop, stopped) = watch::channel(false);
+        let task = runtime.spawn(accept(listener, Arc::clone(&shared), stopped));
+        Ok(Self {
+            path: path.to_owned(),
+            socket,
+            shared,
+            stop,
+            task: Some(task),
+        })
+    }
+
+    /// Where the server listens.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The clients connected right now (those whose hello was admitted), in
+    /// the order they came. Never more than `Limits::connections`. The
+    /// names are the ones the gate gave in `ClientInfo`; what a client
+    /// called itself is kept nowhere in this server.
+    pub fn clients(&self) -> Vec<Connected> {
+        self.shared.clients.borrow().to_vec()
+    }
+
+    /// Changes whenever a client is admitted or gone: for a window that
+    /// shows the list. Holds the same list as `clients`.
+    pub fn watch_clients(&self) -> watch::Receiver<Vec<Connected>> {
+        self.shared.clients.subscribe()
+    }
+
+    /// Ends every connection now, also one that waits in a call (its future
+    /// is dropped) and one that has not said hello yet. The clients are not
+    /// told anything. The server goes on listening: who connects afterwards
+    /// is asked at the gate like anyone, so switch access off at the gate
+    /// first and call this after.
+    ///
+    /// The connections end as soon as the runtime gets to them, which is at
+    /// once but not before this returns; `watch_clients` tells when the
+    /// list is empty.
+    pub fn disconnect_all(&self) {
+        self.shared
+            .cut
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Stops listening, ends every connection and removes the socket.
+    pub async fn close(mut self) {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for AccessServer {
+    fn drop(&mut self) {
+        // Ends the connections with it: they live in the task.
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        remove_socket(&self.path, self.socket);
+    }
+}
+
+/// Closes the new socket to everyone but its owner and hands it to tokio.
+fn adopt(path: &Path, listener: std::os::unix::net::UnixListener) -> std::io::Result<UnixListener> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    UnixListener::from_std(listener)
+}
+
+/// Removes what is at `path` if it is the socket with this device and
+/// inode, and nothing else.
+fn remove_socket(path: &Path, socket: (u64, u64)) {
+    let ours = std::fs::symlink_metadata(path)
+        .is_ok_and(|found| found.file_type().is_socket() && (found.dev(), found.ino()) == socket);
+    if ours {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
+    let free = Arc::new(Semaphore::new(
+        shared.limits.connections.min(Semaphore::MAX_PERMITS),
+    ));
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = stopped.changed() => break,
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else {
+                    // Out of file descriptors, for example; do not spin.
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
+                // Who cannot be told is not this user.
+                let same_user = stream
+                    .peer_cred()
+                    .is_ok_and(|peer| peer.uid() == shared.me);
+                if !same_user {
+                    continue;
+                }
+                match Arc::clone(&free).try_acquire_owned() {
+                    Ok(slot) => {
+                        let cut = shared.cut.subscribe();
+                        connections.spawn(connection(stream, Arc::clone(&shared), cut, slot));
+                    }
+                    Err(_) => turn_away(stream),
+                }
+            }
+        }
+    }
+    // Ends the connections that are still open.
+    connections.shutdown().await;
+}
+
+/// Tells a client beyond the limit that there is no room and closes.
+fn turn_away(stream: UnixStream) {
+    let Some(line) = encode(&refused(None, RefusalCode::Busy, FULL)) else {
+        return;
+    };
+    // On the plain socket, which does not block: the few bytes fit into the
+    // empty buffer of a new connection or are not sent at all. Nothing
+    // waits for this client.
+    if let Ok(mut stream) = stream.into_std() {
+        let _ = stream.write_all(&line);
+    }
+}
+
+/// One client from its first byte to its end. `_slot` is its place among
+/// the connections and becomes free with it.
+async fn connection(
+    stream: UnixStream,
+    shared: Arc<Shared>,
+    mut cut: watch::Receiver<u64>,
+    _slot: OwnedSemaphorePermit,
+) {
+    tokio::select! {
+        () = serve(stream, &shared) => {}
+        // `disconnect_all`. Dropping `serve` closes the socket, drops the
+        // call it may wait in and takes the client out of the list.
+        _ = cut.changed() => {}
+    }
+}
+
+type Stream = BufReader<UnixStream>;
+
+async fn serve(stream: UnixStream, shared: &Shared) {
+    let mut stream = BufReader::new(stream);
+    let Some(listed) = greet(&mut stream, shared).await else {
+        return;
+    };
+    // The id of the call before, which the next one has to exceed.
+    let mut last: Option<u64> = None;
+    loop {
+        let next = timeout(shared.limits.idle_patience, next_message(&mut stream)).await;
+        let (id, tool) = match next {
+            Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool),
+            Ok(Incoming::Message(ClientMessage::Hello { .. })) => {
+                let refusal = refused(None, RefusalCode::Protocol, SECOND_HELLO);
+                send(&mut stream, &refusal).await;
+                return;
+            }
+            Ok(Incoming::Refused(refusal)) => {
+                send(&mut stream, &refusal).await;
+                return;
+            }
+            // The client is gone, or silent for too long.
+            Ok(Incoming::End) | Err(_) => return,
+        };
+        if last.is_some_and(|last| id <= last) {
+            let refusal = refused(Some(id), RefusalCode::Protocol, ID_ORDER);
+            if !send(&mut stream, &refusal).await {
+                return;
+            }
+            continue;
+        }
+        last = Some(id);
+
+        let answer = tokio::select! {
+            biased;
+            answer = shared.service.call(&listed.client, id, tool) => answer,
+            // Returning drops the future of the call.
+            () = gone(stream.get_ref()) => return,
+        };
+        let line = if id_of(&answer) == Some(id) {
+            encode(&answer)
+                .or_else(|| encode(&refused(Some(id), RefusalCode::Busy, ANSWER_TOO_LONG)))
+        } else {
+            // Not passed on: the client would take it for the answer to
+            // another call, or for none.
+            encode(&refused(Some(id), RefusalCode::Busy, NO_ANSWER))
+        };
+        let Some(line) = line else {
+            return;
+        };
+        if !write_line(&mut stream, &line).await {
+            return;
+        }
+    }
+}
+
+/// Takes the hello of a client to the gate. Returns the client if it was
+/// admitted and has its welcome; otherwise the connection is over.
+async fn greet<'a>(stream: &mut Stream, shared: &'a Shared) -> Option<Listed<'a>> {
+    // Nothing in time: closed without a word.
+    let first = timeout(shared.limits.hello_patience, next_message(stream))
+        .await
+        .ok()?;
+    let (protocol, role, name) = match first {
+        Incoming::Message(ClientMessage::Hello {
+            protocol,
+            role,
+            name,
+        }) => (protocol, role, name),
+        Incoming::Message(ClientMessage::Call { id, .. }) => {
+            let refusal = refused(Some(id), RefusalCode::Protocol, HELLO_FIRST);
+            send(stream, &refusal).await;
+            return None;
+        }
+        Incoming::Refused(refusal) => {
+            send(stream, &refusal).await;
+            return None;
+        }
+        Incoming::End => return None,
+    };
+    match shared.service.hello(protocol, &role, &name) {
+        Ok((client, welcome @ ServerMessage::Welcome { .. })) => {
+            // In the list from the moment the gate admitted it, before the
+            // welcome is on its way.
+            let listed = Listed::enter(shared, client);
+            send(stream, &welcome).await.then_some(listed)
+        }
+        Err(refusal @ ServerMessage::Refused { id: None, .. }) => {
+            send(stream, &refusal).await;
+            None
+        }
+        // Not what a hello is answered with. It is not passed on, and the
+        // client is not admitted.
+        _ => {
+            let refusal = refused(None, RefusalCode::Busy, NOT_ADMITTED);
+            send(stream, &refusal).await;
+            None
+        }
+    }
+}
+
+/// Returns when the client has closed its side or the connection is
+/// broken. Reads nothing: what the client sent ahead stays where it is.
+async fn gone(stream: &UnixStream) {
+    loop {
+        match stream.ready(Interest::READABLE).await {
+            Ok(ready) if !ready.is_read_closed() => {}
+            // Closed, or the socket cannot be asked: over either way.
+            _ => return,
+        }
+        // Not closed, so the client has sent something ahead. From now on
+        // the socket says "readable" every time it is asked, until that is
+        // read. Asking again after a rest instead of at once keeps this
+        // from spinning.
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// How reading a line ended.
+enum Line {
+    /// The line, without its line break.
+    Complete(Vec<u8>),
+    /// The client closed its side. Half a line that came before is no
+    /// message.
+    End,
+    /// More than `MAX_LINE` bytes without a line break.
+    TooLong,
+}
+
+/// Reads up to the next line break and never keeps more than `MAX_LINE`
+/// bytes.
+async fn read_line(stream: &mut Stream) -> std::io::Result<Line> {
+    let mut line = Vec::new();
+    loop {
+        let available = stream.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(Line::End);
+        }
+        let end = available.iter().position(|byte| *byte == b'\n');
+        let part = &available[..end.unwrap_or(available.len())];
+        if line.len() + part.len() > MAX_LINE {
+            return Ok(Line::TooLong);
+        }
+        line.extend_from_slice(part);
+        let used = end.map_or(available.len(), |end| end + 1);
+        stream.consume(used);
+        if end.is_some() {
+            return Ok(Line::Complete(line));
+        }
+    }
+}
+
+/// What the next line of a client turned out to be.
+enum Incoming {
+    Message(ClientMessage),
+    /// No message. The client is told this and disconnected.
+    Refused(ServerMessage),
+    /// The client closed its side, or the connection is broken.
+    End,
+}
+
+async fn next_message(stream: &mut Stream) -> Incoming {
+    loop {
+        let line = match read_line(stream).await {
+            Ok(Line::Complete(line)) => line,
+            Ok(Line::TooLong) => {
+                let sentence = format!("a message is one line of at most {MAX_LINE} bytes");
+                return Incoming::Refused(refused(None, RefusalCode::Protocol, &sentence));
+            }
+            Ok(Line::End) | Err(_) => return Incoming::End,
+        };
+        if is_blank(&line) {
+            continue;
+        }
+        return match parse(&line) {
+            Ok(message) => Incoming::Message(message),
+            Err(refusal) => Incoming::Refused(refusal),
+        };
+    }
+}
+
+/// An empty line, or one of nothing but blanks, as a client leaves it that
+/// ends its lines with a carriage return and a line feed.
+fn is_blank(line: &[u8]) -> bool {
+    line.iter()
+        .all(|byte| matches!(*byte, b' ' | b'\t' | b'\r'))
+}
+
+/// Reads a message from a line of JSON. The error is the refusal for a line
+/// that is none.
+fn parse(line: &[u8]) -> Result<ClientMessage, ServerMessage> {
+    if crowded(line) {
+        return Err(refused(None, RefusalCode::Protocol, NOT_MESSAGE));
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return Err(refused(None, RefusalCode::Protocol, NOT_OBJECT));
+    };
+    // serde would also read a message from a list with the fields in
+    // order, and the tool inside a call as well. Only the documented form
+    // is taken.
+    let Value::Object(fields) = &value else {
+        return Err(refused(None, RefusalCode::Protocol, NOT_OBJECT));
+    };
+    let id = fields.get("id").and_then(Value::as_u64);
+    let tool_is_object = fields.get("tool").is_none_or(Value::is_object);
+    match serde_json::from_value::<ClientMessage>(value) {
+        Ok(message) if tool_is_object => Ok(message),
+        _ => Err(refused(id, RefusalCode::Protocol, NOT_MESSAGE)),
+    }
+}
+
+/// Whether `line` has more than `MAX_COMMAS` commas outside of its strings.
+///
+/// Every value in a list or an object but the first follows a comma, and
+/// the parser itself refuses lists and objects nested more than 128 deep.
+/// Together that bounds how many values the JSON parser makes of a line,
+/// whatever the line holds. In JSON a quotation mark outside of a string
+/// begins one, and inside it ends the string unless a backslash stands
+/// before it; for a line that is no JSON the count does not matter, because
+/// the parser refuses it.
+fn crowded(line: &[u8]) -> bool {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut commas = 0_usize;
+    for byte in line {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+        } else if *byte == b'"' {
+            in_string = true;
+        } else if *byte == b',' {
+            commas += 1;
+            if commas > MAX_COMMAS {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn refused(id: Option<u64>, code: RefusalCode, message: &str) -> ServerMessage {
+    ServerMessage::Refused {
+        id,
+        code,
+        message: message.to_owned(),
+    }
+}
+
+/// The id an answer carries.
+fn id_of(message: &ServerMessage) -> Option<u64> {
+    match message {
+        ServerMessage::Welcome { .. } => None,
+        ServerMessage::Done { id }
+        | ServerMessage::Panes { id, .. }
+        | ServerMessage::Content { id, .. }
+        | ServerMessage::Opened { id, .. } => Some(*id),
+        ServerMessage::Refused { id, .. } => *id,
+    }
+}
+
+/// Takes what is written into it up to `MAX_LINE` bytes and fails beyond.
+struct Bounded(Vec<u8>);
+
+impl std::io::Write for Bounded {
+    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        if self.0.len() + part.len() > MAX_LINE {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        self.0.extend_from_slice(part);
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `message` as one line with its line break. `None` if it is longer than
+/// a line may be.
+fn encode(message: &ServerMessage) -> Option<Vec<u8>> {
+    let mut line = Bounded(Vec::new());
+    // Compact JSON has no line break: one message, one line.
+    serde_json::to_writer(&mut line, message).ok()?;
+    let mut line = line.0;
+    line.push(b'\n');
+    Some(line)
+}
+
+/// Writes one line. False if the client did not take it in time or is
+/// gone; the connection is over then.
+async fn write_line(stream: &mut Stream, line: &[u8]) -> bool {
+    let written = timeout(WRITE_PATIENCE, stream.get_mut().write_all(line)).await;
+    matches!(written, Ok(Ok(())))
+}
+
+/// Sends one message. False if it did not reach the client.
+async fn send(stream: &mut Stream, message: &ServerMessage) -> bool {
+    match encode(message) {
+        Some(line) => write_line(stream, &line).await,
+        None => false,
+    }
+}
