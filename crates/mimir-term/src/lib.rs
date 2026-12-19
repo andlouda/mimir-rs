@@ -14,4 +14,4 @@ mod terminal;
 pub use palette::{default_color, Rgb};
 pub use paste::{encode_paste, Paste};
 pub use selection::{GridPoint, Selection};
-pub use terminal::{Terminal, TerminalEvent, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
+pub use terminal::{Run, Terminal, TerminalEvent, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};

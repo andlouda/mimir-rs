@@ -24,7 +24,7 @@ impl Rgb {
     }
 
     /// Two thirds of the brightness, for the "dim" attribute.
-    const fn dimmed(self) -> Self {
+    pub const fn dimmed(self) -> Self {
         Self {
             r: (self.r as u16 * 2 / 3) as u8,
             g: (self.g as u16 * 2 / 3) as u8,

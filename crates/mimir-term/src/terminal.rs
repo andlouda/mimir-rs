@@ -6,11 +6,11 @@ use std::time::Instant;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{self, Processor};
+use alacritty_terminal::vte::ansi::{self, Color, NamedColor, Processor};
 
-use crate::palette::{default_color, Rgb, COLOR_COUNT};
+use crate::palette::{default_color, Rgb, BACKGROUND, COLOR_COUNT};
 use crate::selection::GridPoint;
 
 /// Longest control string (OSC) that reaches the parser; the rest of a
@@ -117,6 +117,24 @@ pub enum TerminalEvent {
     },
 }
 
+/// A piece of a row that is painted in one go: cells next to each other
+/// with the same style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// The first column of the run.
+    pub column: usize,
+    /// How many columns the run takes.
+    pub width: usize,
+    pub text: String,
+    pub foreground: Rgb,
+    /// `None` is the default background of the pane.
+    pub background: Option<Rgb>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+}
+
 /// Settings of a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalOptions {
@@ -200,6 +218,117 @@ impl Terminal {
             },
             None => default_color(index),
         }
+    }
+
+    /// What to paint for a grid row, from left to right.
+    ///
+    /// A run holds cells with the same style. A wide character, a character
+    /// with combining marks and any character outside ASCII is a run of its
+    /// own: the font may take such a glyph from elsewhere or join it with
+    /// its neighbours, and alone it cannot shift the cells after it. Blank
+    /// cells without background or line at the ends of a run are left out.
+    pub fn row_runs(&self, line: i32) -> Vec<Run> {
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.bottommost_line().0;
+        let row = &self.term.grid()[Line(line.clamp(top, bottom))];
+        let mut runs: Vec<Run> = Vec::new();
+        let mut open: Option<Run> = None;
+        for column in 0..self.columns() {
+            let cell = &row[Column(column)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            let hidden = cell.flags.contains(Flags::HIDDEN);
+            // A tab is kept as such in its first cell.
+            let character = if hidden || cell.c == '\t' {
+                ' '
+            } else {
+                cell.c
+            };
+            let marks = cell.zerowidth().filter(|_| !hidden).unwrap_or_default();
+            let wide = cell.flags.contains(Flags::WIDE_CHAR);
+            let mut run = self.styled_run(cell, column);
+            run.text.push(character);
+            run.text.extend(marks);
+            run.width = if wide { 2 } else { 1 };
+
+            let alone = wide || !marks.is_empty() || !character.is_ascii();
+            match &mut open {
+                Some(before)
+                    if !alone
+                        && before.column + before.width == column
+                        && same_style(before, &run) =>
+                {
+                    before.text.push(character);
+                    before.width += 1;
+                }
+                _ => {
+                    runs.extend(open.take().and_then(without_blank_edges));
+                    if alone {
+                        runs.push(run);
+                    } else {
+                        open = Some(run);
+                    }
+                }
+            }
+        }
+        runs.extend(open.and_then(without_blank_edges));
+        runs
+    }
+
+    /// An empty run with the style of `cell`.
+    fn styled_run(&self, cell: &Cell, column: usize) -> Run {
+        let flags = cell.flags;
+        let mut foreground = self.resolve(cell.fg, flags.contains(Flags::DIM));
+        let mut background = match cell.bg {
+            Color::Named(NamedColor::Background) => None,
+            color => Some(self.resolve(color, false)),
+        };
+        if flags.contains(Flags::INVERSE) {
+            let text = background.unwrap_or_else(|| self.color(BACKGROUND));
+            background = Some(foreground);
+            foreground = text;
+        }
+        Run {
+            column,
+            width: 0,
+            text: String::new(),
+            foreground,
+            background,
+            bold: flags.contains(Flags::BOLD),
+            italic: flags.contains(Flags::ITALIC),
+            underline: flags.intersects(Flags::ALL_UNDERLINES),
+            strikethrough: flags.contains(Flags::STRIKEOUT),
+        }
+    }
+
+    fn resolve(&self, color: Color, dim: bool) -> Rgb {
+        match color {
+            Color::Named(name) if dim => self.color(name.to_dim() as usize),
+            Color::Named(name) => self.color(name as usize),
+            Color::Indexed(index) if dim => self.color(index.into()).dimmed(),
+            Color::Indexed(index) => self.color(index.into()),
+            Color::Spec(color) => {
+                let color = Rgb {
+                    r: color.r,
+                    g: color.g,
+                    b: color.b,
+                };
+                if dim {
+                    color.dimmed()
+                } else {
+                    color
+                }
+            }
+        }
+    }
+
+    /// Whether the program wants the cursor to be shown.
+    pub fn cursor_visible(&self) -> bool {
+        self.term.mode().contains(TermMode::SHOW_CURSOR)
     }
 
     /// Whether the program asked for pasted text to be marked as such.
@@ -420,6 +549,30 @@ impl Terminal {
             Column(point.column.min(self.columns() - 1)),
         )
     }
+}
+
+fn same_style(a: &Run, b: &Run) -> bool {
+    a.foreground == b.foreground
+        && a.background == b.background
+        && a.bold == b.bold
+        && a.italic == b.italic
+        && a.underline == b.underline
+        && a.strikethrough == b.strikethrough
+}
+
+/// Removes blanks at both ends of a run that paint nothing; `None` if
+/// nothing is left.
+fn without_blank_edges(mut run: Run) -> Option<Run> {
+    if run.background.is_none() && !run.underline && !run.strikethrough {
+        let kept = run.text.trim_end_matches(' ').len();
+        run.width -= run.text.len() - kept;
+        run.text.truncate(kept);
+        let blanks = run.text.len() - run.text.trim_start_matches(' ').len();
+        run.text.drain(..blanks);
+        run.column += blanks;
+        run.width -= blanks;
+    }
+    (!run.text.is_empty()).then_some(run)
 }
 
 /// Length of `bytes` without an incomplete UTF-8 character at the end.
