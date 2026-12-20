@@ -374,6 +374,13 @@ Die eingebaute KI ist ein gewöhnlicher API-Aufruf an ein Modell deiner Wahl, da
 
 **Werkzeug für Agenten** (gebaut am 20. Dezember 2026): `read_agent` (Stufe 1, wie `read_pane`) sagt, ob in einem Pane ein Agent läuft, den Mimir kennt, welcher es ist und in welchem Verzeichnis er arbeitet; das stammt aus den Prozessen des Panes selbst. Was der Agent gesagt hat und was er gerade tut, sagt das Werkzeug nicht: Das steht in seiner Sitzungsdatei, und die lässt sich einem Pane noch nicht sicher zuordnen (siehe "Wie der Agent eines Panes gefunden wird"). Ein isoliertes Pane wird abgelehnt wie bei `read_pane`, auch wenn es erst isoliert wird, während die Antwort unterwegs ist. Das Verzeichnis geht als Daten gekennzeichnet hinaus, bereinigt um unsichtbare Zeichen. Im Audit-Log stehen Werkzeug, Pane und Ergebnis.
 
+**Werkzeuge, die Adressen öffnen** (Vorgabe des Nutzers vom 20. Dezember 2026: "wenn ich mit der AI / Mimir kommuniziere, soll der auch dann zb mit 'zeige mir MR482 in gitlab an' schon die URL oeffnen"):
+
+- `open_reference` (Stufe 2): öffnet einen Merge Request, Pull Request oder ein Issue im Browser des Nutzers. Die KI nennt nur das Pane, die Art und die Nummer; die Adresse bildet Mimir selbst aus dem Git-Remote des Verzeichnisses, in dem das Pane arbeitet (GitLab und GitHub; ein Remote, dessen Art Mimir nicht erkennt, wird abgelehnt). Weil die KI dabei keine Adresse liefert, kann sie darüber nichts nach außen tragen: keine Rückfrage.
+- `open_link` (Stufe 2): öffnet eine ausgeschriebene Adresse. Es gilt dieselbe Regel wie für Links im Pane und im Agent-Panel (nur `http://` und `https://` in schlichtester Form, höchstens 2048 Bytes). Ohne Rückfrage nur, wenn der Host bekannt ist: der Host eines Git-Remotes im Verzeichnis eines nicht isolierten Panes, oder ein Host aus der Liste `open_hosts` der KI-Einstellungen. Sonst fragt Mimir im eigenen Fenster wie vor einem Aufruf der Stufe 4 und zeigt die ganze Adresse; ohne Ja wird nichts geöffnet.
+- Für beide: höchstens fünf geöffnete Adressen je Minute und Client, jeder Aufruf steht mit der Adresse im Audit-Log, ein isoliertes Pane leiht weder sein Verzeichnis noch sein Remote, und geöffnet wird vom Fenster, entschieden im Kern. Grund für die Vorsicht: Eine Adresse kann Daten nach außen tragen, und der Browser des Nutzers ist angemeldet.
+- Dieselbe Auflösung (Remote und Nummer zu Adresse) dient später den anklickbaren Verweisen `!243` und `#17` im Pane und im Panel.
+
 | Stufe | Die KI darf | Standard |
 | --- | --- | --- |
 | 1 Lesen | Inbox, Status, Zeitleiste und Pane-Inhalt lesen und erklären | an |

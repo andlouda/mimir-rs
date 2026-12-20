@@ -249,3 +249,5 @@ Eine KI, die im Browser des Nutzers beliebige Adressen öffnen kann, kann darüb
 **Entscheidung** ("Sicherheit und Stabilität zuerst"): Das Öffnen einer Adresse bleibt dem Nutzer vorbehalten und bekommt kein Werkzeug. Das Ein- und Ausblenden des Agent-Panels bekommt eines (Stufe "navigieren"); es ist noch nicht gebaut.
 
 **Frage an den Nutzer:** einverstanden, oder soll es ein solches Werkzeug auf der höchsten Stufe mit Rückfrage je Adresse geben?
+
+**Antwort des Nutzers (20. Dezember 2026, abends):** "ALso ich glaube wenn ich mit der AI / Mimir kommuniziere, soll der auch dann zb mit 'zeige mir MR482 in gitlab an' schon die URL oeffnen". Die Entscheidung oben ist damit aufgehoben. Gebaut wird, was `docs/SPEC.md` unter "Werkzeuge, die Adressen öffnen" sagt: `open_reference` ohne Rückfrage (Mimir bildet die Adresse selbst), `open_link` ohne Rückfrage nur für bekannte Hosts, sonst mit Rückfrage. Die Schutzregeln sind meine Auslegung von "Sicherheit und Stabilität zuerst", nicht seine Worte.

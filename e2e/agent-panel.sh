@@ -86,6 +86,15 @@ said() { # <user|assistant> <json of the message>
   printf '{"type":"%s","timestamp":"2026-12-20T13:00:00Z","message":%s}\n' "$1" "$2"
 }
 
+# A picture of the screen of the private display server, to look at.
+screenshot() { # <png path>
+  if [ "$KIND" = x11 ]; then
+    run scrot -o "$1" 2>>"$W/helper.log"
+  else
+    run grim "$1" 2>>"$W/helper.log"
+  fi
+}
+
 # Starts the program in the work directory of the series; sets APP.
 start_app() {
   spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
