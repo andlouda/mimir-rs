@@ -37,7 +37,9 @@ Meilenstein 2, SSH (in der Go-Version die meistgenutzte Funktion; nichts davon b
 - Secrets: Schlüsselbund, verschlüsselte Datei, FIDO2, Export und Import.
 - Lokale Panes nach Neustart des Rechners; Arbeitsverzeichnis je Pane verfolgen.
 
-Meilenstein 3 und 4, Agenten (nichts davon begonnen; `mimir-agents` und `mimir-hook` sind leer):
+Meilenstein 3 und 4, Agenten (begonnen am 20. Dezember 2026; `mimir-hook` ist leer):
+
+- Gebaut, aber noch nicht mit den Panes verbunden: `mimir-agents` liest die Sitzungsdateien von Claude Code (wo sie liegen, welche die laufende ist, Wortmeldungen, Zustand, letzte Antwort; nach `agents/claude.go`, `transcript.go`, `state.go`, `registry.go`). Aus Go noch nicht übernommen: Titel, Kosten, berührte Dateien, Aufgabenliste, zwei Sitzungen im selben Verzeichnis unterscheiden, Suche über alle Projekte.
 
 - Erkennung, Zustand, laufendes Tool mit Dauer; Agenten-Liste in der Sidebar nach Host und Git-Verzeichnis, sortiert nach Dringlichkeit; Inbox; Desktop-Meldung; Lastanzeige.
 - Agent-Panel: Antwort, Zustand, Zeitleiste (das Panel ist von einem Unteragenten geschrieben, aber noch nicht eingebunden).
