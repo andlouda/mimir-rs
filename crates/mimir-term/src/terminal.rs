@@ -1081,6 +1081,16 @@ impl Terminal {
     pub fn alternate_screen(&self) -> bool {
         self.alternate_screen_active()
     }
+
+    /// Whether the wheel is to reach a program on the alternate screen as
+    /// the arrow keys Up and Down, where it did not take the mouse: xterm's
+    /// mode 1007 ("alternateScroll"). The alternate screen has no scrollback
+    /// to scroll, and a pager or an editor there moves with the arrows. The
+    /// library starts with it set, as alacritty does; a program can turn it
+    /// off with `CSI ? 1007 l`. On the normal screen it means nothing.
+    pub fn alternate_scroll(&self) -> bool {
+        self.term.mode().contains(TermMode::ALTERNATE_SCROLL)
+    }
 }
 
 fn same_style(a: &Run, b: &Run) -> bool {

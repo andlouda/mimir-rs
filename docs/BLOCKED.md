@@ -273,3 +273,18 @@ Die Spezifikation lässt Einzelheiten offen. Entschieden nach "Sicherheit und St
 12. **Private Schlüssel in `read_pane`:** erkannt an der Anfangs- oder Endzeile (`-----BEGIN … PRIVATE KEY-----`, PuTTY-Schlüsseldateien). Fehlt die Endzeile, wird bis zum Ende ausgeblendet; fehlt die Anfangszeile, alles davor. Ein Stück aus der Mitte eines Schlüssels ohne eine dieser Zeilen wird nicht erkannt.
 
 **Frage an den Nutzer:** Passt Punkt 2 (Eingabezeile leeren) und Punkt 8 (Enter auch bei SSH-Pfaden im Prompt ablehnen)? Beides ist strenger als nötig und lässt sich lockern.
+
+## Maus beim Programm: Entscheidungen beim Bau
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Kopieren", "Maus beim Agenten"; `crates/mimir-ui/src/terminal.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. Ist die Ansicht in den Verlauf zurückgescrollt, gehört die Maus Mimir (Markieren, Rad scrollt), bis die Ansicht wieder am Bildschirm des Programms steht: Ein Klick auf eine Zeile, die das Programm nicht zeigt, könnte sonst unbemerkt einen Menüpunkt eines Agenten wählen.
+2. Solange eine Einfüge-Rückfrage offen ist, erreicht kein Mausereignis das Programm (wie bei Tasten).
+3. Das Rad schickt je Ereignis höchstens eine Bildschirmhöhe an Meldungen oder Pfeiltasten, damit ein schnelles Wischen das Programm nicht überflutet.
+4. Shift wird nie in einer Meldung mitgeschickt (mit Shift gehört die Maus Mimir); Strg und Alt werden mitgeschickt. Strg+Klick ohne Shift geht dort, wo das Programm die Maus hat, an das Programm, auch über einer Adresse.
+5. Rad als Pfeiltasten auf dem alternativen Bildschirm gilt, solange Modus 1007 gesetzt ist; er ist ab Start gesetzt wie bei alacritty.
+6. Ein Loslassen, das das Fenster nicht gesehen hat, wird mit der nächsten Mausbewegung gemeldet, damit das Programm die Taste nicht für immer gedrückt glaubt.
+7. Kein Werkzeug der Steuerschnittstelle für Mausmeldungen: Das ist keine Funktion, die der Nutzer auslöst, sondern der Weg seiner Hand; Menüs erreicht eine KI mit `send_key`.

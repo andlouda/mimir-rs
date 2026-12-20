@@ -1091,7 +1091,16 @@ impl Workspace {
             } => self.add_pane(pane, columns, rows, window, cx),
             Event::Output { pane, bytes } => {
                 if let Some(pane) = self.panes.get(&pane) {
-                    pane.view.update(cx, |view, cx| view.feed(&bytes, cx));
+                    let mouse_changed = pane.view.update(cx, |view, cx| {
+                        let before = view.program_has_mouse();
+                        view.feed(&bytes, cx);
+                        view.program_has_mouse() != before
+                    });
+                    // The header says whether the program has the mouse;
+                    // only then is the workspace drawn anew for output.
+                    if mouse_changed {
+                        cx.notify();
+                    }
                 }
             }
             Event::Resized {
@@ -3672,10 +3681,10 @@ impl Workspace {
         }
     }
 
-    fn render_node(&self, node: &Node<PaneId>) -> AnyElement {
+    fn render_node(&self, node: &Node<PaneId>, cx: &App) -> AnyElement {
         match node {
             Node::Pane(id) => match self.panes.get(id) {
-                Some(pane) => self.render_pane(*id, pane),
+                Some(pane) => self.render_pane(*id, pane, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
@@ -3707,7 +3716,7 @@ impl Workspace {
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
-                            .child(self.render_node(child)),
+                            .child(self.render_node(child, cx)),
                     );
                 }
                 split.into_any_element()
@@ -3715,7 +3724,7 @@ impl Workspace {
         }
     }
 
-    fn render_pane(&self, id: PaneId, pane: &Pane) -> AnyElement {
+    fn render_pane(&self, id: PaneId, pane: &Pane, cx: &App) -> AnyElement {
         let active = self.active == Some(id);
         let (background, text) = if active {
             (HEADER_ACTIVE, HEADER_TEXT_ACTIVE)
@@ -3754,7 +3763,24 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .child(self.pane_label(id).unwrap_or_default()),
-                    ),
+                    )
+                    // While the program took the mouse a click does not
+                    // select; the header says so, and how to select anyway
+                    // (docs/SPEC.md, "Maus beim Agenten"). It is a note,
+                    // not a lamp: faint and small. In a short header it is
+                    // cut off with the title, before the buttons.
+                    .when(pane.view.read(cx).program_has_mouse(), |header| {
+                        header.child(
+                            div()
+                                .debug_selector(move || format!("pane-mouse-{id}"))
+                                .min_w_0()
+                                .ml(px(theme::PAD))
+                                .truncate()
+                                .text_size(px(theme::TEXT_SMALL))
+                                .text_color(rgb(theme::TEXT_FAINT))
+                                .child(t!("pane.program_has_mouse").into_owned()),
+                        )
+                    }),
             )
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
@@ -4005,8 +4031,8 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoomed = self.zoomed.and_then(|id| Some((id, self.panes.get(&id)?)));
         let panes = match (zoomed, self.tree.root()) {
-            (Some((id, pane)), _) => self.render_pane(id, pane),
-            (None, Some(root)) => self.render_node(root),
+            (Some((id, pane)), _) => self.render_pane(id, pane, cx),
+            (None, Some(root)) => self.render_node(root, cx),
             // Every pane is put away: say where they are.
             (None, None) if !self.minimized.is_empty() => div()
                 .debug_selector(|| "all-minimised".into())

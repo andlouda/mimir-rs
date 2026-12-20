@@ -371,3 +371,19 @@ fn a_reset_of_the_terminal_ends_reports_and_the_alternate_screen() {
     assert_eq!(term.mouse_modes(), MouseModes::default());
     assert!(!term.alternate_screen());
 }
+
+#[test]
+fn the_wheel_is_wanted_as_arrow_keys_until_the_program_says_otherwise() {
+    // Mode 1007 starts set, as in alacritty: a pager on the alternate
+    // screen moves with the wheel without asking for it.
+    let mut term = Terminal::new(80, 24, 100);
+    assert!(term.alternate_scroll());
+    term.feed(b"\x1b[?1007l");
+    assert!(!term.alternate_scroll());
+    term.feed(b"\x1b[?1007h");
+    assert!(term.alternate_scroll());
+
+    // A reset sets it again.
+    term.feed(b"\x1b[?1007l\x1bc");
+    assert!(term.alternate_scroll());
+}

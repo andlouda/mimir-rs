@@ -799,6 +799,56 @@ fn output_and_resizes_from_the_core_reach_the_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_header_says_while_the_program_has_the_mouse_and_clicks_reach_the_core(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    assert!(setup.cx.debug_bounds("pane-mouse-1").is_none());
+
+    // The program asks for clicks in the SGR encoding, as tmux does.
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"\x1b[?1000h\x1b[?1006h".to_vec(),
+    });
+    let mark = setup
+        .cx
+        .debug_bounds("pane-mouse-1")
+        .expect("the header says that the program has the mouse");
+    // It is in the header, above the grid.
+    let geometry = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let view = workspace.pane_view(PaneId(1)).expect("the pane exists");
+        view.read(cx).geometry().expect("the pane was painted")
+    });
+    assert!(mark.bottom() <= geometry.bounds.top());
+
+    // A click in the pane is the program's.
+    setup
+        .cx
+        .simulate_click(geometry.cell_center(0, 0), Modifiers::none());
+    setup.cx.run_until_parked();
+    let input: Vec<u8> = setup
+        .core
+        .take()
+        .into_iter()
+        .flat_map(|request| match request {
+            Request::Input {
+                pane: PaneId(1),
+                bytes,
+            } => bytes,
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(input, b"\x1b[<0;1;1M\x1b[<0;1;1m");
+
+    // Once it gives the mouse back the mark goes.
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"\x1b[?1000l".to_vec(),
+    });
+    assert!(setup.cx.debug_bounds("pane-mouse-1").is_none());
+}
+
+#[gpui::test]
 fn events_for_a_pane_that_is_not_there_are_ignored(cx: &mut TestAppContext) {
     let mut setup = open(cx);
 

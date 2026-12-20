@@ -1,6 +1,18 @@
 //! The terminal pane: paints a `mimir_term::Terminal` and owns selection,
 //! scrolling and copying. The program in the pane never draws a selection
-//! and never sees the mouse (docs/SPEC.md, section "Terminal und Copy/Paste").
+//! (docs/SPEC.md, section "Terminal und Copy/Paste").
+//!
+//! The mouse is Mimir's unless the program asked for it (mouse reporting,
+//! xterm's modes 1000, 1002 and 1003), as tmux, vim and the menus of an
+//! agent do. Then presses, releases and the wheel go to the program as
+//! reports (`mimir_term::encode_mouse`), and movement as far as it asked:
+//! no selection starts, no menu opens and the middle button pastes nothing.
+//! With Shift held the mouse stays Mimir's for that gesture: Shift and a
+//! drag selects, Shift and the right button opens the menu, Shift and the
+//! middle button pastes. The pane header says while the program has the
+//! mouse (`program_has_mouse`). A program on the alternate screen that did
+//! not take the mouse gets the wheel as the arrow keys Up and Down, as long
+//! as it leaves xterm's mode 1007 set: there is no scrollback there.
 //!
 //! An address on the web in what the pane shows can be chosen with Ctrl and
 //! a click, also where the terminal broke it over rows. While Ctrl is held
@@ -29,9 +41,9 @@ use gpui::{
 use rust_i18n::t;
 
 use mimir_term::{
-    as_one_line, encode_key, link_at, search, search_rows, without_box_frame, GridPoint,
-    KeyModifiers, Link, MouseReporting, Run, SearchMatch, Selection, Terminal, MAX_COLUMNS,
-    MAX_SCREEN_LINES,
+    as_one_line, encode_key, encode_mouse, link_at, search, search_rows, without_box_frame,
+    GridPoint, KeyModifiers, Link, MouseAction, MouseButton as ReportedButton, MouseReporting, Run,
+    SearchMatch, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
 
 actions!(
@@ -235,6 +247,13 @@ pub struct TerminalView {
     /// Where the pane takes the pointer, as of the last frame: it tells
     /// whether the pointer is over the pane when only a key changes.
     hitbox: Option<Hitbox>,
+    /// The button whose press went to the program, while it is held: its
+    /// release goes there as well, also outside the pane, so that the
+    /// program never waits for a release that does not come.
+    reported_button: Option<ReportedButton>,
+    /// The cell of the view, row and column, of the last report that named
+    /// one: movement is reported once for every cell the pointer enters.
+    reported_cell: Option<(usize, usize)>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -256,6 +275,8 @@ impl TerminalView {
             search: None,
             link_pointer: None,
             hitbox: None,
+            reported_button: None,
+            reported_cell: None,
         }
     }
 
@@ -731,13 +752,138 @@ impl TerminalView {
 
     /// The cell under a position; positions outside snap to the nearest cell.
     fn cell_at(&self, position: Point<Pixels>) -> Option<GridPoint> {
+        let (row, column) = self.view_cell(position)?;
+        Some(self.terminal.viewport_to_grid(row, column))
+    }
+
+    /// The cell of the view under a position, row and column counted from
+    /// 0 at the top left; positions outside snap to the nearest cell.
+    fn view_cell(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
         let geometry = self.geometry?;
         let x = (position.x - geometry.bounds.origin.x).max(px(0.));
         let y = (position.y - geometry.bounds.origin.y).max(px(0.));
         let column = ((x / geometry.cell_width).floor() as usize).min(self.terminal.columns() - 1);
         let row =
             ((y / geometry.line_height).floor() as usize).min(self.terminal.screen_lines() - 1);
-        Some(self.terminal.viewport_to_grid(row, column))
+        Some((row, column))
+    }
+
+    /// Whether the program in the pane asked for the mouse. The pane header
+    /// says so, because a click there does not select.
+    pub fn program_has_mouse(&self) -> bool {
+        self.terminal.mouse_modes().reporting != MouseReporting::Off
+    }
+
+    /// Whether a mouse event with these keys held goes to the program.
+    ///
+    /// Not with Shift: that keeps the mouse Mimir's (docs/SPEC.md, "Maus
+    /// beim Agenten"). Not while a paste waits for an answer, because then
+    /// nothing of the user's reaches the program. And not while the view is
+    /// scrolled back: what is under the pointer then is the scrollback,
+    /// which the program does not see, and a click it took for a cell of
+    /// its screen could choose an entry of an agent's menu that the user
+    /// never saw. There the mouse selects and the wheel scrolls, until the
+    /// view is back on the live screen.
+    fn reports_mouse(&self, modifiers: Modifiers) -> bool {
+        !modifiers.shift
+            && self.held_back_paste.is_none()
+            && self.terminal.display_offset() == 0
+            && self.program_has_mouse()
+    }
+
+    /// Sends the program the report of a mouse event at the cell under a
+    /// position, if it asked for such events. Shift is never named in it:
+    /// with Shift the mouse is Mimir's.
+    fn report_mouse(
+        &mut self,
+        action: MouseAction,
+        button: Option<ReportedButton>,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((row, column)) = self.view_cell(position) else {
+            return false;
+        };
+        let keys = KeyModifiers {
+            shift: false,
+            control: modifiers.control,
+            alt: modifiers.alt,
+        };
+        let modes = self.terminal.mouse_modes();
+        let Some(bytes) = encode_mouse(action, button, keys, column, row, modes) else {
+            return false;
+        };
+        self.reported_cell = Some((row, column));
+        cx.emit(TerminalViewEvent::Input(bytes));
+        true
+    }
+
+    /// The pointer moved while a button whose press went to the program is
+    /// held, or the window saw it move with no button held after such a
+    /// press.
+    fn report_drag(
+        &mut self,
+        position: Point<Pixels>,
+        pressed: Option<MouseButton>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(button) = self.reported_button else {
+            return;
+        };
+        if pressed.is_none() {
+            // The release happened where the window did not see it. The
+            // program is told now, or it would hold the button forever.
+            self.reported_button = None;
+            self.report_mouse(MouseAction::Release, Some(button), position, modifiers, cx);
+            return;
+        }
+        if self.view_cell(position) != self.reported_cell {
+            self.report_mouse(MouseAction::Motion, Some(button), position, modifiers, cx);
+        }
+    }
+
+    /// The pointer moved over the pane with no button held: a program that
+    /// asked for all movement (mode 1003) is told of every cell it enters.
+    fn report_hover(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let wants_all = self.terminal.mouse_modes().reporting == MouseReporting::Motion;
+        if !wants_all || self.drag.is_some() || !self.reports_mouse(modifiers) {
+            return;
+        }
+        if self.view_cell(position) != self.reported_cell {
+            self.report_mouse(MouseAction::Motion, None, position, modifiers, cx);
+        }
+    }
+
+    /// A button went up somewhere in the window.
+    fn released(
+        &mut self,
+        button: MouseButton,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let reported = self
+            .reported_button
+            .filter(|reported| reported_button(button) == Some(*reported));
+        if let Some(reported) = reported {
+            self.reported_button = None;
+            self.report_mouse(
+                MouseAction::Release,
+                Some(reported),
+                position,
+                modifiers,
+                cx,
+            );
+        } else if button == MouseButton::Left {
+            self.mouse_up(cx);
+        }
     }
 
     /// The end of the selection for a pointer position. Above the pane it is
@@ -869,9 +1015,58 @@ impl TerminalView {
         self.scroll_remainder += f32::from(delta.y);
         let rows = (self.scroll_remainder / line_height).trunc();
         self.scroll_remainder -= rows * line_height;
-        if rows != 0. {
-            self.scroll_display(rows as i32, cx);
+        if rows == 0. {
+            return;
         }
+        let rows = rows as i32;
+        // One report or one arrow key for every whole row, but not more
+        // than a screen for one event: a fast flick on a touchpad must not
+        // flood the program, which would still be moving long after.
+        let count = rows.unsigned_abs().min(self.terminal.screen_lines() as u32);
+        if self.reports_mouse(event.modifiers) {
+            let button = if rows > 0 {
+                ReportedButton::WheelUp
+            } else {
+                ReportedButton::WheelDown
+            };
+            let Some((row, column)) = self.view_cell(event.position) else {
+                return;
+            };
+            let keys = KeyModifiers {
+                shift: false,
+                control: event.modifiers.control,
+                alt: event.modifiers.alt,
+            };
+            let modes = self.terminal.mouse_modes();
+            let report = encode_mouse(MouseAction::Press, Some(button), keys, column, row, modes);
+            if let Some(report) = report {
+                cx.emit(TerminalViewEvent::Input(report.repeat(count as usize)));
+            }
+        } else if self.wheel_sends_arrows(event.modifiers) {
+            let key = if rows > 0 { "up" } else { "down" };
+            let arrow = encode_key(
+                key,
+                None,
+                KeyModifiers::default(),
+                self.terminal.application_cursor(),
+            );
+            if let Some(arrow) = arrow {
+                cx.emit(TerminalViewEvent::Input(arrow.repeat(count as usize)));
+            }
+        } else {
+            self.scroll_display(rows, cx);
+        }
+    }
+
+    /// Whether the wheel goes to the program as arrow keys: on the
+    /// alternate screen, which has no scrollback, where the program left
+    /// mode 1007 set and did not take the mouse (that is asked first).
+    /// Shift keeps the wheel Mimir's here too.
+    fn wheel_sends_arrows(&self, modifiers: Modifiers) -> bool {
+        !modifiers.shift
+            && self.held_back_paste.is_none()
+            && self.terminal.alternate_screen()
+            && self.terminal.alternate_scroll()
     }
 
     fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1033,6 +1228,18 @@ impl TerminalView {
     ) {
         // With the menu open, a press beside it only closes it.
         if self.menu.take().is_some() && button != MouseButton::Right {
+            cx.notify();
+            return;
+        }
+        // Where the program took the mouse, a press without Shift is the
+        // program's, also with Ctrl over an address (`chooses_links`).
+        if self.reports_mouse(modifiers) {
+            if let Some(reported) = reported_button(button) {
+                let action = MouseAction::Press;
+                if self.report_mouse(action, Some(reported), position, modifiers, cx) {
+                    self.reported_button = Some(reported);
+                }
+            }
             cx.notify();
             return;
         }
@@ -1209,6 +1416,17 @@ impl TerminalView {
             link: underlined,
             cursor,
         }
+    }
+}
+
+/// The button of a mouse report for a button of the window; the side
+/// buttons for back and forward have none.
+fn reported_button(button: MouseButton) -> Option<ReportedButton> {
+    match button {
+        MouseButton::Left => Some(ReportedButton::Left),
+        MouseButton::Middle => Some(ReportedButton::Middle),
+        MouseButton::Right => Some(ReportedButton::Right),
+        MouseButton::Navigate(_) => None,
     }
 }
 
@@ -1496,11 +1714,18 @@ impl Element for TerminalElement {
                     return;
                 }
                 view.update(cx, |view, cx| {
-                    if event.pressed_button == Some(MouseButton::Left) {
+                    if view.reported_button.is_some() {
+                        // A press that went to the program: its movement
+                        // goes there as well, also outside the pane.
+                        view.report_drag(event.position, event.pressed_button, event.modifiers, cx);
+                    } else if event.pressed_button == Some(MouseButton::Left) {
                         view.mouse_drag(event.position, cx);
                     } else {
                         // The release happened where the window did not see it.
                         view.mouse_up(cx);
+                        if event.pressed_button.is_none() && hitbox.is_hovered(window) {
+                            view.report_hover(event.position, event.modifiers, cx);
+                        }
                     }
                     // The line under an address follows the pointer, but
                     // only with Ctrl: without it, and with no line to take
@@ -1515,8 +1740,12 @@ impl Element for TerminalElement {
         window.on_mouse_event({
             let view = self.view.clone();
             move |event: &MouseUpEvent, phase, _window, cx| {
-                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                    view.update(cx, |view, cx| view.mouse_up(cx));
+                // Anywhere in the window: a release that belongs to a press
+                // in the pane is the pane's, wherever the pointer went.
+                if phase == DispatchPhase::Bubble {
+                    view.update(cx, |view, cx| {
+                        view.released(event.button, event.position, event.modifiers, cx)
+                    });
                 }
             }
         });
