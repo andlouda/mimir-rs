@@ -61,7 +61,7 @@ Profile (Daten):
 - [x] Jump Host, ein Sprung: Host, Port, Benutzer, eigene Anmeldeart, eigener Schlüsselpfad. Nur als Daten und im Editor: Verbinden über einen Jump Host ist noch nicht gebaut, ein solches Profil wird beim Verbinden abgelehnt.
 - [x] Prüfung: Host und Benutzer Pflicht; Jump Host Pflicht, wenn eingeschaltet; Längen (Name 200, Host 253, Benutzer 128, Pfad 1024); keine NUL-Zeichen; Leerzeichen am Rand fallen weg; unbekannte Anmeldeart wird nicht still zu "Passwort", sondern abgelehnt (anders als in der Go-Version, die sicherere Wahl).
 - [x] Speicherung als einzelne Einträge (ein Profil je Datei, zufällige ID, Änderungszeit, Gerät, Löschvermerk). Geheimnisse stehen nie im Profil; das Profil nennt die Quelle seines Geheimnisses. (`crates/mimir-core/tests/store.rs`, `core_profiles.rs`)
-- [ ] Löschen eines Profils löscht seine Geheimnisse (Profil und Jump Host).
+- [x] Löschen eines Profils löscht seine Geheimnisse (Profil und Jump Host). (`crates/mimir-core/tests/core_secrets.rs`)
 - [ ] Einmaliger Import von `ssh_profiles.json` (JSON-Liste mit den Schlüsseln `id`, `name`, `host`, `port`, `username`, `authMethod`, `keyPath`, `jumpHostEnabled`, `jumpHost`, `jumpPort`, `jumpUsername`, `jumpAuthMethod`, `jumpKeyPath`, `useTmux`, `agentHost`, `layoutOnHost`, `rcMode`, `rcSnippet`) und von `known_hosts` der Go-Version. Stand: Die Profile lassen sich seit dem 20.12.2026 auf der Seite SSH übernehmen ("Aus dem alten Mimir übernehmen"); `known_hosts` der Go-Version noch nicht.
 
 Seite "SSH" (Eintrag in der Sidebar über "KI"):

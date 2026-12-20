@@ -5,6 +5,8 @@
 //! the messages travel as values; on a socket each one is a line of JSON
 //! (tests/wire_format.rs pins that form).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 pub mod control;
@@ -81,10 +83,76 @@ impl Request {
             | Request::DeleteProfile { .. }
             | Request::ListKeys {}
             | Request::ImportGoProfiles {}
+            | Request::Vault {}
+            | Request::SetUpVault { .. }
+            | Request::UnlockVault { .. }
+            | Request::LockVault {}
+            | Request::StoreSecret { .. }
+            | Request::ForgetSecret { .. }
             | Request::OpenSshPane { .. }
             | Request::ListPanes {} => None,
         }
     }
+}
+
+/// A secret on its way between the window and the core: what the user
+/// typed. Printing it shows nothing of it, and it is wiped from memory
+/// when it is dropped.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretText(String);
+
+impl SecretText {
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The secret itself, for the one who keeps or uses it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretText(..)")
+    }
+}
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+/// Which secret of a profile: that of its own login (a password, or the
+/// passphrase of its key), or that of its jump host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretSlot {
+    Login,
+    Jump,
+}
+
+/// Whether the vault of secrets can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultStatus {
+    /// Nobody chose a master password yet.
+    NotSetUp,
+    Locked,
+    Unlocked,
+    /// The core has no place for a vault in this run.
+    Unavailable,
+}
+
+/// Says that a secret of a profile is kept. Never the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptSecret {
+    /// The id of the profile.
+    pub profile: String,
+    pub slot: SecretSlot,
 }
 
 /// A session on a host that Mimir remembers.
@@ -202,6 +270,27 @@ pub enum Request {
     /// file, once: a profile that is there already is not taken again.
     /// The file is only read. No secret comes with a profile.
     ImportGoProfiles {},
+    /// Whether the vault of secrets can be used, and which secrets of
+    /// profiles are kept in it.
+    Vault {},
+    /// Makes the vault with this master password and leaves it open. Only
+    /// once: a vault that is there is not made again.
+    SetUpVault { master: SecretText },
+    /// Opens the vault with its master password.
+    UnlockVault { master: SecretText },
+    /// Locks the vault: its key leaves the memory.
+    LockVault {},
+    /// Keeps a secret of a profile in the vault, in the place of what was
+    /// there. The vault has to be open.
+    StoreSecret {
+        /// The id of the profile.
+        profile: String,
+        slot: SecretSlot,
+        secret: SecretText,
+    },
+    /// Deletes a secret of a profile. One that is not there is gone
+    /// already. The vault does not have to be open for this.
+    ForgetSecret { profile: String, slot: SecretSlot },
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -236,6 +325,10 @@ pub enum ErrorCode {
     Unavailable,
     /// The core has stopped.
     Stopped,
+    /// The vault is locked or was never set up.
+    Locked,
+    /// This is not the master password of the vault.
+    WrongSecret,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +359,12 @@ pub enum Response {
     /// names.
     HostSessions {
         sessions: Vec<HostSession>,
+    },
+    /// The state of the vault and the secrets of profiles in it, by
+    /// profile, the secret of the login before that of the jump host.
+    Vault {
+        status: VaultStatus,
+        kept: Vec<KeptSecret>,
     },
     /// What an import of profiles did.
     ProfilesImported {

@@ -16,9 +16,10 @@ use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::profiles::Profiles;
 use crate::pty::{Kept, PtyEvent, PtySize};
+use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use mimir_proto::ssh::SshProfile;
-use mimir_proto::UploadSource;
+use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -46,6 +47,9 @@ pub struct CoreOptions {
     /// Where the user's private SSH keys are looked for, to offer them for
     /// a profile. Without it none are offered.
     pub ssh_directory: Option<PathBuf>,
+    /// The directory of the vault of secrets. Without one the core keeps
+    /// no secret and says so.
+    pub vault: Option<PathBuf>,
     /// The file in which the Go version of Mimir kept its SSH profiles,
     /// for the import the user can ask for. Never written.
     pub go_profiles: Option<PathBuf>,
@@ -91,6 +95,7 @@ impl Default for CoreOptions {
             data: None,
             ssh_directory: None,
             go_profiles: None,
+            vault: None,
             ssh: None,
         }
     }
@@ -165,6 +170,10 @@ impl Core {
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
+            vault: options
+                .vault
+                .as_deref()
+                .map(|directory| Arc::new(Vault::open(directory))),
             options,
             host,
             events,
@@ -250,6 +259,8 @@ struct State {
     ssh_directory: Option<PathBuf>,
     /// Where the profiles of the Go version would be.
     go_profiles: Option<PathBuf>,
+    /// The vault of secrets, if the core has a place for one.
+    vault: Option<Arc<Vault>>,
     /// The machine the programs run on.
     host: Arc<dyn Host>,
     events: mpsc::Sender<Event>,
@@ -550,7 +561,84 @@ impl State {
             }
             Request::DeleteProfile { id } => {
                 let profiles = self.profiles.clone();
-                answer_later(reply, move || profiles.delete(&id));
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    let deleted = profiles.delete(&id);
+                    // A profile that goes takes its secrets along: nothing
+                    // of it is left to be found later.
+                    if let (Response::Done, Some(vault)) = (&deleted, vault) {
+                        for slot in [SecretSlot::Login, SecretSlot::Jump] {
+                            if let Some(name) = secret_of(&id, slot) {
+                                let _ = vault.delete(&name);
+                            }
+                        }
+                    }
+                    deleted
+                });
+                return;
+            }
+            Request::Vault {} => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || vault_state(vault.as_deref()));
+                return;
+            }
+            Request::SetUpVault { master } => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    with_vault(
+                        vault.as_deref(),
+                        |vault| Ok(vault.set_up(&secret(&master))?),
+                    )
+                });
+                return;
+            }
+            Request::UnlockVault { master } => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    with_vault(
+                        vault.as_deref(),
+                        |vault| Ok(vault.unlock(&secret(&master))?),
+                    )
+                });
+                return;
+            }
+            Request::LockVault {} => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    with_vault(vault.as_deref(), |vault| {
+                        vault.lock();
+                        Ok(())
+                    })
+                });
+                return;
+            }
+            Request::StoreSecret {
+                profile,
+                slot,
+                secret: typed,
+            } => {
+                let profiles = self.profiles.clone();
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    with_vault(vault.as_deref(), |vault| {
+                        // A secret belongs to a profile that is there.
+                        let name = secret_of(&profile, slot)
+                            .filter(|_| profiles.get(&profile).is_ok())
+                            .ok_or(NoSuchProfile)?;
+                        Ok(vault.put(&name, &secret(&typed))?)
+                    })
+                });
+                return;
+            }
+            Request::ForgetSecret { profile, slot } => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    with_vault(vault.as_deref(), |vault| {
+                        let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
+                        vault.delete(&name)?;
+                        Ok(())
+                    })
+                });
                 return;
             }
             Request::ImportGoProfiles {} => {
@@ -839,6 +927,124 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
     let line = format!("{failure}\r\n").into_bytes();
     let _ = pane.send(PtyEvent::Output(line)).await;
     let _ = pane.send(PtyEvent::Exited(Exit::Lost)).await;
+}
+
+/// The name under which a secret of a profile is kept. `None` if this
+/// cannot be the id of a profile.
+fn secret_of(profile: &str, slot: SecretSlot) -> Option<SecretId> {
+    let slot = match slot {
+        SecretSlot::Login => "login",
+        SecretSlot::Jump => "jump",
+    };
+    let hexadecimal = profile.len() == 32
+        && profile
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    hexadecimal
+        .then(|| SecretId::new(&format!("ssh/{profile}/{slot}")))
+        .flatten()
+}
+
+/// What a typed secret becomes on its way into the vault.
+fn secret(typed: &SecretText) -> Secret {
+    Secret::new(typed.expose().as_bytes().to_vec())
+}
+
+/// The id names no profile a secret could belong to.
+struct NoSuchProfile;
+
+/// Why work on the vault did not succeed, as the client hears it.
+enum VaultFailure {
+    Vault(SecretError),
+    NoSuchProfile,
+}
+
+impl From<SecretError> for VaultFailure {
+    fn from(failure: SecretError) -> Self {
+        Self::Vault(failure)
+    }
+}
+
+impl From<NoSuchProfile> for VaultFailure {
+    fn from(_: NoSuchProfile) -> Self {
+        Self::NoSuchProfile
+    }
+}
+
+/// Does something with the vault and says what came of it. Never why in
+/// more words than the kind of the failure: nothing of a secret and
+/// nothing of a file gets into an answer.
+fn with_vault(
+    vault: Option<&Vault>,
+    work: impl FnOnce(&Vault) -> Result<(), VaultFailure>,
+) -> Response {
+    let Some(vault) = vault else {
+        return error(
+            ErrorCode::Unavailable,
+            "the core was started without a place for a vault",
+        );
+    };
+    match work(vault) {
+        Ok(()) => Response::Done,
+        Err(VaultFailure::NoSuchProfile) => {
+            error(ErrorCode::Invalid, "there is no profile with this id")
+        }
+        Err(VaultFailure::Vault(failure)) => {
+            let code = match failure {
+                SecretError::NotSetUp | SecretError::Locked => ErrorCode::Locked,
+                SecretError::Wrong => ErrorCode::WrongSecret,
+                SecretError::AlreadySetUp
+                | SecretError::WeakMasterPassword
+                | SecretError::TooLarge => ErrorCode::Invalid,
+                SecretError::Damaged | SecretError::Io(_) => ErrorCode::Unavailable,
+            };
+            error(code, failure.to_string())
+        }
+    }
+}
+
+/// The state of the vault and the secrets of profiles in it.
+fn vault_state(vault: Option<&Vault>) -> Response {
+    let Some(vault) = vault else {
+        return Response::Vault {
+            status: VaultStatus::Unavailable,
+            kept: Vec::new(),
+        };
+    };
+    let status = match vault.state() {
+        VaultState::NotSetUp => VaultStatus::NotSetUp,
+        VaultState::Locked => VaultStatus::Locked,
+        VaultState::Unlocked => VaultStatus::Unlocked,
+    };
+    // Only what is a secret of a profile is named: the vault may hold
+    // other secrets one day.
+    let mut kept: Vec<KeptSecret> = vault
+        .kept()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| {
+            let mut parts = name.as_str().split('/');
+            let (Some("ssh"), Some(profile), Some(slot), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return None;
+            };
+            let slot = match slot {
+                "login" => SecretSlot::Login,
+                "jump" => SecretSlot::Jump,
+                _ => return None,
+            };
+            // Only under a name the core itself would have given.
+            (secret_of(profile, slot).as_ref() == Some(name)).then(|| KeptSecret {
+                profile: profile.to_owned(),
+                slot,
+            })
+        })
+        .collect();
+    kept.sort_by(|a, b| {
+        (&a.profile, a.slot != SecretSlot::Login).cmp(&(&b.profile, b.slot != SecretSlot::Login))
+    });
+    Response::Vault { status, kept }
 }
 
 /// Takes over the SSH profiles of the Go version from its file. A profile
