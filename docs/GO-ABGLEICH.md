@@ -69,9 +69,9 @@ Seite "SSH" (Eintrag in der Sidebar über "KI"):
 - [x] Liste der Profile: Name, `benutzer@host:port`, bei Jump Host "über …"; Verbinden, Bearbeiten, Löschen (mit Rückfrage; die Go-Version löschte ohne), Neues Profil; Text für die leere Liste. (`crates/mimir-ui/tests/ssh_page.rs`; seit dem 20.12.2026 als Tabelle mit Anmeldeart und Sitzung)
 - [x] Editor als ganze Seite, Felder in der Reihenfolge der Go-Version: Name, Host, Port, Benutzer, Anmeldeart, dann je nach Art Passwort oder Hinweis zum Agenten oder Schlüsselpfad mit Auswahl und Passphrase; Jump Host mit seinen Feldern; tmux, Agenten-Host, Anordnung auf dem Host (nur mit tmux); Shell-Start; Speichern und Abbrechen. Passwort und Passphrase lassen sich eintippen, werden aber noch nicht gespeichert (siehe "Geheimnisse").
 - [x] Schlüssel auswählen: private Schlüssel aus `~/.ssh` auflisten (ohne `.pub`, `known_hosts`, `config`, `authorized_keys`), mit Art (ed25519, ecdsa, rsa); der Pfad lässt sich auch eintippen.
-- [ ] Ein Geheimnis wird nur gespeichert, wenn das Feld gefüllt ist; ein gespeichertes lässt sich ausdrücklich löschen (fehlte in der Go-Version).
-- [ ] Das Geheimnis hängt an der ID des gespeicherten Profils (die Go-Version suchte das neue Profil über Name und Host und konnte das Passwort beim falschen ablegen).
-- [ ] Hinweis, wenn Geheimnisse in der verschlüsselten Datei statt im Schlüsselbund liegen.
+- [x] Ein Geheimnis wird nur gespeichert, wenn das Feld gefüllt ist; ein gespeichertes lässt sich ausdrücklich löschen (fehlte in der Go-Version). (`crates/mimir-ui/tests/workspace.rs`)
+- [x] Das Geheimnis hängt an der ID des gespeicherten Profils (die Go-Version suchte das neue Profil über Name und Host und konnte das Passwort beim falschen ablegen). (`crates/mimir-ui/tests/workspace.rs`)
+- [x] Hinweis, wenn Geheimnisse in der verschlüsselten Datei statt im Schlüsselbund liegen. (`crates/mimir-ui/tests/workspace.rs`)
 - [ ] Sidebar: Profile unter "SSH-Hosts", ein Klick verbindet; Zahl der Sitzungen ohne Pane je Host. Stand: Die Zahl der Sitzungen ohne Pane steht am Host; Profile ohne offenes Pane stehen noch nicht in der Sidebar.
 - [ ] Neu gegenüber der Go-Version: Verbindung testen, Profil duplizieren.
 

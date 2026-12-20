@@ -194,6 +194,20 @@ pub fn data_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(data.join("mimir-rs"))
 }
 
+/// Where the vault of secrets is: a directory of its own beside the one
+/// of the entries, never inside it. Secrets are not entries, and whatever
+/// walks the entries one day must not meet them.
+pub fn vault_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        variable(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let data = absolute("XDG_DATA_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))?;
+    Some(data.join("mimir-rs-vault"))
+}
+
 /// Where tmux puts the socket of Mimir's own server (`tmux -L mimir`) for
 /// the user with this number.
 pub fn tmux_socket(variable: impl Fn(&str) -> Option<String>, user: u32) -> PathBuf {

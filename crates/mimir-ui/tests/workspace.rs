@@ -15,7 +15,8 @@ use mimir_core::access::{Carried, ClientInfo, Confirmation, Refusal, Role};
 use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
-    ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, UploadSource,
+    ErrorCode, Event, Exit, HostSession, KeptSecret, PaneId, ReadScope, Request, Response,
+    SecretSlot, SecretText, UploadSource, VaultStatus,
 };
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
@@ -57,6 +58,10 @@ struct FakeCore {
     ending_fails: RefCell<Option<String>>,
     /// Whether the answer to a pane on a host never comes.
     host_pane_hangs: Cell<bool>,
+    /// Whether the vault of the core is open; a vault nobody set is closed.
+    vault_open: Cell<bool>,
+    /// The secrets of profiles the vault keeps.
+    kept: RefCell<Vec<KeptSecret>>,
     /// What the core finds in the file of the old Mimir: the profiles it
     /// takes over, or why it takes none.
     old_profiles: RefCell<Option<Result<Vec<SshProfile>, String>>>,
@@ -72,9 +77,11 @@ impl FakeCore {
             .filter(|request| {
                 // Nor the questions about the sessions on a host, which
                 // every change to its panes may add.
+                // Nor the question about the vault that comes with every
+                // list of profiles.
                 !matches!(
                     request,
-                    Request::Resize { .. } | Request::ListSessionsOnHost { .. }
+                    Request::Resize { .. } | Request::ListSessionsOnHost { .. } | Request::Vault {}
                 )
             })
             .collect()
@@ -152,6 +159,31 @@ impl CoreClient for FakeCore {
             Request::ListKeys {} => Response::Keys {
                 keys: self.keys.borrow().clone(),
             },
+            Request::Vault {} => Response::Vault {
+                status: if self.vault_open.get() {
+                    VaultStatus::Unlocked
+                } else {
+                    VaultStatus::Locked
+                },
+                kept: self.kept.borrow().clone(),
+            },
+            Request::StoreSecret { profile, slot, .. } if self.vault_open.get() => {
+                self.kept.borrow_mut().push(KeptSecret {
+                    profile: profile.clone(),
+                    slot: *slot,
+                });
+                Response::Done
+            }
+            Request::StoreSecret { .. } => Response::Error {
+                code: ErrorCode::Locked,
+                message: "the vault is locked".into(),
+            },
+            Request::ForgetSecret { profile, slot } => {
+                self.kept
+                    .borrow_mut()
+                    .retain(|kept| !(kept.profile == *profile && kept.slot == *slot));
+                Response::Done
+            }
             Request::ImportGoProfiles {} => match self.old_profiles.borrow().clone() {
                 Some(Ok(found)) => {
                     let added = found.len() as u32;
@@ -2953,35 +2985,146 @@ fn profiles_the_core_could_not_hand_out_are_not_passed_over_in_silence(cx: &mut 
     );
 }
 
+/// Fills in a new profile that logs in with this password, without
+/// saving it yet.
+fn type_a_profile_with_a_password(setup: &mut Setup, password: &str) {
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-new");
+    type_into_ssh_field(setup, "host", "lab.example.org");
+    type_into_ssh_field(setup, "user", "ops");
+    press(setup, "ssh-auth-password");
+    type_into_ssh_field(setup, "password", password);
+    setup.core.take();
+}
+
 #[gpui::test]
-fn a_password_typed_for_a_profile_is_not_kept_yet_and_the_window_says_so(cx: &mut TestAppContext) {
+fn a_password_typed_for_a_profile_goes_into_the_open_vault(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
+    setup.core.vault_open.set(true);
+    type_a_profile_with_a_password(&mut setup, "not-a-real-password");
+
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    // The profile is saved first; the secret follows under the id the core
+    // gave the profile.
+    let asked = setup.core.take();
+    let id = match asked.first() {
+        Some(Request::SaveProfile { profile }) => {
+            assert_eq!(profile.auth, SshAuth::Password);
+            setup.core.profiles.borrow()[0].id.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        asked.contains(&Request::StoreSecret {
+            profile: id.clone(),
+            slot: SecretSlot::Login,
+            secret: SecretText::new("not-a-real-password".to_owned()),
+        }),
+        "{asked:?}"
+    );
+    // Nothing that is printed of the requests shows the password.
+    assert!(!format!("{asked:?}").contains("not-a-real-password"));
+    assert_eq!(
+        *setup.core.kept.borrow(),
+        [KeptSecret {
+            profile: id,
+            slot: SecretSlot::Login
+        }]
+    );
+    // Nothing went wrong, and nothing says so.
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn with_the_vault_closed_a_typed_password_is_not_kept_and_the_window_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    type_a_profile_with_a_password(&mut setup, "not-a-real-password");
+
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    // The profile is saved all the same. (Without a name it is called by
+    // its user and host.)
+    assert_eq!(
+        ssh_rows(&mut setup),
+        (SshView::List, vec!["ops@lab.example.org".to_owned()])
+    );
+    assert_eq!(*setup.core.kept.borrow(), []);
+    // The user is told that the password was not kept and what opens the
+    // way, instead of believing it was. The notice does not repeat it.
+    assert!(says_a_failure(&mut setup));
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(!notice.contains("not-a-real-password"));
+    assert!(notice.contains("vault"), "{notice}");
+}
+
+#[gpui::test]
+fn a_profile_saved_without_a_typed_secret_asks_the_vault_for_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.vault_open.set(true);
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
     press(&mut setup, "ssh-new");
     type_into_ssh_field(&mut setup, "host", "lab.example.org");
     type_into_ssh_field(&mut setup, "user", "ops");
-    press(&mut setup, "ssh-auth-password");
-    type_into_ssh_field(&mut setup, "password", "not-a-real-password");
     setup.core.take();
 
     setup.cx.simulate_keystrokes("enter");
     setup.cx.run_until_parked();
 
-    // The profile is saved, as one that logs in with a password.
     let asked = setup.core.take();
-    match asked.first() {
-        Some(Request::SaveProfile { profile }) => assert_eq!(profile.auth, SshAuth::Password),
-        other => panic!("{other:?}"),
-    }
-    // The password went nowhere: no request holds it.
-    assert!(!format!("{asked:?}").contains("not-a-real-password"));
-    // And the user is told that it was not kept, instead of believing it.
-    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
-        workspace.notice().map(str::to_owned)
+    assert!(
+        !asked
+            .iter()
+            .any(|request| matches!(request, Request::StoreSecret { .. })),
+        "{asked:?}"
+    );
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_kept_secret_is_named_at_its_profile_and_forgotten_when_the_user_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let profile = SshProfile {
+        auth: SshAuth::Password,
+        ..build_box()
+    };
+    setup.core.profiles.borrow_mut().push(profile.clone());
+    setup.core.kept.borrow_mut().push(KeptSecret {
+        profile: profile.id.clone(),
+        slot: SecretSlot::Login,
     });
-    let notice = notice.expect("the user is told");
-    assert!(!notice.contains("not-a-real-password"));
-    assert!(notice.contains("ssh"), "{notice}");
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    // The list says where secrets are: in the sealed file, not in a
+    // keyring of the system.
+    assert!(setup.cx.debug_bounds("ssh-secrets-in-file").is_some());
+    press(&mut setup, "ssh-edit-0");
+    // The page knows from the vault that a secret is kept for the profile.
+    assert!(setup.cx.debug_bounds("ssh-forget").is_some());
+    setup.core.take();
+
+    press(&mut setup, "ssh-forget");
+    assert_eq!(setup.core.take(), [], "the first click only asks");
+    press(&mut setup, "ssh-forget-yes");
+
+    let asked = setup.core.take();
+    assert_eq!(
+        asked.first(),
+        Some(&Request::ForgetSecret {
+            profile: profile.id.clone(),
+            slot: SecretSlot::Login,
+        }),
+        "{asked:?}"
+    );
+    assert_eq!(*setup.core.kept.borrow(), []);
+    // The vault was asked again, and nothing is left to forget.
+    assert!(setup.cx.debug_bounds("ssh-forget").is_none());
+    assert_eq!(notice_of(&mut setup), None);
 }
 
 #[gpui::test]

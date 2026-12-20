@@ -20,7 +20,10 @@ use gpui::{
 };
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, Request, Response, UploadSource};
+use mimir_proto::{
+    ErrorCode, Event, Exit, PaneId, Request, Response, SecretSlot, SecretText, UploadSource,
+    VaultStatus,
+};
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
@@ -1475,7 +1478,7 @@ impl Workspace {
         let response = self.client.send(Request::ListProfiles {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match response {
                     Response::Profiles { profiles, damaged } => {
                         if damaged > 0 {
@@ -1483,15 +1486,50 @@ impl Workspace {
                                 Some(t!("notice.profiles_damaged", count = damaged).into_owned());
                         }
                         this.profiles = profiles.clone();
-                        if let Some((page, _)) = &this.ssh {
-                            // No secret is kept yet, for any profile.
-                            page.update(cx, |page, cx| page.set_profiles(profiles, Vec::new(), cx));
-                        }
+                        this.show_profiles(profiles, window, cx);
                     }
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                     }
                     _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Hands the profiles to the page "SSH", with what the vault says is
+    /// kept for them. A vault that cannot be asked keeps nothing as far as
+    /// the page knows.
+    fn show_profiles(
+        &mut self,
+        profiles: Vec<mimir_proto::ssh::SshProfile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let response = self.client.send(Request::Vault {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                let (in_file, kept) = match response {
+                    Response::Vault { status, kept } => (status != VaultStatus::Unavailable, kept),
+                    _ => (false, Vec::new()),
+                };
+                let kept = kept
+                    .into_iter()
+                    .map(|secret| crate::ssh_page::KeptSecret {
+                        id: secret.profile,
+                        jump: secret.slot == SecretSlot::Jump,
+                    })
+                    .collect();
+                if let Some((page, _)) = &this.ssh {
+                    page.update(cx, |page, cx| {
+                        page.set_profiles(profiles, kept, cx);
+                        // Secrets are in the sealed file, not in a keyring
+                        // of the system: the page says where.
+                        page.set_secrets_in_file(in_file, cx);
+                    });
                 }
                 cx.notify();
             });
@@ -1541,17 +1579,47 @@ impl Workspace {
                 .detach();
             }
             // Nothing is kept yet, so there is nothing to forget.
-            SshPageEvent::ForgetSecretRequested { .. } => {}
+            SshPageEvent::ForgetSecretRequested { id, jump } => {
+                let slot = if *jump {
+                    SecretSlot::Jump
+                } else {
+                    SecretSlot::Login
+                };
+                let response = self.client.send(Request::ForgetSecret {
+                    profile: id.clone(),
+                    slot,
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let response = response.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Response::Error { message, .. } = response {
+                            this.notice = Some(
+                                t!("notice.secret_not_forgotten", reason = message).into_owned(),
+                            );
+                        }
+                        this.load_profiles(window, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
         }
     }
 
     /// Hands a profile to the core, which checks and stores it. A password
-    /// or passphrase typed with it goes nowhere: the core cannot keep
-    /// secrets yet, and the user is told so instead of believing it was.
+    /// or passphrase typed with it goes into the vault once the profile is
+    /// saved, under the id the core gave it. If the vault does not take
+    /// it, the user is told so instead of believing it was kept.
     fn save_profile(&mut self, request: &SaveRequest, window: &mut Window, cx: &mut Context<Self>) {
-        if request.secret.is_some() || request.jump_secret.is_some() {
-            self.notice = Some(t!("notice.secret_not_kept").into_owned());
-        }
+        // What was typed, wrapped at once in the form that does not show
+        // itself and is wiped when it is dropped.
+        let typed: Vec<(SecretSlot, SecretText)> = [
+            (SecretSlot::Login, &request.secret),
+            (SecretSlot::Jump, &request.jump_secret),
+        ]
+        .into_iter()
+        .filter_map(|(slot, secret)| Some((slot, SecretText::new(secret.clone()?))))
+        .collect();
         let response = self.client.send(Request::SaveProfile {
             profile: Box::new(request.profile.clone()),
         });
@@ -1562,8 +1630,9 @@ impl Workspace {
                     return;
                 };
                 match response {
-                    Response::ProfileSaved { .. } => {
+                    Response::ProfileSaved { profile } => {
                         page.update(cx, |page, cx| page.save_done(cx));
+                        this.keep_secrets(profile.id.clone(), typed, window, cx);
                         this.load_profiles(window, cx);
                     }
                     Response::ProfileRefused { problems } => {
@@ -1583,6 +1652,45 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Puts what was typed for a profile into the vault. A vault that is
+    /// not open takes nothing; the user is told, and how to get it kept.
+    fn keep_secrets(
+        &mut self,
+        profile: String,
+        typed: Vec<(SecretSlot, SecretText)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (slot, secret) in typed {
+            let response = self.client.send(Request::StoreSecret {
+                profile: profile.clone(),
+                slot,
+                secret,
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let response = response.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    match response {
+                        Response::Error {
+                            code: ErrorCode::Locked,
+                            ..
+                        } => {
+                            this.notice = Some(t!("notice.secret_vault_closed").into_owned());
+                        }
+                        Response::Error { message, .. } => {
+                            this.notice =
+                                Some(t!("notice.secret_not_kept", reason = message).into_owned());
+                        }
+                        // Kept: the list says so at the profile.
+                        _ => this.load_profiles(window, cx),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Opens a pane with a shell on the host of a profile. What `ssh` asks

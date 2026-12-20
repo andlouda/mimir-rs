@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mimir_ui::startup::{
-    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, Command, Graphics,
-    Options, Persistence, RenderPath, Rendering, Settings, SettingsError,
+    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
+    Command, Graphics, Options, Persistence, RenderPath, Rendering, Settings, SettingsError,
 };
 
 fn arguments(list: &[&str]) -> Result<Command, String> {
@@ -358,6 +358,50 @@ fn the_data_of_mimir_lives_where_the_system_keeps_the_data_of_programs() {
     );
     assert_eq!(data_path(with(&[("HOME", "relative")])), None);
     assert_eq!(data_path(with(&[])), None);
+}
+
+#[test]
+fn the_vault_has_a_place_of_its_own_beside_the_entries() {
+    let with = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
+    };
+    assert_eq!(
+        vault_path(with(&[("XDG_DATA_HOME", "/data"), ("HOME", "/home/dev")])),
+        Some(PathBuf::from("/data/mimir-rs-vault"))
+    );
+    assert_eq!(
+        vault_path(with(&[("HOME", "/home/dev")])),
+        Some(PathBuf::from("/home/dev/.local/share/mimir-rs-vault"))
+    );
+    // A place that is not a full path is no place: a vault never lands
+    // where the program happened to be started.
+    assert_eq!(
+        vault_path(with(&[("XDG_DATA_HOME", "data"), ("HOME", "/home/dev")])),
+        Some(PathBuf::from("/home/dev/.local/share/mimir-rs-vault"))
+    );
+    assert_eq!(vault_path(with(&[("HOME", "relative")])), None);
+    assert_eq!(vault_path(with(&[])), None);
+    // Secrets are never among the entries: whatever walks the directory of
+    // the entries one day does not meet the vault.
+    for pairs in [
+        &[("XDG_DATA_HOME", "/data")][..],
+        &[("HOME", "/home/dev")][..],
+    ] {
+        let variable = |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        };
+        let (data, vault) = (data_path(variable).unwrap(), vault_path(variable).unwrap());
+        assert!(!vault.starts_with(&data), "{vault:?} in {data:?}");
+        assert!(!data.starts_with(&vault), "{data:?} in {vault:?}");
+    }
 }
 
 #[test]

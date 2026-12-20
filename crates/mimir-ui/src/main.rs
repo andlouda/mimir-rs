@@ -25,8 +25,8 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::layout::{layout_path, Layout};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
-    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, Command, Graphics,
-    Persistence, RenderPath, Settings,
+    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
+    Command, Graphics, Persistence, RenderPath, Settings,
 };
 use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
@@ -111,11 +111,14 @@ fn main() -> ExitCode {
                 .map(|home| home.join(".config"))
         })
         .map(|config| config.join("mimir").join("ssh_profiles.json"));
+    // The vault of secrets: beside the entries, never among them.
+    core_options.vault = vault_path(variable);
     if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
         ssh.config = Some(config.clone());
     }
     let data_directory = core_options.data.clone();
     let old_profiles = core_options.go_profiles.clone();
+    let vault_directory = core_options.vault.clone();
     let ssh_sockets = core_options
         .ssh
         .as_ref()
@@ -240,6 +243,7 @@ fn main() -> ExitCode {
     place(PlaceKind::HostSessions, kept("host_session"));
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
+    place(PlaceKind::Vault, vault_directory);
     if settings.persistence == Persistence::Tmux {
         let user = std::fs::metadata("/proc/self").map(|own| own.uid()).ok();
         place(

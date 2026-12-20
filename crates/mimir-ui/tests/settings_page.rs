@@ -818,6 +818,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::AuditLog,
         PlaceKind::HostSessions,
         PlaceKind::OldProfiles,
+        PlaceKind::Vault,
     ];
     for locale in ["en", "de"] {
         let texts: Vec<String> = kinds
@@ -841,6 +842,13 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
     // The file of the old Mimir is read at the user's wish and never
     // written: the page does not list it as something Mimir keeps without
     // saying so.
+    // The vault holds secrets, and the page says in what form: sealed, and
+    // that the master password is not among the files.
+    let vault = mimir_ui::text(place_key(PlaceKind::Vault), "en");
+    assert!(
+        vault.contains("sealed") && vault.contains("master password is kept nowhere"),
+        "{vault}"
+    );
     let old = mimir_ui::text(place_key(PlaceKind::OldProfiles), "en");
     assert!(
         old.contains("only when you ask") && old.contains("never writes"),

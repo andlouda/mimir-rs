@@ -2,8 +2,8 @@
 //! it, so a change here is a change of the interface.
 
 use mimir_proto::{
-    ControlRequest, ControlResponse, ErrorCode, Event, Exit, HostCapabilities, PaneId, ReadScope,
-    Request, Response, UiRequest, UiResponse,
+    ControlRequest, ControlResponse, ErrorCode, Event, Exit, HostCapabilities, KeptSecret, PaneId,
+    ReadScope, Request, Response, SecretSlot, SecretText, UiRequest, UiResponse, VaultStatus,
 };
 use serde_json::{json, Value};
 
@@ -636,5 +636,118 @@ fn a_request_says_which_pane_it_touches() {
         Request::ListProfiles {},
     ] {
         assert_eq!(request.pane(), None, "{request:?}");
+    }
+}
+
+#[test]
+fn the_requests_about_the_vault_and_their_answers() {
+    // No secret in this test is anyone's.
+    let typed = || SecretText::new("not-a-real-secret".to_owned());
+    assert_eq!(as_json(&Request::Vault {}), json!({"type": "vault"}));
+    assert_eq!(
+        as_json(&Request::SetUpVault { master: typed() }),
+        json!({"type": "set_up_vault", "master": "not-a-real-secret"})
+    );
+    assert_eq!(
+        as_json(&Request::UnlockVault { master: typed() }),
+        json!({"type": "unlock_vault", "master": "not-a-real-secret"})
+    );
+    assert_eq!(
+        as_json(&Request::LockVault {}),
+        json!({"type": "lock_vault"})
+    );
+    assert_eq!(
+        as_json(&Request::StoreSecret {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            slot: SecretSlot::Jump,
+            secret: typed(),
+        }),
+        json!({
+            "type": "store_secret",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "slot": "jump",
+            "secret": "not-a-real-secret",
+        })
+    );
+    assert_eq!(
+        as_json(&Request::ForgetSecret {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            slot: SecretSlot::Login,
+        }),
+        json!({
+            "type": "forget_secret",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "slot": "login",
+        })
+    );
+    // The answer names what is kept, never a secret.
+    assert_eq!(
+        as_json(&Response::Vault {
+            status: VaultStatus::Locked,
+            kept: vec![KeptSecret {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                slot: SecretSlot::Login,
+            }],
+        }),
+        json!({
+            "type": "vault",
+            "status": "locked",
+            "kept": [{"profile": "0123456789abcdef0123456789abcdef", "slot": "login"}],
+        })
+    );
+    for (status, name) in [
+        (VaultStatus::NotSetUp, "not_set_up"),
+        (VaultStatus::Locked, "locked"),
+        (VaultStatus::Unlocked, "unlocked"),
+        (VaultStatus::Unavailable, "unavailable"),
+    ] {
+        assert_eq!(as_json(&status), json!(name));
+    }
+    assert_eq!(as_json(&ErrorCode::Locked), json!("locked"));
+    assert_eq!(as_json(&ErrorCode::WrongSecret), json!("wrong_secret"));
+    // A request with a secret is read back as it was sent.
+    let sent = Request::StoreSecret {
+        profile: "0123456789abcdef0123456789abcdef".to_owned(),
+        slot: SecretSlot::Login,
+        secret: typed(),
+    };
+    let read: Request = serde_json::from_value(as_json(&sent)).unwrap();
+    assert_eq!(read, sent);
+    // A request about the vault touches no pane.
+    assert_eq!(sent.pane(), None);
+}
+
+#[test]
+fn an_ai_client_has_no_tool_that_touches_the_vault() {
+    use mimir_proto::control::Tool;
+    // None of the tools is about secrets ...
+    for name in Tool::NAMES {
+        assert!(
+            !name.contains("secret") && !name.contains("vault"),
+            "{name}"
+        );
+    }
+    // ... and what the window may ask the core is not a tool call.
+    for call in [
+        json!({"type": "vault"}),
+        json!({"type": "set_up_vault", "master": "not-a-real-secret"}),
+        json!({"type": "unlock_vault", "master": "not-a-real-secret"}),
+        json!({"type": "lock_vault"}),
+        json!({
+            "type": "store_secret",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "slot": "login",
+            "secret": "not-a-real-secret",
+        }),
+        json!({
+            "type": "forget_secret",
+            "profile": "0123456789abcdef0123456789abcdef",
+            "slot": "login",
+        }),
+    ] {
+        assert!(
+            serde_json::from_value::<Tool>(call.clone()).is_err(),
+            "{call}"
+        );
     }
 }

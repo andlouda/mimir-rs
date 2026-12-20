@@ -170,6 +170,8 @@ pub enum PlaceKind {
     /// The SSH profiles of the Go version of Mimir: read when the user
     /// asks for the import, never written.
     OldProfiles,
+    /// The vault: the secrets of profiles, each sealed in a file.
+    Vault,
 }
 
 /// The key of the text that says what is kept at a place.
@@ -183,6 +185,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::AuditLog => "settings.place_audit",
         PlaceKind::HostSessions => "settings.place_host_sessions",
         PlaceKind::OldProfiles => "settings.place_old_profiles",
+        PlaceKind::Vault => "settings.place_vault",
     }
 }
 
