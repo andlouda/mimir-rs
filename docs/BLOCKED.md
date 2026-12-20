@@ -156,3 +156,17 @@ Der Entwurf liegt in `probe/v3d-bug-report.md` (Englisch): Beschreibung, Umgebun
 2. Zwei Dinge kannst nur du am echten Bildschirm ergänzen, sie machen den Bericht deutlich besser: ein Bildschirmfoto oder kurzes Video der stehenbleibenden Zeilen, und ob der Fehler unter X11 ebenfalls auftritt (`WAYLAND_DISPLAY= cargo run --release` in `probe/`).
 
 Ohne Freigabe bleibt der Punkt offen; der Entwurf ist fertig.
+
+## Fehlerbericht zum Absturz von tmux: Freigabe zum Einreichen
+
+**Seit:** 20. Dezember 2026
+**Betrifft:** Probe 10 (`docs/PROBE-RESULTS.md`); kein Meilenstein hängt daran.
+
+tmux 3.3a (Debian 12, Paket `3.3a-3`) und nach dem Quelltext auch 3.4 bis 3.6 stürzen ab, wenn einem Steuermodus-Client, der sich gerade anmeldet, eine Mitteilung geschickt wird (`control_write` greift auf `c->control_state` zu, das noch nicht angelegt ist). Alle Sitzungen des Servers enden damit. Im Entwicklungsstand von tmux ist die Prüfung vorhanden; in welcher Version zuerst, ist nicht bestimmt. Mimir geht dem aus dem Weg, so weit es an ihm liegt; die Befehle zum Nachstellen stehen in Probe 10.
+
+### Frage
+
+1. Soll der Fehler gemeldet werden, und wo: bei Debian (damit das Paket in Debian 12 und 13 die Korrektur bekommt) oder nur als Hinweis bei tmux?
+2. Reichst du den Bericht selbst ein, oder soll der Loop einen Entwurf schreiben, den du abschickst?
+
+Eingereicht ist nichts. Ohne Antwort bleibt es bei der Abhilfe in Mimir.

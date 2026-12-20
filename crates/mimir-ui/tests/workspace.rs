@@ -55,6 +55,8 @@ struct FakeCore {
     host_questions: Cell<usize>,
     /// Why a session on a host cannot be ended, if it cannot.
     ending_fails: RefCell<Option<String>>,
+    /// Whether the answer to a pane on a host never comes.
+    host_pane_hangs: Cell<bool>,
 }
 
 impl FakeCore {
@@ -79,6 +81,10 @@ impl FakeCore {
 impl CoreClient for FakeCore {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
         if matches!(request, Request::UploadToPane { .. }) && self.upload_hangs.get() {
+            self.requests.borrow_mut().push(request);
+            return Box::pin(std::future::pending());
+        }
+        if matches!(request, Request::OpenSshPane { .. }) && self.host_pane_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
         }
@@ -3799,6 +3805,30 @@ fn choosing_a_session_without_a_pane_opens_a_pane_for_it_once(cx: &mut TestAppCo
         .iter()
         .all(|(_, sessions)| sessions.is_empty()));
     assert!(sidebar_of(&mut setup).0.iter().any(|(pane, _)| *pane == 4));
+}
+
+#[gpui::test]
+fn a_session_whose_pane_is_on_its_way_is_not_asked_for_again(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_with_a_session_without_a_pane(&mut setup);
+    // The host is slow: the answer of the core is not there yet when the
+    // user asks again.
+    setup.core.host_pane_hangs.set(true);
+    let chosen = SidebarEvent::SessionOpenRequested {
+        profile: build_box().id,
+        session: WITHOUT_PANE.to_owned(),
+    };
+
+    choose_in_sidebar(&mut setup, chosen.clone());
+    choose_in_sidebar(&mut setup, chosen);
+
+    let asked = setup.core.take();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    // And while it is on its way, it is not offered as a session without a
+    // pane any more.
+    assert!(without_pane(&mut setup)
+        .iter()
+        .all(|(_, sessions)| sessions.is_empty()));
 }
 
 #[gpui::test]
