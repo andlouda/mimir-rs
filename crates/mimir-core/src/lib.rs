@@ -11,6 +11,7 @@ pub mod mcp;
 mod pane;
 mod profiles;
 pub mod pty;
+pub mod secrets;
 pub mod ssh;
 pub mod ssh_profile;
 pub mod store;

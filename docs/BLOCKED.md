@@ -170,3 +170,22 @@ tmux 3.3a (Debian 12, Paket `3.3a-3`) und nach dem Quelltext auch 3.4 bis 3.6 st
 2. Reichst du den Bericht selbst ein, oder soll der Loop einen Entwurf schreiben, den du abschickst?
 
 Eingereicht ist nichts. Ohne Antwort bleibt es bei der Abhilfe in Mimir.
+
+## Anmeldung mit gespeichertem Passwort: eingebaute Bibliothek oder OpenSSH mit Passwort-Helfer
+
+**Seit:** 20. Dezember 2026
+**Betrifft:** Meilenstein 2, "Weg 2: eingebaute Bibliothek für Profile mit gespeichertem Passwort" und "Secrets".
+
+`CLAUDE.md` und `docs/SPEC.md` legen für Profile mit gespeichertem Passwort die eingebaute Bibliothek `russh` fest (Weg 2). Beim Bau von Weg 1 hat sich gezeigt, dass es einen zweiten Weg gibt, der ohne zweite SSH-Implementierung auskommt:
+
+- **OpenSSH mit Passwort-Helfer.** `ssh` fragt ein Passwort nicht im Pane ab, sondern ruft ein Hilfsprogramm auf (`SSH_ASKPASS`, mit `SSH_ASKPASS_REQUIRE=force`). Das Hilfsprogramm wäre Mimir selbst (`mimir askpass`): Es holt das Geheimnis über einen privaten Socket beim Kern und gibt es an `ssh` weiter. Das Passwort steht nie in einer Befehlszeile und nie in der Umgebung.
+- **Dafür spricht:** eine SSH-Implementierung statt zwei; Host-Schlüssel, `~/.ssh/config`, Jump Hosts, Hardware-Schlüssel und die geteilte Verbindung verhalten sich für alle Profile gleich; weniger eigener Sicherheitscode (die Host-Schlüssel-Prüfung von Weg 2 entfiele ganz).
+- **Dagegen spricht:** Es weicht von der festgelegten Technik ab; Mimir wird für `ssh` als Hilfsprogramm aufgerufen (ein weiterer Unterbefehl); ob `ssh` auf allen Pflichtplattformen `SSH_ASKPASS_REQUIRE` kennt (ab OpenSSH 8.4), ist für alte Hosts egal, weil nur das lokale `ssh` zählt, muss aber auf x86-64 geprüft werden.
+
+### Frage
+
+Soll Weg 2 bei `russh` bleiben, oder darf die Anmeldung mit gespeichertem Passwort über OpenSSH mit dem Passwort-Helfer gebaut werden?
+
+### Bis zur Antwort
+
+Gebaut wird, was beide Wege brauchen: die Schnittstelle für Geheimnisse mit ihren Quellen und das Speichern und Löschen eines Geheimnisses am Profil. Der Anmeldeweg selbst wartet. Meine Empfehlung nach "Sicherheit und Stabilität zuerst": der Passwort-Helfer.
