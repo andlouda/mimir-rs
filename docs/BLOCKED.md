@@ -289,6 +289,19 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 6. Ein Loslassen, das das Fenster nicht gesehen hat, wird mit der nächsten Mausbewegung gemeldet, damit das Programm die Taste nicht für immer gedrückt glaubt.
 7. Kein Werkzeug der Steuerschnittstelle für Mausmeldungen: Das ist keine Funktion, die der Nutzer auslöst, sondern der Weg seiner Hand; Menüs erreicht eine KI mit `send_key`.
 
+## Schriftgröße, Links mit Ziel, Pane-Namen: Entscheidungen beim Bau
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Panes" (Name), "Schriftgröße", "Kopieren" (Links mit eigenem Ziel).
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` festgehalten:
+
+1. **Schriftgröße in fünf Stufen** (12, 14, 16, 18, 20 Pixel, Vorgabe 14), keine freie Zahl: Jede Stufe ist getestet, eine freie Zahl wäre es nicht. Alle Maße folgen im Verhältnis zur Vorgabe; was ein Raster bildet, bleibt in ganzen Pixeln. Ein Wert in der Datei, der keine Stufe ist, macht sie ungültig wie jeder andere falsche Wert.
+2. **Die Seite Einstellungen schreibt die Einstellungsdatei** jetzt zum ersten Mal, nur für die Schriftgröße, atomar und nur für den Nutzer lesbar; die übrigen Werte bleiben, wie sie in der Datei standen. Eine beim Start ungültige Datei wird nicht überschrieben (sonst ginge verloren, was der Nutzer darin hatte); die Wahl gilt dann nur bis zum Ende des Laufs, und die Seite sagt es.
+3. **Ein Link mit eigenem Ziel (OSC 8)** zeigt sein Ziel in einer festen Zeile am unteren Rand des Panes, solange Strg gehalten wird und der Zeiger darauf steht, wie das Agent-Panel; ein Klick öffnet ohne weitere Rückfrage. Eine Rückfrage vor jedem Öffnen wäre sicherer, machte aber das Öffnen der Merge Requests, um das es dem Nutzer ging, umständlicher als im Agent-Panel; die Regel, was eine Adresse ist, gilt unverändert. Das Ziel geht den Worten vor; nennen die Worte eine andere Adresse, sagt die Zeile das.
+4. **Pane-Namen schreibt das Fenster selbst** als Einträge (Art `pane_name`) in denselben Speicher wie Profile und Regeln, wie es das Fenster schon für die Regeln der KI tut; der Kern bekommt dafür keine neue Nachricht. Schlüssel ist die Sitzung. Beim Start werden Einträge gelöscht (mit Löschvermerk), deren Sitzung es nicht mehr gibt.
+5. **Noch kein Werkzeug der Steuerschnittstelle** für Schriftgröße und Pane-Namen, und `list_panes` nennt den Namen noch nicht: Die Werkzeuge baut gerade ein anderer Agent um. Nachzuholen: `list_panes` gibt den Namen mit (als Text des Nutzers, nicht als Anweisung; für isolierte Panes nicht), dazu ein Werkzeug zum Benennen (Stufe "navigieren") und eines für die Schriftgröße.
+
 ## tmux fehlt: Entscheidungen beim Bau
 
 **Datum:** 20. Dezember 2026

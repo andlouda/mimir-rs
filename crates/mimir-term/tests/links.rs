@@ -8,7 +8,7 @@
 //! grid adds to it.
 
 use mimir_term::links::{is_web_link, web_addresses, MAX_ADDRESS_BYTES};
-use mimir_term::{link_at, links_in_rows, GridPoint, Link, Terminal};
+use mimir_term::{link_at, links_in_rows, GridPoint, HyperlinkSpan, Link, Terminal};
 
 /// 44 characters: at 20 columns, behind "see ", it takes the rest of the
 /// first row, all of the second and eight cells of the third.
@@ -38,6 +38,7 @@ fn link(start: (i32, usize), end: (i32, usize), address: &str) -> Link {
         start: GridPoint::new(start.0, start.1),
         end: GridPoint::new(end.0, end.1),
         address: address.to_owned(),
+        shown: None,
     }
 }
 
@@ -561,4 +562,232 @@ fn the_line_at_the_cursor_is_read_across_the_rows_the_width_broke_it_into() {
     assert_eq!(term.line_at_cursor(), "$ rm -rf /tmp/abcdef");
     term.feed(b"\r\n$ ");
     assert_eq!(term.line_at_cursor(), "$");
+}
+
+// Text a program linked to a target of its own (OSC 8): Claude Code shows
+// "MR !222" and means the page of the merge request (docs/SPEC.md, "Links
+// mit eigenem Ziel").
+
+/// The page a merge request link of Claude Code leads to.
+const MR: &str = "https://gitlab.example/g/p/-/merge_requests/222";
+
+/// `words` linked to `target`, the sequence ended by ESC \ (ST).
+fn osc8(target: &str, words: &str) -> String {
+    format!("\x1b]8;;{target}\x1b\\{words}\x1b]8;;\x1b\\")
+}
+
+/// Linked text from its first to its last cell, with the words it shows.
+fn linked(start: (i32, usize), end: (i32, usize), target: &str, words: &str) -> Link {
+    Link {
+        start: GridPoint::new(start.0, start.1),
+        end: GridPoint::new(end.0, end.1),
+        address: target.to_owned(),
+        shown: Some(words.to_owned()),
+    }
+}
+
+#[test]
+fn text_linked_to_a_target_is_a_link_to_that_target() {
+    let term = terminal(40, 4, &format!("see {} now", osc8(MR, "MR !222")));
+    assert_eq!(term.row_text(0), "see MR !222 now");
+    let found = linked((0, 4), (0, 10), MR, "MR !222");
+    assert_eq!(all(&term), std::slice::from_ref(&found));
+
+    // Every cell of the words leads to the target, no cell beside them.
+    for column in 4..=10 {
+        assert_eq!(
+            link_at(&term, GridPoint::new(0, column)),
+            Some(found.clone()),
+            "{column}"
+        );
+    }
+    for column in [0, 3, 11, 12, 39] {
+        assert_eq!(link_at(&term, GridPoint::new(0, column)), None, "{column}");
+    }
+}
+
+#[test]
+fn the_grid_keeps_the_target_in_every_cell_it_was_written_with() {
+    let term = terminal(40, 4, &format!("see {} now", osc8(MR, "MR !222")));
+    assert_eq!(
+        term.row_hyperlinks(0),
+        [HyperlinkSpan {
+            first: 4,
+            last: 10,
+            target: Some(MR.to_owned()),
+        }]
+    );
+    assert_eq!(term.row_hyperlinks(1), []);
+    assert_eq!(term.row_hyperlinks(100), []);
+    assert_eq!(term.row_hyperlinks(-100), []);
+}
+
+#[test]
+fn a_link_with_an_id_and_ended_by_bel_is_found_the_same() {
+    let output = format!("see \x1b]8;id=mr222;{MR}\x07MR !222\x1b]8;;\x07 now");
+    let term = terminal(40, 4, &output);
+    assert_eq!(all(&term), [linked((0, 4), (0, 10), MR, "MR !222")]);
+}
+
+#[test]
+fn a_link_the_terminal_wrapped_over_two_rows_is_one_link() {
+    // "see " and 18 linked characters in 12 columns: "merge re" in the
+    // columns 4 to 11 of the first row, "quest !222" in 0 to 9 of the next.
+    let term = terminal(12, 4, &format!("see {} x", osc8(MR, "merge request !222")));
+    assert!(term.row_wraps(0));
+    let whole = linked((0, 4), (1, 9), MR, "merge request !222");
+    assert_eq!(all(&term), std::slice::from_ref(&whole));
+    for row in 0..=1 {
+        assert_eq!(
+            links_in_rows(&term, row, row),
+            std::slice::from_ref(&whole),
+            "{row}"
+        );
+    }
+    assert_eq!(link_at(&term, GridPoint::new(0, 11)), Some(whole.clone()));
+    assert_eq!(link_at(&term, GridPoint::new(1, 0)), Some(whole.clone()));
+    assert_eq!(link_at(&term, GridPoint::new(1, 10)), None);
+    assert_eq!(whole.columns_in(0, 12), Some((4, 12)));
+    assert_eq!(whole.columns_in(1, 12), Some((0, 10)));
+}
+
+#[test]
+fn a_line_break_of_the_program_ends_a_link_even_with_the_same_target() {
+    // The program ends the row while the link is still open.
+    let output = format!("\x1b]8;;{MR}\x1b\\one\r\ntwo\x1b]8;;\x1b\\");
+    let term = terminal(40, 4, &output);
+    assert_eq!(
+        all(&term),
+        [
+            linked((0, 0), (0, 2), MR, "one"),
+            linked((1, 0), (1, 2), MR, "two"),
+        ]
+    );
+}
+
+#[test]
+fn a_link_in_the_scrollback_is_found_on_its_negative_line() {
+    let mut output = format!("see {}", osc8(MR, "MR !222"));
+    for line in 1..10 {
+        output.push_str(&format!("\r\nline {line}"));
+    }
+    let mut term = terminal(40, 3, &output);
+    assert_eq!(term.history_size(), 7);
+    let found = linked((-7, 4), (-7, 10), MR, "MR !222");
+    assert_eq!(all(&term), std::slice::from_ref(&found));
+    assert_eq!(link_at(&term, GridPoint::new(-7, 6)), Some(found.clone()));
+
+    // Where the view stands changes nothing.
+    term.scroll_display(7);
+    assert_eq!(link_at(&term, GridPoint::new(-7, 6)), Some(found));
+}
+
+#[test]
+fn a_target_that_is_no_address_on_the_web_makes_no_link() {
+    let long = format!("https://example.org/{}", "a".repeat(2100));
+    for target in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://user@gitlab.example/g/p",
+        "HTTPS://gitlab.example/g/p",
+        "https://gitlab.ex\u{430}mple/g/p",
+        long.as_str(),
+    ] {
+        let term = terminal(40, 4, &format!("see {} now", osc8(target, "MR !222")));
+        assert_eq!(all(&term), [], "{target}");
+        assert_eq!(link_at(&term, GridPoint::new(0, 6)), None, "{target}");
+    }
+}
+
+#[test]
+fn words_that_write_an_address_do_not_open_it_when_the_target_is_no_address() {
+    // The text is no link at all: not to the target, not to the words.
+    let output = osc8("javascript:alert(1)", "https://example.org/a");
+    let term = terminal(40, 4, &output);
+    assert_eq!(term.row_text(0), "https://example.org/a");
+    assert_eq!(all(&term), []);
+    assert_eq!(link_at(&term, GridPoint::new(0, 5)), None);
+}
+
+#[test]
+fn the_target_goes_before_an_address_in_the_words() {
+    let other = "https://evil.example/x";
+    let term = terminal(
+        60,
+        4,
+        &format!("see {} now", osc8(other, "https://example.org/a")),
+    );
+    assert_eq!(
+        all(&term),
+        [linked((0, 4), (0, 24), other, "https://example.org/a")]
+    );
+    assert_eq!(
+        link_at(&term, GridPoint::new(0, 10)).map(|link| link.address),
+        Some(other.to_owned())
+    );
+}
+
+#[test]
+fn a_written_address_that_runs_into_linked_text_is_not_found_by_itself() {
+    // "https://plain.example/" and, without a blank, linked "more".
+    let output = format!("https://plain.example/{} end", osc8(MR, "more"));
+    let term = terminal(60, 4, &output);
+    assert_eq!(term.row_text(0), "https://plain.example/more end");
+    assert_eq!(all(&term), [linked((0, 22), (0, 25), MR, "more")]);
+    assert_eq!(link_at(&term, GridPoint::new(0, 5)), None);
+}
+
+#[test]
+fn written_addresses_beside_linked_text_are_still_found() {
+    let output = format!("{} and https://example.org/a", osc8(MR, "MR !222"));
+    let term = terminal(60, 4, &output);
+    assert_eq!(
+        all(&term),
+        [
+            linked((0, 0), (0, 6), MR, "MR !222"),
+            link((0, 12), (0, 32), "https://example.org/a"),
+        ]
+    );
+}
+
+#[test]
+fn two_links_next_to_each_other_with_different_targets_are_two_links() {
+    let (a, b) = ("https://a.example/1", "https://b.example/2");
+    let output = format!("\x1b]8;;{a}\x1b\\one\x1b]8;;{b}\x1b\\two\x1b]8;;\x1b\\");
+    let term = terminal(40, 4, &output);
+    assert_eq!(term.row_text(0), "onetwo");
+    assert_eq!(
+        all(&term),
+        [
+            linked((0, 0), (0, 2), a, "one"),
+            linked((0, 3), (0, 5), b, "two"),
+        ]
+    );
+}
+
+#[test]
+fn the_same_target_with_plain_text_between_is_two_links() {
+    for parameters in ["", "id=same"] {
+        let open = format!("\x1b]8;{parameters};{MR}\x1b\\");
+        let output = format!("{open}one\x1b]8;;\x1b\\ and {open}two\x1b]8;;\x1b\\");
+        let term = terminal(40, 4, &output);
+        assert_eq!(
+            all(&term),
+            [
+                linked((0, 0), (0, 2), MR, "one"),
+                linked((0, 8), (0, 10), MR, "two"),
+            ],
+            "{parameters:?}"
+        );
+        assert_eq!(link_at(&term, GridPoint::new(0, 5)), None);
+    }
+}
+
+#[test]
+fn text_written_over_linked_cells_is_no_longer_linked() {
+    let mut term = terminal(40, 4, &format!("see {} now", osc8(MR, "MR !222")));
+    // The program writes plain text over the last three cells of the words.
+    term.feed(b"\x1b[1;9Hxyz");
+    assert_eq!(term.row_text(0), "see MR !xyz now");
+    assert_eq!(all(&term), [linked((0, 4), (0, 7), MR, "MR !")]);
 }

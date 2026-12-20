@@ -7,10 +7,11 @@ use std::time::Instant;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor, Processor};
 
+use crate::links::MAX_ADDRESS_BYTES;
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, BACKGROUND, COLOR_COUNT};
 use crate::search::RowChar;
@@ -243,6 +244,23 @@ pub struct Run {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
+}
+
+/// Cells next to each other in a grid row that the program linked to one
+/// target (OSC 8): it showed words there and meant an address that need
+/// not stand in the cells, as Claude Code shows "MR !222" for the page of a
+/// merge request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HyperlinkSpan {
+    /// The first and the last column of the cells, both included. The two
+    /// cells of a wide character both belong to it.
+    pub first: usize,
+    pub last: usize,
+    /// The target as the program wrote it. `None` for a target longer than
+    /// [`MAX_ADDRESS_BYTES`]: it can be no address, and it is not copied
+    /// out of the grid. Its cells are a span all the same, so that the
+    /// text around them stays apart from them.
+    pub target: Option<String>,
 }
 
 /// What a command wrote, as far as it is still in the grid.
@@ -1052,6 +1070,45 @@ impl Terminal {
             }
         }
         characters
+    }
+
+    /// The cells of a grid row that the program linked to a target (OSC 8),
+    /// from left to right: each run of cells next to each other with the
+    /// same target is one span. Cells with another target, or with none,
+    /// end a span. A line outside the grid has none.
+    pub fn row_hyperlinks(&self, line: i32) -> Vec<HyperlinkSpan> {
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.bottommost_line().0;
+        if !(top..=bottom).contains(&line) {
+            return Vec::new();
+        }
+        let row = &self.term.grid()[Line(line)];
+        let mut spans: Vec<HyperlinkSpan> = Vec::new();
+        // The hyperlink of the last span while it is still open.
+        let mut open: Option<Hyperlink> = None;
+        for column in 0..self.columns() {
+            let link = row[Column(column)].hyperlink();
+            let goes_on = match (&open, &link) {
+                (Some(before), Some(link)) => before.uri() == link.uri(),
+                _ => false,
+            };
+            if goes_on {
+                if let Some(span) = spans.last_mut() {
+                    span.last = column;
+                }
+                continue;
+            }
+            if let Some(link) = &link {
+                let uri = link.uri();
+                spans.push(HyperlinkSpan {
+                    first: column,
+                    last: column,
+                    target: (uri.len() <= MAX_ADDRESS_BYTES).then(|| uri.to_owned()),
+                });
+            }
+            open = link;
+        }
+        spans
     }
 
     /// Which mouse events the program asked for and in which encoding;

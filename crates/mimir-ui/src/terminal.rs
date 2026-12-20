@@ -21,7 +21,15 @@
 //! ([`TerminalViewEvent::LinkChosen`]). What an address is, and where the
 //! addresses are in the grid, is `mimir_term::links`'s to say. Without Ctrl
 //! nothing of this is looked for or painted.
+//!
+//! A program can link words to a target that does not stand there (OSC 8):
+//! Claude Code shows "MR !222" and means the page of the merge request. Such
+//! a link is chosen like an address, and the target is what is chosen.
+//! Because the words do not say where it leads, a line at the foot of the
+//! pane shows the target while the link is underlined, and says so when the
+//! words name another address.
 
+use crate::agent_panel::names_another_address;
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
 use std::time::Duration;
@@ -90,7 +98,8 @@ pub enum TerminalViewEvent {
     OutputIncomplete,
     /// The user chose an address on the web that the pane shows, with Ctrl
     /// and a click. It is the text in the cells the user clicked on, the
-    /// rows joined, and it has passed the rule for such addresses
+    /// rows joined, or the target the program linked those cells to
+    /// (OSC 8), and it has passed the rule for such addresses
     /// (`mimir_term::links::is_web_link`). The pane opens nothing itself:
     /// its owner does, and only this event leads to it.
     LinkChosen(String),
@@ -154,6 +163,12 @@ pub const LINK_UNDERLINE: u32 = theme::TEXT;
 /// edge of its cells, in pixels: below the letters, above the next row.
 const LINK_LINE: f32 = 1.;
 const LINK_LINE_RISE: f32 = 2.;
+/// Above and below the text in the line at the foot of the pane that shows
+/// where a link leads, so that a row of it is a row of chrome.
+const LINK_TARGET_INSET: f32 = (theme::ROW_HEIGHT - theme::TEXT_LINE) / 2.;
+/// What stands for the end of a target that does not fit into that line. It
+/// is a sign, not a word: the same in every language.
+const ELLIPSIS: char = '\u{2026}';
 const MENU_BACKGROUND: u32 = theme::SURFACE;
 const MENU_BORDER: u32 = theme::LINE;
 const MENU_HOVER: u32 = theme::SURFACE_RAISED;
@@ -181,6 +196,49 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pagedown", ScrollPageDown, Some(KEY_CONTEXT)),
     ]);
+}
+
+/// What the line at the foot of a pane shows while Ctrl is held and the
+/// pointer is on text that a program linked to a target of its own (OSC 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkTarget {
+    /// Where the link leads: the whole target, which is what a click opens.
+    pub target: String,
+    /// Whether the words of the link name another address on the web than
+    /// the target. The line says so.
+    pub words_differ: bool,
+}
+
+/// A target for a line `room` characters wide: whole if it fits. Otherwise
+/// the end of what follows the host gives way to an ellipsis; the scheme and
+/// the host are never cut, even where the line has less room than they need.
+pub fn shortened_target(target: &str, room: usize) -> String {
+    let length = target.chars().count();
+    if length <= room {
+        return target.to_owned();
+    }
+    let after_scheme = target.find("://").map_or(0, |at| at + "://".len());
+    let host_end = target[after_scheme..]
+        .find(['/', '?', '#'])
+        .map_or(target.len(), |at| after_scheme + at);
+    let keep = room
+        .saturating_sub(1)
+        .max(target[..host_end].chars().count());
+    let mut shown: String = target.chars().take(keep).collect();
+    if keep < length {
+        shown.push(ELLIPSIS);
+    }
+    shown
+}
+
+/// What the line at the foot of a pane says about a link: only for a link
+/// whose words a program linked to a target of their own (OSC 8).
+fn target_of(link: Link) -> Option<LinkTarget> {
+    let words = link.shown?;
+    Some(LinkTarget {
+        words_differ: names_another_address(&words, &link.address),
+        target: link.address,
+    })
 }
 
 /// Where the grid was painted in the last frame.
@@ -1164,6 +1222,74 @@ impl TerminalView {
         self.link_under(position)
     }
 
+    /// Where the link under the pointer leads, while it is underlined and
+    /// a program linked its words to a target of their own (OSC 8): what
+    /// the line at the foot of the pane shows. `None` for an address that
+    /// is written out, whose words are where it leads, and without Ctrl.
+    pub fn link_target_shown(&self) -> Option<LinkTarget> {
+        target_of(self.pointed_link()?)
+    }
+
+    /// The line at the foot of the pane that shows where a link leads whose
+    /// words do not say it (`link_target_shown`). It lies over the last row
+    /// of the grid and grows upwards where it needs a second line. It never
+    /// covers the link it describes: where the link reaches into the rows
+    /// the line would cover, it lies at the top edge of the pane instead.
+    /// It takes no part in the mouse: the pointer stays on the grid under it.
+    fn link_target_line(&self) -> Option<impl IntoElement> {
+        let link = self.pointed_link()?;
+        let link_end = link.end;
+        let LinkTarget {
+            target,
+            words_differ,
+        } = target_of(link)?;
+        let geometry = self.geometry?;
+        // The line is set in the grid's typeface: a character takes a cell.
+        let text_width = geometry.bounds.size.width - px(2. * theme::PAD);
+        let room = (text_width / geometry.cell_width).floor().max(0.) as usize;
+        let shown = shortened_target(&target, room);
+        let differs_text = words_differ.then(|| t!("terminal.link_target_differs").into_owned());
+
+        // How many rows of the grid the line covers: its lines of text, as
+        // they wrap in that room, its insets and its hairline.
+        let lines_of = |text: &str| text.chars().count().div_ceil(room.max(1)).max(1);
+        let lines = lines_of(&shown) + differs_text.as_deref().map_or(0, lines_of);
+        let height = LINE_HEIGHT * lines as f32 + 2. * LINK_TARGET_INSET + 1.;
+        let covered = (height / f32::from(geometry.line_height)).ceil().max(1.) as i32;
+        let screen_lines = self.terminal.screen_lines() as i32;
+        let last_row_of_link = link_end.line + self.terminal.display_offset() as i32;
+        let at_top = last_row_of_link >= screen_lines - covered;
+
+        let differs = differs_text.map(|text| {
+            div()
+                .debug_selector(|| "terminal-link-target-differs".into())
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(text)
+        });
+        Some(
+            div()
+                .debug_selector(|| "terminal-link-target-line".into())
+                .absolute()
+                .left_0()
+                .right_0()
+                .when(at_top, |line| line.top_0().border_b_1())
+                .when(!at_top, |line| line.bottom_0().border_t_1())
+                .px(px(theme::PAD))
+                .py(px(LINK_TARGET_INSET))
+                .flex()
+                .flex_col()
+                .bg(rgb(theme::SURFACE))
+                .border_color(rgb(theme::LINE))
+                .children(differs)
+                .child(
+                    div()
+                        .debug_selector(|| "terminal-link-target".into())
+                        .text_color(rgb(theme::TEXT))
+                        .child(shown),
+                ),
+        )
+    }
+
     /// Takes note of the pointer and the keys for the line under an
     /// address. `pointer` is where the pointer is, if it is over the pane
     /// with no button held. Unless the keys are those that choose an
@@ -1211,7 +1337,8 @@ impl TerminalView {
     }
 
     /// Copies the address the menu was opened over: all of it, without the
-    /// line breaks of the rows it is shown in.
+    /// line breaks of the rows it is shown in, or the target the program
+    /// linked the text to (OSC 8).
     fn copy_menu_address(&mut self, cx: &mut Context<Self>) {
         if let Some(address) = self.menu_address.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(address));
@@ -1460,6 +1587,7 @@ impl Render for TerminalView {
             .text_color(rgb(FOREGROUND))
             .relative()
             .child(TerminalElement { view: cx.entity() })
+            .children(self.link_target_line())
             .children(self.paste_question())
             .children(self.context_menu(cx))
             .children(self.search_bar(cx))

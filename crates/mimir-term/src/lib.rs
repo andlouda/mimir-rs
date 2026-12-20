@@ -25,5 +25,6 @@ pub use paste::{clean_paste, encode_paste, Paste};
 pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{
-    CommandOutput, Run, Terminal, TerminalEvent, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES,
+    CommandOutput, HyperlinkSpan, Run, Terminal, TerminalEvent, TerminalOptions, MAX_COLUMNS,
+    MAX_SCREEN_LINES,
 };

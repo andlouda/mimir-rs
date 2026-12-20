@@ -30,13 +30,33 @@
 //!   given a range of rows and reads these and, where a line of text goes on
 //!   above or below them, as many rows more as an address can cover. A run
 //!   of characters longer than [`MAX_ADDRESS_BYTES`] holds no address.
+//!
+//! # Links with a target of their own (OSC 8)
+//!
+//! A program can link words to an address that does not stand there:
+//! Claude Code shows "MR !222" and means the page of the merge request. The
+//! grid keeps that target in every cell, also in the scrollback, and the
+//! same functions report such text as a [`Link`] whose `address` is the
+//! target and whose `shown` holds the words:
+//!
+//! - **The target is what opens**, and only if it passes [`is_web_link`]
+//!   unchanged. Otherwise the text is no link at all, not even where its
+//!   words write out an address.
+//! - **The target goes first.** No address written in the words, or
+//!   running into them, is found as an address of its own.
+//! - **Cells next to each other with the same target are one link,** also
+//!   across rows the terminal wrapped. Other text between them, or another
+//!   target, makes two.
+//! - **The cost stays as bounded as for written addresses.** Linked text is
+//!   read in the same rows; text that goes on beyond them is longer than
+//!   an address may be and is no link.
 
 use std::ops::Range;
 
 use crate::palette::{default_color, Rgb, BACKGROUND};
 use crate::search::RowChar;
 use crate::selection::GridPoint;
-use crate::terminal::{Run, Terminal};
+use crate::terminal::{HyperlinkSpan, Run, Terminal};
 
 /// The most bytes an address may have. A longer one could not be read by
 /// the user before it is opened, and a longer run of characters in a grid
@@ -196,9 +216,15 @@ pub struct Link {
     /// of its cells, so the cells from `start` to `end` are what to
     /// underline.
     pub end: GridPoint,
-    /// The address: the characters in those cells, the rows joined without
-    /// a line break. It has passed [`is_web_link`].
+    /// The address that opens. It has passed [`is_web_link`]. For an
+    /// address written out it is the characters in those cells, the rows
+    /// joined without a line break; for text the program linked to a
+    /// target (OSC 8) it is that target.
     pub address: String,
+    /// The words the program showed for a target of its own (OSC 8): the
+    /// text in the cells, as it is copied. `None` for an address that is
+    /// written out, where the words are the address.
+    pub shown: Option<String>,
 }
 
 impl Link {
@@ -293,13 +319,121 @@ pub fn links_in_rows(terminal: &Terminal, first: i32, last: i32) -> Vec<Link> {
         }
     }
 
+    // Text the program linked to a target is judged by the target alone:
+    // an address in its words, or one that runs into it, is not one here.
+    let linked = linked_text(terminal, from, to, cut_above, cut_below);
     let mut links = reading.links(cut_above, cut_below);
+    links.retain(|link| !linked.iter().any(|text| text.overlaps(link)));
+    links.extend(linked.iter().filter_map(|text| text.link(terminal)));
+    links.sort_by_key(|link| link.start);
     links.retain(|link| link.start.line <= last && link.end.line >= first);
     links
 }
 
-/// The address on the web that covers a cell, if there is one. The row of
-/// the cell is read, with the rows of its line of text around it as
+/// Cells the program linked to one target (OSC 8), joined over the rows the
+/// terminal wrapped.
+struct LinkedText {
+    start: GridPoint,
+    end: GridPoint,
+    /// `None` for a target too long to be an address (`HyperlinkSpan`).
+    target: Option<String>,
+    /// False where the text may go on beyond the rows that were read: then
+    /// it is longer than an address may be, and no link.
+    whole: bool,
+}
+
+impl LinkedText {
+    /// Whether an address written in the cells shares a cell with it.
+    fn overlaps(&self, link: &Link) -> bool {
+        link.start <= self.end && self.start <= link.end
+    }
+
+    /// The link it is: only if it is whole and its target is an address.
+    fn link(&self, terminal: &Terminal) -> Option<Link> {
+        let target = self.target.as_deref().filter(|_| self.whole)?;
+        if !is_web_link(target) {
+            return None;
+        }
+        Some(Link {
+            start: self.start,
+            end: self.end,
+            address: target.to_owned(),
+            shown: Some(terminal.text_between(self.start, self.end)),
+        })
+    }
+}
+
+/// The text linked to a target in the grid rows from `from` to `to`, in
+/// reading order. `cut_above` and `cut_below` say that the line of text
+/// goes on above or below these rows; linked text that goes on there too is
+/// marked as not whole.
+fn linked_text(
+    terminal: &Terminal,
+    from: i32,
+    to: i32,
+    cut_above: bool,
+    cut_below: bool,
+) -> Vec<LinkedText> {
+    let last_column = terminal.columns().saturating_sub(1);
+    let mut found: Vec<LinkedText> = Vec::new();
+    for line in from..=to {
+        for span in terminal.row_hyperlinks(line) {
+            let HyperlinkSpan {
+                first,
+                last,
+                target,
+            } = span;
+            // It goes on from the end of the row before, which the terminal
+            // wrapped, with the same target.
+            if let Some(before) = found.last_mut() {
+                if first == 0
+                    && line > from
+                    && before.end == GridPoint::new(line - 1, last_column)
+                    && before.target == target
+                    && terminal.row_wraps(line - 1)
+                {
+                    before.end = GridPoint::new(line, last);
+                    continue;
+                }
+            }
+            found.push(LinkedText {
+                start: GridPoint::new(line, first),
+                end: GridPoint::new(line, last),
+                target,
+                whole: true,
+            });
+        }
+    }
+    if cut_above {
+        let before = terminal.row_hyperlinks(from - 1);
+        if let Some(text) = found.first_mut() {
+            let goes_on = text.start == GridPoint::new(from, 0)
+                && before
+                    .last()
+                    .is_some_and(|span| span.last == last_column && span.target == text.target);
+            if goes_on {
+                text.whole = false;
+            }
+        }
+    }
+    if cut_below {
+        let after = terminal.row_hyperlinks(to + 1);
+        if let Some(text) = found.last_mut() {
+            let goes_on = text.end == GridPoint::new(to, last_column)
+                && after
+                    .first()
+                    .is_some_and(|span| span.first == 0 && span.target == text.target);
+            if goes_on {
+                text.whole = false;
+            }
+        }
+    }
+    found
+}
+
+/// The address on the web that covers a cell, if there is one: the target
+/// the program linked the cell to (OSC 8), or an address written there. The
+/// row of the cell is read, with the rows of its line of text around it as
 /// [`links_in_rows`] reads them.
 pub fn link_at(terminal: &Terminal, point: GridPoint) -> Option<Link> {
     links_in_rows(terminal, point.line, point.line)
@@ -430,6 +564,7 @@ impl Reading {
             start: self.places.get(first)?.first,
             end: self.places.get(last)?.last,
             address: self.text.get(start..end)?.to_owned(),
+            shown: None,
         })
     }
 }
