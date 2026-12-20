@@ -158,7 +158,6 @@ pub const SIDEBAR_WIDTH: f32 = 186.;
 /// The least the sidebar can be dragged to: room for a mark and a few
 /// characters.
 pub const SIDEBAR_MIN_WIDTH: f32 = 96.;
-pub const PANEL_WIDTH: f32 = 420.;
 /// The only rounding there is, for lamps, buttons and menus. Surfaces are
 /// square.
 pub const RADIUS: f32 = 2.;

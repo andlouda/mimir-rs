@@ -113,6 +113,11 @@ struct FakeCore {
     tmux_offers_asked: Cell<usize>,
     /// Why the core does not install tmux, if it does not.
     install_fails: RefCell<Option<String>>,
+    /// The pane whose agent the core is slow to tell: a question about it
+    /// waits until the test answers it through [`Self::held_agent`].
+    agent_hangs_for: Cell<Option<u64>>,
+    /// Where the answer to the question held last goes.
+    held_agent: RefCell<Option<tokio::sync::oneshot::Sender<Response>>>,
 }
 
 impl FakeCore {
@@ -187,6 +192,14 @@ impl CoreClient for FakeCore {
         if matches!(request, Request::AddVaultKey { .. }) && self.key_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
+        }
+        if let Request::Agent { pane, .. } = &request {
+            if self.agent_hangs_for.get() == Some(pane.0) {
+                let (answer, answered) = tokio::sync::oneshot::channel();
+                *self.held_agent.borrow_mut() = Some(answer);
+                self.requests.borrow_mut().push(request);
+                return Box::pin(async move { answered.await.unwrap_or(Response::Done) });
+            }
         }
         let response = match &request {
             Request::UploadToPane { .. } => match self.upload_fails.borrow().clone() {
@@ -8500,6 +8513,178 @@ fn the_focus_key_leads_into_no_panel_that_is_put_away_or_behind_a_page(cx: &mut 
     assert!(!settings_shown(&mut setup));
     setup.cx.simulate_keystrokes("ctrl-shift-right");
     assert!(panel_has_keyboard(&mut setup));
+}
+
+/// The last answer of the agent in a pane, as the panel shows it.
+fn panel_answer(setup: &mut Setup) -> Option<PanelPart> {
+    panel_content(setup).and_then(|content| content.turns.last()?.parts.last().cloned())
+}
+
+/// A click without a key into the grid of a pane, as a hand gives it.
+///
+/// Gpui tells who wants to know of a new focus only in the active window,
+/// so the window is made the active one first, as it is while the user
+/// works in it.
+fn click_into_grid(setup: &mut Setup, pane: u64) {
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    let geometry = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let view = workspace.pane_view(PaneId(pane)).expect("the pane exists");
+        view.read(cx).geometry().expect("the pane was painted")
+    });
+    setup
+        .cx
+        .simulate_click(geometry.cell_center(1, 1), Modifiers::none());
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_click_into_another_pane_asks_for_its_agent_at_once_and_a_late_answer_is_not_shown(
+    cx: &mut TestAppContext,
+) {
+    // Panes 1 and 2; pane 2 has the keyboard and no agent, pane 1 has one.
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    bring_panel_out(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(2, None)]);
+    assert_eq!(panel_content(&mut setup), None);
+
+    // A click into pane 1 gives it the keyboard: its agent is asked for
+    // at once, before the next round, and shown.
+    click_into_grid(&mut setup, 1);
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    assert_eq!(
+        panel_answer(&mut setup),
+        Some(PanelPart::Text("The fix is in.".to_owned()))
+    );
+
+    // The core is slow to tell what runs in pane 2. The keyboard goes
+    // there and, before the answer is in, back to pane 1 with a click.
+    setup.core.agent_hangs_for.set(Some(2));
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    setup.cx.run_until_parked();
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(agent_questions(&setup.core.take()), [(2, None)]);
+    click_into_grid(&mut setup, 1);
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    // The open question about pane 2 does not hold back the one about
+    // pane 1.
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(100))]);
+
+    // The answer about pane 2 comes late: the panel is for pane 1, and
+    // what pane 2's agent said is not shown beside it.
+    let held = setup
+        .core
+        .held_agent
+        .borrow_mut()
+        .take()
+        .expect("the question about pane 2 is held");
+    let _ = held.send(Response::Agent {
+        agent: Some(agent_report(300, "Pane two speaks.")),
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert_eq!(
+        panel_answer(&mut setup),
+        Some(PanelPart::Text("The fix is in.".to_owned()))
+    );
+}
+
+#[gpui::test]
+fn closing_a_pane_leaves_the_keyboard_in_the_agent_panel(cx: &mut TestAppContext) {
+    // Panes 1, 2 and 3 side by side; pane 3 has the keyboard.
+    let mut setup = open_three(cx);
+    bring_panel_out(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    // Another pane goes: nothing changes for the panel.
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+    assert!(panel_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    // The pane the panel is for goes: the panel keeps the keyboard and is
+    // for the pane that takes its place, which is asked about at once.
+    setup.core.take();
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    assert!(panel_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(agent_questions(&setup.core.take()), [(2, None)]);
+    setup.cx.simulate_keystrokes("x");
+    assert!(
+        !typed_into_a_pane(&setup.core.take()),
+        "what is typed in the panel is no input for a program"
+    );
+
+    // The key for the left leads to the pane the panel is for now.
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert!(!panel_has_keyboard(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("y");
+    assert!(setup.core.take().contains(&input(2, b"y")));
+}
+
+/// Whether the keyboard is in the sidebar.
+fn sidebar_has_keyboard(setup: &mut Setup) -> bool {
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+    setup.cx.update(|window, cx| {
+        gpui::Focusable::focus_handle(&sidebar, cx).contains_focused(window, cx)
+    })
+}
+
+#[gpui::test]
+fn closing_a_pane_leaves_the_keyboard_in_the_sidebar(cx: &mut TestAppContext) {
+    // Panes 1, 2 and 3 side by side; the keyboard goes into the sidebar.
+    let mut setup = open_three(cx);
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+    setup
+        .cx
+        .update(|window, cx| gpui::Focusable::focus_handle(&sidebar, cx).focus(window, cx));
+    setup.cx.run_until_parked();
+    assert!(sidebar_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    // Another pane goes, then the active one: the sidebar keeps the
+    // keyboard, and a neighbour is the active pane.
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+    assert!(sidebar_has_keyboard(&mut setup));
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    let f = setup.cx.update(|window, cx| {
+        let p = setup
+            .workspace
+            .read(cx)
+            .pane_view(PaneId(2))
+            .unwrap()
+            .clone();
+        (
+            gpui::Focusable::focus_handle(p.read(cx), cx).is_focused(window),
+            window.focused(cx).is_some(),
+        )
+    });
+    eprintln!("DEBUG pane2 focused, any focused = {f:?}");
+    assert!(sidebar_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    // A pane that has the keyboard and goes still hands it to a pane.
+    setup.split_right(4);
+    assert_eq!(setup.active(), Some(PaneId(4)));
+    assert!(!sidebar_has_keyboard(&mut setup));
+    setup.event(Event::PaneClosed { pane: PaneId(4) });
+    assert!(!sidebar_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("z");
+    assert!(setup.core.take().contains(&input(2, b"z")));
 }
 
 /// What the core says of the agent of a pane.

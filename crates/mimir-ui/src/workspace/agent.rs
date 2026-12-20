@@ -354,15 +354,17 @@ impl Workspace {
     }
 
     /// Asks the core which agent runs in the active pane and what it said.
-    /// Nothing is asked while the panel is put away or an answer is still
-    /// on its way. While the inbox is in its place, the sessions of the
-    /// agents that wait are asked for instead.
+    /// Nothing is asked while the panel is put away or an answer about
+    /// that pane is still on its way. An answer still on its way about
+    /// another pane does not hold the question back: the panel follows the
+    /// active pane at once. While the inbox is in its place, the sessions
+    /// of the agents that wait are asked for instead.
     pub(super) fn ask_agent(&mut self, cx: &mut Context<Self>) {
         if self.agent_shown && self.inbox_shown {
             self.ask_inbox(cx);
             return;
         }
-        if !self.agent_shown || self.agent_asking {
+        if !self.agent_shown {
             return;
         }
         let Some(pane) = self.active.filter(|pane| self.panes.contains_key(pane)) else {
@@ -370,17 +372,20 @@ impl Workspace {
             self.show_in_agent_panel(None, cx);
             return;
         };
+        if self.agent_asking.contains(&pane) {
+            return;
+        }
         // What the panel shows of this pane already is not sent again.
         let known = match &self.agent_shows {
             Some((shown, stamp)) if *shown == pane => stamp.clone(),
             _ => None,
         };
-        self.agent_asking = true;
+        self.agent_asking.insert(pane);
         let response = self.client.send(Request::Agent { pane, known });
         cx.spawn(async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
-                this.agent_asking = false;
+                this.agent_asking.remove(&pane);
                 this.agent_answered(pane, response, cx);
             });
         })
@@ -394,7 +399,9 @@ impl Workspace {
             return;
         }
         // The answer is about a pane that is not the active one any more:
-        // the panel is for the active pane, so it is asked about at once.
+        // it is not shown, because the panel is for the active pane. That
+        // pane was asked about when it became the active one; where that
+        // question is not on its way any more, it is asked about now.
         if self.active != Some(pane) {
             self.ask_agent(cx);
             return;

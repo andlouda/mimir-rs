@@ -466,8 +466,9 @@ pub struct Workspace {
     /// The pane the panel shows the agent of, with the stamp of the
     /// session it shows, if it shows one.
     agent_shows: Option<(PaneId, Option<AgentStamp>)>,
-    /// A question about the agent is on its way to the core.
-    agent_asking: bool,
+    /// The panes a question about the agent is on its way to the core
+    /// for. A pane is not asked about again while its question is open.
+    agent_asking: HashSet<PaneId>,
     /// Asks the core again and again while the panel is shown.
     agent_watch: Option<Task<()>>,
     /// The agent of every pane that has one, and what it does, as the core
@@ -649,7 +650,7 @@ impl Workspace {
             agent_shown: false,
             agent_wanted: None,
             agent_shows: None,
-            agent_asking: false,
+            agent_asking: HashSet::new(),
             agent_watch: None,
             agents: HashMap::new(),
             _agents_watch: None,
@@ -1472,6 +1473,10 @@ impl Workspace {
             if this.active != Some(id) {
                 this.active = Some(id);
                 this.update_sidebar(cx);
+                // A click into the pane gives it the keyboard without
+                // `activate`: the agent panel is for this pane now, and
+                // asks about it at once, not at its next round.
+                this.ask_agent(cx);
                 cx.notify();
             }
         });
@@ -1570,10 +1575,21 @@ impl Workspace {
         self.drag = None;
         if self.active == Some(id) {
             self.active = None;
-            match next.or_else(|| self.tree.panes().first().copied()) {
+            let next = next.or_else(|| self.tree.panes().first().copied());
+            // The agent panel or the sidebar keeps the keyboard if it has
+            // it: the pane that went did not. The pane that takes its
+            // place is the active one, and the panel is for it now.
+            let keyboard_stays = self.agent_has_keyboard(window, cx)
+                || self.sidebar.focus_handle(cx).contains_focused(window, cx);
+            match next {
+                Some(next) if keyboard_stays => {
+                    self.active = Some(next);
+                    self.ask_agent(cx);
+                }
                 Some(next) => self.activate(next, window, cx),
                 // Only minimised panes are left: the keys that bring one
                 // back still have to work.
+                None if keyboard_stays => self.ask_agent(cx),
                 None => self.focus_handle.focus(window, cx),
             }
         }
