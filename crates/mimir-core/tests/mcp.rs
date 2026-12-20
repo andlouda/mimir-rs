@@ -641,6 +641,14 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 url: "https://example.org/a".into(),
             },
         ),
+        (
+            "run_command",
+            json!({"pane": 3, "command": "git status"}),
+            Tool::RunCommand {
+                pane: 3,
+                command: "git status".into(),
+            },
+        ),
     ]
 }
 
@@ -1097,7 +1105,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
         );
         let destroys = matches!(
             *name,
-            "send_enter" | "send_key" | "close_pane" | "end_host_session"
+            "send_enter" | "send_key" | "close_pane" | "end_host_session" | "run_command"
         );
         assert_eq!(hints["readOnlyHint"], reads_only, "{name}");
         assert_eq!(hints["destructiveHint"], destroys, "{name}");

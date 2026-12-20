@@ -6084,6 +6084,7 @@ fn ask_the_user(setup: &mut Setup, id: u64, tool: Tool) -> Verdict {
             name: "claude-code".to_owned(),
         },
         tool,
+        check: None,
     };
     setup
         .workspace
@@ -8880,4 +8881,262 @@ fn nothing_out_of_the_session_of_an_agent_reaches_a_client(cx: &mut TestAppConte
         ]
     );
     nothing_of_the_session("the audit log", &format!("{entries:?}"));
+}
+
+// ---------------------------------------------------------------------------
+// Commands judged by the gate (docs/SPEC.md, "Befehle prüfen statt Enter
+// erlauben"): the question shows the warning, the line at the cursor and
+// the beginning a permission is for; run_command empties the input line,
+// writes the command and Enter; the developer mode is marked at the top.
+
+/// Lets the gate ask with the answers `offer` names and what it found.
+fn ask_with_check(
+    setup: &mut Setup,
+    id: u64,
+    tool: Tool,
+    check: mimir_core::access::Check,
+    offer: mimir_core::access::Offer,
+) -> tokio::sync::oneshot::Receiver<mimir_core::access::Verdict> {
+    let (answer, verdict) = tokio::sync::oneshot::channel();
+    let question = Confirmation {
+        client: ClientInfo {
+            role: Role::Mcp,
+            name: "claude-code".to_owned(),
+        },
+        tool,
+        check: Some(check),
+    };
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::ConfirmOffer {
+                    id,
+                    question,
+                    offer,
+                    answer,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    verdict
+}
+
+fn command_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+#[gpui::test]
+fn a_simple_command_is_asked_with_its_beginning_which_the_user_can_shorten(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::{Check, Offer, Verdict as Answer};
+    let mut setup = open_two(cx);
+    let check = Check {
+        words: command_words("git status"),
+        ..Check::default()
+    };
+    let mut verdict = ask_with_check(
+        &mut setup,
+        1,
+        Tool::RunCommand {
+            pane: 1,
+            command: "git status -s".into(),
+        },
+        check,
+        Offer::Command,
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("git status -s"), "{asked}");
+    assert!(asked.contains("claude-code"), "{asked}");
+    assert!(setup.cx.debug_bounds("ai-question-pane").is_some());
+    assert!(setup.cx.debug_bounds("ai-question-always").is_some());
+    let count = |setup: &mut Setup| {
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.question_word_count())
+    };
+    assert_eq!(count(&mut setup), 2);
+    press(&mut setup, "ai-question-shorten");
+    assert_eq!(count(&mut setup), 1);
+    // One word is the least: nothing left to shorten.
+    assert!(setup.cx.debug_bounds("ai-question-shorten").is_none());
+    press(&mut setup, "ai-question-always");
+    assert_eq!(verdict.try_recv().ok(), Some(Answer::CommandAlways(1)));
+    assert_eq!(setup.core.take(), [], "the window only answers");
+}
+
+#[gpui::test]
+fn a_dangerous_command_is_asked_with_a_warning_and_nothing_lasting(cx: &mut TestAppContext) {
+    use mimir_core::access::{Check, Offer, Verdict as Answer};
+    use mimir_core::command::Danger;
+    let mut setup = open_two(cx);
+    let check = Check {
+        dangers: vec![Danger::Remove, Danger::Remote],
+        ..Check::default()
+    };
+    let mut verdict = ask_with_check(
+        &mut setup,
+        1,
+        Tool::RunCommand {
+            pane: 1,
+            command: "ssh host rm -rf /tmp/x".into(),
+        },
+        check,
+        Offer::Once,
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    let warned = asked.contains("Warning") || asked.contains("Warnung");
+    assert!(warned, "{asked}");
+    assert!(asked.contains("rm"), "{asked}");
+    assert!(setup.cx.debug_bounds("ai-question-pane").is_none());
+    assert!(setup.cx.debug_bounds("ai-question-always").is_none());
+    assert!(setup.cx.debug_bounds("ai-question-shorten").is_none());
+    press(&mut setup, "ai-question-allow");
+    assert_eq!(verdict.try_recv().ok(), Some(Answer::Once));
+}
+
+#[gpui::test]
+fn the_question_before_enter_shows_the_line_as_shown_with_keys_named(cx: &mut TestAppContext) {
+    use mimir_core::access::{Check, Offer};
+    let mut setup = open_two(cx);
+    let check = Check {
+        shown: Some("user@host:~$ make\u{1b}[2J".into()),
+        ..Check::default()
+    };
+    let verdict = ask_with_check(
+        &mut setup,
+        1,
+        Tool::SendEnter { pane: 1 },
+        check,
+        Offer::Once,
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("user@host:~$ make"), "{asked}");
+    assert!(!asked.contains('\u{1b}'), "{asked}");
+    drop(verdict);
+}
+
+#[gpui::test]
+fn run_command_empties_the_input_line_then_writes_the_command_and_enter(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.take();
+    let carried = carry(
+        &mut setup,
+        Tool::RunCommand {
+            pane: 1,
+            command: "git status".into(),
+        },
+    );
+    assert!(matches!(carried, Ok(Carried::Done)), "{carried:?}");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(1),
+            bytes: b"\x05\x15git status\r".to_vec(),
+        }]
+    );
+    let note = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .unwrap_or_default();
+    assert!(note.contains('1'), "{note}");
+    assert!(
+        !note.contains("git status"),
+        "the window says where, not what"
+    );
+}
+
+#[gpui::test]
+fn the_window_asks_the_core_whether_the_shell_waits_and_reads_the_cursor_line(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.core.take();
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::ShellWaits {
+                    pane: 1,
+                    answer: reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    // The fake core says nothing that is an answer: nobody can tell.
+    assert_eq!(answer.try_recv().ok(), Some(None));
+    assert_eq!(setup.core.take(), [Request::ShellWaits { pane: PaneId(1) }]);
+
+    // An isolated pane: not asked, and no line.
+    setup.cx.dispatch_action(ToggleIsolation);
+    let active = setup.active().unwrap().0;
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::ShellWaits {
+                    pane: active,
+                    answer: reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    assert_eq!(answer.try_recv().ok(), Some(None));
+    assert_eq!(setup.core.take(), []);
+    let (reply, mut line) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::CursorLine {
+                    pane: active,
+                    answer: reply,
+                },
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    assert_eq!(line.try_recv().ok(), Some(None));
+}
+
+#[gpui::test]
+fn the_developer_mode_is_marked_at_the_top_of_the_window_while_it_is_on(cx: &mut TestAppContext) {
+    use mimir_core::access::DeveloperMode;
+    let setup = open_two(cx);
+    assert!(setup.cx.debug_bounds("developer-mark").is_none());
+    let on = mimir_ui::ai_page::AiState {
+        developer: DeveloperMode {
+            on: true,
+            ssh: true,
+            off_at_start: false,
+        },
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(on, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("developer-mark").is_some());
+    let mark = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.developer_mark())
+        .unwrap();
+    assert!(mark.contains("SSH"), "{mark}");
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(access_on(), 1_766_160_001_000, cx)
+    });
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("developer-mark").is_none());
 }

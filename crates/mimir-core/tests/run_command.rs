@@ -1,0 +1,744 @@
+//! Commands judged by the gate (`docs/SPEC.md`, "Befehle prüfen statt Enter
+//! erlauben", "Kein Zugriff auf SSH-Dateien", "Entwicklermodus"):
+//! `run_command`, `write_text` and `send_enter` with the line on the screen,
+//! rules for commands, the developer mode with its switch SSH, and private
+//! keys kept out of `read_pane`. The window behind the gate is a small one
+//! that remembers what it was asked; rules are kept in a real store.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mimir_core::access::{
+    AccessSettings, Allows, Carried, ClientInfo, Confirmation, DeveloperMode, Executor, Gate,
+    Offer, Refusal, Reply, Role, Service, Verdict, DANGER_KIND, DEVELOPER_SSH, RULE_KIND,
+};
+use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_core::command::{Danger, KEY_HIDDEN};
+use mimir_core::store::Store;
+use mimir_proto::control::{Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Tool};
+
+const ID: u64 = 7;
+const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+
+struct Log(Mutex<Vec<AuditEntry>>);
+
+impl AuditSink for Log {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+}
+
+/// A window with the panes 1, 2 and 3, whose shells wait at their prompt.
+struct Window {
+    panes: Mutex<Vec<u64>>,
+    waits: Mutex<Option<bool>>,
+    line: Mutex<Option<String>>,
+    content: Mutex<String>,
+    answer: Mutex<Verdict>,
+    questions: Mutex<Vec<Confirmation>>,
+    offers: Mutex<Vec<Offer>>,
+    carried: Mutex<Vec<Tool>>,
+    shells_asked: Mutex<usize>,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            panes: Mutex::new(vec![1, 2, 3]),
+            waits: Mutex::new(Some(true)),
+            line: Mutex::new(None),
+            content: Mutex::new(String::new()),
+            answer: Mutex::new(Verdict::Once),
+            questions: Mutex::new(Vec::new()),
+            offers: Mutex::new(Vec::new()),
+            carried: Mutex::new(Vec::new()),
+            shells_asked: Mutex::new(0),
+        }
+    }
+}
+
+impl Executor for Window {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        let panes: Vec<PaneInfo> = self
+            .panes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|pane| PaneInfo {
+                pane: *pane,
+                title: String::new(),
+                host: String::new(),
+                active: false,
+                minimized: false,
+                zoomed: false,
+            })
+            .collect();
+        Box::pin(async move { Ok(panes) })
+    }
+
+    fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carried.lock().unwrap().push(tool.clone());
+        let content = self.content.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(match tool {
+                Tool::ReadPane { pane, .. } => Carried::Content {
+                    pane,
+                    text: content,
+                    complete: true,
+                },
+                Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
+                    Carried::Opened { pane: 9 }
+                }
+                _ => Carried::Done,
+            })
+        })
+    }
+
+    fn confirm(&self, question: Confirmation) -> Reply<'_, bool> {
+        self.questions.lock().unwrap().push(question);
+        Box::pin(async { false })
+    }
+
+    fn confirm_offer(&self, question: Confirmation, offer: Offer) -> Reply<'_, Verdict> {
+        self.questions.lock().unwrap().push(question);
+        self.offers.lock().unwrap().push(offer);
+        let answer = *self.answer.lock().unwrap();
+        Box::pin(async move { answer })
+    }
+
+    fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        *self.shells_asked.lock().unwrap() += 1;
+        let waits = *self.waits.lock().unwrap();
+        Box::pin(async move { waits })
+    }
+
+    fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {
+        let line = self.line.lock().unwrap().clone();
+        Box::pin(async move { line })
+    }
+}
+
+struct Setup {
+    gate: Arc<Gate>,
+    window: Arc<Window>,
+    log: Arc<Log>,
+    directory: tempfile::TempDir,
+}
+
+fn all_levels() -> AccessSettings {
+    AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+    }
+}
+
+fn gate_on(window: &Arc<Window>, log: &Arc<Log>, data: &Path) -> Gate {
+    let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    gate.set_settings(all_levels());
+    gate.set_remotes_patience(Duration::from_millis(300));
+    gate.use_store(Arc::new(Store::open(data).unwrap()), data.to_owned());
+    gate
+}
+
+fn setup() -> Setup {
+    let directory = tempfile::tempdir().unwrap();
+    let window = Arc::new(Window::new());
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    let gate = Arc::new(gate_on(&window, &log, directory.path()));
+    Setup {
+        gate,
+        window,
+        log,
+        directory,
+    }
+}
+
+fn client() -> ClientInfo {
+    ClientInfo {
+        role: Role::Test,
+        name: "claude-code".to_owned(),
+    }
+}
+
+async fn call(setup: &Setup, tool: Tool) -> ServerMessage {
+    setup.gate.call(&client(), ID, tool).await
+}
+
+fn run(pane: u64, command: &str) -> Tool {
+    Tool::RunCommand {
+        pane,
+        command: command.to_owned(),
+    }
+}
+
+fn code_of(answer: &ServerMessage) -> RefusalCode {
+    match answer {
+        ServerMessage::Refused { code, .. } => *code,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn message_of(answer: &ServerMessage) -> String {
+    match answer {
+        ServerMessage::Refused { message, .. } => message.clone(),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn is_done(answer: &ServerMessage) -> bool {
+    matches!(answer, ServerMessage::Done { id: ID })
+}
+
+fn asked(setup: &Setup) -> usize {
+    setup.window.questions.lock().unwrap().len()
+}
+
+fn last_question(setup: &Setup) -> Confirmation {
+    setup
+        .window
+        .questions
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
+}
+
+fn last_offer(setup: &Setup) -> Offer {
+    *setup.window.offers.lock().unwrap().last().unwrap()
+}
+
+fn carried(setup: &Setup) -> Vec<Tool> {
+    setup.window.carried.lock().unwrap().clone()
+}
+
+fn entries(setup: &Setup) -> Vec<AuditEntry> {
+    setup.log.0.lock().unwrap().clone()
+}
+
+fn answer_with(setup: &Setup, verdict: Verdict) {
+    *setup.window.answer.lock().unwrap() = verdict;
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn a_simple_command_is_asked_then_written_with_enter_as_it_was_given() {
+    let setup = setup();
+    let answer = call(&setup, run(1, "git status")).await;
+    assert!(is_done(&answer), "{answer:?}");
+    assert_eq!(asked(&setup), 1);
+    assert_eq!(last_offer(&setup), Offer::Command);
+    let question = last_question(&setup);
+    let check = question.check.expect("the question carries the check");
+    assert!(check.dangers.is_empty());
+    assert_eq!(check.words, words("git status"));
+    assert_eq!(carried(&setup), vec![run(1, "git status")]);
+}
+
+#[tokio::test]
+async fn a_command_that_names_ssh_files_is_refused_without_a_question_in_every_mode() {
+    let setup = setup();
+    for command in [
+        "cat ~/.ssh/id_ed25519",
+        "ls /etc/ssh",
+        "ssh-add -l",
+        "ssh -i key host",
+        "echo ok; cat ~/.s'sh'/config",
+    ] {
+        let answer = call(&setup, run(1, command)).await;
+        assert_eq!(code_of(&answer), RefusalCode::Barred, "{command}");
+    }
+    // The developer mode with every switch on changes nothing.
+    setup.gate.set_developer(DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    let answer = call(&setup, run(1, "cat ~/.ssh/id_rsa")).await;
+    assert_eq!(code_of(&answer), RefusalCode::Barred);
+    // A lasting rule for the program changes nothing either.
+    assert!(setup.gate.add_rule(&Allows::Command(words("cat"))));
+    let answer = call(&setup, run(1, "cat ~/.ssh/id_rsa")).await;
+    assert_eq!(code_of(&answer), RefusalCode::Barred);
+
+    assert_eq!(asked(&setup), 0);
+    assert!(carried(&setup).is_empty());
+    // Nobody asked the host either: the refusal comes first.
+    assert_eq!(*setup.window.shells_asked.lock().unwrap(), 0);
+    // The log has every refusal with its code, and not the command.
+    let refused: Vec<_> = entries(&setup)
+        .into_iter()
+        .filter(|entry| entry.tool == "run_command")
+        .collect();
+    assert!(refused
+        .iter()
+        .all(|entry| entry.outcome == AuditOutcome::Refused(RefusalCode::Barred)));
+    assert_eq!(refused.len(), 7);
+    assert!(!format!("{:?}", entries(&setup)).contains("id_rsa"));
+}
+
+#[tokio::test]
+async fn a_command_for_a_shell_that_does_not_wait_at_its_prompt_is_refused() {
+    let setup = setup();
+    for waits in [Some(false), None] {
+        *setup.window.waits.lock().unwrap() = waits;
+        let answer = call(&setup, run(1, "git status")).await;
+        assert_eq!(code_of(&answer), RefusalCode::Invalid, "{waits:?}");
+        let message = message_of(&answer);
+        assert!(message.contains("write_text") && message.contains("send_enter"));
+    }
+    assert_eq!(asked(&setup), 0);
+    assert!(carried(&setup).is_empty());
+}
+
+#[tokio::test]
+async fn rm_and_ssh_always_ask_with_a_warning_and_offer_only_once_and_no() {
+    let setup = setup();
+    // The user would answer "always": such a question does not offer it.
+    answer_with(&setup, Verdict::CommandAlways(1));
+    for (command, danger) in [
+        ("rm -rf build", Danger::Remove),
+        ("/bin/rm x", Danger::Remove),
+        ("ssh host", Danger::Remote),
+        ("scp a host:b", Danger::Remote),
+    ] {
+        let before = asked(&setup);
+        let answer = call(&setup, run(1, command)).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{command}");
+        assert_eq!(asked(&setup), before + 1, "{command}");
+        assert_eq!(last_offer(&setup), Offer::Once, "{command}");
+        let check = last_question(&setup).check.unwrap();
+        assert!(check.dangers.contains(&danger), "{command}");
+        assert!(check.words.is_empty(), "{command}");
+    }
+    assert!(setup.gate.rules().is_empty());
+    assert!(carried(&setup).is_empty());
+
+    // Once is the most a yes gives.
+    answer_with(&setup, Verdict::Once);
+    assert!(is_done(&call(&setup, run(1, "rm x")).await));
+    let before = asked(&setup);
+    assert!(is_done(&call(&setup, run(1, "rm x")).await));
+    assert_eq!(asked(&setup), before + 1, "asked again");
+}
+
+#[tokio::test]
+async fn a_rule_in_the_file_never_allows_rm_ssh_or_compound_commands() {
+    let setup = setup();
+    // Written into the store by hand, as a user or another program could.
+    let store = Store::open(setup.directory.path()).unwrap();
+    for (id, command) in [
+        ("11111111111111111111111111111111", vec!["rm"]),
+        ("22222222222222222222222222222222", vec!["ssh"]),
+        ("33333333333333333333333333333333", vec!["ls;"]),
+        ("44444444444444444444444444444444", vec!["cat", "id_rsa"]),
+    ] {
+        let value = serde_json::json!({"command": command});
+        store.put(RULE_KIND, id, &value).unwrap();
+    }
+    assert!(setup.gate.rules().is_empty());
+    let before = asked(&setup);
+    let _ = call(&setup, run(1, "rm x")).await;
+    let _ = call(&setup, run(1, "ssh host")).await;
+    assert_eq!(asked(&setup), before + 2);
+    // And a rule for the tool by its name is no rule either.
+    store
+        .put(
+            RULE_KIND,
+            "55555555555555555555555555555555",
+            &serde_json::json!({"tool": "run_command"}),
+        )
+        .unwrap();
+    assert!(setup.gate.rules().is_empty());
+}
+
+#[tokio::test]
+async fn a_compound_command_is_asked_once_or_no_and_no_rule_covers_it() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Command(words("git"))));
+    for command in [
+        "git status; ls",
+        "git status && ls",
+        "git log | head",
+        "git status > out",
+        "git status $(id)",
+        "git status\nls",
+    ] {
+        let before = asked(&setup);
+        let answer = call(&setup, run(1, command)).await;
+        assert!(is_done(&answer), "{command}: {answer:?}");
+        assert_eq!(asked(&setup), before + 1, "{command}");
+        assert_eq!(last_offer(&setup), Offer::Once, "{command}");
+        // Nothing to show beyond the call: no beginning to allow.
+        assert!(last_question(&setup).check.is_none(), "{command}");
+    }
+}
+
+#[tokio::test]
+async fn commands_that_begin_so_can_be_allowed_for_a_pane_by_whole_words() {
+    let setup = setup();
+    answer_with(&setup, Verdict::CommandForPane(2));
+    assert!(is_done(&call(&setup, run(1, "git status")).await));
+    assert_eq!(asked(&setup), 1);
+
+    // The same beginning in the same pane: no question, and the log says
+    // why.
+    answer_with(&setup, Verdict::Refuse);
+    assert!(is_done(&call(&setup, run(1, "git status -s")).await));
+    assert_eq!(asked(&setup), 1);
+    let last = entries(&setup).last().unwrap().clone();
+    assert_eq!(last.allowed_by.as_deref(), Some("pane"));
+
+    // Another beginning, another pane: asked.
+    assert_eq!(
+        code_of(&call(&setup, run(1, "git stash")).await),
+        RefusalCode::NotConfirmed
+    );
+    assert_eq!(
+        code_of(&call(&setup, run(2, "git status")).await),
+        RefusalCode::NotConfirmed
+    );
+    // A danger is never covered, also not behind the allowed beginning.
+    assert_eq!(
+        code_of(&call(&setup, run(1, "git status; rm x")).await),
+        RefusalCode::NotConfirmed
+    );
+    // Isolated and back: nothing that was allowed for it stays.
+    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated(1, false);
+    assert_eq!(
+        code_of(&call(&setup, run(1, "git status")).await),
+        RefusalCode::NotConfirmed
+    );
+    assert!(setup.gate.rules().is_empty());
+}
+
+#[tokio::test]
+async fn commands_that_begin_so_can_be_allowed_always_and_that_ends_when_removed() {
+    let setup = setup();
+    // Shortened by the user to one word.
+    answer_with(&setup, Verdict::CommandAlways(1));
+    assert!(is_done(&call(&setup, run(1, "cargo test -p x")).await));
+    let rules = setup.gate.rules();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].allows, Allows::Command(words("cargo")));
+
+    answer_with(&setup, Verdict::Refuse);
+    let before = asked(&setup);
+    assert!(is_done(&call(&setup, run(2, "cargo build")).await));
+    assert_eq!(asked(&setup), before);
+    let last = entries(&setup).last().unwrap().clone();
+    assert_eq!(last.allowed_by.as_deref(), Some(rules[0].id.as_str()));
+
+    assert!(setup.gate.remove_rule(&rules[0].id));
+    assert_eq!(
+        code_of(&call(&setup, run(2, "cargo build")).await),
+        RefusalCode::NotConfirmed
+    );
+}
+
+#[tokio::test]
+async fn an_answer_with_more_words_than_offered_or_none_is_no() {
+    let setup = setup();
+    for verdict in [
+        Verdict::CommandForPane(3),
+        Verdict::CommandAlways(9),
+        Verdict::CommandForPane(0),
+        Verdict::ForPane,
+        Verdict::Always,
+    ] {
+        answer_with(&setup, verdict);
+        let answer = call(&setup, run(1, "git status")).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{verdict:?}");
+    }
+    assert!(setup.gate.rules().is_empty());
+    assert!(carried(&setup).is_empty());
+}
+
+#[tokio::test]
+async fn a_command_that_is_wrong_in_itself_is_refused_before_it_is_judged() {
+    let setup = setup();
+    let long = "a".repeat(4097);
+    for command in ["", "   ", long.as_str(), "ls\u{1b}[A", "ls\u{3}"] {
+        let answer = call(&setup, run(1, command)).await;
+        assert_eq!(code_of(&answer), RefusalCode::Invalid, "{command:?}");
+    }
+    assert_eq!(asked(&setup), 0);
+}
+
+#[tokio::test]
+async fn an_isolated_pane_is_refused_as_a_missing_one_before_the_command_is_judged() {
+    let setup = setup();
+    setup.gate.set_isolated(2, true);
+    let isolated = call(&setup, run(2, "cat ~/.ssh/id_rsa")).await;
+    let missing = call(&setup, run(8, "cat ~/.ssh/id_rsa")).await;
+    assert_eq!(code_of(&isolated), RefusalCode::UnknownPane);
+    assert_eq!(isolated, missing);
+    // Level 4 off: refused for its level.
+    let mut settings = all_levels();
+    settings.levels.run = false;
+    setup.gate.set_settings(settings);
+    assert_eq!(
+        code_of(&call(&setup, run(1, "ls")).await),
+        RefusalCode::Level
+    );
+    assert_eq!(asked(&setup), 0);
+}
+
+#[tokio::test]
+async fn an_own_pattern_makes_a_command_ask_with_a_warning() {
+    let setup = setup();
+    assert!(setup.gate.add_own_pattern(&words("terraform destroy")));
+    assert!(!setup.gate.add_own_pattern(&words("a;b")));
+    assert_eq!(setup.gate.own_patterns().len(), 1);
+    assert!(setup.gate.patterns_place().unwrap().ends_with(DANGER_KIND));
+    assert!(setup.gate.add_rule(&Allows::Command(words("terraform"))));
+    let _ = call(&setup, run(1, "terraform destroy -auto-approve")).await;
+    assert_eq!(last_offer(&setup), Offer::Once);
+    assert!(last_question(&setup)
+        .check
+        .unwrap()
+        .dangers
+        .contains(&Danger::Own(words("terraform destroy"))));
+    // The rule still covers what the pattern does not.
+    let before = asked(&setup);
+    assert!(is_done(&call(&setup, run(1, "terraform plan")).await));
+    assert_eq!(asked(&setup), before);
+    let id = setup.gate.own_patterns()[0].id.clone();
+    assert!(setup.gate.remove_own_pattern(&id));
+    assert!(setup.gate.own_patterns().is_empty());
+}
+
+#[tokio::test]
+async fn text_that_names_ssh_files_is_not_written_and_text_with_keys_warns() {
+    let setup = setup();
+    for text in ["cat ~/.ssh/id_rsa", "ssh-keygen -t ed25519", "look in .ssh"] {
+        let answer = call(
+            &setup,
+            Tool::WriteText {
+                pane: 1,
+                text: text.to_owned(),
+            },
+        )
+        .await;
+        assert_eq!(code_of(&answer), RefusalCode::Barred, "{text}");
+    }
+    assert!(carried(&setup).is_empty());
+    // Plain text runs nothing: no question.
+    let plain = Tool::WriteText {
+        pane: 1,
+        text: "rm -rf build".to_owned(),
+    };
+    assert!(is_done(&call(&setup, plain).await));
+    assert_eq!(asked(&setup), 0);
+    // With Enter in it, it runs: asked once, with the warning.
+    let keys = Tool::WriteText {
+        pane: 1,
+        text: "rm -rf build\n".to_owned(),
+    };
+    assert!(is_done(&call(&setup, keys).await));
+    assert_eq!(last_offer(&setup), Offer::Once);
+    assert!(last_question(&setup)
+        .check
+        .unwrap()
+        .dangers
+        .contains(&Danger::Remove));
+}
+
+#[tokio::test]
+async fn enter_shows_the_line_at_the_cursor_and_judges_it() {
+    let setup = setup();
+    *setup.window.line.lock().unwrap() = Some("user@host:~$ rm -rf /tmp/x".to_owned());
+    assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
+    assert_eq!(last_offer(&setup), Offer::Once);
+    let check = last_question(&setup).check.unwrap();
+    assert!(check.dangers.contains(&Danger::Remove));
+    assert_eq!(check.shown.as_deref(), Some("user@host:~$ rm -rf /tmp/x"));
+
+    // The line shown is one line, cleaned of what hides or turns text.
+    *setup.window.line.lock().unwrap() = Some("$ ls\u{202e}evil\u{1b}[2J".to_owned());
+    assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
+    let shown = last_question(&setup).check.unwrap().shown.unwrap();
+    assert!(!shown.contains('\u{202e}') && !shown.contains('\u{1b}'));
+
+    // A line that names SSH files: refused.
+    *setup.window.line.lock().unwrap() = Some("$ cat ~/.ssh/id_rsa".to_owned());
+    let before = asked(&setup);
+    let answer = call(&setup, Tool::SendEnter { pane: 1 }).await;
+    assert_eq!(code_of(&answer), RefusalCode::Barred);
+    assert_eq!(asked(&setup), before);
+
+    // A line the window does not know: asked as before, without a check.
+    *setup.window.line.lock().unwrap() = None;
+    assert!(is_done(&call(&setup, Tool::SendEnter { pane: 1 }).await));
+    assert!(last_question(&setup).check.is_none());
+
+    // Nothing lasting is offered for Enter, whatever the line.
+    *setup.window.line.lock().unwrap() = Some("$ git status".to_owned());
+    answer_with(&setup, Verdict::CommandAlways(1));
+    let answer = call(&setup, Tool::SendEnter { pane: 1 }).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert!(setup.gate.rules().is_empty());
+}
+
+#[tokio::test]
+async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_through() {
+    let setup = setup();
+    answer_with(&setup, Verdict::Refuse);
+    // Off by default.
+    assert_eq!(setup.gate.developer(), DeveloperMode::default());
+    assert_eq!(
+        code_of(&call(&setup, run(1, "ssh host")).await),
+        RefusalCode::NotConfirmed
+    );
+    // The switch SSH alone, or the mode alone, is not enough.
+    for mode in [
+        DeveloperMode {
+            on: false,
+            ssh: true,
+            off_at_start: false,
+        },
+        DeveloperMode {
+            on: true,
+            ssh: false,
+            off_at_start: false,
+        },
+    ] {
+        setup.gate.set_developer(mode);
+        assert_eq!(
+            code_of(&call(&setup, run(1, "ssh host")).await),
+            RefusalCode::NotConfirmed,
+            "{mode:?}"
+        );
+    }
+    setup.gate.set_developer(DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    let before = asked(&setup);
+    for command in ["ssh host", "ssh -p 22 user@host uptime", "scp a host:b"] {
+        assert!(is_done(&call(&setup, run(1, command)).await), "{command}");
+        let last = entries(&setup).last().unwrap().clone();
+        assert_eq!(last.allowed_by.as_deref(), Some(DEVELOPER_SSH));
+    }
+    let connect = Tool::ConnectProfile {
+        profile: PROFILE.to_owned(),
+    };
+    assert!(matches!(
+        call(&setup, connect).await,
+        ServerMessage::Opened { .. }
+    ));
+    assert_eq!(asked(&setup), before);
+
+    // What still asks.
+    for command in [
+        "rm x",
+        "ssh host rm x",
+        "ssh host; ls",
+        "sudo ssh host",
+        "git status",
+    ] {
+        assert_eq!(
+            code_of(&call(&setup, run(1, command)).await),
+            RefusalCode::NotConfirmed,
+            "{command}"
+        );
+    }
+    let end = Tool::EndHostSession {
+        profile: PROFILE.to_owned(),
+        session: format!("mimir-{PROFILE}-1"),
+    };
+    let _ = call(&setup, end).await;
+    *setup.window.line.lock().unwrap() = Some("$ ssh host".to_owned());
+    assert_eq!(
+        code_of(&call(&setup, Tool::SendEnter { pane: 1 }).await),
+        RefusalCode::NotConfirmed
+    );
+    // An isolated pane stays out of reach.
+    setup.gate.set_isolated(1, true);
+    assert_eq!(
+        code_of(&call(&setup, run(1, "ssh host")).await),
+        RefusalCode::UnknownPane
+    );
+}
+
+#[tokio::test]
+async fn the_developer_mode_is_kept_logged_and_off_after_a_start_if_wished() {
+    let setup = setup();
+    let on = DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    };
+    assert!(setup.gate.set_developer(on));
+    let switched: Vec<_> = entries(&setup)
+        .into_iter()
+        .filter(|entry| entry.role == "user")
+        .map(|entry| (entry.client, entry.tool, entry.outcome))
+        .collect();
+    assert_eq!(
+        switched,
+        vec![
+            ("window".to_owned(), "developer_mode_on", AuditOutcome::Done),
+            ("window".to_owned(), "developer_ssh_on", AuditOutcome::Done),
+        ]
+    );
+
+    // A new run on the same data: as the user left it.
+    let again = gate_on(&setup.window, &setup.log, setup.directory.path());
+    assert_eq!(again.developer(), on);
+
+    // Off after every start, if the user wants it so.
+    let wished = DeveloperMode {
+        off_at_start: true,
+        ..on
+    };
+    assert!(again.set_developer(wished));
+    let third = gate_on(&setup.window, &setup.log, setup.directory.path());
+    assert_eq!(
+        third.developer(),
+        DeveloperMode {
+            on: false,
+            ..wished
+        }
+    );
+}
+
+#[tokio::test]
+async fn read_pane_hands_out_no_private_key_even_one_the_user_showed() {
+    let setup = setup();
+    *setup.window.content.lock().unwrap() =
+        "$ cat key\n-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETBODY\n-----END OPENSSH PRIVATE KEY-----\n$ "
+            .to_owned();
+    for what in [ReadWhat::Screen, ReadWhat::Scrollback, ReadWhat::LastOutput] {
+        let answer = call(&setup, Tool::ReadPane { pane: 1, what }).await;
+        match answer {
+            ServerMessage::Content { text, .. } => {
+                assert!(!text.contains("SECRETBODY"), "{what:?}");
+                assert!(text.contains(KEY_HIDDEN), "{what:?}");
+                assert!(text.starts_with("$ cat key\n"), "{what:?}");
+            }
+            other => panic!("not read: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_question_and_the_log_do_not_print_the_command() {
+    let setup = setup();
+    let _ = call(&setup, run(1, "export TOKEN=s3cr3t-token")).await;
+    let printed = format!("{:?}", last_question(&setup));
+    assert!(!printed.contains("s3cr3t-token"), "{printed}");
+    assert!(!format!("{:?}", entries(&setup)).contains("s3cr3t-token"));
+}

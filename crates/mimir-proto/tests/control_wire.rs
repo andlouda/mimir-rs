@@ -52,6 +52,7 @@ fn place(tool: &Tool) -> usize {
         Tool::SendKey { .. } => 16,
         Tool::OpenReference { .. } => 17,
         Tool::OpenLink { .. } => 18,
+        Tool::RunCommand { .. } => 19,
     }
 }
 
@@ -155,6 +156,13 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 url: "https://example.org/a".to_owned(),
             },
             r#"{"type":"open_link","url":"https://example.org/a"}"#,
+        ),
+        (
+            Tool::RunCommand {
+                pane: 3,
+                command: "git status".to_owned(),
+            },
+            r#"{"type":"run_command","pane":3,"command":"git status"}"#,
         ),
     ]
 }
@@ -370,6 +378,14 @@ fn the_level_of_every_tool() {
                 url: "https://example.org/".to_owned(),
             },
             Level::Navigate,
+        ),
+        // A command runs, whatever it is; the gate judges it besides.
+        (
+            Tool::RunCommand {
+                pane: 1,
+                command: "ls".to_owned(),
+            },
+            Level::Run,
         ),
     ];
 
@@ -644,6 +660,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Invalid, r#""invalid""#);
     pinned(&RefusalCode::Busy, r#""busy""#);
     pinned(&RefusalCode::Protocol, r#""protocol""#);
+    pinned(&RefusalCode::Barred, r#""barred""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);
     pinned(&ReadWhat::Screen, r#""screen""#);
@@ -706,7 +723,9 @@ fn unknown_fields_are_refused() {
 #[test]
 fn unknown_tools_and_messages_are_refused() {
     refused::<Tool>(r#"{"type":"format_disk"}"#);
-    refused::<Tool>(r#"{"type":"run_command","pane":1,"command":"ls"}"#);
+    refused::<Tool>(r#"{"type":"exec_command","pane":1,"command":"ls"}"#);
+    refused::<Tool>(r#"{"type":"run_command","pane":1,"command":"ls","enter":false}"#);
+    refused::<Tool>(r#"{"type":"run_command","pane":1}"#);
     refused::<Tool>(r#"{"type":"set_isolated","pane":1,"isolated":false}"#);
     refused::<Tool>(r#"{"type":"ListPanes"}"#);
     refused::<Tool>(r#"{"type":"list-panes"}"#);

@@ -43,6 +43,7 @@ fn question() -> Confirmation {
             name: "claude-code".into(),
         },
         tool: Tool::SendEnter { pane: 1 },
+        check: None,
     }
 }
 
@@ -447,6 +448,9 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         test_interface: _,
         rules: _,
         rules_place: _,
+        developer: _,
+        own_patterns: _,
+        patterns_place: _,
     } = state;
 }
 

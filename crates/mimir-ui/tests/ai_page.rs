@@ -267,6 +267,7 @@ fn refusal_words(refusal: RefusalCode) -> &'static str {
         RefusalCode::Invalid => "refused: the call was wrong",
         RefusalCode::Busy => "refused: not possible right now",
         RefusalCode::Protocol => "refused: protocol not kept",
+        RefusalCode::Barred => "refused: never allowed (SSH files)",
     }
 }
 
@@ -385,7 +386,8 @@ fn each_level_names_the_tools_it_covers() {
             "open_host_session",
             "end_host_session",
             "write_text",
-            "send_key"
+            "send_key",
+            "run_command"
         ]
     );
     let writing = level_tools(Level::Write);
@@ -745,6 +747,9 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         test_interface: false,
         rules: Vec::new(),
         rules_place: None,
+        developer: mimir_core::access::DeveloperMode::default(),
+        own_patterns: Vec::new(),
+        patterns_place: None,
     };
     assert_eq!(state, busy());
 }
@@ -1060,7 +1065,8 @@ fn without_a_command_the_page_says_that_the_path_is_not_known(cx: &mut TestAppCo
     // Tab does not stop at an action that is not there: after the way
     // back, the main switch and the four levels comes the way to the log.
     cx.focus(&page);
-    cx.simulate_keystrokes("tab tab tab tab tab tab space");
+    // The developer mode stands between the levels and the way to the log.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab space");
     assert_eq!(*events.borrow(), [AiPageEvent::LogRequested]);
 }
 
@@ -1370,7 +1376,8 @@ fn tab_reaches_the_way_to_the_log_last_and_enter_and_space_take_it(cx: &mut Test
     cx.focus(&page);
     assert!(outlined(cx, "ai-back") && !outlined(cx, "ai-open-log"));
 
-    cx.simulate_keystrokes("tab tab tab tab tab tab");
+    // With the switch of the developer mode between the levels and Copy.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
     assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-open-log"));
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "ai-open-log") && !outlined(cx, "ai-copy"));
@@ -1542,6 +1549,8 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     cx.focus(&page);
     cx.simulate_keystrokes("tab space");
     cx.simulate_keystrokes("tab space tab enter tab space tab enter");
+    // The developer mode (added on 20 December 2026), then Copy.
+    cx.simulate_keystrokes("tab space");
     cx.simulate_keystrokes("tab space");
     assert_eq!(
         *events.borrow(),
@@ -1551,6 +1560,10 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
             AiPageEvent::LevelToggled(Level::Navigate, false),
             AiPageEvent::LevelToggled(Level::Write, true),
             AiPageEvent::LevelToggled(Level::Run, true),
+            AiPageEvent::DeveloperChanged(mimir_core::access::DeveloperMode {
+                on: true,
+                ..Default::default()
+            }),
             AiPageEvent::CommandCopied,
         ]
     );
@@ -1563,19 +1576,19 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     assert!(asks(&page, cx));
     cx.simulate_keystrokes("escape tab space");
     assert!(!asks(&page, cx));
-    assert_eq!(events.borrow().len(), 7);
-    assert_eq!(events.borrow()[6], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow().len(), 8);
+    assert_eq!(events.borrow()[7], AiPageEvent::LogRequested);
 
     // From the last control Tab goes round to the first, the way back.
     cx.simulate_keystrokes("tab enter");
-    assert_eq!(events.borrow().len(), 8);
-    assert_eq!(events.borrow()[7], AiPageEvent::Closed);
+    assert_eq!(events.borrow().len(), 9);
+    assert_eq!(events.borrow()[8], AiPageEvent::Closed);
 
     // And back with Shift: the way to the log, the clients, Copy.
     cx.simulate_keystrokes("shift-tab space shift-tab shift-tab space");
-    assert_eq!(events.borrow().len(), 10);
-    assert_eq!(events.borrow()[8], AiPageEvent::LogRequested);
-    assert_eq!(events.borrow()[9], AiPageEvent::CommandCopied);
+    assert_eq!(events.borrow().len(), 11);
+    assert_eq!(events.borrow()[9], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow()[10], AiPageEvent::CommandCopied);
 }
 
 #[gpui::test]
@@ -1595,8 +1608,11 @@ fn the_keyboard_shows_where_it_is_and_arrives_on_nothing_that_switches(cx: &mut 
     assert!(outlined(cx, "ai-access") && !outlined(cx, "ai-back"));
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "ai-level-1") && !outlined(cx, "ai-access"));
+    // The fourth level, the developer mode, then Copy.
     cx.simulate_keystrokes("tab tab tab tab");
-    assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-level-4"));
+    assert!(outlined(cx, "ai-developer") && !outlined(cx, "ai-level-4"));
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-developer"));
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "ai-disconnect"));
 
@@ -1751,4 +1767,103 @@ fn the_keys_scroll_the_page_so_that_it_can_be_read_without_a_pointer(cx: &mut Te
     assert_eq!(bounds(cx, "ai-summary"), top);
 
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+// The developer mode and the dangerous commands (docs/SPEC.md,
+// "Entwicklermodus", "Befehle prüfen statt Enter erlauben").
+
+#[gpui::test]
+fn the_developer_mode_is_switched_on_the_page_and_its_switch_ssh_shows_only_while_on(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::DeveloperMode;
+    let (page, cx, events) = open(cx, ready());
+    assert!(shown(cx, "ai-developer"));
+    assert!(
+        !shown(cx, "ai-developer-ssh"),
+        "hidden while the mode is off"
+    );
+    assert!(!shown(cx, "ai-developer-off-at-start"));
+
+    click(cx, "ai-developer");
+    let on = DeveloperMode {
+        on: true,
+        ..DeveloperMode::default()
+    };
+    assert_eq!(
+        events.borrow().last(),
+        Some(&AiPageEvent::DeveloperChanged(on))
+    );
+    // The page changes nothing itself: the owner answers with a new state.
+    assert_eq!(state_of(&page, cx).developer, DeveloperMode::default());
+    set(
+        &page,
+        cx,
+        AiState {
+            developer: on,
+            ..ready()
+        },
+    );
+    assert!(shown(cx, "ai-developer-ssh"));
+    click(cx, "ai-developer-ssh");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&AiPageEvent::DeveloperChanged(DeveloperMode {
+            ssh: true,
+            ..on
+        }))
+    );
+    click(cx, "ai-developer-off-at-start");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&AiPageEvent::DeveloperChanged(DeveloperMode {
+            off_at_start: true,
+            ..on
+        }))
+    );
+}
+
+#[gpui::test]
+fn the_page_lists_the_dangerous_commands_and_the_rules_for_commands(cx: &mut TestAppContext) {
+    use mimir_core::access::{Allows, OwnPattern, Rule};
+    let state = AiState {
+        rules: vec![Rule {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            allows: Allows::Command(vec!["git".to_owned(), "status".to_owned()]),
+        }],
+        own_patterns: vec![OwnPattern {
+            id: "fedcba9876543210fedcba9876543210".to_owned(),
+            words: vec!["terraform".to_owned(), "destroy".to_owned()],
+        }],
+        ..ready()
+    };
+    let (_page, cx, _events) = open(cx, state);
+    assert!(shown(cx, "ai-dangers"));
+    assert!(shown(cx, "ai-dangers-own"));
+    assert!(shown(cx, "ai-permission"));
+}
+
+#[test]
+fn every_danger_has_its_words_in_both_languages() {
+    use mimir_core::command::{Danger, Pattern};
+    let keys = ["danger.rm", "danger.remote", "danger.own"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(
+            Pattern::ALL
+                .iter()
+                .map(|pattern| format!("danger.{}", pattern.word())),
+        )
+        .chain(["developer.mark", "developer.mark_ssh"].map(str::to_owned));
+    for key in keys {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(&key, locale);
+            assert!(
+                text != key && !text.is_empty(),
+                "{key} is missing in {locale}"
+            );
+        }
+    }
+    // The words of a danger are the ones the page uses.
+    assert_eq!(Danger::Remove.word(), "rm");
 }

@@ -303,6 +303,12 @@ pub fn is_rule_words(words: &[String]) -> bool {
     judgment.may_be_ruled() && judgment.words == words
 }
 
+/// Whether these words can be one of the user's own dangerous patterns: 1
+/// to [`MAX_RULE_WORDS`] plain words.
+pub fn is_pattern_words(words: &[String]) -> bool {
+    (1..=MAX_RULE_WORDS).contains(&words.len()) && words.iter().all(|word| is_plain_word(word))
+}
+
 /// Whether a rule (its words) covers the words of a simple command: the
 /// same first words, compared as whole words.
 pub fn covers(rule: &[String], words: &[String]) -> bool {

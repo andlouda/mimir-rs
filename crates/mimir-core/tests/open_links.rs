@@ -934,7 +934,7 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     }
     // Every name there is parses to a tool that is not one of these.
     let value: Value = serde_json::json!(Tool::NAMES);
-    assert_eq!(value.as_array().unwrap().len(), 19);
+    assert_eq!(value.as_array().unwrap().len(), 20);
 }
 
 #[tokio::test]

@@ -552,3 +552,13 @@ fn the_grid_finds_what_the_rule_finds_in_the_same_text() {
     assert_eq!(addresses(&terminal(200, 4, text)), by_the_rule);
     assert_eq!(addresses(&terminal(16, 20, text)), by_the_rule);
 }
+
+#[test]
+fn the_line_at_the_cursor_is_read_across_the_rows_the_width_broke_it_into() {
+    let mut term = Terminal::new(10, 4, 100);
+    term.feed(b"first\r\n$ rm -rf /tmp/abcdef");
+    assert!(term.row_wraps(1));
+    assert_eq!(term.line_at_cursor(), "$ rm -rf /tmp/abcdef");
+    term.feed(b"\r\n$ ");
+    assert_eq!(term.line_at_cursor(), "$");
+}

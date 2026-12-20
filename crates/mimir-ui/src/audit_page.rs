@@ -479,6 +479,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane")
             ),
+            Some("developer_ssh") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_developer_ssh")
+            ),
             Some(rule) => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),

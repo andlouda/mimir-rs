@@ -846,6 +846,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::RuleRemoved(id) => {
                                     access.gate.remove_rule(id);
                                 }
+                                // Kept and logged by the gate; it holds
+                                // from the next check on.
+                                AiPageEvent::DeveloperChanged(mode) => {
+                                    access.gate.set_developer(*mode);
+                                }
                                 // The page was opened and may show what
                                 // is old: it is told what is true below.
                                 // The other three are the window's own.

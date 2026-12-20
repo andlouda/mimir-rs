@@ -265,6 +265,12 @@ impl Window {
 }
 
 impl Executor for Window {
+    /// The shell of every pane waits at its prompt. Not remembered among
+    /// what the window was asked.
+    fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { Some(true) })
+    }
+
     /// Every pane works in a directory with a remote on GitLab, which makes
     /// that host known. Not remembered among what the window was asked.
     fn remotes(&self, panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
@@ -395,6 +401,7 @@ fn question(tool: Tool) -> Confirmation {
     Confirmation {
         client: client(),
         tool,
+        check: None,
     }
 }
 
@@ -521,6 +528,11 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             pane,
             kind: ReferenceKind::MergeRequest,
             number: 1,
+        },
+        // A chain: asked once or no, with nothing to show beyond the call.
+        Tool::RunCommand {
+            pane,
+            command: "make test && make install".to_owned(),
         },
     ]
 }
@@ -1153,7 +1165,8 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // Enter, Escape (a key that triggers something), closing a pane, text
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
-    assert_eq!(expected.len(), 7);
+    // And a command, which is a chain here.
+    assert_eq!(expected.len(), 8);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;

@@ -904,6 +904,25 @@ impl Terminal {
         self.text_between(GridPoint::new(line, 0), GridPoint::new(line, end))
     }
 
+    /// The line the cursor stands in, as the screen shows it: the rows the
+    /// pane width broke it into joined again, without trailing blanks. What
+    /// a program in the pane would run on Enter, prompt included.
+    pub fn line_at_cursor(&self) -> String {
+        let cursor = self.cursor().line;
+        let top = -(self.history_size() as i32);
+        let bottom = self.screen_lines() as i32 - 1;
+        let mut first = cursor;
+        while first > top && self.row_wraps(first - 1) {
+            first -= 1;
+        }
+        let mut last = cursor;
+        while last < bottom && self.row_wraps(last) {
+            last += 1;
+        }
+        let end = self.columns() - 1;
+        self.text_between(GridPoint::new(first, 0), GridPoint::new(last, end))
+    }
+
     /// Everything from the oldest scrollback row to the last row with content.
     pub fn all_text(&self) -> String {
         let start = GridPoint::new(-(self.history_size() as i32), 0);

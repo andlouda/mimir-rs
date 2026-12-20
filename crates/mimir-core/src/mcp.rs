@@ -1141,7 +1141,7 @@ fn with_message(sentence: &str, message: &str) -> String {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 19] {
+fn samples() -> [Tool; 20] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1189,6 +1189,10 @@ fn samples() -> [Tool; 19] {
             number: 1,
         },
         Tool::OpenLink { url: String::new() },
+        Tool::RunCommand {
+            pane: 0,
+            command: String::new(),
+        },
     ]
 }
 
@@ -1249,6 +1253,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::SendKey { .. } => "Send a named key to a pane",
         Tool::OpenReference { .. } => "Open a merge request, pull request or issue",
         Tool::OpenLink { .. } => "Open an address in the user's browser",
+        Tool::RunCommand { .. } => "Run a command in a pane",
     }
 }
 
@@ -1348,6 +1353,15 @@ fn description(tool: &Tool) -> String {
              address is then shown to them whole. At most five addresses a minute are opened \
              for you, and each one is in the audit log"
         }
+        Tool::RunCommand { .. } => {
+            "Writes a command into a pane whose shell waits at its prompt and sends Enter, in \
+             one step, so that Mimir can judge what runs: a command that names SSH files or \
+             the programs that handle keys is refused and never asked; rm, ssh and everything \
+             else that reaches another machine, chains, pipes and redirections are confirmed \
+             by the user every time; a simple command may run without a question if the user \
+             allowed commands that begin so. In a pane whose shell does not wait at its \
+             prompt it is refused; use write_text and send_enter there"
+        }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1359,6 +1373,11 @@ fn description(tool: &Tool) -> String {
             level_words(Level::Run)
         ),
         Tool::SendEnter { .. } => format!("{confirmed}{beyond}"),
+        Tool::RunCommand { .. } => {
+            " The user confirms it in Mimir's window unless they allowed commands that begin \
+             so."
+            .to_owned()
+        }
         Tool::SendKey { .. } => format!(
             " The keys escape, ctrl_c and ctrl_d need {} instead, because they trigger, abort \
              or end something.{confirmed}{beyond}",
@@ -1400,7 +1419,9 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::OpenPane { .. } | Tool::ZoomPane { .. } | Tool::WriteText { .. } => {
             (false, false, false)
         }
-        Tool::SendEnter { .. } | Tool::SendKey { .. } => (false, true, false),
+        Tool::SendEnter { .. } | Tool::SendKey { .. } | Tool::RunCommand { .. } => {
+            (false, true, false)
+        }
         // A pane that is closed stays closed; its number is not used again.
         Tool::ClosePane { .. } => (false, true, true),
     }
@@ -1463,6 +1484,17 @@ fn input_schema(tool: &Tool) -> Value {
                 },
             }),
             &["pane", "text"],
+        ),
+        Tool::RunCommand { .. } => object_schema(
+            json!({
+                "pane": pane,
+                "command": {
+                    "type": "string",
+                    "description": "The command line, as typed at the prompt, without Enter; \
+                        at most 4096 bytes.",
+                },
+            }),
+            &["pane", "command"],
         ),
         Tool::SendKey { .. } => object_schema(
             json!({
@@ -1597,6 +1629,7 @@ fn output_schema(tool: &Tool) -> Value {
         | Tool::WriteText { .. }
         | Tool::SendEnter { .. }
         | Tool::SendKey { .. }
+        | Tool::RunCommand { .. }
         | Tool::ClosePane { .. }
         | Tool::ConnectProfile { .. }
         | Tool::OpenHostSession { .. } => object_schema(
@@ -1800,6 +1833,7 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             | Tool::WriteText { pane, .. }
             | Tool::SendEnter { pane }
             | Tool::SendKey { pane, .. }
+            | Tool::RunCommand { pane, .. }
             | Tool::ClosePane { pane },
             ServerMessage::Done { .. },
         ) => done(*pane),
@@ -1840,6 +1874,9 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
             "Mimir cannot take this call at the moment; it was not carried out.".to_owned()
         }
         RefusalCode::Protocol => OTHER_VERSION.to_owned(),
+        RefusalCode::Barred => "Mimir never does this for an agent: no answer of the user, \
+            no rule and no mode allows it."
+            .to_owned(),
     };
     with_message(&sentence, message)
 }

@@ -336,12 +336,18 @@ pub enum Tool {
     /// question only if its host is known; otherwise the user is asked,
     /// with the whole address.
     OpenLink { url: String },
+    /// Writes a command into a pane whose shell waits at its prompt and
+    /// sends Enter, in one step, so that Mimir knows what runs and judges
+    /// it first: a command that names SSH files is refused, a dangerous or
+    /// compound one is always confirmed, a simple one may be covered by a
+    /// rule of the user's.
+    RunCommand { pane: u64, command: String },
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 19] = [
+    pub const NAMES: [&'static str; 20] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -361,6 +367,7 @@ impl Tool {
         "send_key",
         "open_reference",
         "open_link",
+        "run_command",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -385,6 +392,7 @@ impl Tool {
             Tool::SendKey { .. } => "send_key",
             Tool::OpenReference { .. } => "open_reference",
             Tool::OpenLink { .. } => "open_link",
+            Tool::RunCommand { .. } => "run_command",
         }
     }
 
@@ -423,6 +431,7 @@ impl Tool {
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
             Tool::SendEnter { .. }
+            | Tool::RunCommand { .. }
             | Tool::ClosePane { .. }
             | Tool::ConnectProfile { .. }
             | Tool::OpenHostSession { .. }
@@ -453,6 +462,7 @@ impl Tool {
             | Tool::ClosePane { pane }
             | Tool::ReadAgent { pane }
             | Tool::SendKey { pane, .. }
+            | Tool::RunCommand { pane, .. }
             | Tool::OpenReference { pane, .. } => Some(*pane),
         }
     }
@@ -554,6 +564,9 @@ pub enum RefusalCode {
     Busy,
     /// The client does not keep to this protocol or speaks another version.
     Protocol,
+    /// Mimir never does this for a client: no answer of the user, no rule
+    /// and no mode changes it (a command or text that names SSH files).
+    Barred,
 }
 
 /// What Mimir answers.

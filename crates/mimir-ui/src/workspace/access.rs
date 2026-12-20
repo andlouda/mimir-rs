@@ -16,7 +16,7 @@
 //! certain, what an agent said and does is for the user's own eyes, in
 //! the agent panel.
 
-use mimir_core::access::{Carried, Confirmation, Offer, Refusal, Role, Verdict};
+use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
 use mimir_proto::control::{
     AgentInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
     MAX_AGENT_DIRECTORY,
@@ -107,6 +107,16 @@ pub enum Ask {
         question: Confirmation,
         answer: oneshot::Sender<bool>,
     },
+    /// Whether the shell of the pane waits at its prompt, as its host says.
+    ShellWaits {
+        pane: u64,
+        answer: oneshot::Sender<Option<bool>>,
+    },
+    /// The line at the cursor of the pane as its screen shows it.
+    CursorLine {
+        pane: u64,
+        answer: oneshot::Sender<Option<String>>,
+    },
     /// The gate no longer waits for the answer to this question: the
     /// client is gone or the time is up. A yes that came later would carry
     /// nothing out, so the question leaves the window.
@@ -183,6 +193,27 @@ fn visible_keys(text: &str) -> (String, usize) {
     (shown, text.chars().count())
 }
 
+/// What the gate found, in words for the question: the warning with every
+/// danger named, and the line at the cursor marked as shown on the screen.
+fn check_words(check: &Check) -> String {
+    let mut text = String::new();
+    if !check.dangers.is_empty() {
+        let named: Vec<String> = check
+            .dangers
+            .iter()
+            .map(crate::ai_page::danger_name)
+            .collect();
+        text.push(' ');
+        text.push_str(&t!("question.danger", dangers = named.join(", ")));
+    }
+    if let Some(shown) = &check.shown {
+        let (line, _) = visible_keys(shown);
+        text.push(' ');
+        text.push_str(&t!("question.shown", line = line));
+    }
+    text
+}
+
 /// The one answer for a pane a client may not reach, whether it is
 /// isolated or does not exist. The gate says the same.
 const UNKNOWN_PANE: &str = "There is no such pane.";
@@ -237,6 +268,19 @@ impl Workspace {
             }
             Ask::CarryOut(tool, reply) => self.carry_out(tool, reply, window, cx),
             Ask::Remotes { panes, answer } => self.remotes_for(panes, answer, window, cx),
+            Ask::ShellWaits { pane, answer } => self.shell_waits_for(pane, answer, window, cx),
+            Ask::CursorLine { pane, answer } => {
+                // Only of a pane a client may reach.
+                let id = PaneId(pane);
+                let line = if self.isolated.contains(&id) {
+                    None
+                } else {
+                    self.panes
+                        .get(&id)
+                        .map(|held| held.view.read(cx).terminal().line_at_cursor())
+                };
+                let _ = answer.send(line);
+            }
             Ask::Confirm {
                 id,
                 question,
@@ -325,6 +369,61 @@ impl Workspace {
         .detach();
     }
 
+    /// `Ask::ShellWaits`: asks the core, which asks the host of the pane.
+    /// A pane that is isolated or gone gets no answer that says yes.
+    fn shell_waits_for(
+        &mut self,
+        pane: u64,
+        answer: oneshot::Sender<Option<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = PaneId(pane);
+        if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
+            let _ = answer.send(None);
+            return;
+        }
+        let response = self.client.send(Request::ShellWaits { pane: id });
+        cx.spawn_in(window, async move |_, _| {
+            let waits = match response.await {
+                Response::ShellWaits { waits } => waits,
+                _ => None,
+            };
+            let _ = answer.send(waits);
+        })
+        .detach();
+    }
+
+    /// How many of the offered words the standing question keeps for
+    /// "commands that begin so": all of them unless the user shortened it.
+    pub fn question_word_count(&self) -> usize {
+        let Some(first) = self.questions.front() else {
+            return 0;
+        };
+        let offered = first
+            .question
+            .check
+            .as_ref()
+            .map_or(0, |check| check.words.len());
+        match self.question_words {
+            Some((id, count)) if id == first.id => count.min(offered),
+            _ => offered,
+        }
+    }
+
+    /// Takes one word off the beginning the standing question offers; at
+    /// least one stays.
+    pub fn shorten_question_words(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.questions.front().map(|first| first.id) else {
+            return;
+        };
+        let count = self.question_word_count();
+        if count > 1 {
+            self.question_words = Some((id, count - 1));
+            cx.notify();
+        }
+    }
+
     /// What the window asks the user right now, in words; `None` if it
     /// asks nothing.
     pub fn question(&self) -> Option<String> {
@@ -384,6 +483,17 @@ impl Workspace {
                 // hides or breaks the line.
                 t!("question.open_link", client = client, url = url).into_owned()
             }
+            Tool::RunCommand { command, .. } => {
+                let (shown, count) = visible_keys(command);
+                t!(
+                    "question.run",
+                    client = client,
+                    pane = pane,
+                    command = shown,
+                    count = count
+                )
+                .into_owned()
+            }
             Tool::WriteText { text, .. } => {
                 let (keys, count) = visible_keys(text);
                 t!(
@@ -403,8 +513,11 @@ impl Workspace {
             )
             .into_owned(),
         };
+        if let Some(check) = &first.question.check {
+            text.push_str(&check_words(check));
+        }
         // Said where the answer is offered: what "for this pane" is.
-        if first.answer.offer() == Offer::Tool {
+        if matches!(first.answer.offer(), Offer::Tool | Offer::Command) {
             text.push(' ');
             text.push_str(&t!("question.pane_note"));
         }
@@ -420,6 +533,7 @@ impl Workspace {
     /// answers or the key for one of them gets here: the question never
     /// takes the keyboard, so nothing typed for a program can answer it.
     fn answer_question(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
+        self.question_words = None;
         if let Some(question) = self.questions.pop_front() {
             question.answer.send(verdict);
             cx.notify();
@@ -476,6 +590,35 @@ impl Workspace {
                 Verdict::ForPane,
             )
         });
+        // A simple command: the beginning the permission is for, which a
+        // click shortens by a word.
+        let words = self.question_word_count();
+        let beginning = self
+            .questions
+            .front()
+            .and_then(|first| first.question.check.as_ref())
+            .map(|check| check.words[..words.min(check.words.len())].join(" "))
+            .unwrap_or_default();
+        let command_pane = (offer == Offer::Command && words > 0).then(|| {
+            button(
+                "ai-question-pane",
+                t!("question.allow_command_pane", words = beginning.as_str()).into_owned(),
+                Verdict::CommandForPane(words),
+            )
+        });
+        let command_always = (offer == Offer::Command && words > 0).then(|| {
+            button(
+                "ai-question-always",
+                t!("question.allow_command_always", words = beginning.as_str()).into_owned(),
+                Verdict::CommandAlways(words),
+            )
+        });
+        let shorten = (offer == Offer::Command && words > 1).then(|| {
+            answer("ai-question-shorten", t!("question.shorten").into_owned()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.shorten_question_words(cx)),
+            )
+        });
         let always = offer.offers(Verdict::Always).then(|| {
             let label = if offer == Offer::Host {
                 t!("question.allow_host")
@@ -504,6 +647,9 @@ impl Workspace {
                 .child(refuse)
                 .children(always)
                 .children(for_pane)
+                .children(shorten)
+                .children(command_always)
+                .children(command_pane)
                 .child(allow),
         )
     }
@@ -681,6 +827,21 @@ impl Workspace {
                 };
                 // The user sees that a client sent a key, and which.
                 self.note = Some(t!("notice.ai_key", pane = pane, key = key.name()).into_owned());
+                let request = Request::Input {
+                    pane: PaneId(pane),
+                    bytes,
+                };
+                self.send_for(request, reply, window, cx);
+            }
+            Tool::RunCommand { pane, command } => {
+                // The gate has judged the command and the user or a rule of
+                // theirs allowed it. The input line is emptied first (end of
+                // line, then delete to its start), so that exactly this
+                // command runs, then Enter.
+                self.note = Some(t!("notice.ai_ran", pane = pane).into_owned());
+                let mut bytes = b"\x05\x15".to_vec();
+                bytes.extend(command.replace('\n', "\r").into_bytes());
+                bytes.push(b'\r');
                 let request = Request::Input {
                     pane: PaneId(pane),
                     bytes,

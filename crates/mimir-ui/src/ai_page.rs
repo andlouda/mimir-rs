@@ -96,7 +96,8 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Window,
 };
-use mimir_core::access::{Allows, Rule};
+use mimir_core::access::{Allows, DeveloperMode, OwnPattern, Rule};
+use mimir_core::command::{Danger, Pattern};
 use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, ReferenceKind, Tool};
 use rust_i18n::t;
 
@@ -215,6 +216,12 @@ pub struct AiState {
     pub rules: Vec<Rule>,
     /// Where the rules are kept on disk, if they are kept.
     pub rules_place: Option<PathBuf>,
+    /// The developer mode as the user left it.
+    pub developer: DeveloperMode,
+    /// The user's own dangerous patterns, beside the fixed ones.
+    pub own_patterns: Vec<OwnPattern>,
+    /// Where the own patterns are kept on disk, if they are kept.
+    pub patterns_place: Option<PathBuf>,
 }
 
 /// A client that is connected.
@@ -290,6 +297,9 @@ pub enum AiPageEvent {
     /// The user removed an approval rule, named by the id of its entry.
     /// The owner removes it and answers with a new state.
     RuleRemoved(String),
+    /// The user switched the developer mode or one of its switches: the
+    /// whole mode as it is to be. The owner tells the gate.
+    DeveloperChanged(DeveloperMode),
 }
 
 /// A tool as the page lists it under its level.
@@ -410,6 +420,7 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         "invalid" => t!("ai.refused_invalid").into_owned(),
         "busy" => t!("ai.refused_busy").into_owned(),
         "protocol" => t!("ai.refused_protocol").into_owned(),
+        "barred" => t!("ai.refused_barred").into_owned(),
         other => {
             let code = as_data(other);
             t!("ai.refused_other", code = code).into_owned()
@@ -505,6 +516,18 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             words: t!("ai.tool_send_key_run").into_owned(),
         });
     }
+    // A command with Enter, judged by Mimir first: last, after the tools
+    // whose Enter is not judged.
+    let command = Tool::RunCommand {
+        pane: 0,
+        command: String::new(),
+    };
+    if command.level() == level {
+        lines.push(ToolLine {
+            name: command.name(),
+            words: tool_words(command.name()),
+        });
+    }
     lines
 }
 
@@ -524,6 +547,7 @@ fn tool_words(name: &str) -> String {
         "open_link" => t!("ai.tool_open_link").into_owned(),
         "write_text" => t!("ai.tool_write_text").into_owned(),
         "send_enter" => t!("ai.tool_send_enter").into_owned(),
+        "run_command" => t!("ai.tool_run_command").into_owned(),
         "send_key" => t!("ai.tool_send_key").into_owned(),
         "close_pane" => t!("ai.tool_close_pane").into_owned(),
         "list_profiles" => t!("ai.tool_list_profiles").into_owned(),
@@ -704,6 +728,8 @@ enum Stop {
     OpenLog,
     /// The action that removes the rule shown in this row.
     Rule(usize),
+    /// A switch of the developer mode.
+    Developer(DeveloperSwitch),
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -719,6 +745,18 @@ enum Act {
     Answer { yes: bool },
     OpenLog,
     RemoveRule(usize),
+    ToggleDeveloper(DeveloperSwitch),
+}
+
+/// One of the switches of the developer mode.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum DeveloperSwitch {
+    /// The mode itself.
+    Mode,
+    /// SSH without a question.
+    Ssh,
+    /// Off after every start.
+    OffAtStart,
 }
 
 impl Act {
@@ -1052,6 +1090,17 @@ impl AiPage {
                     cx.emit(AiPageEvent::RuleRemoved(id));
                 }
             }
+            Act::ToggleDeveloper(switch) => {
+                if self.switchable() {
+                    let mut mode = self.state.developer;
+                    match switch {
+                        DeveloperSwitch::Mode => mode.on = !mode.on,
+                        DeveloperSwitch::Ssh => mode.ssh = !mode.ssh,
+                        DeveloperSwitch::OffAtStart => mode.off_at_start = !mode.off_at_start,
+                    }
+                    cx.emit(AiPageEvent::DeveloperChanged(mode));
+                }
+            }
         }
         cx.notify();
     }
@@ -1137,6 +1186,7 @@ impl AiPage {
                     | Stop::Access
                     | Stop::Level(_)
                     | Stop::Rule(_)
+                    | Stop::Developer(_)
             )
         });
         if let Some(stop) = lasting {
@@ -1513,6 +1563,112 @@ impl AiPage {
         self.push(blocks, rules);
     }
 
+    /// The dangerous patterns: the fixed ones, which only grow, and the
+    /// user's own, with where they are kept.
+    fn danger_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        self.section(blocks, t!("ai.dangers_title").into_owned());
+        self.push(
+            blocks,
+            block().child(prose(t!("ai.dangers_what").into_owned())),
+        );
+        let names: Vec<String> = [Danger::Remove, Danger::Remote]
+            .iter()
+            .cloned()
+            .chain(Pattern::ALL.iter().map(|pattern| Danger::Pattern(*pattern)))
+            .map(|danger| danger_name(&danger))
+            .collect();
+        let fixed = prose(names.join("; ")).debug_selector(|| "ai-dangers".into());
+        self.push(blocks, block().mt(px(PAD_SMALL)).child(fixed));
+        let own = if self.state.own_patterns.is_empty() {
+            prose(t!("ai.dangers_own_none").into_owned())
+        } else {
+            let words: Vec<String> = self
+                .state
+                .own_patterns
+                .iter()
+                .map(|own| as_data(&own.words.join(" ")))
+                .collect();
+            prose(t!("ai.dangers_own", words = words.join(", ")).into_owned())
+        };
+        self.push(
+            blocks,
+            block()
+                .mt(px(PAD_SMALL))
+                .child(own.debug_selector(|| "ai-dangers-own".into())),
+        );
+        if let Some(place) = &self.state.patterns_place {
+            let place = t!(
+                "ai.dangers_place",
+                place = as_data(&place.to_string_lossy())
+            )
+            .into_owned();
+            self.push(blocks, block().mt(px(PAD_SMALL)).child(prose(place)));
+        }
+        self.push(
+            blocks,
+            block()
+                .mt(px(PAD_SMALL))
+                .child(prose(t!("ai.dangers_net").into_owned())),
+        );
+    }
+
+    /// The developer mode: its switch, and while it is on the switches for
+    /// whole kinds of actions, the first of them SSH.
+    fn developer_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ai.developer_title").into_owned());
+        self.push(
+            blocks,
+            block().child(prose(t!("ai.developer_what").into_owned())),
+        );
+        let mode = self.state.developer;
+        let mut rows = vec![(
+            DeveloperSwitch::Mode,
+            "ai-developer",
+            t!("ai.developer_mode").into_owned(),
+            mode.on,
+        )];
+        // The switches of the mode stand under it while it is on.
+        if mode.on {
+            rows.push((
+                DeveloperSwitch::Ssh,
+                "ai-developer-ssh",
+                t!("ai.developer_ssh").into_owned(),
+                mode.ssh,
+            ));
+            rows.push((
+                DeveloperSwitch::OffAtStart,
+                "ai-developer-off-at-start",
+                t!("ai.developer_off_at_start").into_owned(),
+                mode.off_at_start,
+            ));
+        }
+        for (which, selector, label, on) in rows {
+            let switch = self.switch(
+                Switch {
+                    stop: Stop::Developer(which),
+                    act: Act::ToggleDeveloper(which),
+                    selector,
+                    label,
+                    on,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, bare_block().mt(px(PAD)).flex().child(switch));
+        }
+        self.push(
+            blocks,
+            block()
+                .mt(px(PAD_SMALL))
+                .child(prose(t!("ai.developer_bounds").into_owned())),
+        );
+    }
+
     /// The approval rules: what the user allowed for good, each with the
     /// action that removes it, and where they are kept. Removing takes
     /// effect at the next call.
@@ -1544,6 +1700,9 @@ impl AiPage {
             let words = match &rule.allows {
                 Allows::Tool(name) => t!("ai.permission_tool", tool = as_data(name)).into_owned(),
                 Allows::Host(host) => t!("ai.permission_host", host = as_data(host)).into_owned(),
+                Allows::Command(words) => {
+                    t!("ai.permission_command", words = as_data(&words.join(" "))).into_owned()
+                }
             };
             let remove = self.button(
                 Button {
@@ -1940,6 +2099,8 @@ impl Render for AiPage {
         self.level_blocks(&mut blocks, window, cx);
         self.rule_blocks(&mut blocks);
         self.permission_blocks(&mut blocks, window, cx);
+        self.danger_blocks(&mut blocks);
+        self.developer_blocks(&mut blocks, window, cx);
         self.connect_blocks(&mut blocks, window, cx);
         self.client_blocks(&mut blocks, window, cx);
         self.log_blocks(&mut blocks, window, cx);
@@ -1982,4 +2143,23 @@ impl Render for AiPage {
             .text_color(rgb(TEXT_MUTED))
             .children(blocks)
     }
+}
+
+/// A danger as the page and the question name it.
+pub fn danger_name(danger: &Danger) -> String {
+    match danger {
+        Danger::Remove => t!("danger.rm"),
+        Danger::Remote => t!("danger.remote"),
+        Danger::Pattern(Pattern::RecursiveRoot) => t!("danger.recursive_root"),
+        Danger::Pattern(Pattern::Delete) => t!("danger.delete"),
+        Danger::Pattern(Pattern::Disk) => t!("danger.disk"),
+        Danger::Pattern(Pattern::DdDevice) => t!("danger.dd_device"),
+        Danger::Pattern(Pattern::Shutdown) => t!("danger.shutdown"),
+        Danger::Pattern(Pattern::ForkBomb) => t!("danger.fork_bomb"),
+        Danger::Pattern(Pattern::PipeToShell) => t!("danger.pipe_to_shell"),
+        Danger::Pattern(Pattern::ForcePush) => t!("danger.force_push"),
+        Danger::Pattern(Pattern::Sudo) => t!("danger.sudo"),
+        Danger::Own(words) => t!("danger.own", words = as_data(&words.join(" "))),
+    }
+    .into_owned()
 }

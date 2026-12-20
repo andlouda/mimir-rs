@@ -40,6 +40,23 @@
 //! user is asked. No answer is no. Rules are entries in the store
 //! ([`RULE_KIND`]); no tool reads, adds or removes a rule or a permission.
 //!
+//! # Commands
+//!
+//! `Tool::RunCommand` writes a command and Enter in one step, so the gate
+//! knows what runs and judges it ([`crate::command`]) between steps 4 and
+//! 5: a command that names SSH files is refused (`RefusalCode::Barred`)
+//! before anybody is asked; then the shell of the pane has to wait at its
+//! prompt, as far as the host can tell ([`Executor::shell_waits`]), or the
+//! call is refused. A dangerous command (`rm`, one that reaches another
+//! machine, a pattern) is asked with a warning, once or no; a compound one
+//! is asked once or no; a simple one may be covered by a permission for
+//! the pane or a rule for commands that begin with the same words, else
+//! it is asked with those answers too. `write_text` is refused for text
+//! that names SSH files, and text with keys in it carries the warning of
+//! its dangers. The question before `send_enter` shows the line at the
+//! cursor as the screen shows it ([`Executor::cursor_line`]), and that
+//! line is judged the same way. No rule ever covers Enter.
+//!
 //! # Tools that open an address
 //!
 //! `Tool::OpenReference` and `Tool::OpenLink` (level 2) hand an address to
@@ -98,6 +115,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
 use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
+use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
 use crate::store::Store;
@@ -124,6 +142,19 @@ pub const REMOTES_PATIENCE: Duration = Duration::from_secs(10);
 pub const PANE_PERMISSION: &str = "pane";
 /// The kind of the entries that hold the approval rules in the store.
 pub const RULE_KIND: &str = "approval_rule";
+/// The kind of the entries that hold the user's own dangerous patterns.
+pub const DANGER_KIND: &str = "danger_pattern";
+/// The kind of the entry that keeps the developer mode in the store.
+pub const DEVELOPER_KIND: &str = "developer_mode";
+/// What the audit entry says of a call that the developer mode with its
+/// switch SSH let through.
+pub const DEVELOPER_SSH: &str = "developer_ssh";
+/// The role of the entries the window writes when the user switches the
+/// developer mode, and the name it writes for itself.
+pub const USER_ROLE: &str = "user";
+pub const WINDOW: &str = "window";
+/// The most characters of the line at the cursor a question shows.
+pub const MAX_SHOWN_LINE: usize = 300;
 
 /// The most characters that are kept of the name a client gives itself.
 const MAX_NAME: usize = 64;
@@ -166,6 +197,14 @@ const UNREADABLE_REMOTE: &str = "The Git remote of this pane is not of a form Mi
 const TOO_MANY_OPENED: &str = "At most five addresses a minute are opened for a client; try again \
      later.";
 const SIDE_WITHOUT_PANE: &str = "A side needs the pane to open beside.";
+const EMPTY_COMMAND: &str = "The command is empty.";
+const LONG_COMMAND: &str = "The command is longer than 4096 bytes.";
+const KEYS_IN_COMMAND: &str = "A command holds no control characters but line breaks and tabs; \
+     a key goes with send_key.";
+const SSH_FILES: &str = "Mimir never lets a client reach SSH files or the programs that handle \
+     keys; no answer, rule or mode changes that.";
+const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
+     tell; write the text with write_text and send Enter with send_enter instead.";
 
 /// What the user answers to a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +218,12 @@ pub enum Verdict {
     Always,
     /// Nothing. Also what no answer is.
     Refuse,
+    /// Commands that begin with the first so many words the question
+    /// offered, in this pane, until it is closed. Not stored.
+    CommandForPane(usize),
+    /// A rule: commands that begin with the first so many words the
+    /// question offered, in every pane that is not isolated. Stored.
+    CommandAlways(usize),
 }
 
 /// Which answers a question offers.
@@ -190,6 +235,9 @@ pub enum Offer {
     Host,
     /// Once, for this pane, always for this tool, and no.
     Tool,
+    /// Once, commands that begin so in this pane, commands that begin so
+    /// always, and no: a simple command with no danger.
+    Command,
 }
 
 impl Offer {
@@ -197,6 +245,11 @@ impl Offer {
     pub fn offers(self, verdict: Verdict) -> bool {
         match (self, verdict) {
             (_, Verdict::Once | Verdict::Refuse) => true,
+            (Offer::Command, Verdict::CommandForPane(words) | Verdict::CommandAlways(words)) => {
+                words >= 1
+            }
+            (_, Verdict::CommandForPane(_) | Verdict::CommandAlways(_)) => false,
+            (Offer::Command, _) => false,
             (Offer::Once, _) => false,
             (Offer::Host, Verdict::Always) => true,
             (Offer::Host, Verdict::ForPane) => false,
@@ -222,7 +275,7 @@ pub fn offer_for(tool: &Tool) -> Offer {
 /// level `Run`). Such a call is asked once, every time, and nothing
 /// lasting covers it.
 pub fn is_enter(tool: &Tool) -> bool {
-    matches!(tool, Tool::SendEnter { .. })
+    matches!(tool, Tool::SendEnter { .. } | Tool::RunCommand { .. })
         || (matches!(tool, Tool::WriteText { .. }) && tool.level() == Level::Run)
 }
 
@@ -241,6 +294,9 @@ pub enum Allows {
     Tool(String),
     /// Links to this host (lower case, with `:port` if it has one).
     Host(String),
+    /// Simple commands that begin with these words, in every pane that is
+    /// not isolated.
+    Command(Vec<String>),
 }
 
 /// An approval rule as it is kept: the id of its entry and what it allows.
@@ -259,18 +315,29 @@ struct RuleValue {
     tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<Vec<String>>,
 }
 
 impl RuleValue {
     fn of(allows: &Allows) -> Self {
+        let empty = Self {
+            tool: None,
+            host: None,
+            command: None,
+        };
         match allows {
             Allows::Tool(name) => Self {
                 tool: Some(name.clone()),
-                host: None,
+                ..empty
             },
             Allows::Host(host) => Self {
-                tool: None,
                 host: Some(host.clone()),
+                ..empty
+            },
+            Allows::Command(words) => Self {
+                command: Some(words.clone()),
+                ..empty
             },
         }
     }
@@ -278,9 +345,14 @@ impl RuleValue {
     /// What it allows, if it is a rule that can be: one thing, a tool that
     /// asks and may be allowed for good, or a host in the form of one.
     fn allows(&self) -> Option<Allows> {
-        match (&self.tool, &self.host) {
-            (Some(name), None) if is_ruleable(name) => Some(Allows::Tool(name.clone())),
-            (None, Some(host)) if is_open_host(host) => Some(Allows::Host(host.clone())),
+        // Words are judged again as they are read: words that would be
+        // dangerous, compound or refused today allow nothing.
+        match (&self.tool, &self.host, &self.command) {
+            (Some(name), None, None) if is_ruleable(name) => Some(Allows::Tool(name.clone())),
+            (None, Some(host), None) if is_open_host(host) => Some(Allows::Host(host.clone())),
+            (None, None, Some(words)) if command::is_rule_words(words) => {
+                Some(Allows::Command(words.clone()))
+            }
             _ => None,
         }
     }
@@ -301,7 +373,77 @@ fn is_ruleable(name: &str) -> bool {
                 | "open_reference"
                 | "send_enter"
                 | "write_text"
+                | "run_command"
         )
+}
+
+/// The developer mode (`docs/SPEC.md`, "Entwicklermodus"): off unless the
+/// user switched it on on the page "AI". Only the window changes it; no
+/// tool reads or switches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeveloperMode {
+    /// The mode is on: the switches below count.
+    pub on: bool,
+    /// Commands that only reach another machine, `connect_profile` and
+    /// `open_host_session` run without a question.
+    pub ssh: bool,
+    /// The mode is off after every start of Mimir.
+    #[serde(default)]
+    pub off_at_start: bool,
+}
+
+impl DeveloperMode {
+    /// Whether the switch SSH counts right now.
+    pub fn ssh_free(self) -> bool {
+        self.on && self.ssh
+    }
+}
+
+/// What an entry of kind [`DANGER_KIND`] holds. No secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatternValue {
+    words: Vec<String>,
+}
+
+/// One of the user's own dangerous patterns: the id of its entry and its
+/// words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnPattern {
+    pub id: String,
+    pub words: Vec<String>,
+}
+
+/// What the gate found in a command, a text or the line at the cursor, for
+/// the question.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Check {
+    /// Why it always asks; the question warns. Empty if it does not.
+    pub dangers: Vec<Danger>,
+    /// The line at the cursor as the screen shows it (before `send_enter`),
+    /// one line, cleaned and cut to [`MAX_SHOWN_LINE`] characters. It came
+    /// from a terminal: data.
+    pub shown: Option<String>,
+    /// The beginning a permission or a rule may be given for: the words
+    /// [`Offer::Command`] offers. Empty where it offers none.
+    pub words: Vec<String>,
+}
+
+impl fmt::Debug for Check {
+    /// The dangers by their words; of the line and the words only how
+    /// long they are.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Check")
+            .field(
+                "dangers",
+                &self.dangers.iter().map(Danger::word).collect::<Vec<_>>(),
+            )
+            .field("shown", &self.shown.as_ref().map(String::len))
+            .field("words", &self.words.len())
+            .finish()
+    }
 }
 
 /// A future of the gate or of what it asks.
@@ -476,6 +618,8 @@ impl fmt::Debug for Carried {
 pub struct Confirmation {
     pub client: ClientInfo,
     pub tool: Tool,
+    /// What the gate found in the command or the line, if it judged one.
+    pub check: Option<Check>,
 }
 
 impl fmt::Debug for Confirmation {
@@ -487,6 +631,7 @@ impl fmt::Debug for Confirmation {
             .field("client", &self.client)
             .field("tool", &self.tool.name())
             .field("pane", &self.tool.pane())
+            .field("check", &self.check)
             .finish_non_exhaustive()
     }
 }
@@ -534,6 +679,20 @@ pub trait Executor: Send + Sync + 'static {
     fn remotes(&self, _panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
         Box::pin(async { Vec::new() })
     }
+
+    /// Whether the shell of the pane waits at its prompt, as its host says
+    /// (`mimir_proto::Request::ShellWaits`). `None` if nobody can tell;
+    /// the gate then refuses `Tool::RunCommand`. The default cannot tell.
+    fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async { None })
+    }
+
+    /// The line at the cursor of the pane as its screen shows it, for the
+    /// question before `Tool::SendEnter`. Terminal content: data. The
+    /// default does not know it.
+    fn cursor_line(&self, _pane: u64) -> Reply<'_, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 /// What the window can change at any moment.
@@ -546,6 +705,11 @@ struct State {
     hosts: Option<(Arc<Store>, std::path::PathBuf)>,
     /// What the user allowed for a pane: this tool in this pane.
     pane_allowed: BTreeSet<(u64, &'static str)>,
+    /// What the user allowed for a pane: commands that begin with these
+    /// words in this pane.
+    pane_commands: BTreeSet<(u64, Vec<String>)>,
+    /// The developer mode as the user left it.
+    developer: DeveloperMode,
     /// When each client had an address opened, within the last minute.
     opened: HashMap<(&'static str, String), VecDeque<u64>>,
     opened_all: VecDeque<u64>,
@@ -592,6 +756,8 @@ impl Gate {
                 remotes_patience: REMOTES_PATIENCE,
                 hosts: None,
                 pane_allowed: BTreeSet::new(),
+                pane_commands: BTreeSet::new(),
+                developer: DeveloperMode::default(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
             }),
@@ -619,6 +785,7 @@ impl Gate {
         if isolated {
             // Nothing that was allowed for it stays.
             state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
+            state.pane_commands.retain(|(allowed, _)| *allowed != pane);
             state.isolated.insert(pane);
         } else {
             state.isolated.remove(&pane);
@@ -634,6 +801,7 @@ impl Gate {
         let mut state = self.state();
         state.isolated.remove(&pane);
         state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
+        state.pane_commands.retain(|(allowed, _)| *allowed != pane);
     }
 
     /// How long the user gets to answer a question; `CONFIRM_PATIENCE`
@@ -651,8 +819,88 @@ impl Gate {
     /// Gives the gate the store the allowed hosts are kept in, and says
     /// where on disk they are (for the page that shows it). Without a
     /// store no host is allowed and "always" cannot be kept.
+    ///
+    /// The developer mode is read from it as the user left it, and off if
+    /// the user wants it off after every start.
     pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
-        self.state().hosts = Some((store, directory));
+        let stored = stored_developer(&store);
+        let mut state = self.state();
+        state.hosts = Some((store, directory));
+        state.developer = match stored {
+            Some((_, mode)) if mode.off_at_start => DeveloperMode { on: false, ..mode },
+            Some((_, mode)) => mode,
+            None => DeveloperMode::default(),
+        };
+    }
+
+    /// The developer mode right now.
+    pub fn developer(&self) -> DeveloperMode {
+        self.state().developer
+    }
+
+    /// Switches the developer mode as the user did on the page "AI". It
+    /// holds from the next check on, also for a call whose question
+    /// stands, and is kept in the store. Every switch that changed is in
+    /// the audit log. `false` if it could not be kept or logged; it holds
+    /// for this run all the same. Only the window calls this: there is no
+    /// tool for it, and there must never be one.
+    pub fn set_developer(&self, mode: DeveloperMode) -> bool {
+        let (before, store) = {
+            let mut state = self.state();
+            let before = state.developer;
+            state.developer = mode;
+            (before, state.hosts.as_ref().map(|(store, _)| store.clone()))
+        };
+        let mut kept = true;
+        let switches = [
+            (
+                before.on,
+                mode.on,
+                "developer_mode_on",
+                "developer_mode_off",
+            ),
+            (
+                before.ssh,
+                mode.ssh,
+                "developer_ssh_on",
+                "developer_ssh_off",
+            ),
+            (
+                before.off_at_start,
+                mode.off_at_start,
+                "developer_off_at_start_on",
+                "developer_off_at_start_off",
+            ),
+        ];
+        for (was, is, on, off) in switches {
+            if was != is {
+                let entry = AuditEntry {
+                    time: (self.clock)(),
+                    role: USER_ROLE,
+                    client: WINDOW.to_owned(),
+                    tool: if is { on } else { off },
+                    level: None,
+                    pane: None,
+                    profile: None,
+                    key: None,
+                    address: None,
+                    allowed_by: None,
+                    outcome: AuditOutcome::Done,
+                };
+                kept &= self.audit.record(&entry).is_ok();
+            }
+        }
+        let Some(store) = store else {
+            return false;
+        };
+        let id = match stored_developer(&store) {
+            Some((id, _)) => id,
+            None => match Store::new_id() {
+                Ok(id) => id,
+                Err(_) => return false,
+            },
+        };
+        kept && store.put(DEVELOPER_KIND, &id, &mode).is_ok()
     }
 
     /// Where the rules are kept on disk, if they are kept.
@@ -688,6 +936,7 @@ impl Gate {
             let key = |rule: &Rule| match &rule.allows {
                 Allows::Tool(name) => (0, name.clone(), rule.id.clone()),
                 Allows::Host(host) => (1, host.clone(), rule.id.clone()),
+                Allows::Command(words) => (2, words.join(" "), rule.id.clone()),
             };
             key(a).cmp(&key(b))
         });
@@ -725,6 +974,67 @@ impl Gate {
             return false;
         };
         store.put(RULE_KIND, &id, &value).is_ok()
+    }
+
+    /// The user's own dangerous patterns, read from the disk every time.
+    /// An entry that is not a pattern that can be is left out.
+    pub fn own_patterns(&self) -> Vec<OwnPattern> {
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return Vec::new();
+        };
+        let Ok(listing) = store.list::<PatternValue>(DANGER_KIND) else {
+            return Vec::new();
+        };
+        let mut patterns: Vec<OwnPattern> = listing
+            .live()
+            .filter_map(|entry| {
+                let words = entry.value.as_ref()?.words.clone();
+                command::is_pattern_words(&words).then(|| OwnPattern {
+                    id: entry.id.clone(),
+                    words,
+                })
+            })
+            .collect();
+        patterns.sort_by(|a, b| (&a.words, &a.id).cmp(&(&b.words, &b.id)));
+        patterns
+    }
+
+    /// Where the user's own patterns are kept on disk, if they are kept.
+    pub fn patterns_place(&self) -> Option<std::path::PathBuf> {
+        self.state()
+            .hosts
+            .as_ref()
+            .map(|(_, directory)| directory.join(DANGER_KIND))
+    }
+
+    /// Adds an own dangerous pattern. `true` if it holds afterwards. Only
+    /// the window calls this: a pattern only ever makes the gate stricter,
+    /// and still no tool may change what the gate judges by.
+    pub fn add_own_pattern(&self, words: &[String]) -> bool {
+        if !command::is_pattern_words(words) {
+            return false;
+        }
+        if self.own_patterns().iter().any(|own| own.words == words) {
+            return true;
+        }
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return false;
+        };
+        let Ok(id) = Store::new_id() else {
+            return false;
+        };
+        let value = PatternValue {
+            words: words.to_vec(),
+        };
+        store.put(DANGER_KIND, &id, &value).is_ok()
+    }
+
+    /// Removes an own pattern by the id of its entry. Only the window.
+    pub fn remove_own_pattern(&self, id: &str) -> bool {
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return false;
+        };
+        store.delete(DANGER_KIND, id).unwrap_or(false)
     }
 
     /// Allows links to a host for good: [`Gate::add_rule`].
@@ -824,9 +1134,20 @@ impl Gate {
         if let Some(opening) = &opening {
             record.address = Some(opening.url.clone());
         }
+
+        // Step 4c: a command, a text or the line before Enter is judged
+        // before anything is recorded as allowed or asked.
+        let judged = match self.judge(&tool).await {
+            Ok(judged) => judged,
+            Err(refusal) => {
+                self.note(&record, AuditOutcome::Refused(refusal.code));
+                return Err(refusal);
+            }
+        };
+
         // A rule or a permission for the pane that lets the call through
         // without a question is named in its entries.
-        let permission = self.permission_for(&tool);
+        let permission = self.permission_for(&tool, judged.as_ref());
         record.allowed_by = permission.clone().or_else(|| {
             opening
                 .as_ref()
@@ -844,7 +1165,14 @@ impl Gate {
 
         // Steps 6 and 7.
         let outcome = self
-            .perform(&record.client, id, tool, opening, permission.is_some())
+            .perform(
+                &record.client,
+                id,
+                tool,
+                opening,
+                judged,
+                permission.is_some(),
+            )
             .await;
 
         // Step 8.
@@ -894,21 +1222,41 @@ impl Gate {
         id: u64,
         tool: Tool,
         opening: Option<Opening>,
+        judged: Option<Judged>,
         covered: bool,
     ) -> Result<ServerMessage, Refusal> {
         let asks_for_host = opening.as_ref().is_some_and(|opening| opening.ask);
         if (tool.level() == Level::Run && !covered) || asks_for_host {
-            let offer = offer_for(&tool);
+            // A simple command with no danger may be allowed by its
+            // beginning; everything else of Enter once or no.
+            let offer = match &judged {
+                Some(judged) if !judged.check.words.is_empty() => Offer::Command,
+                _ => offer_for(&tool),
+            };
+            let words = judged
+                .as_ref()
+                .map(|judged| judged.check.words.clone())
+                .unwrap_or_default();
             let question = Confirmation {
                 client: client.clone(),
                 tool: tool.clone(),
+                // Only where the gate found something to show.
+                check: judged.map(|judged| judged.check).filter(|check| {
+                    !check.dangers.is_empty() || check.shown.is_some() || !check.words.is_empty()
+                }),
             };
             let patience = self.confirm_patience();
             let verdict = timeout(patience, self.executor.confirm_offer(question, offer))
                 .await
                 .unwrap_or(Verdict::Refuse);
             // An answer the question did not offer is no.
-            let verdict = if offer.offers(verdict) {
+            let fits = match verdict {
+                Verdict::CommandForPane(count) | Verdict::CommandAlways(count) => {
+                    count <= words.len()
+                }
+                _ => true,
+            };
+            let verdict = if offer.offers(verdict) && fits {
                 verdict
             } else {
                 Verdict::Refuse
@@ -919,6 +1267,13 @@ impl Gate {
             // While the question stood the user may have switched access or
             // the level off, isolated the pane or closed it.
             match (verdict, tool.pane(), &opening) {
+                (Verdict::CommandForPane(count), Some(pane), _) => {
+                    let beginning = words[..count].to_vec();
+                    self.state().pane_commands.insert((pane, beginning));
+                }
+                (Verdict::CommandAlways(count), _, _) => {
+                    let _ = self.add_rule(&Allows::Command(words[..count].to_vec()));
+                }
                 (Verdict::ForPane, Some(pane), _) => {
                     self.state().pane_allowed.insert((pane, tool.name()));
                 }
@@ -962,6 +1317,7 @@ impl Gate {
             | Tool::ZoomPane { .. }
             | Tool::WriteText { .. }
             | Tool::SendEnter { .. }
+            | Tool::RunCommand { .. }
             | Tool::SendKey { .. }
             | Tool::ClosePane { .. } => Expected::Done,
         };
@@ -981,6 +1337,9 @@ impl Gate {
                 if self.is_isolated(pane) {
                     return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
                 }
+                // No private key goes to a client, also not one the user
+                // showed in the pane themselves.
+                let (text, _) = command::hide_private_keys(&text);
                 Ok(ServerMessage::Content {
                     id,
                     pane,
@@ -1042,7 +1401,46 @@ impl Gate {
     /// the user allowed this tool for the pane, or the id of a rule for the
     /// tool. Never for a tool that reaches another machine. The pane is not
     /// isolated: step 3 saw to that.
-    fn permission_for(&self, tool: &Tool) -> Option<String> {
+    fn permission_for(&self, tool: &Tool, judged: Option<&Judged>) -> Option<String> {
+        let developer = self.developer();
+        // The developer mode with its switch SSH: a pane on another
+        // machine, and a simple command that only reaches one. Not
+        // `end_host_session`, not `rm`, not Enter.
+        if developer.ssh_free() {
+            let free = match (tool, judged) {
+                (Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. }, _) => true,
+                (Tool::RunCommand { .. }, Some(judged)) => judged.only_remote,
+                _ => false,
+            };
+            if free {
+                return Some(DEVELOPER_SSH.to_owned());
+            }
+        }
+        if let (Tool::RunCommand { pane, .. }, Some(judged)) = (tool, judged) {
+            // Only a simple command with no danger; by its whole first
+            // words.
+            if !judged.may_rule {
+                return None;
+            }
+            let in_pane = self
+                .state()
+                .pane_commands
+                .iter()
+                .any(|(allowed, beginning)| {
+                    allowed == pane && command::covers(beginning, &judged.words)
+                });
+            if in_pane {
+                return Some(PANE_PERMISSION.to_owned());
+            }
+            return self
+                .rules()
+                .into_iter()
+                .find(|rule| {
+                    matches!(&rule.allows, Allows::Command(beginning)
+                        if command::covers(beginning, &judged.words))
+                })
+                .map(|rule| rule.id);
+        }
         if tool.level() != Level::Run || reaches_machine(tool) || is_enter(tool) {
             return None;
         }
@@ -1055,6 +1453,84 @@ impl Gate {
             .into_iter()
             .find(|rule| matches!(&rule.allows, Allows::Tool(name) if name == tool.name()))
             .map(|rule| rule.id)
+    }
+
+    /// Step 4c: judges what a call would have run. A command or a text
+    /// that names SSH files is refused here, before anybody is asked, and
+    /// so is a command for a pane whose shell does not wait at its prompt.
+    /// `None` for a tool that runs nothing that could be judged.
+    async fn judge(&self, tool: &Tool) -> Result<Option<Judged>, Refusal> {
+        let own: Vec<Vec<String>> = self
+            .own_patterns()
+            .into_iter()
+            .map(|own| own.words)
+            .collect();
+        match tool {
+            Tool::RunCommand { pane, command } => {
+                let judgment = command::judge(command, &own);
+                if judgment.refused {
+                    return Err(fixed(RefusalCode::Barred, SSH_FILES));
+                }
+                let patience = self.state().remotes_patience;
+                let waits = timeout(patience, self.executor.shell_waits(*pane))
+                    .await
+                    .ok()
+                    .flatten();
+                if waits != Some(true) {
+                    // A pane isolated or closed meanwhile is refused like
+                    // one that is not there.
+                    self.check(tool).await?;
+                    return Err(fixed(RefusalCode::Invalid, NOT_AT_PROMPT));
+                }
+                let may_rule = judgment.may_be_ruled();
+                let words = if may_rule {
+                    judgment.words[..command::suggested_words(&judgment.words)].to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(Some(Judged {
+                    check: Check {
+                        dangers: judgment.dangers.clone(),
+                        shown: None,
+                        words,
+                    },
+                    may_rule,
+                    only_remote: judgment.only_remote(),
+                    words: judgment.words,
+                }))
+            }
+            Tool::WriteText { text, .. } => {
+                let judgment = command::judge(text, &own);
+                if judgment.refused || command::names_ssh_file(text) {
+                    return Err(fixed(RefusalCode::Barred, SSH_FILES));
+                }
+                // Plain text runs nothing yet; with keys in it, it does.
+                if tool.level() != Level::Run {
+                    return Ok(None);
+                }
+                Ok(Some(Judged::warning(judgment.dangers, None)))
+            }
+            Tool::SendEnter { pane } => {
+                let patience = self.state().remotes_patience;
+                let line = timeout(patience, self.executor.cursor_line(*pane))
+                    .await
+                    .ok()
+                    .flatten();
+                let Some(line) = line else {
+                    return Ok(None);
+                };
+                let judgment = command::judge_shown(&line, &own);
+                if judgment.refused {
+                    return Err(fixed(RefusalCode::Barred, SSH_FILES));
+                }
+                let shown = one_line(&line, MAX_SHOWN_LINE);
+                Ok(Some(Judged::warning(
+                    judgment.dangers,
+                    (!shown.is_empty()).then_some(shown),
+                )))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Counts an attempt to open an address for this client. Refused if the
@@ -1286,6 +1762,45 @@ struct Record {
     allowed_by: Option<String>,
 }
 
+/// The developer mode kept in the store, with the id of its entry: the
+/// newest live entry that reads as one.
+fn stored_developer(store: &Store) -> Option<(String, DeveloperMode)> {
+    let listing = store.list::<DeveloperMode>(DEVELOPER_KIND).ok()?;
+    listing
+        .live()
+        .filter_map(|entry| Some((entry.modified, entry.id.clone(), (*entry.value.as_ref()?))))
+        .max_by_key(|(modified, id, _)| (*modified, id.clone()))
+        .map(|(_, id, mode)| (id, mode))
+}
+
+/// What the gate found when it judged a call (step 4c).
+struct Judged {
+    /// What the question shows.
+    check: Check,
+    /// A simple command with no danger: a rule may cover it.
+    may_rule: bool,
+    /// A simple command whose only danger is reaching another machine.
+    only_remote: bool,
+    /// All words of a simple command; empty otherwise.
+    words: Vec<String>,
+}
+
+impl Judged {
+    /// What only warns: no permission or rule may cover it.
+    fn warning(dangers: Vec<Danger>, shown: Option<String>) -> Self {
+        Self {
+            check: Check {
+                dangers,
+                shown,
+                words: Vec::new(),
+            },
+            may_rule: false,
+            only_remote: false,
+            words: Vec::new(),
+        }
+    }
+}
+
 /// What is known of an address before it is opened.
 struct Opening {
     url: String,
@@ -1440,6 +1955,15 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
     let wrong = match tool {
         Tool::WriteText { text, .. } if text.is_empty() => EMPTY_TEXT,
         Tool::WriteText { text, .. } if text.len() > MAX_TEXT => LONG_TEXT,
+        Tool::RunCommand { command, .. } if command.trim().is_empty() => EMPTY_COMMAND,
+        Tool::RunCommand { command, .. } if command.len() > command::MAX_COMMAND => LONG_COMMAND,
+        Tool::RunCommand { command, .. }
+            if command
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+        {
+            KEYS_IN_COMMAND
+        }
         Tool::OpenPane {
             beside: None,
             side: Some(_),

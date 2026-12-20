@@ -1112,6 +1112,24 @@ fn an_entry_the_log_does_not_take_is_refused_and_nothing_is_written() {
         (
             "an unknown tool",
             AuditEntry {
+                // `run_command` stood here until the specification made it a
+                // tool (20 December 2026); a name that is none serves.
+                tool: "exec_command",
+                ..done(START)
+            },
+        ),
+        (
+            "a client with a word of what the user switched",
+            AuditEntry {
+                tool: "developer_mode_on",
+                ..done(START)
+            },
+        ),
+        (
+            "the user with the name of a tool",
+            AuditEntry {
+                role: "user",
+                client: "window".to_owned(),
                 tool: "run_command",
                 ..done(START)
             },
@@ -2057,4 +2075,40 @@ fn a_line_whose_address_is_no_line_of_text_is_damaged() {
         assert_eq!(recent.entries.len(), 1, "{bad}");
         assert_eq!(recent.damaged, 1, "{bad}");
     }
+}
+
+#[test]
+fn what_the_user_switched_and_what_the_developer_mode_let_through_is_written_and_read() {
+    let outer = outer();
+    let log = AuditLog::open(outer.path()).unwrap();
+    let switched = AuditEntry {
+        role: "user",
+        client: "window".to_owned(),
+        tool: "developer_ssh_on",
+        level: None,
+        pane: None,
+        ..done(START)
+    };
+    let let_through = AuditEntry {
+        tool: "run_command",
+        level: Some(4),
+        allowed_by: Some("developer_ssh".to_owned()),
+        ..done(START + 1)
+    };
+    log.record(&switched).unwrap();
+    log.record(&let_through).unwrap();
+    // Another word for what let a call through is not taken.
+    let other = AuditEntry {
+        allowed_by: Some("developer".to_owned()),
+        ..done(START + 2)
+    };
+    assert!(log.record(&other).is_err());
+
+    let read = log.recent(10).unwrap();
+    assert_eq!(read.damaged, 0);
+    assert_eq!(read.entries.len(), 2);
+    assert_eq!(read.entries[0].role, "user");
+    assert_eq!(read.entries[0].client, "window");
+    assert_eq!(read.entries[0].tool, "developer_ssh_on");
+    assert_eq!(read.entries[1].allowed_by.as_deref(), Some("developer_ssh"));
 }

@@ -136,6 +136,38 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn shell_waits(&self, pane: u64) -> Reply<'_, Option<bool>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(
+                Ask::ShellWaits {
+                    pane,
+                    answer: reply,
+                },
+                answer,
+            )
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
+    fn cursor_line(&self, pane: u64) -> Reply<'_, Option<String>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(
+                Ask::CursorLine {
+                    pane,
+                    answer: reply,
+                },
+                answer,
+            )
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
     fn confirm(&self, question: Confirmation) -> Reply<'_, bool> {
         Box::pin(async move {
             let id = self.next_question.fetch_add(1, Ordering::Relaxed);
@@ -310,6 +342,9 @@ pub fn ai_state(
         test_interface,
         rules: access.gate.rules(),
         rules_place: access.gate.rules_place(),
+        developer: access.gate.developer(),
+        own_patterns: access.gate.own_patterns(),
+        patterns_place: access.gate.patterns_place(),
     }
 }
 

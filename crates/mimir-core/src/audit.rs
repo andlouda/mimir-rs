@@ -18,8 +18,11 @@
 //! ```
 //!
 //! `level`, `pane`, `profile`, `address` and `allowed_by` are left out when
-//! there is none. `allowed_by` is `"pane"` or the id of the rule that let a
-//! call of level 4 through without a question. `code` stands behind a refusal and nowhere else, as `RefusalCode`
+//! there is none. `allowed_by` is `"pane"`, `"developer_ssh"` (the developer
+//! mode with its switch SSH) or the id of the rule that let a call of level
+//! 4 through without a question. Entries with the role `user` and the client
+//! `window` say what the user switched about the developer mode; their tool
+//! is one of `USER_ACTIONS`. `code` stands behind a refusal and nowhere else, as `RefusalCode`
 //! is written on the wire.
 //!
 //! `address` is the one place where the text of a call stands, because the
@@ -73,6 +76,18 @@ use serde_json::Value;
 
 /// The roles a client can have, as they stand in `AuditEntry::role`.
 pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
+/// The role of an entry the window writes for something the user switched
+/// (`crate::access::USER_ROLE`), and the only words such an entry may have
+/// as its tool.
+pub const USER: &str = "user";
+pub const USER_ACTIONS: [&str; 6] = [
+    "developer_mode_on",
+    "developer_mode_off",
+    "developer_ssh_on",
+    "developer_ssh_off",
+    "developer_off_at_start_on",
+    "developer_off_at_start_off",
+];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
@@ -580,8 +595,15 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let tool = entry.tool;
     // The lists decide. The form is asked for as well, so that a word that
     // is added to a list one day cannot break the line either.
-    let role_is_known = ROLES.contains(&role) && is_word(role);
-    let tool_is_known = (tool == HELLO || Tool::NAMES.contains(&tool)) && is_word(tool);
+    // What the user switched has its own role and its own words, and no
+    // client role may use those words.
+    let by_user = role == USER;
+    let role_is_known = (ROLES.contains(&role) || by_user) && is_word(role);
+    let tool_is_known = if by_user {
+        USER_ACTIONS.contains(&tool)
+    } else {
+        tool == HELLO || Tool::NAMES.contains(&tool)
+    } && is_word(tool);
     let level_is_known = entry.level.is_none_or(|level| (1..=4).contains(&level));
     if !(role_is_known && tool_is_known && level_is_known && is_client_name(&entry.client)) {
         return None;
@@ -733,10 +755,10 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// What `allowed_by` may be: the word for a permission for a pane, or the id
-/// of a rule.
+/// What `allowed_by` may be: the word for a permission for a pane, the word
+/// for the developer mode with its switch SSH, or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
-    by == "pane" || is_profile_id(by)
+    by == "pane" || by == "developer_ssh" || is_profile_id(by)
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

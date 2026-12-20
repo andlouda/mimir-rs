@@ -557,6 +557,9 @@ pub struct Workspace {
     /// What AI clients ask to do and the user has not answered yet, the
     /// oldest first.
     questions: VecDeque<access::Question>,
+    /// How many of the offered words the user kept for "commands that
+    /// begin so", for the question that stands (by its id).
+    question_words: Option<(u64, usize)>,
     focus_handle: FocusHandle,
 }
 
@@ -642,6 +645,7 @@ impl Workspace {
             isolated: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
+            question_words: None,
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -795,6 +799,20 @@ impl Workspace {
         self.ai.as_ref().map(|(page, _)| page)
     }
 
+    /// What the window says at its top while the developer mode is on;
+    /// `None` while it is off.
+    pub fn developer_mark(&self) -> Option<String> {
+        let mode = self.ai_state.developer;
+        if !mode.on {
+            return None;
+        }
+        Some(if mode.ssh {
+            t!("developer.mark_ssh").into_owned()
+        } else {
+            t!("developer.mark").into_owned()
+        })
+    }
+
     /// Tells the workspace what is true of AI access right now: the page
     /// about AI shows it, and the sidebar says whether clients are
     /// connected. `now` is the time this state is of, in milliseconds
@@ -803,6 +821,10 @@ impl Workspace {
         let clients = state.clients.len();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_ai_clients(clients, cx));
+        // The mark of the developer mode is drawn by the workspace itself.
+        if self.ai_state.developer != state.developer {
+            cx.notify();
+        }
         self.ai_state = state.clone();
         self.ai_now = Some(now);
         if let Some((page, _)) = &self.ai {
@@ -4096,6 +4118,23 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_up))
             .on_action(cx.listener(Self::focus_down))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
+            .children(self.developer_mark().map(|mark| {
+                // While the developer mode is on, the top of the window says
+                // so, always in the same place.
+                div()
+                    .debug_selector(|| "developer-mark".into())
+                    .flex_shrink_0()
+                    .px(px(theme::PAD))
+                    .py(px(theme::PAD_SMALL))
+                    .border_b_1()
+                    .border_color(rgb(theme::LINE))
+                    .bg(rgb(theme::SURFACE_RAISED))
+                    .text_color(rgb(theme::TEXT))
+                    .font_family(theme::PROSE_FONT)
+                    .text_size(px(theme::PROSE_SIZE))
+                    .line_height(px(theme::PROSE_LINE))
+                    .child(mark)
+            }))
             .child(beside)
             .children(self.question_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {
