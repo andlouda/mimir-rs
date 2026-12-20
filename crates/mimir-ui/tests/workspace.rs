@@ -6130,3 +6130,38 @@ fn the_questions_about_a_session_name_the_session_and_the_profile(cx: &mut TestA
     // Ending is said for what it is.
     assert!(asked.contains("ends"), "{asked}");
 }
+
+#[gpui::test]
+fn the_sidebar_is_told_which_page_is_open_and_when_the_panes_are_back(cx: &mut TestAppContext) {
+    use mimir_ui::sidebar::PageKind;
+    let mut setup = open_two(cx);
+    let open_page = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).open_page()
+        })
+    };
+    assert_eq!(open_page(&mut setup), None);
+
+    // Each way to a page marks that page and no other.
+    for (event, page) in [
+        (SidebarEvent::SshRequested, PageKind::Ssh),
+        (SidebarEvent::VaultRequested, PageKind::Vault),
+        (SidebarEvent::AiRequested, PageKind::Ai),
+        (SidebarEvent::AuditRequested, PageKind::Audit),
+        (SidebarEvent::SettingsRequested, PageKind::Settings),
+    ] {
+        choose_in_sidebar(&mut setup, event);
+        assert_eq!(open_page(&mut setup), Some(page), "{page:?}");
+    }
+
+    // Escape leaves the page: the panes are back, and nothing is marked.
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert_eq!(open_page(&mut setup), None);
+
+    // A pane that is chosen takes the place of a page as well.
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+    assert_eq!(open_page(&mut setup), Some(PageKind::Audit));
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+    assert_eq!(open_page(&mut setup), None);
+}

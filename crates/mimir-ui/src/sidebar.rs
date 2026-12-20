@@ -95,6 +95,57 @@
 //!   and not to be chosen again, until the session leaves the list or the
 //!   user turns away. A key that is held down or a double click ends
 //!   nothing else and opens nothing.
+//!
+//! # The foot: the way to the pages
+//!
+//! Under the list stand the places of the program: the pages "SSH",
+//! "Vault", "AI", "Log" and "Settings". They are no lines of the list and
+//! do not look like any. The foot is a field divided by hairlines, the way
+//! the room of the panes is divided: each part of it stands for something
+//! that takes that room.
+//!
+//! ```text
+//! ├──────────┬───────────┤   the hairline under the list
+//! │▌SSH      │ Vault     │   the page that is open: a bar down its entry
+//! ├──────────┼───────────┤
+//! │ AI     2 │ Log       │   two AI clients are connected
+//! ├──────────┴───────────┤
+//! │ Settings             │
+//! └──────────────────────┘
+//! ```
+//!
+//! - **Every entry is the same field.** It is as high as a row of the
+//!   list and draws the hairline over itself, and the one at its left
+//!   where it stands in the right column. So the hairlines cost no room,
+//!   no pixel between two entries is dead to a click, and the hairline
+//!   under the list is the first row's own.
+//! - **Every word stays whole.** Two entries stand in a row only where the
+//!   words of both fit, in the language that is shown ([`foot_plan`]). The
+//!   hairline between the columns stands in the middle and gives way to
+//!   the side with the longer words. In a sidebar too narrow for that the
+//!   entries stand one under the other, and only a word that has no room
+//!   in a row of its own is cut, with the sign of a cut.
+//! - **The open page has a shape.** Its entry has a bar down its left
+//!   edge, in the colour of text. Colour comes second: the entry is picked
+//!   out and its word is bright, as the line of the active pane is. The
+//!   pointer brings that brightness to any entry, and never the bar.
+//! - **A number is a number.** How many AI clients are connected stands
+//!   behind "AI", plain and bright like the numbers in the list above. A
+//!   tile is a lamp here, and no lamp is lit for a client. The word for the
+//!   number follows where there is room. Room for the number is kept while
+//!   nobody is connected, so that the foot does not change its form when
+//!   the first client comes.
+//! - **Keys where all of them have room.** In a wide sidebar each entry
+//!   shows the keys that open its page, faint, each in its cap. Either
+//!   every entry that has keys shows them or none does, and never at the
+//!   cost of a word. The keys are read from the list of shortcuts.
+//! - **Quieter than the list, and lower than it was.** Three rows where
+//!   two entries stand in a row, five at most, hairlines included. Nothing
+//!   in it is lit.
+//! - **Resting on an entry asks for nothing.** A click asks the owner for
+//!   the page, once per press; the keyboard does not stop at the sidebar
+//!   on the way. Which page is open is the owner's to say
+//!   ([`Sidebar::set_open_page`]).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
@@ -108,6 +159,8 @@ use gpui::{
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
+use crate::page;
+use crate::shortcuts;
 use crate::theme::{
     AgentKind, AgentState, FAILED, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, RADIUS,
     ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
@@ -595,6 +648,252 @@ pub enum SidebarEvent {
     ConnectRequested { profile: String },
 }
 
+/// A page of the program that the foot of the sidebar leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageKind {
+    /// The SSH profiles.
+    Ssh,
+    /// The vault of secrets.
+    Vault,
+    /// What AI clients may do, and which are connected.
+    Ai,
+    /// The log.
+    Audit,
+    /// The settings.
+    Settings,
+}
+
+impl PageKind {
+    /// Every page, in the order the foot shows them.
+    pub const ALL: [PageKind; 5] = [
+        PageKind::Ssh,
+        PageKind::Vault,
+        PageKind::Ai,
+        PageKind::Audit,
+        PageKind::Settings,
+    ];
+
+    /// The place of the page in [`PageKind::ALL`].
+    const fn place(self) -> usize {
+        self as usize
+    }
+
+    /// What the page is called in the names for tests.
+    const fn tag(self) -> &'static str {
+        match self {
+            PageKind::Ssh => "ssh",
+            PageKind::Vault => "vault",
+            PageKind::Ai => "ai",
+            PageKind::Audit => "audit",
+            PageKind::Settings => "settings",
+        }
+    }
+
+    /// The name of its entry in the foot, for tests and for the frame.
+    const fn selector(self) -> &'static str {
+        match self {
+            PageKind::Ssh => "sidebar-ssh",
+            PageKind::Vault => "sidebar-vault",
+            PageKind::Ai => "sidebar-ai",
+            PageKind::Audit => "sidebar-audit",
+            PageKind::Settings => "sidebar-settings",
+        }
+    }
+
+    /// The translation key of what its entry says.
+    const fn name_key(self) -> &'static str {
+        match self {
+            PageKind::Ssh => "sidebar.ssh",
+            PageKind::Vault => "sidebar.vault",
+            PageKind::Ai => "sidebar.ai",
+            PageKind::Audit => "sidebar.audit",
+            PageKind::Settings => "sidebar.settings",
+        }
+    }
+
+    /// What a click on its entry asks of the owner.
+    fn event(self) -> SidebarEvent {
+        match self {
+            PageKind::Ssh => SidebarEvent::SshRequested,
+            PageKind::Vault => SidebarEvent::VaultRequested,
+            PageKind::Ai => SidebarEvent::AiRequested,
+            PageKind::Audit => SidebarEvent::AuditRequested,
+            PageKind::Settings => SidebarEvent::SettingsRequested,
+        }
+    }
+
+    /// The keys that open the page, as GPUI writes them. They are written
+    /// down once, in the list of shortcuts, and found there by what they
+    /// do.
+    fn keys(self) -> Option<&'static str> {
+        let does = match self {
+            PageKind::Ssh => "keys.open_ssh",
+            PageKind::Vault => "keys.open_vault",
+            PageKind::Audit => "keys.open_audit",
+            PageKind::Settings => "keys.open_settings",
+            // No key opens the page about AI.
+            PageKind::Ai => return None,
+        };
+        shortcuts::all()
+            .iter()
+            .find(|shortcut| shortcut.label == does)
+            .map(|shortcut| shortcut.keys)
+    }
+}
+
+/// What the foot says: what every page is called, the keys that open it as
+/// a user reads them, and the word for the number of AI clients. The plan
+/// of the foot is made from these, so that it holds in every language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FootTexts {
+    /// By the place of the page in [`PageKind::ALL`], like the keys.
+    names: [String; 5],
+    keys: [Option<String>; 5],
+    connected: String,
+}
+
+impl FootTexts {
+    /// In the language of the interface.
+    pub fn shown() -> Self {
+        Self::with(|key| t!(key).into_owned(), shortcuts::display)
+    }
+
+    /// In a given language, whatever the language of the interface is. For
+    /// tests and tools.
+    pub fn in_language(locale: &str) -> Self {
+        Self::with(
+            |key| t!(key, locale = locale).into_owned(),
+            |keys| shortcuts::display_in(keys, locale),
+        )
+    }
+
+    /// `text` looks up the text of a translation key, `written` writes keys
+    /// for the user.
+    fn with(text: impl Fn(&str) -> String, written: impl Fn(&str) -> String + Copy) -> Self {
+        Self {
+            names: PageKind::ALL.map(|page| text(page.name_key())),
+            keys: PageKind::ALL.map(|page| page.keys().map(written)),
+            connected: text("sidebar.ai_clients_connected"),
+        }
+    }
+
+    /// What the entry of a page says.
+    pub fn name(&self, page: PageKind) -> &str {
+        &self.names[page.place()]
+    }
+
+    /// The keys that open a page, e.g. "Ctrl+Shift+S". `None` for a page
+    /// no key opens.
+    pub fn key(&self, page: PageKind) -> Option<&str> {
+        self.keys[page.place()].as_deref()
+    }
+
+    /// The word that follows the number of AI clients: "connected".
+    pub fn connected(&self) -> &str {
+        &self.connected
+    }
+}
+
+/// One cell of the terminal's type in pixels, as the plan of the foot
+/// counts it: half a step of indentation. That is a little more than the
+/// typeface takes, so that what is counted to fit does fit.
+const CELL: f32 = INDENT / 2.;
+/// A cell of the small type.
+const CELL_SMALL: f32 = CELL * TEXT_SMALL / TEXT_SIZE;
+/// How wide the bar is that marks the entry of the open page: wider than a
+/// hairline, so that it is not taken for one.
+const OPEN_BAR: f32 = 3.;
+/// How high the cap of a key is in the foot, and how wide at least: a line
+/// of text and its frame, as on the pages.
+const CAP: f32 = TEXT_LINE + 2. * OUTLINE;
+
+/// How the foot is laid out in a sidebar of some width, see [`foot_plan`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FootPlan {
+    /// How wide the left column is, in pixels, where two entries stand in
+    /// a row. `None` where the entries stand one under the other.
+    pub left: Option<f32>,
+    /// Whether the entries show the keys that open their pages.
+    pub keys: bool,
+    /// Whether the word for it follows the number of AI clients.
+    pub word: bool,
+}
+
+/// Lays the foot out for a sidebar this wide, from what it has to say.
+///
+/// Two entries stand in a row where the words of both stay whole: SSH and
+/// the vault, AI and the log, and the settings in a row of their own, which
+/// the longest word needs in German anyway. The hairline between the
+/// columns stands in the middle if both sides have room, and as far to the
+/// left as the right side needs otherwise. Keys are shown only if every
+/// entry that has some has room for them beside its word.
+///
+/// Widths are counted in cells of the terminal's type, not measured: the
+/// foot is set in that type alone. Should another typeface stand in for it,
+/// a word that then has no room ends with the sign of a cut.
+pub fn foot_plan(width: f32, texts: &FootTexts, ai_clients: usize) -> FootPlan {
+    // The hairline at the edge of the sidebar is not room of the foot.
+    let room = width - GAP;
+    let whole = |page: PageKind| whole_width(texts, page, ai_clients).ceil();
+    let left_least = whole(PageKind::Ssh).max(whole(PageKind::Ai));
+    let right_least = whole(PageKind::Vault).max(whole(PageKind::Audit));
+    // The most the left column can take with the words of the right one
+    // still whole behind the hairline between them, which the right entry
+    // draws inside its own width. In whole pixels, as it is painted.
+    let left_most = (room - GAP - right_least).floor();
+    let left =
+        (left_least <= left_most).then(|| ((room - GAP) / 2.).floor().clamp(left_least, left_most));
+    let cell = |page: PageKind| match (left, page) {
+        (None, _) | (Some(_), PageKind::Settings) => room,
+        (Some(left), PageKind::Ssh | PageKind::Ai) => left,
+        (Some(left), PageKind::Vault | PageKind::Audit) => room - GAP - left,
+    };
+    let keys = PageKind::ALL.into_iter().all(|page| {
+        texts
+            .key(page)
+            .is_none_or(|shortcut| whole(page) + PAD + keys_width(shortcut) <= cell(page))
+    });
+    let word = ai_clients > 0
+        && whole(PageKind::Ai) + PAD_SMALL + cells(texts.connected()) * CELL_SMALL
+            <= cell(PageKind::Ai);
+    FootPlan { left, keys, word }
+}
+
+/// How many cells a text takes.
+fn cells(text: &str) -> f32 {
+    text.chars().count() as f32
+}
+
+/// How wide an entry has to be to show its word whole: the word and the
+/// room around it, and for AI the number of its clients behind the word.
+fn whole_width(texts: &FootTexts, page: PageKind, ai_clients: usize) -> f32 {
+    let word = cells(texts.name(page)) * CELL;
+    let behind = match page {
+        PageKind::Ai => PAD + count_width(ai_clients),
+        PageKind::Ssh | PageKind::Vault | PageKind::Audit | PageKind::Settings => 0.,
+    };
+    2. * PAD + word + behind
+}
+
+/// How wide the number of AI clients is. Room for one digit is kept while
+/// nobody is connected: the foot must not change its form at the moment
+/// the first client comes.
+fn count_width(ai_clients: usize) -> f32 {
+    cells(&ai_clients.max(1).to_string()) * CELL_SMALL
+}
+
+/// How wide the keys of a shortcut are in their caps, as [`key_hint`]
+/// builds them.
+fn keys_width(shortcut: &str) -> f32 {
+    let caps = page::key_pieces(shortcut);
+    let between = caps.len().saturating_sub(1) as f32 * PAD_SMALL;
+    let caps: f32 = caps
+        .iter()
+        .map(|key| (cells(key) * CELL_SMALL + 2. * (PAD_SMALL + OUTLINE)).max(CAP))
+        .sum();
+    caps + between
+}
+
 /// The mark of a pane that is minimised: a stroke on the ground line.
 const MINIMIZED_MARK: &str = "\u{2581}";
 /// The name of the program, the same in every language.
@@ -639,6 +938,8 @@ fn brand_row() -> Div {
 pub struct Sidebar {
     /// How many AI clients are connected right now.
     ai_clients: usize,
+    /// The page that is shown in the place of the panes, as the owner says.
+    open_page: Option<PageKind>,
     overview: Overview,
     folded: Folded,
     /// The pane that has the keyboard in the workspace.
@@ -668,6 +969,7 @@ impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             ai_clients: 0,
+            open_page: None,
             overview: Overview::default(),
             folded: Folded::default(),
             active: None,
@@ -698,9 +1000,8 @@ impl Sidebar {
         self.width
     }
 
-    /// Makes the sidebar this wide. Its owner knows how much room there is.
     /// Tells the sidebar how many AI clients are connected right now. Its
-    /// row for the page about AI says so, so that it is seen while the
+    /// entry for the page about AI says so, so that it is seen while the
     /// page is closed.
     pub fn set_ai_clients(&mut self, clients: usize, cx: &mut Context<Self>) {
         if self.ai_clients != clients {
@@ -709,7 +1010,9 @@ impl Sidebar {
         }
     }
 
-    /// What the row for the page about AI says.
+    /// What the entry for the page about AI says, in one text: its word,
+    /// and how many clients are connected. The foot shows the same as a
+    /// word and a number; this is for whoever has to say it in a sentence.
     pub fn ai_label(&self) -> String {
         match self.ai_clients {
             0 => t!("sidebar.ai").into_owned(),
@@ -717,6 +1020,22 @@ impl Sidebar {
         }
     }
 
+    /// Which page is shown in the place of the panes; `None` if the
+    /// panes are. The foot marks the entry of that page. The sidebar does
+    /// not conclude it from a click: the owner decides what a click opens.
+    pub fn set_open_page(&mut self, page: Option<PageKind>, cx: &mut Context<Self>) {
+        if self.open_page != page {
+            self.open_page = page;
+            cx.notify();
+        }
+    }
+
+    /// The page the foot marks as open.
+    pub fn open_page(&self) -> Option<PageKind> {
+        self.open_page
+    }
+
+    /// Makes the sidebar this wide. Its owner knows how much room there is.
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if self.width != width {
             self.width = width;
@@ -1093,24 +1412,75 @@ impl Sidebar {
             })
     }
 
-    /// A row at the bottom of the sidebar that leads to a page.
-    fn page_row(
-        selector: &'static str,
-        label: String,
-        event: SidebarEvent,
+    /// The foot of the sidebar: the way to the pages, laid out as
+    /// [`foot_plan`] says for the width the sidebar has.
+    fn foot(&self, cx: &mut Context<Self>) -> Div {
+        let texts = FootTexts::shown();
+        let plan = foot_plan(self.width, &texts, self.ai_clients);
+        let [ssh, vault, ai, audit, settings] =
+            PageKind::ALL.map(|page| self.page_entry(page, &texts, plan, cx));
+        let foot = div()
+            .debug_selector(|| "sidebar-foot".into())
+            .flex_none()
+            .flex()
+            .flex_col();
+        match plan.left {
+            // One under the other, each as wide as the sidebar: five rows,
+            // which is all the foot may take.
+            None => foot.children([ssh, vault, ai, audit, settings]),
+            Some(left) => foot
+                .child(foot_row(left, ssh, vault))
+                .child(foot_row(left, ai, audit))
+                .child(settings),
+        }
+    }
+
+    /// One entry of the foot: the way to a page. It is as high as a row
+    /// and as wide as whoever places it lets it be.
+    fn page_entry(
+        &self,
+        page: PageKind,
+        texts: &FootTexts,
+        plan: FootPlan,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        div()
+        let selector = page.selector();
+        let tag = page.tag();
+        let open = self.open_page == Some(page);
+        let event = page.event();
+        // The word gives way last, and then it ends with the sign of a cut.
+        let name = div()
+            .debug_selector(move || format!("sidebar-foot-name-{tag}"))
+            .min_w_0()
+            .truncate()
+            .child(texts.name(page).to_owned());
+        // The id lets the entry repaint when the pointer comes or goes.
+        let entry = div()
             .id(selector)
             .debug_selector(move || selector.into())
+            .relative()
             .h(px(ROW_HEIGHT))
             .flex_none()
             .px(px(PAD))
             .flex()
             .items_center()
+            .gap(px(PAD))
+            .overflow_hidden()
+            // The hairline over the entry is the entry's own, inside its
+            // row: the foot is divided and no pixel higher for it.
+            .border_t_1()
+            .border_color(rgb(LINE))
             .text_color(rgb(TEXT_MUTED))
-            .hover(|row| row.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-            .child(div().min_w_0().truncate().child(label))
+            // The pointer brings the brightness of the open page, never
+            // its bar.
+            .hover(|entry| entry.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .when(open, |entry| {
+                entry
+                    .bg(rgb(SURFACE_RAISED))
+                    .text_color(rgb(TEXT))
+                    .child(open_bar())
+            })
+            .child(name)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _, window, cx| {
@@ -1119,7 +1489,31 @@ impl Sidebar {
                     window.prevent_default();
                     cx.emit(event.clone());
                 }),
-            )
+            );
+        match page {
+            // The number is never cut: beside it the word gives way.
+            PageKind::Ai => {
+                let word = plan.word.then(|| texts.connected().to_owned());
+                entry
+                    .justify_between()
+                    .children(ai_count(self.ai_clients, word))
+            }
+            PageKind::Ssh | PageKind::Vault | PageKind::Audit | PageKind::Settings => {
+                let keys = texts.key(page).filter(|_| plan.keys);
+                // The keys stand at the end of the entry, in the room the
+                // word leaves. Should that room be less than was counted,
+                // they are what is hidden, never the word.
+                entry.children(keys.map(|keys| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .justify_end()
+                        .child(key_hint(tag, keys))
+                }))
+            }
+        }
     }
 
     /// One line of the list.
@@ -1455,6 +1849,97 @@ fn outline(on_cursor: bool) -> Hsla {
     }
 }
 
+/// A row of the foot with two entries: the first as wide as the left
+/// column, the second in the room that is left, behind a hairline of its
+/// own.
+fn foot_row(left: f32, first: Stateful<Div>, second: Stateful<Div>) -> Div {
+    div()
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .flex()
+        .child(first.w(px(left)))
+        .child(second.flex_1().min_w_0().border_l_1())
+}
+
+/// The mark of the page that is open: a bar down the left edge of its
+/// entry, inside its hairlines, in the colour of text. It is a shape of
+/// its own, so that the open page is told from the entry under the
+/// pointer, which is as bright, and without telling shades apart. It takes
+/// no room: the word stays where it is when a page opens.
+fn open_bar() -> Div {
+    div()
+        .debug_selector(|| "sidebar-foot-open".into())
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w(px(OPEN_BAR))
+        .bg(rgb(TEXT))
+}
+
+/// How many AI clients are connected, for the end of the entry for AI:
+/// nothing while there are none. The number is plain and bright, as the
+/// numbers in the list are; a tile would be a lamp, and no lamp is lit for
+/// a client. The word for the number follows where the plan found room for
+/// it. Neither is ever cut short.
+fn ai_count(clients: usize, word: Option<String>) -> Option<Div> {
+    if clients == 0 {
+        return None;
+    }
+    let number = div()
+        .debug_selector(move || format!("sidebar-foot-count-{clients}"))
+        .flex_none()
+        .text_color(rgb(TEXT))
+        .child(clients.to_string());
+    let word = word.map(|word| {
+        div()
+            .debug_selector(|| "sidebar-foot-count-word".into())
+            .flex_none()
+            .text_color(rgb(TEXT_MUTED))
+            .child(word)
+    });
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(PAD_SMALL))
+            .whitespace_nowrap()
+            .text_size(px(TEXT_SMALL))
+            .child(number)
+            .children(word),
+    )
+}
+
+/// The keys that open a page, each in its cap as the pages show keys, but
+/// small and faint: they stand beside a word and are read once.
+fn key_hint(tag: &'static str, shortcut: &str) -> Div {
+    let caps = page::key_pieces(shortcut).into_iter().map(|key| {
+        div()
+            .h(px(CAP))
+            .min_w(px(CAP))
+            .flex_none()
+            .px(px(PAD_SMALL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded(px(RADIUS))
+            .whitespace_nowrap()
+            .child(key)
+    });
+    div()
+        .debug_selector(move || format!("sidebar-foot-keys-{tag}"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(PAD_SMALL))
+        .text_size(px(TEXT_SMALL))
+        .text_color(rgb(TEXT_FAINT))
+        .children(caps)
+}
+
 /// The mark and the label of a pane. A state that lights a lamp makes the
 /// two a lit tile; the other states only differ in their mark and in how
 /// bright they are.
@@ -1617,6 +2102,7 @@ impl Render for Sidebar {
             rows.push(self.line_row(index, line, on_cursor, cx));
         }
         let lamp = Self::lamp_row(waiting, cursor == Some(Target::Lamp), cx);
+        let foot = self.foot(cx);
 
         div()
             .debug_selector(|| "sidebar".into())
@@ -1660,36 +2146,8 @@ impl Render for Sidebar {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
-            .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
-            .child(Self::page_row(
-                "sidebar-ssh",
-                t!("sidebar.ssh").into_owned(),
-                SidebarEvent::SshRequested,
-                cx,
-            ))
-            .child(Self::page_row(
-                "sidebar-vault",
-                t!("sidebar.vault").into_owned(),
-                SidebarEvent::VaultRequested,
-                cx,
-            ))
-            .child(Self::page_row(
-                "sidebar-ai",
-                self.ai_label(),
-                SidebarEvent::AiRequested,
-                cx,
-            ))
-            .child(Self::page_row(
-                "sidebar-audit",
-                t!("sidebar.audit").into_owned(),
-                SidebarEvent::AuditRequested,
-                cx,
-            ))
-            .child(Self::page_row(
-                "sidebar-settings",
-                t!("sidebar.settings").into_owned(),
-                SidebarEvent::SettingsRequested,
-                cx,
-            ))
+            // The hairline under the list is the foot's own: its first row
+            // draws it.
+            .child(foot)
     }
 }

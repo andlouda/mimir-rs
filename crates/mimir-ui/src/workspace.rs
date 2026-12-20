@@ -33,7 +33,7 @@ use crate::client::CoreClient;
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{
-    self, AgentRow, DirectoryGroup, HostGroup, Overview, ProfileRow, SessionRow, Sidebar,
+    self, AgentRow, DirectoryGroup, HostGroup, Overview, PageKind, ProfileRow, SessionRow, Sidebar,
     SidebarEvent,
 };
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
@@ -1408,6 +1408,7 @@ impl Workspace {
                 },
             );
             self.settings = Some((page, closed));
+            self.tell_open_page(cx);
         }
         // Nothing the pointer held in the panes is there any more.
         self.drag = None;
@@ -1450,6 +1451,7 @@ impl Workspace {
                     }
                 });
             self.ai = Some((page, closed));
+            self.tell_open_page(cx);
             // What the page shows may be old: its owner is asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::LogRequested));
         }
@@ -1475,7 +1477,28 @@ impl Workspace {
             Some(active) => self.activate(active, window, cx),
             None => self.focus_handle.focus(window, cx),
         }
+        self.tell_open_page(cx);
         cx.notify();
+    }
+
+    /// Tells the sidebar which page stands in the place of the panes, so
+    /// that its foot can show where the user is.
+    fn tell_open_page(&mut self, cx: &mut Context<Self>) {
+        let page = if self.settings.is_some() {
+            Some(PageKind::Settings)
+        } else if self.ai.is_some() {
+            Some(PageKind::Ai)
+        } else if self.vault.is_some() {
+            Some(PageKind::Vault)
+        } else if self.ssh_shown {
+            Some(PageKind::Ssh)
+        } else if self.audit_shown {
+            Some(PageKind::Audit)
+        } else {
+            None
+        };
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_open_page(page, cx));
     }
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -1509,6 +1532,7 @@ impl Workspace {
             let page = cx.new(|cx| VaultPage::new(view, cx));
             let events = cx.subscribe_in(&page, window, Self::handle_vault_event);
             self.vault = Some((page, events));
+            self.tell_open_page(cx);
         }
         self.drag = None;
         self.hovered = None;
@@ -1633,6 +1657,7 @@ impl Workspace {
             self.audit = Some((page, events));
         }
         self.audit_shown = true;
+        self.tell_open_page(cx);
         self.drag = None;
         self.hovered = None;
         if let Some((page, _)) = &self.audit {
@@ -1656,6 +1681,7 @@ impl Workspace {
             self.ssh = Some((page, events));
         }
         self.ssh_shown = true;
+        self.tell_open_page(cx);
         self.drag = None;
         self.hovered = None;
         if let Some((page, _)) = &self.ssh {
@@ -2605,6 +2631,8 @@ impl Workspace {
             sidebar.set_overview(overview, cx);
             sidebar.set_active(active, cx);
         });
+        // A pane that got the keyboard has taken the place of a page.
+        self.tell_open_page(cx);
     }
 
     fn handle_sidebar_event(

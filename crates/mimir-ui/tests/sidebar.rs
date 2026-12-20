@@ -1,6 +1,7 @@
 //! The sidebar: agents by host and directory, the lamp that says who waits,
 //! folding, the keyboard in the list, the sessions that run without a pane,
-//! and the SSH profiles nothing of which is open.
+//! the SSH profiles nothing of which is open, and the foot that leads to
+//! the pages.
 //!
 //! What the sidebar paints is read from the frame: a lit lamp, the picked-out
 //! line and the outline of the cursor are rectangles in a colour of the
@@ -12,16 +13,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    point, px, Bounds, Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent, Pixels,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
+    point, px, size, Bounds, Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
 use mimir_proto::PaneId;
 use mimir_ui::sidebar::{
-    self, format_duration, lamp_text, session_tail, visible_lines, waiting_count,
-    without_pane_text, AgentRow, DirectoryGroup, Folded, HostGroup, Line, Overview, ProfileRow,
-    SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall, PROFILE_MARK,
+    self, foot_plan, format_duration, lamp_text, session_tail, visible_lines, waiting_count,
+    without_pane_text, AgentRow, DirectoryGroup, Folded, FootTexts, HostGroup, Line, Overview,
+    PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall, PROFILE_MARK,
 };
-use mimir_ui::theme::{AgentKind, AgentState, FAILED, SURFACE_RAISED, TEXT, WAITING};
+use mimir_ui::theme::{
+    AgentKind, AgentState, FAILED, GAP, LINE, PAD, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+    SURFACE_RAISED, TEXT, WAITING,
+};
 
 /// A pane with an agent in the given state.
 fn agent(pane: u64, label: &str, state: AgentState) -> AgentRow {
@@ -1262,11 +1266,11 @@ fn the_sidebar_ends_with_the_way_to_the_settings(cx: &mut TestAppContext) {
 
     let row = cx
         .debug_bounds("sidebar-settings")
-        .expect("the row for the settings was painted");
+        .expect("the entry for the settings was painted");
 
     // The last row of the sidebar, below the list and not part of it.
     assert!(near(row.bottom(), room.bottom()));
-    assert_eq!(row.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+    assert_eq!(row.size.height, px(ROW_HEIGHT));
     let in_the_list = line_row(cx, 10).center();
     cx.simulate_event(ScrollEvent {
         position: in_the_list,
@@ -1285,18 +1289,17 @@ fn the_way_to_the_page_about_ai_stands_above_the_settings(cx: &mut TestAppContex
 
     let ai = cx
         .debug_bounds("sidebar-ai")
-        .expect("the row for the page about AI was painted");
+        .expect("the entry for the page about AI was painted");
     let settings = cx
         .debug_bounds("sidebar-settings")
-        .expect("the row for the settings was painted");
+        .expect("the entry for the settings was painted");
 
-    // Above the settings, with the row for the log between the two (the
-    // user asked for that row on 19 December 2026).
-    assert!(near(
-        ai.bottom() + px(mimir_ui::theme::ROW_HEIGHT),
-        settings.top()
-    ));
-    assert_eq!(ai.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+    // In the row above the settings. The entry for the log (the user asked
+    // for it on 19 December 2026) is no row between the two any more: it
+    // stands beside AI.
+    assert!(near(ai.bottom(), settings.top()));
+    assert!(near(ai.left(), settings.left()));
+    assert_eq!(ai.size.height, px(ROW_HEIGHT));
 
     click(cx, ai);
     assert_eq!(*events.borrow(), [SidebarEvent::AiRequested]);
@@ -1339,26 +1342,30 @@ fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_way_to_the_ssh_profiles_stands_above_the_vault_and_the_page_about_ai(
+fn the_way_to_the_ssh_profiles_begins_the_foot_with_the_vault_beside_it_and_ai_below(
     cx: &mut TestAppContext,
 ) {
     let (_sidebar, cx, events) = open(cx, overview());
 
     let ssh = cx
         .debug_bounds("sidebar-ssh")
-        .expect("the row for SSH was painted");
+        .expect("the entry for SSH was painted");
     let ai = cx
         .debug_bounds("sidebar-ai")
-        .expect("the row for the page about AI was painted");
+        .expect("the entry for the page about AI was painted");
 
-    // The vault stands between them: its secrets belong to the profiles.
+    // The vault stands beside the profiles: its secrets belong to them.
+    // The page about AI follows in the row under the two.
     let vault = cx
         .debug_bounds("sidebar-vault")
-        .expect("the row for the vault was painted");
-    assert!(near(ssh.bottom(), vault.top()));
+        .expect("the entry for the vault was painted");
+    assert!(near(vault.top(), ssh.top()));
+    assert!(near(ssh.right(), vault.left()));
+    assert!(near(ssh.bottom(), ai.top()));
     assert!(near(vault.bottom(), ai.top()));
-    assert_eq!(ssh.size.height, px(mimir_ui::theme::ROW_HEIGHT));
-    assert_eq!(vault.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+    assert!(near(ai.left(), ssh.left()));
+    assert_eq!(ssh.size.height, px(ROW_HEIGHT));
+    assert_eq!(vault.size.height, px(ROW_HEIGHT));
 
     click(cx, ssh);
     assert_eq!(*events.borrow(), [SidebarEvent::SshRequested]);
@@ -1368,19 +1375,22 @@ fn the_way_to_the_ssh_profiles_stands_above_the_vault_and_the_page_about_ai(
 }
 
 #[gpui::test]
-fn the_way_to_the_log_stands_between_ai_and_the_settings(cx: &mut TestAppContext) {
+fn the_way_to_the_log_stands_behind_ai_and_before_the_settings(cx: &mut TestAppContext) {
     let (_sidebar, cx, events) = open(cx, overview());
 
-    let ai = cx.debug_bounds("sidebar-ai").expect("the row for AI");
+    let ai = cx.debug_bounds("sidebar-ai").expect("the entry for AI");
     let log = cx
         .debug_bounds("sidebar-audit")
-        .expect("the row for the log was painted");
+        .expect("the entry for the log was painted");
     let settings = cx
         .debug_bounds("sidebar-settings")
-        .expect("the row for the settings");
+        .expect("the entry for the settings");
 
-    assert!(near(ai.bottom(), log.top()));
+    // Beside AI in its row, and the settings in the row that follows.
+    assert!(near(log.top(), ai.top()));
+    assert!(near(ai.right(), log.left()));
     assert!(near(log.bottom(), settings.top()));
+    assert_eq!(log.size.height, px(ROW_HEIGHT));
 
     click(cx, log);
     assert_eq!(*events.borrow(), [SidebarEvent::AuditRequested]);
@@ -2926,4 +2936,996 @@ fn with_the_sidebar_at_its_smallest_such_a_line_still_paints_inside_it(cx: &mut 
     // And a click on it still connects.
     click(cx, row);
     assert_eq!(*events.borrow(), [connect_requested(BACKUP)]);
+}
+
+// The foot: the way to the pages of the program. At the usual width of the
+// sidebar two entries stand in a row, and hairlines divide them:
+//
+//   -----------+-----------
+//   SSH        | Vault
+//   -----------+-----------
+//   AI       2 | Log          two AI clients are connected
+//   -----------+-----------
+//   Settings
+//
+// Every entry is as high as a row of the list and draws the hairline over
+// itself inside that row, and the one at its left where it stands in the
+// right column. In a sidebar too narrow for the words of two entries in a
+// row, the five stand one under the other. The interface of these tests is
+// in English; what holds for German words is read from the plan of the
+// foot.
+
+/// The pages in the order the foot shows them, each with the name of its
+/// entry in the frame and with what a click on that entry asks for.
+fn pages() -> [(PageKind, &'static str, SidebarEvent); 5] {
+    [
+        (PageKind::Ssh, "sidebar-ssh", SidebarEvent::SshRequested),
+        (
+            PageKind::Vault,
+            "sidebar-vault",
+            SidebarEvent::VaultRequested,
+        ),
+        (PageKind::Ai, "sidebar-ai", SidebarEvent::AiRequested),
+        (
+            PageKind::Audit,
+            "sidebar-audit",
+            SidebarEvent::AuditRequested,
+        ),
+        (
+            PageKind::Settings,
+            "sidebar-settings",
+            SidebarEvent::SettingsRequested,
+        ),
+    ]
+}
+
+/// The names of the entries in the order of `pages`.
+fn names() -> [&'static str; 5] {
+    pages().map(|(_, selector, _)| selector)
+}
+
+/// What the terminal's typeface takes for a character at the size of
+/// chrome, in pixels, as measured (docs/PROBE-RESULTS.md).
+const ADVANCE: f32 = 8.43;
+
+/// Where the foot as a whole was painted.
+fn foot(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds("sidebar-foot")
+        .expect("the foot was painted")
+}
+
+/// Where the entry of the foot with this name was painted.
+fn entry(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("the foot has no entry {selector}"))
+}
+
+/// Where the five entries were painted, in the order of `pages`.
+fn entries(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 5] {
+    names().map(|selector| entry(cx, selector))
+}
+
+/// Where a part of an entry was painted, if it was: its "name", or the
+/// "keys" that open its page.
+fn entry_part(cx: &mut VisualTestContext, part: &str, selector: &str) -> Option<Bounds<Pixels>> {
+    let tag = selector.trim_start_matches("sidebar-");
+    named(cx, format!("sidebar-foot-{part}-{tag}"))
+}
+
+/// Where the entry for AI says that so many clients are connected, if it
+/// says so.
+fn clients_at(cx: &mut VisualTestContext, clients: usize) -> Option<Bounds<Pixels>> {
+    named(cx, format!("sidebar-foot-count-{clients}"))
+}
+
+/// Where the word for that number was painted, if it was.
+fn clients_word(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds("sidebar-foot-count-word")
+}
+
+/// Where the open page is marked, if one is.
+fn open_mark(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds("sidebar-foot-open")
+}
+
+/// Makes the sidebar this wide, as its owner does when its edge is dragged.
+fn set_width(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext, width: f32) {
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(width, cx));
+}
+
+/// Says which page is shown in the place of the panes, as the owner of the
+/// sidebar does.
+fn show_page(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext, page: Option<PageKind>) {
+    sidebar.update(cx, |sidebar, cx| sidebar.set_open_page(page, cx));
+}
+
+fn open_page(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Option<PageKind> {
+    sidebar.read_with(cx, |sidebar, _| sidebar.open_page())
+}
+
+/// Says how many AI clients are connected, as the owner of the sidebar does.
+fn set_clients(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext, clients: usize) {
+    sidebar.update(cx, |sidebar, cx| sidebar.set_ai_clients(clients, cx));
+}
+
+/// The names of the entries in the order they are read: row after row, and
+/// in a row from the left.
+fn read_order(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    let mut found: Vec<(f32, f32, &'static str)> = names()
+        .into_iter()
+        .map(|selector| {
+            let at = entry(cx, selector);
+            (f32::from(at.top()), f32::from(at.left()), selector)
+        })
+        .collect();
+    found.sort_by(|one, other| one.0.total_cmp(&other.0).then(one.1.total_cmp(&other.1)));
+    found.into_iter().map(|(_, _, selector)| selector).collect()
+}
+
+/// Whether two things were painted in the same place, but for rounding.
+fn same(one: Bounds<Pixels>, other: Bounds<Pixels>) -> bool {
+    near(one.left(), other.left())
+        && near(one.top(), other.top())
+        && near(one.right(), other.right())
+        && near(one.bottom(), other.bottom())
+}
+
+/// Every rectangle of the frame in a colour of the theme that is inside
+/// the foot.
+fn painted_in_foot(cx: &mut VisualTestContext, colour: u32) -> Vec<Bounds<Pixels>> {
+    let whole = foot(cx);
+    painted(cx, colour)
+        .into_iter()
+        .filter(|quad| inside(*quad, whole))
+        .collect()
+}
+
+/// Every rectangle of the frame in a colour of the theme as far as it
+/// shows, in logical pixels: what is left of it in the element that holds
+/// it.
+fn shown_painted(cx: &mut VisualTestContext, colour: u32) -> Vec<Bounds<Pixels>> {
+    let colour: Hsla = gpui::rgb(colour).into();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| {
+                quad.background.as_solid() == Some(colour) || quad.border_color == colour
+            })
+            .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            .filter(|shown| shown.size.width.0 > 0. && shown.size.height.0 > 0.)
+            .map(|shown| shown.map(|value| Pixels::from(value.0 / scale)))
+            .collect()
+    })
+}
+
+/// How thick the hairlines are that something draws at its own edges, in
+/// logical pixels: over it, at its right, under it and at its left. `None`
+/// if it draws none.
+fn hairlines(cx: &mut VisualTestContext, of: Bounds<Pixels>) -> Option<[f32; 4]> {
+    let colour: Hsla = gpui::rgb(LINE).into();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let unscaled =
+            |bounds: Bounds<gpui::ScaledPixels>| bounds.map(|value| Pixels::from(value.0 / scale));
+        // GPUI paints a border that is not the same on every side as one
+        // quad for each side: a quad of the whole element in the colour of
+        // the border, cut down to the strip of that side. What is left of
+        // each such quad says which side it is and how thick.
+        let strips: Vec<Bounds<Pixels>> = window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.border_color == colour)
+            .filter(|quad| same(unscaled(quad.bounds), of))
+            .map(|quad| unscaled(quad.bounds.intersect(&quad.content_mask.bounds)))
+            .collect();
+        if strips.is_empty() {
+            return None;
+        }
+        let mut found = [0_f32; 4];
+        for strip in strips {
+            let (wide, high) = (strip.size.width, strip.size.height);
+            let across = near(wide, of.size.width);
+            let down = high > of.size.height / 2.;
+            if across && !down && near(strip.top(), of.top()) {
+                found[0] = f32::from(high);
+            } else if across && !down && near(strip.bottom(), of.bottom()) {
+                found[2] = f32::from(high);
+            } else if !across && near(strip.left(), of.left()) {
+                found[3] = f32::from(wide);
+            } else if !across && near(strip.right(), of.right()) {
+                found[1] = f32::from(wide);
+            }
+        }
+        Some(found)
+    })
+}
+
+/// Holds that an entry draws the hairline over itself, the one at its left
+/// if it stands in the right column, and no other.
+fn assert_hairlines(cx: &mut VisualTestContext, selector: &'static str, at_left: bool) {
+    let own = entry(cx, selector);
+    let found = hairlines(cx, own).unwrap_or_else(|| panic!("{selector} draws no hairline"));
+    let at_left = if at_left { GAP } else { 0. };
+    assert_eq!(found, [GAP, 0., 0., at_left], "{selector}");
+}
+
+/// Holds that no entry of the foot is marked as open: there is no bar,
+/// nothing in the foot is in the colour of text, and no entry is picked
+/// out.
+fn assert_unmarked(cx: &mut VisualTestContext) {
+    assert_eq!(open_mark(cx), None);
+    let bright = painted_in_foot(cx, TEXT);
+    assert!(bright.is_empty(), "{bright:?}");
+    for selector in names() {
+        let own = entry(cx, selector);
+        assert!(
+            !covered(cx, SURFACE_RAISED, own),
+            "{selector} is picked out"
+        );
+    }
+}
+
+/// Holds that the foot and everything in it are inside the sidebar, every
+/// part inside its entry and no part on another, and that no rectangle the
+/// foot paints shows beside the sidebar.
+fn assert_foot_inside(cx: &mut VisualTestContext, room: Bounds<Pixels>) {
+    let whole = foot(cx);
+    assert!(inside(whole, room), "{whole:?} in {room:?}");
+    for selector in names() {
+        let own = entry(cx, selector);
+        assert!(inside(own, whole), "{selector}: {own:?} in {whole:?}");
+        let name =
+            entry_part(cx, "name", selector).unwrap_or_else(|| panic!("{selector} has no word"));
+        assert!(inside(name, own), "{selector}: {name:?} in {own:?}");
+        if let Some(keys) = entry_part(cx, "keys", selector) {
+            assert!(inside(keys, own), "{selector}: {keys:?} in {own:?}");
+            assert!(
+                keys.left() >= name.right(),
+                "{selector}: {keys:?} behind {name:?}"
+            );
+        }
+    }
+    // What stands behind "AI": the number of clients and the word for it.
+    let ai = entry(cx, "sidebar-ai");
+    let name = entry_part(cx, "name", "sidebar-ai").expect("the word of the entry for AI");
+    let number = (1..=12).find_map(|clients| clients_at(cx, clients));
+    for found in [number, clients_word(cx)].into_iter().flatten() {
+        assert!(inside(found, ai), "{found:?} in {ai:?}");
+        assert!(found.left() >= name.right(), "{found:?} behind {name:?}");
+    }
+    if let Some(bar) = open_mark(cx) {
+        assert!(inside(bar, whole), "{bar:?} in {whole:?}");
+    }
+    // Everything from the top of the foot down is the foot's.
+    let in_foot = shown_quads(cx)
+        .into_iter()
+        .filter(|quad| quad.bottom() > whole.top());
+    for quad in in_foot {
+        assert!(
+            quad.left() >= room.left() - px(1.) && quad.right() <= room.right() + px(1.),
+            "{quad:?} shows beside {room:?}"
+        );
+    }
+}
+
+#[test]
+fn the_words_of_the_foot_exist_in_german_and_english() {
+    let text = mimir_ui::text;
+    let german = FootTexts::in_language("de");
+    let english = FootTexts::in_language("en");
+    let words = [
+        ("sidebar.ssh", "SSH", "SSH"),
+        ("sidebar.vault", "Tresor", "Vault"),
+        ("sidebar.ai", "KI", "AI"),
+        ("sidebar.audit", "Protokoll", "Log"),
+        ("sidebar.settings", "Einstellungen", "Settings"),
+    ];
+
+    // In the order the foot shows the pages.
+    for (page, (key, in_german, in_english)) in PageKind::ALL.into_iter().zip(words) {
+        assert_eq!(text(key, "de"), in_german);
+        assert_eq!(text(key, "en"), in_english);
+        // They are what the foot says.
+        assert_eq!(german.name(page), in_german, "{page:?}");
+        assert_eq!(english.name(page), in_english, "{page:?}");
+    }
+    // The word behind the number of AI clients.
+    assert_eq!(text("sidebar.ai_clients_connected", "de"), "verbunden");
+    assert_eq!(text("sidebar.ai_clients_connected", "en"), "connected");
+    assert_eq!(german.connected(), "verbunden");
+    assert_eq!(english.connected(), "connected");
+    // The same in one text, for whoever has to say it in a sentence.
+    assert_eq!(
+        text("sidebar.ai_connected", "de"),
+        "KI (%{count} verbunden)"
+    );
+    assert_eq!(
+        text("sidebar.ai_connected", "en"),
+        "AI (%{count} connected)"
+    );
+}
+
+#[test]
+fn the_keys_in_the_foot_are_those_of_the_list_of_shortcuts() {
+    let english = FootTexts::in_language("en");
+    let german = FootTexts::in_language("de");
+    // What each page is opened with: what the list of shortcuts calls that,
+    // and the keys as a user reads them.
+    let keys = [
+        (
+            PageKind::Ssh,
+            Some(("keys.open_ssh", "Ctrl+Shift+S", "Strg+Umschalt+S")),
+        ),
+        (
+            PageKind::Vault,
+            Some(("keys.open_vault", "Ctrl+Shift+K", "Strg+Umschalt+K")),
+        ),
+        // No key opens the page about AI.
+        (PageKind::Ai, None),
+        (
+            PageKind::Audit,
+            Some(("keys.open_audit", "Ctrl+Shift+L", "Strg+Umschalt+L")),
+        ),
+        (
+            PageKind::Settings,
+            Some(("keys.open_settings", "Ctrl+,", "Strg+,")),
+        ),
+    ];
+
+    for (page, expected) in keys {
+        let Some((does, in_english, in_german)) = expected else {
+            assert_eq!(english.key(page), None, "{page:?}");
+            assert_eq!(german.key(page), None, "{page:?}");
+            continue;
+        };
+        assert_eq!(english.key(page), Some(in_english), "{page:?}");
+        assert_eq!(german.key(page), Some(in_german), "{page:?}");
+        // They are not written down a second time: they are the keys the
+        // list of shortcuts has for that, and it has them once.
+        let listed: Vec<&str> = mimir_ui::shortcuts::all()
+            .iter()
+            .filter(|shortcut| shortcut.label == does)
+            .map(|shortcut| shortcut.keys)
+            .collect();
+        assert_eq!(listed.len(), 1, "{does}");
+        let written = mimir_ui::shortcuts::display_in(listed[0], "en");
+        assert_eq!(english.key(page), Some(written.as_str()), "{page:?}");
+    }
+}
+
+#[test]
+fn the_plan_of_the_foot_puts_two_in_a_row_only_where_every_word_stays_whole() {
+    for locale in ["en", "de"] {
+        let texts = FootTexts::in_language(locale);
+        // How wide an entry is that shows its word whole, with the room it
+        // keeps free at both edges.
+        let whole = |page: PageKind| texts.name(page).chars().count() as f32 * ADVANCE + 2. * PAD;
+
+        // In both languages: two in a row at the usual width, one under the
+        // other at the smallest.
+        assert!(
+            foot_plan(SIDEBAR_WIDTH, &texts, 0).left.is_some(),
+            "{locale}"
+        );
+        assert_eq!(
+            foot_plan(SIDEBAR_MIN_WIDTH, &texts, 0).left,
+            None,
+            "{locale}"
+        );
+
+        let mut in_a_row = false;
+        for width in 96..=600u16 {
+            let width = f32::from(width);
+            let plan = foot_plan(width, &texts, 0);
+            match plan.left {
+                Some(left) => {
+                    in_a_row = true;
+                    // The room of the foot, less the hairline at its edge
+                    // and the one between the columns.
+                    let right = width - 2. * GAP - left;
+                    assert!(
+                        left >= whole(PageKind::Ssh).max(whole(PageKind::Ai)),
+                        "{locale} at {width}: {left}"
+                    );
+                    assert!(
+                        right >= whole(PageKind::Vault).max(whole(PageKind::Audit)),
+                        "{locale} at {width}: {right}"
+                    );
+                    // The hairline between the columns is on a pixel.
+                    assert_eq!(left, left.floor(), "{locale} at {width}");
+                }
+                // Once there is room for two in a row, there is at every
+                // width above.
+                None => assert!(!in_a_row, "{locale} at {width}"),
+            }
+            // The foot does not change its form when clients connect.
+            for clients in 1..=9 {
+                assert_eq!(
+                    foot_plan(width, &texts, clients).left,
+                    plan.left,
+                    "{locale} at {width} with {clients}"
+                );
+            }
+        }
+        assert!(in_a_row, "{locale}");
+    }
+}
+
+#[test]
+fn the_hairline_between_the_columns_stands_in_the_middle_and_gives_way_to_the_longer_words() {
+    let english = FootTexts::in_language("en");
+    let german = FootTexts::in_language("de");
+    let middle = |width: f32| ((width - 2. * GAP) / 2.).floor();
+
+    // The English words are short: at the usual width both columns are as
+    // wide.
+    assert_eq!(
+        foot_plan(SIDEBAR_WIDTH, &english, 0).left,
+        Some(middle(SIDEBAR_WIDTH))
+    );
+
+    // "Protokoll" needs more than half of that width. The hairline stands
+    // left of the middle, and the word is whole.
+    let left = foot_plan(SIDEBAR_WIDTH, &german, 0)
+        .left
+        .expect("two in a row in German as well");
+    assert!(left < middle(SIDEBAR_WIDTH), "{left}");
+    let right = SIDEBAR_WIDTH - 2. * GAP - left;
+    assert!(right >= 9. * ADVANCE + 2. * PAD, "{right}");
+
+    // In a wide sidebar it is in the middle in both languages.
+    let wide = 2. * SIDEBAR_WIDTH;
+    assert_eq!(foot_plan(wide, &english, 0).left, Some(middle(wide)));
+    assert_eq!(foot_plan(wide, &german, 0).left, Some(middle(wide)));
+}
+
+#[test]
+fn the_plan_shows_keys_only_where_every_entry_has_room_for_them() {
+    let english = FootTexts::in_language("en");
+    let german = FootTexts::in_language("de");
+
+    // At the usual width the words have the room, in both languages.
+    assert!(!foot_plan(SIDEBAR_WIDTH, &english, 0).keys);
+    assert!(!foot_plan(SIDEBAR_WIDTH, &german, 0).keys);
+    // At twice that width the English names of the keys fit beside the
+    // words. "Strg+Umschalt+K" does not fit beside "Tresor" yet, so no
+    // entry shows keys in German: not "Strg+," alone.
+    assert!(foot_plan(2. * SIDEBAR_WIDTH, &english, 0).keys);
+    assert!(!foot_plan(2. * SIDEBAR_WIDTH, &german, 0).keys);
+    assert!(
+        foot_plan(600., &german, 0).keys,
+        "wide enough, the sidebar shows them in German as well"
+    );
+
+    // Once they are shown, they are shown at every width above.
+    for texts in [&english, &german] {
+        let mut shown = false;
+        for width in 96..=600u16 {
+            let plan = foot_plan(f32::from(width), texts, 0);
+            assert!(plan.keys || !shown, "at {width}");
+            shown = plan.keys;
+        }
+        assert!(shown);
+    }
+}
+
+#[test]
+fn the_plan_puts_the_word_behind_the_number_only_with_clients_and_with_room() {
+    for locale in ["en", "de"] {
+        let texts = FootTexts::in_language(locale);
+
+        // Nobody is connected: there is no number and no word for it.
+        for width in [SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, 2. * SIDEBAR_WIDTH, 600.] {
+            assert!(!foot_plan(width, &texts, 0).word, "{locale} at {width}");
+        }
+        // At the usual width "AI" has half a row: the number stands alone.
+        assert!(!foot_plan(SIDEBAR_WIDTH, &texts, 2).word, "{locale}");
+        assert!(foot_plan(2. * SIDEBAR_WIDTH, &texts, 2).word, "{locale}");
+    }
+}
+
+#[gpui::test]
+fn a_click_on_an_entry_of_the_foot_asks_for_its_page_and_for_nothing_else(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, overview());
+
+    // Where two entries stand in a row, and where they stand one under the
+    // other.
+    for width in [SIDEBAR_WIDTH, SIDEBAR_MIN_WIDTH] {
+        set_width(&sidebar, cx, width);
+        for (_, selector, event) in pages() {
+            let own = entry(cx, selector);
+
+            click(cx, own);
+
+            assert_eq!(*events.borrow(), [event], "{selector} at {width}");
+            events.borrow_mut().clear();
+            assert!(
+                !has_keyboard(&sidebar, cx),
+                "the owner shows the page, the keyboard does not stop here"
+            );
+            // Which page is open is the owner's to say, not the click's.
+            assert_eq!(open_page(&sidebar, cx), None);
+        }
+    }
+}
+
+#[gpui::test]
+fn at_its_usual_width_the_foot_shows_the_pages_two_in_a_row_in_their_order(
+    cx: &mut TestAppContext,
+) {
+    let (_sidebar, cx, _events) = open(cx, overview());
+    let room = room(cx);
+    let whole = foot(cx);
+    let [ssh, vault, ai, log, settings] = entries(cx);
+
+    // The foot ends the sidebar, and is as wide as it but for the hairline
+    // at its edge. It is three rows high, its hairlines included.
+    assert!(near(whole.bottom(), room.bottom()));
+    assert!(near(whole.left(), room.left()));
+    assert!(near(whole.right(), room.right() - px(GAP)));
+    assert!(near(whole.size.height, px(3. * ROW_HEIGHT)), "{whole:?}");
+    for own in [ssh, vault, ai, log, settings] {
+        assert_eq!(own.size.height, px(ROW_HEIGHT));
+        assert!(inside(own, whole), "{own:?} in {whole:?}");
+    }
+
+    // The first row: SSH, and beside it the vault.
+    assert!(near(ssh.top(), whole.top()));
+    assert!(near(ssh.left(), whole.left()));
+    assert!(near(vault.top(), ssh.top()));
+    assert!(near(vault.left(), ssh.right()));
+    assert!(near(vault.right(), whole.right()));
+    // The second: AI under SSH, the log under the vault.
+    assert!(near(ai.top(), ssh.bottom()));
+    assert!(near(log.top(), ai.top()));
+    assert!(near(ai.left(), ssh.left()) && near(ai.right(), ssh.right()));
+    assert!(near(log.left(), vault.left()) && near(log.right(), vault.right()));
+    // The third: the settings, in a row of their own across the foot.
+    assert!(near(settings.top(), ai.bottom()));
+    assert!(near(settings.left(), whole.left()));
+    assert!(near(settings.right(), whole.right()));
+    assert!(near(settings.bottom(), whole.bottom()));
+
+    // Hairlines divide them: one over every entry, the first of which is
+    // the hairline under the list, and one before each entry of the right
+    // column. They are inside the rows; no entry is lower for them.
+    assert_hairlines(cx, "sidebar-ssh", false);
+    assert_hairlines(cx, "sidebar-vault", true);
+    assert_hairlines(cx, "sidebar-ai", false);
+    assert_hairlines(cx, "sidebar-audit", true);
+    assert_hairlines(cx, "sidebar-settings", false);
+
+    // Read row after row, the entries are in the order given.
+    assert_eq!(read_order(cx), names());
+    // Every word is whole: it ends before the room its entry keeps free.
+    for selector in names() {
+        let own = entry(cx, selector);
+        let name = entry_part(cx, "name", selector).expect("the word");
+        assert!(name.left() >= own.left() + px(PAD), "{selector}");
+        assert!(name.left() <= own.left() + px(PAD + GAP), "{selector}");
+        assert!(name.right() <= own.right() - px(PAD), "{selector}");
+    }
+}
+
+#[gpui::test]
+fn in_a_sidebar_too_narrow_for_two_in_a_row_the_pages_stand_one_under_the_other(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, overview());
+    set_width(&sidebar, cx, SIDEBAR_MIN_WIDTH);
+    let room = room(cx);
+    let whole = foot(cx);
+    let found = entries(cx);
+
+    // Rows as high as those of the list that touch each other, in the
+    // order given, each across the foot. That is the foot at its highest:
+    // five rows, as it was.
+    assert!(near(found[0].top(), whole.top()));
+    for pair in found.windows(2) {
+        assert!(near(pair[0].bottom(), pair[1].top()), "{pair:?}");
+    }
+    for own in found {
+        assert_eq!(own.size.height, px(ROW_HEIGHT));
+        assert!(
+            near(own.left(), whole.left()) && near(own.right(), whole.right()),
+            "{own:?} in {whole:?}"
+        );
+    }
+    assert!(near(found[4].bottom(), room.bottom()));
+    assert!(near(whole.size.height, px(5. * ROW_HEIGHT)));
+    assert_eq!(read_order(cx), names());
+    // Each draws the hairline over itself inside its row, and no other.
+    for selector in names() {
+        assert_hairlines(cx, selector, false);
+    }
+}
+
+#[gpui::test]
+fn the_foot_is_never_higher_than_five_rows_and_lower_where_two_stand_in_a_row(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, overview());
+    // With all it can show: a number behind "AI", and a page that is open.
+    set_clients(&sidebar, cx, 12);
+    show_page(&sidebar, cx, Some(PageKind::Ai));
+    let most = px(5. * ROW_HEIGHT);
+
+    // From the smallest width to more than twice the usual one.
+    for step in 0..=30u8 {
+        let width = SIDEBAR_MIN_WIDTH + 10. * f32::from(step);
+        set_width(&sidebar, cx, width);
+        let whole = foot(cx);
+        assert!(whole.size.height <= most, "{whole:?} at {width}");
+        assert!(
+            near(whole.bottom(), room(cx).bottom()),
+            "{whole:?} at {width}"
+        );
+    }
+
+    // At the usual width it is three rows, and the list has the two it
+    // gave up.
+    set_width(&sidebar, cx, SIDEBAR_WIDTH);
+    let whole = foot(cx);
+    assert!(near(whole.size.height, px(3. * ROW_HEIGHT)), "{whole:?}");
+}
+
+#[gpui::test]
+fn the_open_page_is_marked_by_a_bar_down_its_entry_and_no_other_entry_is(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, overview());
+
+    for width in [SIDEBAR_WIDTH, SIDEBAR_MIN_WIDTH] {
+        set_width(&sidebar, cx, width);
+        for (page, selector, _) in pages() {
+            show_page(&sidebar, cx, Some(page));
+            assert_eq!(open_page(&sidebar, cx), Some(page));
+            let own = entry(cx, selector);
+
+            // The shape: a bar down the left edge of the entry, inside its
+            // hairlines and as high as the entry is inside them, wider than
+            // a hairline and far from a tile.
+            let bar = open_mark(cx).unwrap_or_else(|| panic!("{selector} is open and not marked"));
+            assert!(inside(bar, own), "{bar:?} in {own:?}");
+            assert!(bar.left() <= own.left() + px(GAP), "{bar:?} in {own:?}");
+            assert!(bar.top() <= own.top() + px(GAP), "{bar:?} in {own:?}");
+            assert!(near(bar.bottom(), own.bottom()), "{bar:?} in {own:?}");
+            assert!(
+                bar.size.width > px(GAP) && bar.size.width <= px(4.),
+                "{bar:?}"
+            );
+            // It is painted in the colour of text, and nothing else in the
+            // foot is: one page is open.
+            let bright = painted_in_foot(cx, TEXT);
+            assert_eq!(bright.len(), 1, "{selector} at {width}: {bright:?}");
+            assert!(same(bright[0], bar), "{bright:?} and {bar:?}");
+
+            // Colour comes second: the entry is picked out, as the line of
+            // the active pane is, and no other entry.
+            assert!(covered(cx, SURFACE_RAISED, own), "{selector} at {width}");
+            for other in names() {
+                if other != selector {
+                    let other = entry(cx, other);
+                    assert!(!covered(cx, SURFACE_RAISED, other), "{other:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(
+        *events.borrow(),
+        [],
+        "saying which page is open asks for nothing"
+    );
+}
+
+#[gpui::test]
+fn with_no_page_open_no_entry_of_the_foot_is_marked(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, overview());
+
+    // Until its owner says otherwise, the panes are shown.
+    assert_eq!(open_page(&sidebar, cx), None);
+    for width in [SIDEBAR_WIDTH, SIDEBAR_MIN_WIDTH] {
+        set_width(&sidebar, cx, width);
+        assert_unmarked(cx);
+
+        // A page comes and goes again, and its mark with it.
+        show_page(&sidebar, cx, Some(PageKind::Vault));
+        assert!(open_mark(cx).is_some());
+        show_page(&sidebar, cx, None);
+        assert_eq!(open_page(&sidebar, cx), None);
+        assert_unmarked(cx);
+    }
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn the_pointer_on_an_entry_picks_it_out_but_marks_nothing_and_asks_for_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, overview());
+    show_page(&sidebar, cx, Some(PageKind::Ssh));
+    let ssh = entry(cx, "sidebar-ssh");
+    let log = entry(cx, "sidebar-audit");
+    let settings = entry(cx, "sidebar-settings");
+    let bar = open_mark(cx).expect("SSH is open");
+    assert!(!covered(cx, SURFACE_RAISED, log));
+
+    cx.simulate_mouse_move(log.center(), None, Modifiers::none());
+
+    // As bright as the open page, and told from it by the bar it has not.
+    assert!(covered(cx, SURFACE_RAISED, log));
+    assert!(
+        covered(cx, SURFACE_RAISED, ssh),
+        "the open page stays picked out"
+    );
+    assert!(!covered(cx, SURFACE_RAISED, settings));
+    assert_eq!(open_mark(cx), Some(bar), "the bar stays with the open page");
+    assert_eq!(painted_in_foot(cx, TEXT).len(), 1, "one bar and no more");
+
+    // The pointer goes on, and nothing stays behind.
+    cx.simulate_mouse_move(settings.center(), None, Modifiers::none());
+    assert!(!covered(cx, SURFACE_RAISED, log));
+    assert!(covered(cx, SURFACE_RAISED, settings));
+
+    // Resting on an entry asks for nothing and opens nothing.
+    assert_eq!(*events.borrow(), []);
+    assert_eq!(open_page(&sidebar, cx), Some(PageKind::Ssh));
+    assert!(!has_keyboard(&sidebar, cx));
+}
+
+#[gpui::test]
+fn the_entry_for_ai_shows_how_many_clients_are_connected_and_nothing_while_none_is(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, overview());
+
+    for width in [SIDEBAR_WIDTH, SIDEBAR_MIN_WIDTH] {
+        set_width(&sidebar, cx, width);
+        set_clients(&sidebar, cx, 0);
+        let before = entries(cx);
+        for clients in [0, 1, 2, 12] {
+            assert!(clients_at(cx, clients).is_none(), "{clients} at {width}");
+        }
+
+        set_clients(&sidebar, cx, 2);
+        let ai = entry(cx, "sidebar-ai");
+        let name = entry_part(cx, "name", "sidebar-ai").expect("the word of the entry");
+        let number = clients_at(cx, 2).expect("the entry says that two are connected");
+        // In the entry, behind its word and not on it, and whole.
+        assert!(inside(number, ai), "{number:?} in {ai:?}");
+        assert!(number.size.width > px(0.), "{number:?}");
+        assert!(name.size.width > px(0.), "{name:?}");
+        assert!(number.left() >= name.right(), "{number:?} behind {name:?}");
+        assert!(clients_at(cx, 1).is_none());
+        // No lamp is lit for a client: nobody waits, and nothing failed.
+        assert!(!lit(cx, WAITING, ai));
+        assert!(!lit(cx, FAILED, ai));
+        // Nothing has moved when the clients came.
+        assert_eq!(entries(cx), before, "at {width}");
+
+        // The number follows the clients.
+        set_clients(&sidebar, cx, 12);
+        let number = clients_at(cx, 12).expect("twelve by now");
+        assert!(inside(number, ai), "{number:?} in {ai:?}");
+        assert!(clients_at(cx, 2).is_none());
+
+        set_clients(&sidebar, cx, 0);
+        assert!(clients_at(cx, 12).is_none(), "nobody is connected now");
+        assert_eq!(entries(cx), before, "at {width}");
+    }
+
+    // With a number behind its word the entry leads to its page as before.
+    set_clients(&sidebar, cx, 2);
+    let ai = entry(cx, "sidebar-ai");
+    click(cx, ai);
+    assert_eq!(*events.borrow(), [SidebarEvent::AiRequested]);
+    // And the same is still said in one text.
+    let said = sidebar.read_with(cx, |sidebar, _| sidebar.ai_label());
+    assert_eq!(said, "AI (2 connected)");
+}
+
+#[gpui::test]
+fn the_number_of_ai_clients_is_followed_by_its_word_where_there_is_room(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, overview());
+    set_clients(&sidebar, cx, 2);
+
+    // At the usual width "AI" has half a row: the number stands alone.
+    assert!(clients_at(cx, 2).is_some());
+    assert!(clients_word(cx).is_none());
+
+    // In a wide sidebar the word follows the number, at the end of the
+    // entry and whole.
+    set_width(&sidebar, cx, 2. * SIDEBAR_WIDTH);
+    let ai = entry(cx, "sidebar-ai");
+    let number = clients_at(cx, 2).expect("the number");
+    let word = clients_word(cx).expect("the word for the number");
+    assert!(inside(word, ai), "{word:?} in {ai:?}");
+    assert!(word.size.width > px(0.), "{word:?}");
+    assert!(word.left() >= number.right(), "{word:?} behind {number:?}");
+    assert!(
+        near(word.right(), ai.right() - px(PAD)),
+        "{word:?} in {ai:?}"
+    );
+
+    // Without clients there is no number, and no word for it.
+    set_clients(&sidebar, cx, 0);
+    assert!(clients_word(cx).is_none());
+    assert!(clients_at(cx, 2).is_none());
+}
+
+#[gpui::test]
+fn in_a_wide_sidebar_every_entry_shows_the_keys_that_open_its_page(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, overview());
+    let with_keys = [
+        "sidebar-ssh",
+        "sidebar-vault",
+        "sidebar-audit",
+        "sidebar-settings",
+    ];
+
+    // At the usual width the words have the room. No entry shows keys,
+    // rather than one or two of them.
+    for selector in names() {
+        assert!(entry_part(cx, "keys", selector).is_none(), "{selector}");
+    }
+
+    set_width(&sidebar, cx, 2. * SIDEBAR_WIDTH);
+    for selector in with_keys {
+        let own = entry(cx, selector);
+        let name = entry_part(cx, "name", selector).expect("the word");
+        let keys =
+            entry_part(cx, "keys", selector).unwrap_or_else(|| panic!("{selector} shows no keys"));
+        // At the end of the entry, behind the word and clear of it.
+        assert!(inside(keys, own), "{keys:?} in {own:?}");
+        assert!(keys.size.width > px(0.), "{keys:?}");
+        assert!(
+            near(keys.right(), own.right() - px(PAD)),
+            "{keys:?} in {own:?}"
+        );
+        assert!(
+            keys.left() >= name.right() + px(PAD) - px(1.),
+            "{keys:?} behind {name:?}"
+        );
+    }
+    // No key opens the page about AI.
+    assert!(entry_part(cx, "keys", "sidebar-ai").is_none());
+
+    // The keys are shown, not pressed: a click on them is a click on their
+    // entry.
+    let keys = entry_part(cx, "keys", "sidebar-vault").expect("the keys of the vault");
+    click(cx, keys);
+    assert_eq!(*events.borrow(), [SidebarEvent::VaultRequested]);
+
+    // Back at the usual width they are gone again.
+    set_width(&sidebar, cx, SIDEBAR_WIDTH);
+    for selector in names() {
+        assert!(entry_part(cx, "keys", selector).is_none(), "{selector}");
+    }
+}
+
+#[gpui::test]
+fn at_its_smallest_and_at_twice_its_usual_width_the_foot_paints_inside_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, overview());
+    set_clients(&sidebar, cx, 12);
+
+    for width in [SIDEBAR_MIN_WIDTH, 2. * SIDEBAR_WIDTH] {
+        set_width(&sidebar, cx, width);
+        let room = room(cx);
+        assert!(near(room.size.width, px(width)), "{room:?}");
+
+        // At rest, with the panes shown.
+        show_page(&sidebar, cx, None);
+        assert_foot_inside(cx, room);
+
+        // Every page open in turn, with the pointer on its entry: all that
+        // the foot can paint.
+        for (page, selector, _) in pages() {
+            show_page(&sidebar, cx, Some(page));
+            let own = entry(cx, selector);
+            cx.simulate_mouse_move(own.center(), None, Modifiers::none());
+            assert!(covered(cx, SURFACE_RAISED, own), "{selector} at {width}");
+            assert!(open_mark(cx).is_some(), "{selector} at {width}");
+            assert_foot_inside(cx, room);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_word_that_has_no_room_is_cut_with_a_sign_and_stays_inside_its_entry(cx: &mut TestAppContext) {
+    // No English word of the foot is too long for the smallest sidebar, as
+    // "Einstellungen" is. So the sidebar is made narrower than its owner
+    // lets it get: too narrow for "Settings" in a row of its own.
+    let (sidebar, cx, events) = open(cx, overview());
+    set_clients(&sidebar, cx, 2);
+    set_width(&sidebar, cx, 64.);
+    let room = room(cx);
+    let own = entry(cx, "sidebar-settings");
+    let name = entry_part(cx, "name", "sidebar-settings").expect("the word");
+
+    // The word ends inside its entry, where the room begins that the entry
+    // keeps free at its edge. So it is laid out in the room it has and
+    // ends with the sign of a cut; a word that the edge of the entry only
+    // clipped would reach past it.
+    assert!(inside(name, own), "{name:?} in {own:?}");
+    assert!(near(name.left(), own.left() + px(PAD)), "{name:?}");
+    assert!(
+        near(name.right(), own.right() - px(PAD)),
+        "{name:?} in {own:?}"
+    );
+    assert!(name.size.width > px(0.), "{name:?}");
+    // A word that fits is as wide as it is, and ends before that room.
+    let short = entry_part(cx, "name", "sidebar-ssh").expect("the word");
+    assert!(short.size.width < name.size.width, "{short:?}");
+    assert_foot_inside(cx, room);
+
+    // The number behind "AI" is not what gives way.
+    let ai = entry(cx, "sidebar-ai");
+    let number = clients_at(cx, 2).expect("the number of clients");
+    assert!(inside(number, ai), "{number:?} in {ai:?}");
+    assert!(
+        near(number.right(), ai.right() - px(PAD)),
+        "{number:?} in {ai:?}"
+    );
+
+    // And a click on the entry still asks for its page.
+    click(cx, own);
+    assert_eq!(*events.borrow(), [SidebarEvent::SettingsRequested]);
+}
+
+#[gpui::test]
+fn the_foot_never_overlaps_the_list_above_it_also_in_a_low_window(cx: &mut TestAppContext) {
+    // Every line of a pane lights a lamp, so that every such line that
+    // shows paints something.
+    let mut waiting = long_overview(80);
+    for row in &mut waiting.hosts[0].directories[0].rows {
+        row.state = Some(AgentState::Waiting);
+    }
+    let (sidebar, cx, _events) = open(cx, waiting);
+
+    // In both forms of the foot.
+    for width in [SIDEBAR_WIDTH, SIDEBAR_MIN_WIDTH] {
+        set_width(&sidebar, cx, width);
+        // From a window with room to spare down to one that is lower than
+        // the head and the foot of the sidebar together.
+        for height in [900., 300., 240., 100.] {
+            cx.simulate_resize(size(px(800.), px(height)));
+            cx.run_until_parked();
+            let room = room(cx);
+            assert!(near(room.size.height, px(height)), "{room:?}");
+            let lamp = lamp_row(cx);
+            let whole = foot(cx);
+
+            // The foot stands under the lamp row and the hairline of that
+            // row: it is never pushed onto the head either.
+            assert!(
+                whole.top() >= lamp.bottom() + px(GAP),
+                "{whole:?} under {lamp:?}"
+            );
+            // Where the window has the room, the foot ends the sidebar.
+            if height >= 240. {
+                assert!(near(whole.bottom(), room.bottom()), "{whole:?} in {room:?}");
+            }
+
+            // What shows of the list are the lamps of its lines. None of
+            // them shows in the foot, which begins with its own hairline.
+            let lines: Vec<Bounds<Pixels>> = shown_painted(cx, WAITING)
+                .into_iter()
+                .filter(|lit| lit.top() >= lamp.bottom())
+                .collect();
+            for line in &lines {
+                assert!(
+                    line.bottom() <= whole.top() + px(1.),
+                    "{line:?} over {whole:?} at {width} by {height}"
+                );
+            }
+            if height >= 240. {
+                assert!(
+                    !lines.is_empty(),
+                    "the list has room at {width} by {height}"
+                );
+            }
+        }
+    }
 }
