@@ -908,6 +908,26 @@ impl State {
                 });
                 return;
             }
+            Request::ShellWaits { pane } => {
+                if !self.panes.contains_key(&pane) {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                }
+                // The host of the pane, as for the remote: asked beside the
+                // sessions, never with a new connection.
+                let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
+                    Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
+                    None => (Arc::clone(&self.host), self.root_here(pane)),
+                };
+                tokio::spawn(async move {
+                    let response = match root {
+                        Some(root) => agent::shell_waits(host.as_ref(), root).await,
+                        None => Response::ShellWaits { waits: None },
+                    };
+                    let _ = reply.send(response);
+                });
+                return;
+            }
             Request::Agents {} => {
                 self.ask_about_agents(reply);
                 return;

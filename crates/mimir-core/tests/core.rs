@@ -593,3 +593,55 @@ async fn stopping_the_core_ends_all_programs() {
         .expect("the events end")
         .unwrap();
 }
+
+/// What the core says about the shell of a pane, asked until it says
+/// `expected` or the time is up.
+async fn shell_waits_becomes(core: &Core, pane: PaneId, expected: Option<bool>) {
+    let mut last = None;
+    for _ in 0..100 {
+        match core.request(Request::ShellWaits { pane }).await {
+            Response::ShellWaits { waits } if waits == expected => return,
+            other => last = Some(other),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the core did not say {expected:?} about the shell: {last:?}");
+}
+
+#[tokio::test]
+async fn the_core_says_whether_the_shell_of_a_pane_waits_at_its_prompt() {
+    let (core, mut events) = start();
+    // An interactive shell in the terminal of the pane.
+    let request = Request::OpenPane {
+        command: Some(vec!["/bin/sh".into(), "-i".into()]),
+        directory: None,
+        session: None,
+        columns: 80,
+        rows: 24,
+    };
+    let pane = match core.request(request).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("the pane did not open: {other:?}"),
+    };
+    shell_waits_becomes(&core, pane, Some(true)).await;
+
+    // A program it started holds the terminal.
+    let input = Request::Input {
+        pane,
+        bytes: b"sleep 30\n".to_vec(),
+    };
+    assert_eq!(core.request(input).await, Response::Done);
+    shell_waits_becomes(&core, pane, Some(false)).await;
+
+    // A pane whose first process is no shell.
+    let other = open(&core, "exec sleep 30").await;
+    shell_waits_becomes(&core, other, Some(false)).await;
+
+    // A pane that is not there.
+    let unknown = core
+        .request(Request::ShellWaits { pane: PaneId(9999) })
+        .await;
+    assert!(is_error(&unknown, ErrorCode::UnknownPane), "{unknown:?}");
+    drop(events.try_recv());
+    core.stop().await;
+}

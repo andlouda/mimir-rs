@@ -1024,3 +1024,23 @@ async fn a_host_that_cannot_say_where_a_directory_has_its_remote_says_so() {
 
     assert!(matches!(told, Err(HostError::NotSupported(_))), "{told:?}");
 }
+
+#[tokio::test]
+async fn whether_a_shell_waits_is_told_from_the_system_and_no_for_any_other_program() {
+    let place = Place::new();
+    let host = place.host();
+    let directory = place.directory.path().canonicalize().unwrap();
+    let mut idle = Idle::start_in(&directory);
+    let number = idle.number();
+
+    // A program that is no shell, and this test, which has no terminal of
+    // its own in front.
+    assert_eq!(host.shell_waits(number).await.unwrap(), Some(false));
+    assert_eq!(
+        host.shell_waits(std::process::id()).await.unwrap(),
+        Some(false)
+    );
+    idle.end();
+    assert_eq!(host.shell_waits(number).await.unwrap(), None);
+    assert_eq!(host.shell_waits(u32::MAX).await.unwrap(), None);
+}

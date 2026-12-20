@@ -126,6 +126,24 @@ pub(crate) async fn remote(host: &dyn Host, root: Root) -> Response {
     Response::PaneRemote { remote }
 }
 
+/// Whether the shell of a pane waits at its prompt, as the host says it
+/// within [`REMOTE_PATIENCE`]. A host that does not answer in time, or
+/// cannot say, says no.
+pub(crate) async fn shell_waits(host: &dyn Host, root: Root) -> Response {
+    let asked = async {
+        let first = first_of(host, root).await.ok().flatten()?;
+        Some(
+            host.shell_waits(first)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(false),
+        )
+    };
+    let waits = timeout(REMOTE_PATIENCE, asked).await.unwrap_or(Some(false));
+    Response::ShellWaits { waits }
+}
+
 /// The remote as the host printed it. The directory is where the agent of
 /// the pane works if one runs there, else where the first process works.
 async fn remote_of(host: &dyn Host, root: Root) -> Option<String> {

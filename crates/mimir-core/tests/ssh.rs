@@ -3507,3 +3507,22 @@ async fn without_the_connection_the_remote_is_not_asked_for_and_nobody_logs_in()
     assert!(matches!(told, Err(HostError::NotConnected)), "{told:?}");
     assert_eq!(server.logins(), 0);
 }
+
+#[tokio::test]
+async fn whether_a_shell_waits_on_the_host_is_no_for_a_program_and_nothing_when_gone() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let directory = server.path("home").canonicalize().unwrap();
+    let mut idle = Idle::start_in(&directory);
+    let number = idle.number();
+    let running = host.shell_waits(number).await.unwrap();
+    idle.end();
+    let gone = host.shell_waits(number).await.unwrap();
+    let never = host.shell_waits(u32::MAX).await.unwrap();
+    assert_eq!(running, Some(false));
+    assert_eq!(gone, None);
+    assert_eq!(never, None);
+}

@@ -73,7 +73,8 @@ impl Request {
             | Request::Resize { pane, .. }
             | Request::ReadPane { pane, .. }
             | Request::Agent { pane, .. }
-            | Request::PaneRemote { pane } => Some(*pane),
+            | Request::PaneRemote { pane }
+            | Request::ShellWaits { pane } => Some(*pane),
             Request::OpenPane { .. }
             | Request::Agents {}
             | Request::ListSessions {}
@@ -471,6 +472,10 @@ pub enum Request {
     /// a directory outside a repository and a repository without that
     /// remote have no answer.
     PaneRemote { pane: PaneId },
+    /// Asks whether the shell of the pane waits at its prompt: the first
+    /// process of the pane is a shell and nothing it started holds the
+    /// terminal. Asked of the pane's host; a host that cannot tell says no.
+    ShellWaits { pane: PaneId },
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
@@ -639,6 +644,13 @@ pub enum Response {
     /// from a host: data.
     PaneRemote {
         remote: Option<String>,
+    },
+    /// The answer to `Request::ShellWaits`: `true` only if the host said
+    /// that the shell waits at its prompt; `false` if something else holds
+    /// the terminal or the host cannot tell; nothing if the pane has no
+    /// first process Mimir knows.
+    ShellWaits {
+        waits: Option<bool>,
     },
     /// The panes in which an agent Mimir knows runs, in the order of their
     /// numbers. A pane without one is not in the list.

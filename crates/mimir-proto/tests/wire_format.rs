@@ -634,6 +634,9 @@ fn a_request_says_which_pane_it_touches() {
         // Whoever lets requests in from outside refuses it for an isolated
         // pane: its directory and its remote are not for a client either.
         Request::PaneRemote { pane },
+        // Whether the shell waits says what runs in the pane: refused for
+        // an isolated pane like everything else about it.
+        Request::ShellWaits { pane },
     ];
     for request in touching {
         assert_eq!(request.pane(), Some(pane), "{request:?}");
@@ -1291,4 +1294,25 @@ fn the_question_about_the_remote_of_a_pane_and_its_answer() {
         as_json(&none),
         json!({"type": "pane_remote", "remote": null})
     );
+}
+
+#[test]
+fn the_question_whether_the_shell_of_a_pane_waits_and_its_answer() {
+    let asked = Request::ShellWaits { pane: PaneId(3) };
+    assert_eq!(as_json(&asked), json!({"type": "shell_waits", "pane": 3}));
+    assert_eq!(request(json!({"type": "shell_waits", "pane": 3})), asked);
+    let mut with_more = json!({"type": "shell_waits", "pane": 3});
+    with_more["command"] = json!("ls");
+    assert!(serde_json::from_value::<Request>(with_more).is_err());
+
+    for (waits, written) in [
+        (Some(true), json!(true)),
+        (Some(false), json!(false)),
+        (None, json!(null)),
+    ] {
+        assert_eq!(
+            as_json(&Response::ShellWaits { waits }),
+            json!({"type": "shell_waits", "waits": written})
+        );
+    }
 }

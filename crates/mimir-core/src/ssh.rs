@@ -196,6 +196,11 @@ const FIRST_PROCESS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null
 /// The processes of the host: number, parent and command line of each,
 /// with the same columns and signs whatever language the host speaks.
 const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args="#;
+/// What the system of the host says of the process `$1` and its children,
+/// in the form `crate::host::shell_waits_in` reads: its `stat` line, then
+/// `children` with their numbers (or `children?` where the host cannot list
+/// them), then the `stat` line of each child. Nothing if it is gone.
+const SHELL_WAITS: &str = r#"cat -- "/proc/$1/stat" 2>/dev/null || exit 0; if children=$(cat -- "/proc/$1/task/$1/children" 2>/dev/null); then printf 'children %s\n' "$children"; for child in $children; do cat -- "/proc/$child/stat" 2>/dev/null; done; else echo 'children?'; fi"#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
 /// The remote `origin` of the repository in the directory `$1`, which is an
@@ -1278,6 +1283,21 @@ impl Host for SshHost {
                 // The process is gone, it is another user's, or the host
                 // has no such place to ask.
                 Err(_) => Ok(None),
+            }
+        })
+    }
+
+    /// What the system of the host says of the shell and its children.
+    /// Whatever keeps it from saying it is no: only a connection that is
+    /// not there is said as such.
+    fn shell_waits(&self, process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
+        Box::pin(async move {
+            let number = process.to_string();
+            let most = Most::Whole(crate::host::MAX_SHELL_LISTING);
+            match self.side_within(SHELL_WAITS, &[&number], None, most).await {
+                Ok(told) => Ok(crate::host::shell_waits_in(&told)),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                Err(_) => Ok(Some(false)),
             }
         })
     }

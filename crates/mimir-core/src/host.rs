@@ -307,6 +307,15 @@ pub trait Host: Send + Sync + 'static {
     ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("read files")) })
     }
+
+    /// Whether a shell waits at its prompt in the terminal of the process:
+    /// the process is a shell, its terminal has the group of the process in
+    /// the foreground, and no child of it is in that group. `None` if the
+    /// process is gone. `Some(false)` wherever the host cannot say it for
+    /// certain: a host that cannot tell refuses, it never guesses yes.
+    fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say whether a shell waits")) })
+    }
 }
 
 /// This machine: programs in a terminal of their own, or in a session of
@@ -603,6 +612,15 @@ impl Host for LocalHost {
         })
     }
 
+    /// Read from `/proc` of this machine: the process, the list of its
+    /// children, and each child.
+    fn shell_waits(&self, process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
+        Box::pin(async move {
+            let told = on_disk(move || Ok(shell_listing(process))).await?;
+            Ok(shell_waits_in(&told))
+        })
+    }
+
     /// Runs `git` itself, without a shell: the directory is one argument
     /// of its own. It is given a few seconds and never asks a question.
     fn remote_origin<'a>(
@@ -749,6 +767,119 @@ pub(crate) fn directory_text(told: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(told).ok()?;
     let fits = text.starts_with('/') && text.len() <= MAX_DIRECTORY_BYTES;
     (fits && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+/// The most bytes of what a host tells about a shell and its children.
+pub(crate) const MAX_SHELL_LISTING: usize = 64 << 10;
+
+/// What [`Host::shell_waits`] reads, in the form a host hands it over:
+/// the line of `/proc/<process>/stat`, then `children` with the numbers of
+/// the children (or `children?` if the host cannot list them), then the
+/// `stat` line of each child. Nothing if the process is gone.
+fn shell_listing(process: u32) -> Vec<u8> {
+    let Ok(stat) = std::fs::read(format!("/proc/{process}/stat")) else {
+        return Vec::new();
+    };
+    let mut told = stat;
+    if !told.ends_with(b"\n") {
+        told.push(b'\n');
+    }
+    match std::fs::read_to_string(format!("/proc/{process}/task/{process}/children")) {
+        Ok(children) => {
+            told.extend_from_slice(b"children ");
+            told.extend_from_slice(children.trim().as_bytes());
+            told.push(b'\n');
+            for child in children.split_whitespace() {
+                if !child.bytes().all(|byte| byte.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(stat) = std::fs::read(format!("/proc/{child}/stat")) {
+                    told.extend_from_slice(&stat);
+                    if !told.ends_with(b"\n") {
+                        told.push(b'\n');
+                    }
+                }
+                if told.len() > MAX_SHELL_LISTING {
+                    break;
+                }
+            }
+        }
+        Err(_) => told.extend_from_slice(b"children?\n"),
+    }
+    told
+}
+
+/// Reads what a host told about a shell (see [`shell_listing`]). `None`
+/// if the process is gone; `Some(true)` only if the process is a shell,
+/// has a terminal whose foreground group is its own, and no child of it
+/// stands in that group. Everything a host tells that does not read so is
+/// `Some(false)`.
+pub(crate) fn shell_waits_in(told: &[u8]) -> Option<bool> {
+    if told.is_empty() {
+        return None;
+    }
+    if told.len() > MAX_SHELL_LISTING {
+        return Some(false);
+    }
+    let Ok(text) = std::str::from_utf8(told) else {
+        return Some(false);
+    };
+    let mut lines = text.split('\n');
+    let Some(shell) = lines.next().and_then(ProcessStat::read) else {
+        return Some(false);
+    };
+    let Some(children) = lines.next().and_then(|line| line.strip_prefix("children")) else {
+        return Some(false);
+    };
+    if children.starts_with('?') {
+        return Some(false);
+    }
+    let is_shell = crate::command::SHELLS.contains(&shell.name);
+    let foreground = shell.terminal_group > 0 && shell.group == shell.terminal_group;
+    if !(is_shell && foreground) {
+        return Some(false);
+    }
+    for line in lines.filter(|line| !line.is_empty()) {
+        match ProcessStat::read(line) {
+            Some(child) if child.group != shell.terminal_group => {}
+            // A child in the foreground, or a line that is no process.
+            _ => return Some(false),
+        }
+    }
+    Some(true)
+}
+
+/// What one line of `/proc/<process>/stat` says that is needed here.
+struct ProcessStat<'a> {
+    /// The name of the program, as the system keeps it (at most 15 bytes).
+    name: &'a str,
+    /// The process group.
+    group: i64,
+    /// The foreground group of its terminal; -1 without a terminal.
+    terminal_group: i64,
+}
+
+impl<'a> ProcessStat<'a> {
+    /// The name stands in brackets and may hold anything, brackets too:
+    /// it runs to the last closing bracket of the line.
+    fn read(line: &'a str) -> Option<Self> {
+        let open = line.find('(')?;
+        let close = line.rfind(')')?;
+        if close <= open {
+            return None;
+        }
+        let name = &line[open + 1..close];
+        // state, parent, group, session, terminal, foreground group.
+        let fields: Vec<&str> = line[close + 1..].split_whitespace().take(6).collect();
+        if fields.len() < 6 {
+            return None;
+        }
+        Some(Self {
+            name,
+            group: fields[2].parse().ok()?,
+            terminal_group: fields[5].parse().ok()?,
+        })
+    }
 }
 
 /// The remote of a repository as a host told it, if that can be handed on
@@ -918,6 +1049,76 @@ fn read_end_below(home: &Path, names: &[String], most: u64) -> Result<Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line of `/proc/<process>/stat` with name, group and foreground
+    /// group of the terminal.
+    fn stat(process: u32, name: &str, group: i64, foreground: i64) -> String {
+        format!("{process} ({name}) S 1 {group} {group} 34816 {foreground} 4194560 0 0 0\n")
+    }
+
+    #[test]
+    fn a_shell_waits_only_with_its_own_group_in_front_and_no_child_there() {
+        let waits = format!("{}children \n", stat(40, "bash", 40, 40));
+        assert_eq!(shell_waits_in(waits.as_bytes()), Some(true));
+        for shell in ["sh", "dash", "zsh", "fish", "ksh"] {
+            let told = format!("{}children \n", stat(40, shell, 40, 40));
+            assert_eq!(shell_waits_in(told.as_bytes()), Some(true), "{shell}");
+        }
+        // A job of its own in the background does not hold the terminal.
+        let background = format!(
+            "{}children 41\n{}",
+            stat(40, "bash", 40, 40),
+            stat(41, "sleep", 41, 40)
+        );
+        assert_eq!(shell_waits_in(background.as_bytes()), Some(true));
+
+        // Something else holds the terminal.
+        let job = format!(
+            "{}children 41\n{}",
+            stat(40, "bash", 40, 41),
+            stat(41, "vim", 41, 41)
+        );
+        assert_eq!(shell_waits_in(job.as_bytes()), Some(false));
+        // A shell without job control runs its child in its own group.
+        let script = format!(
+            "{}children 41\n{}",
+            stat(40, "sh", 40, 40),
+            stat(41, "sleep", 40, 40)
+        );
+        assert_eq!(shell_waits_in(script.as_bytes()), Some(false));
+        // No shell.
+        let ssh = format!("{}children \n", stat(40, "ssh", 40, 40));
+        assert_eq!(shell_waits_in(ssh.as_bytes()), Some(false));
+        // No terminal.
+        let none = format!("{}children \n", stat(40, "bash", 40, -1));
+        assert_eq!(shell_waits_in(none.as_bytes()), Some(false));
+        // Children that cannot be listed: cannot be told.
+        let unlisted = format!("{}children?\n", stat(40, "bash", 40, 40));
+        assert_eq!(shell_waits_in(unlisted.as_bytes()), Some(false));
+        // The process is gone.
+        assert_eq!(shell_waits_in(b""), None);
+    }
+
+    #[test]
+    fn what_a_host_tells_about_a_shell_that_does_not_read_so_is_no() {
+        for told in [
+            "garbage\n".to_owned(),
+            "40 (bash S 1 40 40 0 40\nchildren \n".to_owned(),
+            "40 (bash) S 1 x 40 0 40 0\nchildren \n".to_owned(),
+            stat(40, "bash", 40, 40),
+            format!("{}children 41\nnot a stat line\n", stat(40, "bash", 40, 40)),
+            format!("{}nonsense\n", stat(40, "bash", 40, 40)),
+        ] {
+            assert_eq!(shell_waits_in(told.as_bytes()), Some(false), "{told:?}");
+        }
+        // A name with brackets and blanks runs to the last bracket.
+        let odd = format!("{}children \n", stat(40, "a) (b", 40, 40));
+        assert_eq!(shell_waits_in(odd.as_bytes()), Some(false));
+        // Bytes that are no text, and more than a host may tell.
+        assert_eq!(shell_waits_in(&[0xff, 0xfe, b'\n']), Some(false));
+        let long = vec![b'a'; MAX_SHELL_LISTING + 1];
+        assert_eq!(shell_waits_in(&long), Some(false));
+    }
 
     #[test]
     fn a_listing_that_is_too_long_is_cut_after_its_last_whole_line() {
