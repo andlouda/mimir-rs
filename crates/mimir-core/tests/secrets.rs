@@ -674,3 +674,485 @@ fn a_vault_of_the_first_format_is_moved_over_when_it_is_opened_and_keeps_its_sec
         PASSWORD.as_bytes()
     );
 }
+
+// Managing the vault: another master password, a proof that changes
+// nothing, and the end of a vault.
+
+use std::os::unix::fs::symlink;
+
+use mimir_core::secrets::Destroyed;
+
+const NEW_MASTER: &str = "not-another-real-master-password";
+const NOT_THE_MASTER: &str = "not-the-master-password";
+
+/// Every file below `directory` with what is in it.
+fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    files(directory)
+        .into_iter()
+        .map(|file| {
+            let bytes = std::fs::read(&file).unwrap();
+            (file, bytes)
+        })
+        .collect()
+}
+
+/// The head of the vault in `directory`, as it is written.
+fn head_of(directory: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(directory.join("vault.json")).unwrap();
+    serde_json::from_str(&text).expect("a head")
+}
+
+/// Whether the secret of the tests is read back from the vault.
+fn hands_out(vault: &Vault, name: &SecretId) -> Result<bool, SecretError> {
+    vault
+        .get(name)
+        .map(|found| found.is_some_and(|found| found.expose() == PASSWORD.as_bytes()))
+}
+
+#[test]
+fn another_master_password_opens_the_vault_and_the_old_one_does_not_any_more() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = set_up(directory.path());
+    let name = password_of(PROFILE);
+    vault.put(&name, &secret(PASSWORD)).unwrap();
+    let key = add_key(&vault, 7);
+    let ways = vault.ways().unwrap();
+    let entries = snapshot(&directory.path().join("secrets"));
+    let before = head_of(directory.path());
+
+    // A locked vault takes another master password, and stays locked.
+    vault.lock();
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        Ok(())
+    );
+    assert_eq!(vault.state(), VaultState::Locked);
+
+    // The key of the vault and every secret are as they were, and so is
+    // the way of the hardware key. Only the way of the master password is
+    // wrapped anew, under a new salt and a new nonce; it is still the same
+    // way, under the id it had.
+    let after = head_of(directory.path());
+    assert_eq!(after["check"], before["check"]);
+    assert_eq!(after["ways"][1], before["ways"][1]);
+    assert_eq!(after["ways"][0]["id"], before["ways"][0]["id"]);
+    assert_ne!(after["ways"][0]["salt"], before["ways"][0]["salt"]);
+    assert_ne!(
+        after["ways"][0]["wrapped"]["nonce"],
+        before["ways"][0]["wrapped"]["nonce"]
+    );
+    assert_ne!(
+        after["ways"][0]["wrapped"]["sealed"],
+        before["ways"][0]["wrapped"]["sealed"]
+    );
+    assert_eq!(vault.ways().unwrap(), ways);
+    assert_eq!(snapshot(&directory.path().join("secrets")), entries);
+    // Neither master password stands in a file, and nothing was left
+    // beside the head.
+    let all = files(directory.path());
+    assert_eq!(all.len(), 2, "{all:?}");
+    for file in &all {
+        let bytes = std::fs::read(file).unwrap();
+        assert!(!holds(&bytes, MASTER), "{}", file.display());
+        assert!(!holds(&bytes, NEW_MASTER), "{}", file.display());
+    }
+
+    // The old one opens nothing any more; the new one opens the vault
+    // with what was in it.
+    assert_eq!(vault.unlock(&secret(MASTER)), Err(SecretError::Wrong));
+    assert_eq!(vault.state(), VaultState::Locked);
+    assert_eq!(vault.unlock(&secret(NEW_MASTER)), Ok(()));
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+
+    // And the hardware key opens it as before.
+    vault.lock();
+    assert_eq!(vault.unlock_with_key(&key.id, &answer_of_key(7)), Ok(()));
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+}
+
+#[test]
+fn a_wrong_old_master_password_or_a_new_one_that_is_too_short_changes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = set_up(directory.path());
+    let name = password_of(PROFILE);
+    vault.put(&name, &secret(PASSWORD)).unwrap();
+    let before = snapshot(directory.path());
+
+    // The old one is checked first: whoever does not know it is not even
+    // told that the new one is too short.
+    assert_eq!(
+        vault.change_master_password(&secret(NOT_THE_MASTER), &secret("short")),
+        Err(SecretError::Wrong)
+    );
+    // A new one that would not have been taken at set-up is not taken now.
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret("eleven-char")),
+        Err(SecretError::WeakMasterPassword)
+    );
+    assert_eq!(snapshot(directory.path()), before);
+
+    // An open vault stays open through a change that is refused and
+    // through one that is made.
+    assert_eq!(vault.state(), VaultState::Unlocked);
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        Ok(())
+    );
+    assert_eq!(vault.state(), VaultState::Unlocked);
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+    vault.lock();
+    assert_eq!(vault.unlock(&secret(NEW_MASTER)), Ok(()));
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+}
+
+#[test]
+fn a_vault_without_a_master_password_takes_none_and_no_master_password_proves_anything_to_it() {
+    let directory = tempfile::tempdir().unwrap();
+    // No vault at all: there is nothing to change and nothing to prove,
+    // and asking makes nothing.
+    let nowhere = directory.path().join("none");
+    let none = Vault::open(&nowhere);
+    assert_eq!(
+        none.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        Err(SecretError::NotSetUp)
+    );
+    assert_eq!(
+        none.proves_master(&secret(MASTER)),
+        Err(SecretError::NotSetUp)
+    );
+    assert_eq!(
+        none.proves_key("0000000000000000", &answer_of_key(1)),
+        Err(SecretError::NotSetUp)
+    );
+    assert!(!nowhere.exists());
+
+    // A vault that hangs on two hardware keys and has let its master
+    // password go.
+    let place = directory.path().join("vault");
+    let vault = set_up(&place);
+    let password = vault.ways().unwrap()[0].id.clone();
+    add_key(&vault, 1);
+    add_key(&vault, 2);
+    vault.remove_way(&password).unwrap();
+    let before = snapshot(&place);
+
+    // It has no master password to change: none comes back this way.
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        Err(SecretError::NoSuchWay)
+    );
+    // And the master password it once had is no way in.
+    assert_eq!(
+        vault.proves_master(&secret(MASTER)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(snapshot(&place), before);
+    assert_eq!(kinds(&vault), [WayKind::HardwareKey, WayKind::HardwareKey]);
+}
+
+#[test]
+fn a_vault_of_the_first_format_takes_another_master_password_and_keeps_its_secrets() {
+    let directory = tempfile::tempdir().unwrap();
+    let name = password_of(PROFILE);
+    first_format_vault(directory.path(), MASTER, &[(&name, PASSWORD)]);
+    let before = snapshot(directory.path());
+    let vault = Vault::open(directory.path());
+
+    // A proof changes nothing about it: only opening moves it over.
+    assert_eq!(vault.proves_master(&secret(MASTER)), Ok(()));
+    assert_eq!(
+        vault.change_master_password(&secret(NOT_THE_MASTER), &secret(NEW_MASTER)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(snapshot(directory.path()), before);
+    assert_eq!(vault.state(), VaultState::Locked);
+
+    // The change moves it over: the key its secrets are sealed under stays
+    // the key of the vault, and the new master password is the way to it.
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        Ok(())
+    );
+    assert_eq!(vault.state(), VaultState::Locked);
+    assert_eq!(kinds(&vault), [WayKind::MasterPassword]);
+    assert_eq!(vault.unlock(&secret(NEW_MASTER)), Ok(()));
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+    // It can have more than one way in from now on.
+    add_key(&vault, 3);
+}
+
+#[test]
+fn a_proof_says_whether_something_is_a_way_in_and_neither_opens_nor_changes_the_vault() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = set_up(directory.path());
+    let name = password_of(PROFILE);
+    vault.put(&name, &secret(PASSWORD)).unwrap();
+    let key = add_key(&vault, 7);
+    let password_way = vault.ways().unwrap()[0].id.clone();
+    vault.lock();
+    let before = snapshot(directory.path());
+
+    // The master password, and one that is not it.
+    assert_eq!(vault.proves_master(&secret(MASTER)), Ok(()));
+    assert_eq!(
+        vault.proves_master(&secret(NOT_THE_MASTER)),
+        Err(SecretError::Wrong)
+    );
+    // The answer of the key, that of another key, and half an answer.
+    assert_eq!(vault.proves_key(&key.id, &answer_of_key(7)), Ok(()));
+    assert_eq!(
+        vault.proves_key(&key.id, &answer_of_key(8)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(
+        vault.proves_key(&key.id, &Secret::new(vec![7; 16])),
+        Err(SecretError::Wrong)
+    );
+    // A way that is not there, and the way of the master password asked
+    // as if it were a key.
+    for no_key in ["", "0000000000000000", &password_way] {
+        assert_eq!(
+            vault.proves_key(no_key, &answer_of_key(7)),
+            Err(SecretError::NoSuchWay),
+            "{no_key:?}"
+        );
+    }
+
+    // A proof is no way in by itself: the vault is as locked as it was,
+    // and not a byte of it is another.
+    assert_eq!(vault.state(), VaultState::Locked);
+    assert_eq!(hands_out(&vault, &name), Err(SecretError::Locked));
+    assert_eq!(snapshot(directory.path()), before);
+
+    // An open vault stays open, whatever a proof comes to.
+    vault.unlock_with_key(&key.id, &answer_of_key(7)).unwrap();
+    assert_eq!(
+        vault.proves_master(&secret(NOT_THE_MASTER)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(
+        vault.proves_key(&key.id, &answer_of_key(8)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(vault.proves_key(&key.id, &answer_of_key(7)), Ok(()));
+    assert_eq!(vault.state(), VaultState::Unlocked);
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+    assert_eq!(snapshot(directory.path()), before);
+}
+
+#[test]
+fn a_vault_that_is_destroyed_is_gone_from_the_disk_and_its_place_takes_a_new_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    // A vault has the name of its directory, set up or not, and one that
+    // was never set up is not there to be destroyed.
+    assert_eq!(Vault::open(&place).name(), "vault");
+    assert_eq!(Vault::open(&place).destroy(), Err(SecretError::NotSetUp));
+    assert!(!place.exists());
+
+    let vault = set_up(&place);
+    assert_eq!(vault.name(), "vault");
+    let name = password_of(PROFILE);
+    let other = id(&format!("ssh/{PROFILE}/passphrase"));
+    vault.put(&name, &secret(PASSWORD)).unwrap();
+    vault.put(&other, &secret("not-a-real-passphrase")).unwrap();
+    add_key(&vault, 7);
+
+    assert_eq!(vault.destroy(), Ok(Destroyed::Whole));
+
+    // Nothing of it is left: not the head, not a secret, not the
+    // directory.
+    assert!(!place.exists());
+    assert_eq!(vault.state(), VaultState::NotSetUp);
+    assert_eq!(vault.kept(), Ok(Vec::new()));
+    assert_eq!(vault.ways(), Err(SecretError::NotSetUp));
+    assert_eq!(hands_out(&vault, &name), Err(SecretError::NotSetUp));
+    assert_eq!(vault.unlock(&secret(MASTER)), Err(SecretError::NotSetUp));
+    // What is gone is not destroyed a second time.
+    assert_eq!(vault.destroy(), Err(SecretError::NotSetUp));
+
+    // The place takes a new vault, which knows nothing of the old one.
+    vault.set_up(&secret(NEW_MASTER)).unwrap();
+    assert_eq!(vault.state(), VaultState::Unlocked);
+    assert_eq!(kinds(&vault), [WayKind::MasterPassword]);
+    assert_eq!(vault.kept(), Ok(Vec::new()));
+    assert_eq!(vault.get(&name).unwrap().map(|_| ()), None);
+}
+
+#[test]
+fn what_the_vault_did_not_write_stays_where_it_is_and_the_result_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    let entries = place.join("secrets");
+    let vault = set_up(&place);
+    vault.put(&password_of(PROFILE), &secret(PASSWORD)).unwrap();
+    // Somebody keeps things of their own in the directory of the vault: a
+    // file beside the head, a file among the entries, and a directory
+    // under a name an entry could have.
+    let note = place.join("notes.txt");
+    let stray = entries.join("NOT-AN-ENTRY.txt");
+    let nested = entries.join("ssh.nested.json");
+    std::fs::write(&note, "mine").unwrap();
+    std::fs::write(&stray, "mine as well").unwrap();
+    std::fs::create_dir(&nested).unwrap();
+    // And two writes of the vault itself broke off once: what they had
+    // written beside the head and beside an entry is still there.
+    let half_a_head = place.join("vault.0123456789abcdef.new");
+    let half_an_entry = entries.join(format!("ssh.{PROFILE}.password.0123456789abcdef.new"));
+    std::fs::write(&half_a_head, "{").unwrap();
+    std::fs::write(&half_an_entry, "{").unwrap();
+
+    // A locked vault is destroyed like an open one: whoever may destroy
+    // it is not asked for its key here.
+    vault.lock();
+    assert_eq!(vault.destroy(), Ok(Destroyed::SomethingStayed));
+
+    // The vault is gone with everything it wrote, the halves included ...
+    assert_eq!(vault.state(), VaultState::NotSetUp);
+    assert!(!half_a_head.exists());
+    assert!(!half_an_entry.exists());
+    // ... and what was not its own is where it was, as it was.
+    assert_eq!(files(&place), [note.clone(), stray.clone()]);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "mine");
+    assert_eq!(std::fs::read_to_string(&stray).unwrap(), "mine as well");
+    assert!(nested.is_dir());
+
+    // The place still takes a new vault, beside what stayed.
+    vault.set_up(&secret(NEW_MASTER)).unwrap();
+    assert_eq!(vault.kept(), Ok(Vec::new()));
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "mine");
+}
+
+#[test]
+fn destroying_a_vault_follows_no_link_out_of_its_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    // Outside the vault: a file under the name an entry could have, and
+    // one under the name of a head.
+    let entry_like = format!("ssh.{PROFILE}.passphrase.json");
+    std::fs::write(outside.join(&entry_like), "not the vault's").unwrap();
+    std::fs::write(outside.join("vault.json"), "not the vault's either").unwrap();
+
+    let vault = set_up(&place);
+    vault.put(&password_of(PROFILE), &secret(PASSWORD)).unwrap();
+    let own_entry = place
+        .join("secrets")
+        .join(format!("ssh.{PROFILE}.password.json"));
+    assert!(own_entry.is_file());
+    // Among the entries a link to the file outside, under the name of an
+    // entry; and in the directory of the vault a link to the directory
+    // outside.
+    let link_to_file = place.join("secrets").join(&entry_like);
+    let link_to_directory = place.join("elsewhere");
+    symlink(outside.join(&entry_like), &link_to_file).unwrap();
+    symlink(&outside, &link_to_directory).unwrap();
+
+    assert_eq!(vault.destroy(), Ok(Destroyed::SomethingStayed));
+
+    // The vault is gone ...
+    assert_eq!(vault.state(), VaultState::NotSetUp);
+    assert!(!place.join("vault.json").exists());
+    assert!(!own_entry.exists());
+    // ... what the links lead to is as it was ...
+    assert_eq!(
+        std::fs::read_to_string(outside.join(&entry_like)).unwrap(),
+        "not the vault's"
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.join("vault.json")).unwrap(),
+        "not the vault's either"
+    );
+    // ... and the links are where they were: the vault did not make them.
+    assert!(link_to_file.is_symlink());
+    assert!(link_to_directory.is_symlink());
+}
+
+#[test]
+fn entries_behind_a_link_are_not_removed_through_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    let outside = directory.path().join("outside");
+    let vault = set_up(&place);
+    // Somebody moved the directory of the entries elsewhere and left a
+    // link in its place. The vault reads and writes through it ...
+    std::fs::rename(place.join("secrets"), &outside).unwrap();
+    symlink(&outside, place.join("secrets")).unwrap();
+    let name = password_of(PROFILE);
+    vault.put(&name, &secret(PASSWORD)).unwrap();
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+    let entry = outside.join(format!("ssh.{PROFILE}.password.json"));
+    assert!(entry.is_file());
+
+    // ... but it deletes nothing through it: where a link leads is not
+    // for the vault to empty. The head is gone, so what stays there is
+    // sealed under a key that no way leads to any more, and the result
+    // says that something stayed.
+    assert_eq!(vault.destroy(), Ok(Destroyed::SomethingStayed));
+    assert_eq!(vault.state(), VaultState::NotSetUp);
+    assert!(!place.join("vault.json").exists());
+    assert!(entry.is_file(), "the entry behind the link was removed");
+    assert!(place.join("secrets").is_symlink());
+}
+
+#[test]
+fn the_key_of_a_destroyed_vault_is_gone_from_memory() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    let vault = set_up(&place);
+    let name = password_of(PROFILE);
+    vault.put(&name, &secret(PASSWORD)).unwrap();
+    let before = snapshot(&place);
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+
+    assert_eq!(vault.destroy(), Ok(Destroyed::Whole));
+    assert_eq!(hands_out(&vault, &name), Err(SecretError::NotSetUp));
+
+    // Somebody puts the files back as they were, from a copy. Had the key
+    // stayed in memory, the vault would be open again at once and hand
+    // the secret out. It is locked.
+    std::fs::create_dir_all(place.join("secrets")).unwrap();
+    for (file, bytes) in &before {
+        std::fs::write(file, bytes).unwrap();
+    }
+    assert_eq!(vault.state(), VaultState::Locked);
+    assert_eq!(hands_out(&vault, &name), Err(SecretError::Locked));
+    // And it is the vault it was: its master password opens it. So what
+    // was put back is a vault, and "locked" above says what it seems to.
+    assert_eq!(vault.unlock(&secret(MASTER)), Ok(()));
+    assert_eq!(hands_out(&vault, &name), Ok(true));
+}
+
+#[test]
+fn a_vault_whose_secrets_cannot_be_removed_has_lost_its_head_all_the_same() {
+    // A run that breaks off in the middle of destroying a vault cannot be
+    // staged here. What can be: a vault whose secrets do not go. The head
+    // goes first, so what is left never looks like a vault that is intact
+    // and merely empty; it is sealed files without the head that could
+    // open them.
+    let directory = tempfile::tempdir().unwrap();
+    let place = directory.path().join("vault");
+    let entries = place.join("secrets");
+    let vault = set_up(&place);
+    vault.put(&password_of(PROFILE), &secret(PASSWORD)).unwrap();
+    // The directory of the entries takes no change.
+    std::fs::set_permissions(&entries, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Whoever may do anything on this machine is not held by that, and
+    // then there is nothing to show here.
+    let probe = entries.join("probe");
+    let held = std::fs::write(&probe, "").is_err();
+    let _ = std::fs::remove_file(&probe);
+
+    let destroyed = vault.destroy();
+
+    // Opened again, so that the directory of the test can be cleared.
+    let _ = std::fs::set_permissions(&entries, std::fs::Permissions::from_mode(0o700));
+    if held {
+        assert_eq!(destroyed, Ok(Destroyed::SomethingStayed));
+        assert!(!place.join("vault.json").exists());
+        assert_eq!(vault.state(), VaultState::NotSetUp);
+        assert_eq!(vault.ways(), Err(SecretError::NotSetUp));
+        assert_eq!(files(&entries).len(), 1);
+    }
+}

@@ -763,6 +763,71 @@ fn no_number_of_runs_takes_a_key_below_the_reserve() {
     assert!(!key.locked());
 }
 
+#[test]
+fn a_guard_says_that_its_run_is_over_exactly_when_it_would_hold_a_pin_for_that() {
+    let key = StandIn::new();
+    let mut guard = Guard::new(key.clone());
+    assert!(!guard.run_is_over());
+
+    // One wrong PIN, a right one, and something that is no PIN at all:
+    // the run goes on.
+    assert_eq!(
+        attempt(&mut guard, Way::Answer, WRONG, false),
+        wrong_pin(FULL - 1)
+    );
+    assert!(!guard.run_is_over());
+    assert_eq!(
+        attempt(&mut guard, Way::Answer, RIGHT, false),
+        Outcome::Done
+    );
+    assert_eq!(
+        attempt(&mut guard, Way::Answer, "123", false),
+        Outcome::Held(Held::NotAPin)
+    );
+    assert!(!guard.run_is_over());
+
+    // The second wrong PIN was the last PIN of this run.
+    assert_eq!(
+        attempt(&mut guard, Way::Credential, ALSO_WRONG, false),
+        wrong_pin(FULL - 1)
+    );
+    // Asking is no attempt: the key is not asked for anything, and what
+    // it would be sent stays unsent.
+    let seen = key.seen();
+    assert!(guard.run_is_over());
+    assert_eq!(key.seen(), seen);
+    // What it says is what an attempt meets, even one with the right PIN
+    // and the user's yes.
+    for way in WAYS {
+        assert_eq!(
+            attempt(&mut guard, way, RIGHT, true),
+            Outcome::Held(Held::RunLimit)
+        );
+    }
+    assert_eq!(key.seen(), seen);
+
+    // Nothing gives a run back: not a key that was plugged in again, not
+    // the right PIN from another program.
+    key.replug();
+    key.another_program_gets_the_pin_right();
+    assert_eq!(key.left(), FULL);
+    assert!(guard.run_is_over());
+
+    // Only a new run starts anew. Its guard holds the key in a box, the
+    // way the core does, and asks the same key through it.
+    key.a_new_run_begins();
+    let boxed: Box<dyn Authenticator> = Box::new(key.clone());
+    let mut next = Guard::new(boxed);
+    assert!(!next.run_is_over());
+    assert_eq!(next.tries_left(), Ok(FULL));
+    let pin = Secret::new(RIGHT.as_bytes().to_vec());
+    let answer = next.answer(&pin, false, RELYING_PARTY, CREDENTIAL, &SALT);
+    assert!(matches!(answer, Attempt::Done(answer) if answer.expose() == ANSWER));
+    let made = next.make_credential(&pin, false, RELYING_PARTY, NAME);
+    assert!(matches!(made, Attempt::Done(credential) if credential == CREDENTIAL));
+    assert!(!next.run_is_over());
+}
+
 // Safeguard 5: what cannot be a PIN.
 
 #[test]

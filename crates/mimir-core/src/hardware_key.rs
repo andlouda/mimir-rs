@@ -143,6 +143,34 @@ pub trait Authenticator: Send {
     ) -> Result<Secret, KeyError>;
 }
 
+/// A key in a box is that key: the core holds the key of a run without
+/// knowing of what kind it is, behind the one [`Guard`] of the run. Every
+/// call goes on to the key as it came, once.
+impl<A: Authenticator + ?Sized> Authenticator for Box<A> {
+    fn pin_tries_left(&mut self) -> Result<u32, KeyError> {
+        (**self).pin_tries_left()
+    }
+
+    fn make_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Vec<u8>, KeyError> {
+        (**self).make_credential(pin, relying_party, name)
+    }
+
+    fn answer(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        credential: &[u8],
+        salt: &[u8; 32],
+    ) -> Result<Secret, KeyError> {
+        (**self).answer(pin, relying_party, credential, salt)
+    }
+}
+
 /// Why a key did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
@@ -273,6 +301,18 @@ impl<A: Authenticator> Guard<A> {
     /// is sent at all.)
     pub fn asks_first(left: u32) -> bool {
         left < ASK_BELOW
+    }
+
+    /// Whether this guard sends no PIN to its key any more in this run:
+    /// the run has had its wrong PINs (safeguard 4), or one more wrong PIN
+    /// in a row would make the key ask to be plugged in again
+    /// (safeguard 8). An attempt would come back as [`Held::RunLimit`].
+    ///
+    /// Only read: the key is asked nothing, and nothing of the guard
+    /// changes. The two checks of an attempt do not ask here; they stand
+    /// for themselves.
+    pub fn run_is_over(&self) -> bool {
+        self.wrong >= WRONG_PER_RUN || self.in_a_row.saturating_add(1) >= REPLUG_AFTER
     }
 
     /// One attempt with a PIN the user has just typed for it. `confirmed`

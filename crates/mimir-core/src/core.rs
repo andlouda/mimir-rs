@@ -1,10 +1,11 @@
 //! The core: owns the panes and answers the requests of its clients.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use mimir_proto::{ErrorCode, Event, Exit, HostCapabilities, PaneId, Request, Response};
 
@@ -12,15 +13,20 @@ use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
+use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
-use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
+use crate::secrets::{
+    KeyQuestion, Secret, SecretError, SecretId, SecretSource, Vault, VaultState, WayKind,
+    RELYING_PARTY,
+};
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use mimir_proto::ssh::{SshProfile, SshShell};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
+use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -30,8 +36,8 @@ const EVENT_QUEUE: usize = 256;
 /// Longest text a single paste may have, in bytes.
 const MAX_PASTE: usize = 8 << 20;
 
-/// Settings of a core.
-#[derive(Debug, Clone)]
+/// Settings of a core. They are handed to the core once and not copied:
+/// the hardware key in them is the one of this run.
 pub struct CoreOptions {
     /// The program of a pane that is opened without a command.
     pub shell: PathBuf,
@@ -61,6 +67,33 @@ pub struct CoreOptions {
     /// the sockets of its shared connections. Without it no pane is opened
     /// on a host.
     pub ssh: Option<SshClient>,
+    /// The hardware key this run can talk to, as a way into the vault.
+    /// The core puts it behind the one guard of the run
+    /// (`hardware_key::Guard`) and asks it nothing around that. Without
+    /// one, whatever needs a hardware key is refused and says so.
+    pub hardware_key: Option<Box<dyn Authenticator>>,
+}
+
+impl fmt::Debug for CoreOptions {
+    /// The settings as they are, and of the hardware key only whether
+    /// there is one: what a key would print of itself is not for the core
+    /// to decide.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CoreOptions")
+            .field("shell", &self.shell)
+            .field("scrollback", &self.scrollback)
+            .field("environment", &self.environment)
+            .field("tmux", &self.tmux)
+            .field("data", &self.data)
+            .field("ssh_directory", &self.ssh_directory)
+            .field("home", &self.home)
+            .field("vault", &self.vault)
+            .field("go_profiles", &self.go_profiles)
+            .field("ssh", &self.ssh)
+            .field("hardware_key", &self.hardware_key.is_some())
+            .finish()
+    }
 }
 
 /// Mimir's own tmux server: never the one the user works with.
@@ -102,6 +135,7 @@ impl Default for CoreOptions {
             go_profiles: None,
             vault: None,
             ssh: None,
+            hardware_key: None,
         }
     }
 }
@@ -169,10 +203,21 @@ impl Core {
 
     /// Starts the core with the host its programs run on. Everything the
     /// core does on a machine, it asks of this host.
-    pub fn start_on(options: CoreOptions, host: Arc<dyn Host>) -> (Self, mpsc::Receiver<Event>) {
+    pub fn start_on(
+        mut options: CoreOptions,
+        host: Arc<dyn Host>,
+    ) -> (Self, mpsc::Receiver<Event>) {
         let (envelopes, receiver) = mpsc::channel(REQUEST_QUEUE);
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
+        // One guard for the whole run, made here and nowhere else: it
+        // counts the wrong PINs of the run, and a second guard for the
+        // same key would start that count anew.
+        let key = options
+            .hardware_key
+            .take()
+            .map(|key| Arc::new(Mutex::new(Guard::new(key))));
         let state = State {
+            key,
             back: envelopes.downgrade(),
             ssh_hosts: HashMap::new(),
             retired: Vec::new(),
@@ -274,6 +319,10 @@ struct State {
     go_profiles: Option<PathBuf>,
     /// The vault of secrets, if the core has a place for one.
     vault: Option<Arc<Vault>>,
+    /// The hardware key of this run behind its one guard, if the run can
+    /// talk to one. Whoever holds the lock is at the key, for as long as
+    /// the key takes: never the core's own task.
+    key: Option<Arc<Mutex<KeyGuard>>>,
     /// The machine the programs run on.
     host: Arc<dyn Host>,
     events: mpsc::Sender<Event>,
@@ -659,6 +708,76 @@ impl State {
                         vault.delete(&name)?;
                         Ok(())
                     })
+                });
+                return;
+            }
+            // Managing the vault. None of this is done on the core's own
+            // task: a master password takes a second to become a key, and
+            // a hardware key waits for a finger for up to half a minute.
+            Request::VaultWays {} => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || match vault.as_deref() {
+                    Some(vault) => vault_ways(vault),
+                    None => no_vault(),
+                });
+                return;
+            }
+            Request::HardwareKey {} => {
+                let key = self.key.clone();
+                answer_later(reply, move || Response::HardwareKey {
+                    status: key_status(key.as_deref()),
+                });
+                return;
+            }
+            Request::UnlockVaultWithKey {
+                way,
+                pin,
+                confirmed,
+            } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(unlock_with_key(vault, key, &way, &pin, confirmed))
+                });
+                return;
+            }
+            Request::AddVaultKey {
+                proof,
+                name,
+                pin,
+                confirmed,
+            } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(add_key(vault, key, &proof, &name, &pin, confirmed))
+                });
+                return;
+            }
+            Request::RemoveVaultWay { proof, way } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(remove_way(vault, key, &proof, &way))
+                });
+                return;
+            }
+            Request::ChangeMasterPassword { old, new } => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    // The old master password is the proof here, and the
+                    // vault checks it before it looks at the new one.
+                    with_vault(vault.as_deref(), |vault| {
+                        Ok(vault.change_master_password(&secret(&old), &secret(&new))?)
+                    })
+                });
+                return;
+            }
+            Request::DeleteVault { proof, name } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(delete_vault(vault, key, &proof, &name))
                 });
                 return;
             }
@@ -1109,31 +1228,41 @@ fn with_vault(
     work: impl FnOnce(&Vault) -> Result<(), VaultFailure>,
 ) -> Response {
     let Some(vault) = vault else {
-        return error(
-            ErrorCode::Unavailable,
-            "the core was started without a place for a vault",
-        );
+        return no_vault();
     };
     match work(vault) {
         Ok(()) => Response::Done,
         Err(VaultFailure::NoSuchProfile) => {
             error(ErrorCode::Invalid, "there is no profile with this id")
         }
-        Err(VaultFailure::Vault(failure)) => {
-            let code = match failure {
-                SecretError::NotSetUp | SecretError::Locked => ErrorCode::Locked,
-                SecretError::Wrong => ErrorCode::WrongSecret,
-                SecretError::AlreadySetUp
-                | SecretError::WeakMasterPassword
-                | SecretError::TooLarge
-                | SecretError::NoSuchWay
-                | SecretError::TooFewWays
-                | SecretError::TooManyWays => ErrorCode::Invalid,
-                SecretError::Damaged | SecretError::Io(_) => ErrorCode::Unavailable,
-            };
-            error(code, failure.to_string())
-        }
+        Err(VaultFailure::Vault(failure)) => vault_refusal(failure),
     }
+}
+
+/// The answer of a core that has no place for a vault.
+fn no_vault() -> Response {
+    error(
+        ErrorCode::Unavailable,
+        "the core was started without a place for a vault",
+    )
+}
+
+/// Why the vault did not do what it was asked, as the client hears it:
+/// the kind of the failure in the vault's own fixed words, and no more.
+fn vault_refusal(failure: SecretError) -> Response {
+    let code = match failure {
+        SecretError::NotSetUp | SecretError::Locked => ErrorCode::Locked,
+        SecretError::Wrong => ErrorCode::WrongSecret,
+        SecretError::TooFewWays => ErrorCode::TooFewWays,
+        SecretError::AlreadySetUp
+        | SecretError::WeakMasterPassword
+        | SecretError::TooLarge
+        | SecretError::NoSuchWay
+        | SecretError::TooManyWays
+        | SecretError::NoName => ErrorCode::Invalid,
+        SecretError::Damaged | SecretError::Io(_) => ErrorCode::Unavailable,
+    };
+    error(code, failure.to_string())
 }
 
 /// The state of the vault and the secrets of profiles in it.
@@ -1178,6 +1307,347 @@ fn vault_state(vault: Option<&Vault>) -> Response {
         (&a.profile, a.slot != SecretSlot::Login).cmp(&(&b.profile, b.slot != SecretSlot::Login))
     });
     Response::Vault { status, kept }
+}
+
+// Managing the vault: who gets in, and the end of it. What holds for all
+// of it:
+//
+// - The proof first. Whoever changes the ways into the vault or deletes it
+//   gives a way in once more, even if the vault is open. Before the proof
+//   holds nothing is changed and nothing else about the request is judged:
+//   a wrong proof with a wrong name is a wrong proof. Only what anybody
+//   may know without a proof is said before it: that there is no vault,
+//   and that the hardware key is not to be had right now.
+// - A PIN reaches the key through the one guard of the run and by no other
+//   way. A request that carries a PIN never waits for the key: if another
+//   request is there, it is answered as busy at once, so that no PIN is
+//   sent later than the user sent it, behind their back.
+// - Nothing of a PIN, a master password or an answer of a key gets into an
+//   answer. The key's own words end here.
+// - None of these requests is a tool of the control interface.
+
+/// The guard of the hardware key of a run.
+type KeyGuard = Guard<Box<dyn Authenticator>>;
+
+/// What a request came to: its answer, or the refusal that is its answer.
+fn either(answer: Result<Response, Response>) -> Response {
+    match answer {
+        Ok(response) | Err(response) => response,
+    }
+}
+
+/// The answer to a way or a key that leads into no vault here. The same
+/// words whether the way is not there or the key is another one.
+fn no_way_in() -> Response {
+    error(
+        ErrorCode::WrongSecret,
+        "this hardware key is no way into the vault",
+    )
+}
+
+/// The answer where a hardware key is needed and this run has none to
+/// talk to, or its key failed in the middle of a call: after that nobody
+/// can say what the guard has counted, and no more PIN is sent in this
+/// run.
+fn no_key_in_this_run() -> Response {
+    error(
+        ErrorCode::Unavailable,
+        "this run cannot talk to hardware keys",
+    )
+}
+
+/// The turn at the hardware key for a request that sends a PIN: had at
+/// once or not at all. Whoever has it keeps it until the request is
+/// answered.
+fn at_key(key: Option<&Mutex<KeyGuard>>) -> Result<MutexGuard<'_, KeyGuard>, Response> {
+    let Some(key) = key else {
+        return Err(no_key_in_this_run());
+    };
+    match key.try_lock() {
+        Ok(turn) => Ok(turn),
+        Err(TryLockError::WouldBlock) => Err(error(
+            ErrorCode::Busy,
+            "another request is at the hardware key",
+        )),
+        Err(TryLockError::Poisoned(_)) => Err(no_key_in_this_run()),
+    }
+}
+
+/// What the hardware key says about itself, and what a PIN would meet at
+/// the guard right now. Asking costs no try.
+///
+/// This question carries no PIN, so it may wait: while another request is
+/// at the key (somebody is about to touch it), the answer comes when that
+/// one is done, and it always comes.
+fn key_status(key: Option<&Mutex<KeyGuard>>) -> KeyStatus {
+    let Some(key) = key else {
+        return KeyStatus::Unavailable;
+    };
+    let Ok(mut turn) = key.lock() else {
+        return KeyStatus::Unavailable;
+    };
+    match turn.tries_left() {
+        Ok(tries) => {
+            // In the order in which the guard holds a PIN back.
+            let sends = if turn.run_is_over() {
+                KeySends::NotThisRun
+            } else if tries <= RESERVE {
+                KeySends::NotReserve
+            } else if KeyGuard::asks_first(tries) {
+                KeySends::AfterYes
+            } else {
+                KeySends::Freely
+            };
+            KeyStatus::Ready { tries, sends }
+        }
+        Err(KeyError::NoKey) => KeyStatus::NoKey,
+        // The count cannot be read, or it is one that no key has.
+        Err(_) => KeyStatus::NotSupported,
+    }
+}
+
+/// What came of an attempt at the key: what the key brought, or the
+/// answer that says why it brought nothing. The words of a key that
+/// refused in words of its own are not passed on.
+fn key_said<T>(attempt: Attempt<T>) -> Result<T, Response> {
+    match attempt {
+        Attempt::Done(brought) => Ok(brought),
+        Attempt::Held(held) => {
+            let (why, tries) = match held {
+                Held::TriesUnknown => (KeyHeld::TriesUnknown, None),
+                Held::Reserve { left } => (KeyHeld::Reserve, Some(left)),
+                Held::RunLimit => (KeyHeld::RunLimit, None),
+                Held::NotAPin => (KeyHeld::NotAPin, None),
+                Held::Unconfirmed { left } => (KeyHeld::Unconfirmed, Some(left)),
+            };
+            Err(Response::KeyHeld { why, tries })
+        }
+        Attempt::Refused { why, left } => {
+            let why = match why {
+                KeyError::NoKey => KeyRefusal::NoKey,
+                KeyError::WrongPin => KeyRefusal::WrongPin,
+                KeyError::NeedsReplug => KeyRefusal::NeedsReplug,
+                KeyError::Locked => KeyRefusal::Locked,
+                KeyError::NotTouched => KeyRefusal::NotTouched,
+                KeyError::NotSupported => KeyRefusal::NotSupported,
+                KeyError::Other(_) => KeyRefusal::Other,
+            };
+            Err(Response::KeyRefused { why, tries: left })
+        }
+    }
+}
+
+/// The vault of this run, if there is one and it is set up. Without that
+/// there is nothing a proof could be checked against.
+fn vault_there(vault: Option<&Vault>) -> Result<&Vault, Response> {
+    let vault = vault.ok_or_else(no_vault)?;
+    if vault.state() == VaultState::NotSetUp {
+        return Err(vault_refusal(SecretError::NotSetUp));
+    }
+    Ok(vault)
+}
+
+/// Checks a proof and nothing else. A master password is checked by the
+/// vault, with the work of opening whether it is right or wrong. A
+/// hardware key is asked for its answer, through the guard and with the
+/// PIN typed for this proof, and the vault checks the answer.
+///
+/// `key` is the turn at the key of whoever asks, which a proof by key
+/// needs.
+fn prove(vault: &Vault, key: Option<&mut KeyGuard>, proof: &VaultProof) -> Result<(), Response> {
+    match proof {
+        VaultProof::Master { master } => {
+            vault.proves_master(&secret(master)).map_err(vault_refusal)
+        }
+        VaultProof::Key {
+            way,
+            pin,
+            confirmed,
+        } => {
+            // A way that is not there proves nothing, and no key is
+            // touched to find that out.
+            let question = match vault.key_question(way) {
+                Ok(question) => question,
+                Err(SecretError::NoSuchWay) => return Err(no_way_in()),
+                Err(failure) => return Err(vault_refusal(failure)),
+            };
+            let Some(key) = key else {
+                return Err(no_key_in_this_run());
+            };
+            let answer = key_said(key.answer(
+                &secret(pin),
+                *confirmed,
+                &question.relying_party,
+                &question.credential,
+                &question.salt,
+            ))?;
+            match vault.proves_key(way, &answer) {
+                Ok(()) => Ok(()),
+                Err(SecretError::Wrong | SecretError::NoSuchWay) => Err(no_way_in()),
+                Err(failure) => Err(vault_refusal(failure)),
+            }
+        }
+    }
+}
+
+/// The first step of a request whose only business with the key is its
+/// proof: the vault, once the proof holds. The turn at the key ends with
+/// the proof.
+fn proved<'a>(
+    vault: Option<&'a Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+) -> Result<&'a Vault, Response> {
+    let vault = vault_there(vault)?;
+    let mut turn = match proof {
+        VaultProof::Key { .. } => Some(at_key(key)?),
+        VaultProof::Master { .. } => None,
+    };
+    prove(vault, turn.as_deref_mut(), proof)?;
+    Ok(vault)
+}
+
+/// The ways into the vault as they are shown: the master password first,
+/// then the hardware keys in the order they were added. A vault that is
+/// not set up has its name and no way in.
+fn vault_ways(vault: &Vault) -> Response {
+    let ways = match vault.ways() {
+        Ok(ways) => ways,
+        Err(SecretError::NotSetUp) => Vec::new(),
+        Err(failure) => return vault_refusal(failure),
+    };
+    let mut ways: Vec<VaultWay> = ways
+        .into_iter()
+        .map(|way| VaultWay {
+            id: way.id,
+            kind: match way.kind {
+                WayKind::MasterPassword => VaultWayKind::MasterPassword,
+                WayKind::HardwareKey => VaultWayKind::HardwareKey,
+            },
+            name: way.name,
+        })
+        .collect();
+    // Ways of one kind stay in the order the vault names them in.
+    ways.sort_by_key(|way| way.kind != VaultWayKind::MasterPassword);
+    Response::VaultWays {
+        name: vault.name(),
+        ways,
+    }
+}
+
+/// Opens the vault with the hardware key of one of its ways.
+fn unlock_with_key(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    way: &str,
+    pin: &SecretText,
+    confirmed: bool,
+) -> Result<Response, Response> {
+    let vault = vault_there(vault)?;
+    // A way that is not there, or is no hardware key, costs no touch.
+    let question = vault.key_question(way).map_err(vault_refusal)?;
+    let mut turn = at_key(key)?;
+    let answer = key_said(turn.answer(
+        &secret(pin),
+        confirmed,
+        &question.relying_party,
+        &question.credential,
+        &question.salt,
+    ))?;
+    drop(turn);
+    match vault.unlock_with_key(way, &answer) {
+        Ok(()) => Ok(vault_state(Some(vault))),
+        // The key answered, and it is not the key of this way.
+        Err(SecretError::Wrong) => Err(no_way_in()),
+        Err(failure) => Err(vault_refusal(failure)),
+    }
+}
+
+/// Makes the hardware key that is plugged in a way into the open vault.
+///
+/// Two calls go to the key, each through the guard and with the PIN the
+/// user typed for this request: the key makes a credential, then it
+/// answers a salt nobody has used before. The second call is made only if
+/// the first was done. The PIN is then known to be right, so this is not a
+/// second try of a PIN in doubt. If the second call is held or refused, no
+/// way is added and the answer says what the key said.
+fn add_key(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+    name: &str,
+    pin: &SecretText,
+    confirmed: bool,
+) -> Result<Response, Response> {
+    let vault = vault_there(vault)?;
+    // The key is this request's from here to its end, also where the
+    // proof is the master password: whether the key is to be had says
+    // nothing about the vault, and is known before a second is spent on
+    // the master password.
+    let mut turn = at_key(key)?;
+    let guard: &mut KeyGuard = &mut turn;
+    prove(vault, Some(guard), proof)?;
+    // Judged before the key is asked for anything: nobody touches a key
+    // twice to hear that the vault is locked, has no room, or that the
+    // name is none.
+    vault.room_for_key(name).map_err(vault_refusal)?;
+    // The PIN is in memory for the length of this request and wiped with
+    // it.
+    let pin = secret(pin);
+    // The key is told the name of the vault it becomes a way into; what
+    // the user calls the key stays in the vault.
+    let made = turn.make_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
+    let credential = key_said(made)?;
+    let question = KeyQuestion::for_new_key(credential).map_err(vault_refusal)?;
+    let answer = key_said(turn.answer(
+        &pin,
+        confirmed,
+        &question.relying_party,
+        &question.credential,
+        &question.salt,
+    ))?;
+    drop(turn);
+    vault
+        .add_hardware_key(name, &question.credential, question.salt, &answer)
+        .map_err(vault_refusal)?;
+    Ok(vault_ways(vault))
+}
+
+/// Removes a way into the open vault, unless too few would be left.
+fn remove_way(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+    way: &str,
+) -> Result<Response, Response> {
+    let vault = proved(vault, key, proof)?;
+    vault.remove_way(way).map_err(vault_refusal)?;
+    Ok(vault_ways(vault))
+}
+
+/// Deletes the vault with everything in it: only with a proof, and only
+/// if the user typed its name out. The vault does not have to be open.
+fn delete_vault(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+    name: &str,
+) -> Result<Response, Response> {
+    let vault = proved(vault, key, proof)?;
+    // Only now the name: a vault whose directory has no name cannot be
+    // named, and is not deleted from here.
+    let own = vault.name();
+    if own.is_empty() || name != own {
+        return Err(error(
+            ErrorCode::Invalid,
+            "this is not the name of the vault",
+        ));
+    }
+    // What the vault did not write stays in its directory, and the answer
+    // has no word for that: it says what the vault is now and what is
+    // still kept, as it is found on disk.
+    vault.destroy().map_err(vault_refusal)?;
+    Ok(vault_state(Some(vault)))
 }
 
 /// Takes over the SSH profiles of the Go version from its file. A profile

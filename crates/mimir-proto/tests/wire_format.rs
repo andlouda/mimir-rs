@@ -751,3 +751,410 @@ fn an_ai_client_has_no_tool_that_touches_the_vault() {
         );
     }
 }
+
+// Managing the vault: its ways in, a hardware key as one of them, another
+// master password, and the end of the vault. No password and no PIN here
+// is anyone's: the words are made up for the tests.
+
+use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
+
+const TYPED_MASTER: &str = "not-a-real-master-password";
+const TYPED_NEW_MASTER: &str = "not-another-real-master-password";
+const TYPED_PIN: &str = "not-a-real-pin";
+const TYPED_PIN_OF_A_PROOF: &str = "not-the-pin-of-a-real-key";
+const KEY_WAY: &str = "0123456789abcdef";
+const PASSWORD_WAY: &str = "fedcba9876543210";
+
+fn typed(text: &str) -> SecretText {
+    SecretText::new(text.to_owned())
+}
+
+fn proof_by_master() -> VaultProof {
+    VaultProof::Master {
+        master: typed(TYPED_MASTER),
+    }
+}
+
+fn proof_by_key() -> VaultProof {
+    VaultProof::Key {
+        way: KEY_WAY.to_owned(),
+        pin: typed(TYPED_PIN_OF_A_PROOF),
+        confirmed: true,
+    }
+}
+
+/// Every request that manages the vault, with its form on the wire.
+fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
+    vec![
+        (Request::VaultWays {}, json!({"type": "vault_ways"})),
+        (Request::HardwareKey {}, json!({"type": "hardware_key"})),
+        (
+            Request::UnlockVaultWithKey {
+                way: KEY_WAY.to_owned(),
+                pin: typed(TYPED_PIN),
+                confirmed: false,
+            },
+            json!({
+                "type": "unlock_vault_with_key",
+                "way": KEY_WAY,
+                "pin": TYPED_PIN,
+                "confirmed": false,
+            }),
+        ),
+        (
+            Request::AddVaultKey {
+                proof: proof_by_master(),
+                name: "Desk key".to_owned(),
+                pin: typed(TYPED_PIN),
+                confirmed: true,
+            },
+            json!({
+                "type": "add_vault_key",
+                "proof": {"by": "master", "master": TYPED_MASTER},
+                "name": "Desk key",
+                "pin": TYPED_PIN,
+                "confirmed": true,
+            }),
+        ),
+        (
+            Request::RemoveVaultWay {
+                proof: proof_by_key(),
+                way: PASSWORD_WAY.to_owned(),
+            },
+            json!({
+                "type": "remove_vault_way",
+                "proof": {
+                    "by": "key",
+                    "way": KEY_WAY,
+                    "pin": TYPED_PIN_OF_A_PROOF,
+                    "confirmed": true,
+                },
+                "way": PASSWORD_WAY,
+            }),
+        ),
+        (
+            Request::ChangeMasterPassword {
+                old: typed(TYPED_MASTER),
+                new: typed(TYPED_NEW_MASTER),
+            },
+            json!({
+                "type": "change_master_password",
+                "old": TYPED_MASTER,
+                "new": TYPED_NEW_MASTER,
+            }),
+        ),
+        (
+            Request::DeleteVault {
+                proof: proof_by_master(),
+                name: "mimir-rs-vault".to_owned(),
+            },
+            json!({
+                "type": "delete_vault",
+                "proof": {"by": "master", "master": TYPED_MASTER},
+                "name": "mimir-rs-vault",
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn the_requests_that_manage_the_vault_survive_writing_and_reading() {
+    let requests = requests_that_manage_the_vault();
+    assert_eq!(requests.len(), 7);
+    for (request, wire) in requests {
+        assert_eq!(as_json(&request), wire, "{request:?}");
+        // Read back from the value and from a line of text, as on a socket.
+        let read: Request = serde_json::from_value(wire).unwrap();
+        assert_eq!(read, request);
+        let line = serde_json::to_string(&request).unwrap();
+        assert!(!line.contains('\n'));
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+        // None of them is about a pane: isolation has nothing to hold back.
+        assert_eq!(request.pane(), None, "{request:?}");
+    }
+}
+
+#[test]
+fn a_request_that_manages_the_vault_is_strict_about_what_it_carries() {
+    let refused = |wire: Value| {
+        assert!(
+            serde_json::from_value::<Request>(wire.clone()).is_err(),
+            "taken: {wire}"
+        );
+    };
+    // A field that does not belong.
+    refused(json!({"type": "vault_ways", "all": true}));
+    refused(json!({"type": "hardware_key", "pin": TYPED_PIN}));
+    refused(json!({
+        "type": "delete_vault",
+        "proof": {"by": "master", "master": TYPED_MASTER},
+        "name": "mimir-rs-vault",
+        "force": true,
+    }));
+    // The user's extra yes is never on by leaving it out.
+    refused(json!({"type": "unlock_vault_with_key", "way": KEY_WAY, "pin": TYPED_PIN}));
+    refused(json!({
+        "type": "add_vault_key",
+        "proof": {"by": "master", "master": TYPED_MASTER},
+        "name": "Desk key",
+        "pin": TYPED_PIN,
+    }));
+    refused(json!({
+        "type": "remove_vault_way",
+        "proof": {"by": "key", "way": KEY_WAY, "pin": TYPED_PIN_OF_A_PROOF},
+        "way": PASSWORD_WAY,
+    }));
+    // No change without a proof, and a proof is one of the two.
+    refused(json!({"type": "remove_vault_way", "way": PASSWORD_WAY}));
+    refused(json!({"type": "delete_vault", "name": "mimir-rs-vault"}));
+    refused(json!({
+        "type": "delete_vault",
+        "proof": {"by": "nothing"},
+        "name": "mimir-rs-vault",
+    }));
+    refused(json!({
+        "type": "delete_vault",
+        "proof": {"by": "master", "master": TYPED_MASTER, "way": KEY_WAY},
+        "name": "mimir-rs-vault",
+    }));
+    refused(json!({
+        "type": "delete_vault",
+        "proof": {"by": "key", "way": KEY_WAY, "confirmed": true},
+        "name": "mimir-rs-vault",
+    }));
+    // A new master password needs the old one.
+    refused(json!({"type": "change_master_password", "new": TYPED_NEW_MASTER}));
+}
+
+#[test]
+fn the_answers_about_the_ways_and_the_hardware_key_survive_writing_and_reading() {
+    let mut answers = vec![(
+        Response::VaultWays {
+            name: "mimir-rs-vault".to_owned(),
+            ways: vec![
+                VaultWay {
+                    id: PASSWORD_WAY.to_owned(),
+                    kind: VaultWayKind::MasterPassword,
+                    name: String::new(),
+                },
+                VaultWay {
+                    id: KEY_WAY.to_owned(),
+                    kind: VaultWayKind::HardwareKey,
+                    name: "Desk key".to_owned(),
+                },
+            ],
+        },
+        json!({
+            "type": "vault_ways",
+            "name": "mimir-rs-vault",
+            "ways": [
+                {"id": PASSWORD_WAY, "kind": "master_password", "name": ""},
+                {"id": KEY_WAY, "kind": "hardware_key", "name": "Desk key"},
+            ],
+        }),
+    )];
+    // A vault that is not set up has a name and no way in.
+    answers.push((
+        Response::VaultWays {
+            name: "mimir-rs-vault".to_owned(),
+            ways: Vec::new(),
+        },
+        json!({"type": "vault_ways", "name": "mimir-rs-vault", "ways": []}),
+    ));
+    for (status, wire) in [
+        (KeyStatus::Unavailable, json!({"state": "unavailable"})),
+        (KeyStatus::NoKey, json!({"state": "no_key"})),
+        (KeyStatus::NotSupported, json!({"state": "not_supported"})),
+        (
+            KeyStatus::Ready {
+                tries: 8,
+                sends: KeySends::Freely,
+            },
+            json!({"state": "ready", "tries": 8, "sends": "freely"}),
+        ),
+        (
+            KeyStatus::Ready {
+                tries: 4,
+                sends: KeySends::AfterYes,
+            },
+            json!({"state": "ready", "tries": 4, "sends": "after_yes"}),
+        ),
+        (
+            KeyStatus::Ready {
+                tries: 3,
+                sends: KeySends::NotReserve,
+            },
+            json!({"state": "ready", "tries": 3, "sends": "not_reserve"}),
+        ),
+        (
+            KeyStatus::Ready {
+                tries: 6,
+                sends: KeySends::NotThisRun,
+            },
+            json!({"state": "ready", "tries": 6, "sends": "not_this_run"}),
+        ),
+    ] {
+        answers.push((
+            Response::HardwareKey { status },
+            json!({"type": "hardware_key", "status": wire}),
+        ));
+    }
+    for (why, name) in [
+        (KeyHeld::TriesUnknown, "tries_unknown"),
+        (KeyHeld::Reserve, "reserve"),
+        (KeyHeld::RunLimit, "run_limit"),
+        (KeyHeld::NotAPin, "not_a_pin"),
+        (KeyHeld::Unconfirmed, "unconfirmed"),
+    ] {
+        answers.push((
+            Response::KeyHeld {
+                why,
+                tries: Some(3),
+            },
+            json!({"type": "key_held", "why": name, "tries": 3}),
+        ));
+    }
+    // Where the count was not read, the answer says so and guesses none.
+    answers.push((
+        Response::KeyHeld {
+            why: KeyHeld::TriesUnknown,
+            tries: None,
+        },
+        json!({"type": "key_held", "why": "tries_unknown", "tries": null}),
+    ));
+    for (why, name) in [
+        (KeyRefusal::NoKey, "no_key"),
+        (KeyRefusal::WrongPin, "wrong_pin"),
+        (KeyRefusal::NeedsReplug, "needs_replug"),
+        (KeyRefusal::Locked, "locked"),
+        (KeyRefusal::NotTouched, "not_touched"),
+        (KeyRefusal::NotSupported, "not_supported"),
+        (KeyRefusal::Other, "other"),
+    ] {
+        answers.push((
+            Response::KeyRefused {
+                why,
+                tries: Some(7),
+            },
+            json!({"type": "key_refused", "why": name, "tries": 7}),
+        ));
+    }
+    answers.push((
+        Response::KeyRefused {
+            why: KeyRefusal::NoKey,
+            tries: None,
+        },
+        json!({"type": "key_refused", "why": "no_key", "tries": null}),
+    ));
+    answers.push((
+        Response::Error {
+            code: ErrorCode::TooFewWays,
+            message: "too few ways".to_owned(),
+        },
+        json!({"type": "error", "code": "too_few_ways", "message": "too few ways"}),
+    ));
+
+    for (answer, wire) in answers {
+        assert_eq!(as_json(&answer), wire, "{answer:?}");
+        let read: Response = serde_json::from_value(wire).unwrap();
+        assert_eq!(read, answer);
+        let line = serde_json::to_string(&answer).unwrap();
+        assert_eq!(serde_json::from_str::<Response>(&line).unwrap(), answer);
+    }
+}
+
+#[test]
+fn a_proof_survives_writing_and_reading_in_both_its_forms() {
+    for (proof, wire) in [
+        (
+            proof_by_master(),
+            json!({"by": "master", "master": TYPED_MASTER}),
+        ),
+        (
+            proof_by_key(),
+            json!({
+                "by": "key",
+                "way": KEY_WAY,
+                "pin": TYPED_PIN_OF_A_PROOF,
+                "confirmed": true,
+            }),
+        ),
+    ] {
+        assert_eq!(as_json(&proof), wire);
+        assert_eq!(serde_json::from_value::<VaultProof>(wire).unwrap(), proof);
+    }
+}
+
+#[test]
+fn printing_a_request_that_manages_the_vault_shows_no_password_no_pin_and_no_proof() {
+    let secrets = [
+        TYPED_MASTER,
+        TYPED_NEW_MASTER,
+        TYPED_PIN,
+        TYPED_PIN_OF_A_PROOF,
+    ];
+    let mut printed = Vec::new();
+    for (request, _) in requests_that_manage_the_vault() {
+        printed.push(format!("{request:?}"));
+        printed.push(format!("{request:#?}"));
+    }
+    for proof in [proof_by_master(), proof_by_key()] {
+        printed.push(format!("{proof:?}"));
+        printed.push(format!("{proof:#?}"));
+    }
+    for text in &printed {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret:?} shows in {text}");
+        }
+    }
+    // What is printed still says which request it is and what it names:
+    // the way and the name of the vault are no secrets.
+    let says = |word: &str| printed.iter().any(|text| text.contains(word));
+    assert!(says("UnlockVaultWithKey"));
+    assert!(says(KEY_WAY));
+    assert!(says("mimir-rs-vault"));
+    assert!(says("SecretText(..)"));
+}
+
+#[test]
+fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
+    use mimir_proto::control::{ClientMessage, Tool};
+    // No tool is about the vault, a master password or a hardware key ...
+    for name in Tool::NAMES {
+        for word in ["vault", "password", "hardware_key"] {
+            assert!(!name.contains(word), "{name}");
+        }
+    }
+    // ... and each request that manages the vault, by its name: it is no
+    // tool, and a call cannot carry it. No tool lists the ways, asks the
+    // key, sends a PIN, changes the master password or deletes the vault.
+    let requests = requests_that_manage_the_vault();
+    let names: Vec<&str> = requests
+        .iter()
+        .map(|(_, wire)| wire["type"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "vault_ways",
+            "hardware_key",
+            "unlock_vault_with_key",
+            "add_vault_key",
+            "remove_vault_way",
+            "change_master_password",
+            "delete_vault",
+        ]
+    );
+    for (name, (_, wire)) in names.iter().zip(&requests) {
+        assert!(!Tool::NAMES.contains(name), "{name} is a tool");
+        assert!(
+            serde_json::from_value::<Tool>(wire.clone()).is_err(),
+            "{name} is taken as a tool"
+        );
+        let call = json!({"type": "call", "id": 1, "tool": wire});
+        assert!(
+            serde_json::from_value::<ClientMessage>(call).is_err(),
+            "{name} is taken in a call"
+        );
+    }
+}

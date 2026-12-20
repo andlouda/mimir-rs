@@ -90,6 +90,13 @@ impl Request {
             | Request::LockVault {}
             | Request::StoreSecret { .. }
             | Request::ForgetSecret { .. }
+            | Request::VaultWays {}
+            | Request::HardwareKey {}
+            | Request::UnlockVaultWithKey { .. }
+            | Request::AddVaultKey { .. }
+            | Request::RemoveVaultWay { .. }
+            | Request::ChangeMasterPassword { .. }
+            | Request::DeleteVault { .. }
             | Request::OpenSshPane { .. }
             | Request::ListPanes {} => None,
         }
@@ -262,6 +269,103 @@ pub struct AgentReport {
     pub session: Option<AgentSession>,
 }
 
+/// A way into the vault, as it is shown. Never what it is made of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultWay {
+    /// Names the way in requests. Made by the core.
+    pub id: String,
+    pub kind: VaultWayKind,
+    /// What the user called it. Empty for the master password.
+    pub name: String,
+}
+
+/// What a way into the vault is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultWayKind {
+    MasterPassword,
+    HardwareKey,
+}
+
+/// A way into the vault, given once more before the vault is changed: an
+/// open vault at a machine nobody watches is not enough to change who can
+/// open it. Printing it shows no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VaultProof {
+    /// The master password, typed again.
+    Master { master: SecretText },
+    /// A hardware key that is a way in, with its PIN typed for this.
+    /// `confirmed`: the user said "send it" for this very attempt although
+    /// few tries are left.
+    Key {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+}
+
+/// What the hardware key that is plugged in says about itself. Asking
+/// costs no try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeyStatus {
+    /// This run cannot talk to hardware keys.
+    Unavailable,
+    /// No key is plugged in.
+    NoKey,
+    /// The key cannot do what the vault needs, or its count of tries
+    /// cannot be read.
+    NotSupported,
+    /// A key is there.
+    Ready {
+        /// PIN tries that are left on the key.
+        tries: u32,
+        /// What Mimir does with a PIN for this key right now.
+        sends: KeySends,
+    },
+}
+
+/// Whether Mimir sends a PIN to the key right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeySends {
+    /// Yes.
+    Freely,
+    /// Only with the user's extra yes: few tries are left.
+    AfterYes,
+    /// No: only the reserve is left on the key.
+    NotReserve,
+    /// No: too many wrong PINs in this run of Mimir.
+    NotThisRun,
+}
+
+/// Why Mimir did not send a PIN to the key. Nothing was sent and no try
+/// is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyHeld {
+    TriesUnknown,
+    Reserve,
+    RunLimit,
+    NotAPin,
+    Unconfirmed,
+}
+
+/// Why the key refused after a PIN was sent to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyRefusal {
+    NoKey,
+    WrongPin,
+    NeedsReplug,
+    Locked,
+    NotTouched,
+    NotSupported,
+    Other,
+}
+
 /// A session on a host that Mimir remembers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -406,6 +510,36 @@ pub enum Request {
     /// Deletes a secret of a profile. One that is not there is gone
     /// already. The vault does not have to be open for this.
     ForgetSecret { profile: String, slot: SecretSlot },
+    /// The ways into the vault. Answered whether the vault is open or
+    /// not, and without any secret.
+    VaultWays {},
+    /// What the hardware key that is plugged in says about itself.
+    HardwareKey {},
+    /// Opens the vault with a hardware key that is a way in. The user has
+    /// to touch the key; the answer comes when they did or when the key
+    /// gave up waiting.
+    UnlockVaultWithKey {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Makes the hardware key that is plugged in a way into the vault.
+    /// The vault has to be open. The user touches the key twice.
+    AddVaultKey {
+        proof: VaultProof,
+        /// What the user calls the key.
+        name: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Removes a way into the vault. Refused if too few would be left.
+    RemoveVaultWay { proof: VaultProof, way: String },
+    /// Gives the vault another master password. The vault does not have
+    /// to be open; what is kept in it stays as it is.
+    ChangeMasterPassword { old: SecretText, new: SecretText },
+    /// Deletes the vault with everything in it. `name` is the name of the
+    /// vault as the user typed it out.
+    DeleteVault { proof: VaultProof, name: String },
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -444,6 +578,9 @@ pub enum ErrorCode {
     Locked,
     /// This is not the master password of the vault.
     WrongSecret,
+    /// The way cannot be removed: too few ways into the vault would be
+    /// left.
+    TooFewWays,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +623,29 @@ pub enum Response {
     Vault {
         status: VaultStatus,
         kept: Vec<KeptSecret>,
+    },
+    /// The ways into the vault, the master password first, then the
+    /// hardware keys in the order they were added.
+    VaultWays {
+        /// The name of the vault: what has to be typed out to delete it.
+        name: String,
+        ways: Vec<VaultWay>,
+    },
+    /// What the hardware key says about itself.
+    HardwareKey {
+        status: KeyStatus,
+    },
+    /// Mimir did not send the PIN to the key. `tries`: what is left on
+    /// the key, where that was read.
+    KeyHeld {
+        why: KeyHeld,
+        tries: Option<u32>,
+    },
+    /// The key refused. `tries`: what is left on it afterwards, where that
+    /// could be read.
+    KeyRefused {
+        why: KeyRefusal,
+        tries: Option<u32>,
     },
     /// What an import of profiles did.
     ProfilesImported {
