@@ -57,30 +57,30 @@ Entscheidungen des Nutzers vom 19. Dezember 2026: Der SFTP-Dateibrowser bleibt w
 
 Profile (Daten):
 
-- [ ] Felder: Name, Host, Port (Vorgabe 22, erlaubt 1 bis 65535), Benutzer, Anmeldeart (Passwort, Schlüssel, Agent oder Hardware-Schlüssel), Schlüsselpfad (mit `~`), tmux verwenden (Vorgabe ja), Agenten-Host, Anordnung auf dem Host merken, Shell-Start.
-- [ ] Jump Host, ein Sprung: Host, Port, Benutzer, eigene Anmeldeart, eigener Schlüsselpfad.
-- [ ] Prüfung: Host und Benutzer Pflicht; Jump Host Pflicht, wenn eingeschaltet; Längen (Name 200, Host 253, Benutzer 128, Pfad 1024); keine NUL-Zeichen; Leerzeichen am Rand fallen weg; unbekannte Anmeldeart wird nicht still zu "Passwort", sondern abgelehnt (anders als in der Go-Version, die sicherere Wahl).
-- [ ] Speicherung als einzelne Einträge (ein Profil je Datei, zufällige ID, Änderungszeit, Gerät, Löschvermerk). Geheimnisse stehen nie im Profil; das Profil nennt die Quelle seines Geheimnisses.
+- [x] Felder: Name, Host, Port (Vorgabe 22, erlaubt 1 bis 65535), Benutzer, Anmeldeart (Passwort, Schlüssel, Agent oder Hardware-Schlüssel), Schlüsselpfad (mit `~`), tmux verwenden (Vorgabe ja), Agenten-Host, Anordnung auf dem Host merken, Shell-Start. (`crates/mimir-core/tests/ssh_profile.rs`, `crates/mimir-proto/tests/ssh_wire.rs`)
+- [x] Jump Host, ein Sprung: Host, Port, Benutzer, eigene Anmeldeart, eigener Schlüsselpfad. Nur als Daten und im Editor: Verbinden über einen Jump Host ist noch nicht gebaut, ein solches Profil wird beim Verbinden abgelehnt.
+- [x] Prüfung: Host und Benutzer Pflicht; Jump Host Pflicht, wenn eingeschaltet; Längen (Name 200, Host 253, Benutzer 128, Pfad 1024); keine NUL-Zeichen; Leerzeichen am Rand fallen weg; unbekannte Anmeldeart wird nicht still zu "Passwort", sondern abgelehnt (anders als in der Go-Version, die sicherere Wahl).
+- [x] Speicherung als einzelne Einträge (ein Profil je Datei, zufällige ID, Änderungszeit, Gerät, Löschvermerk). Geheimnisse stehen nie im Profil; das Profil nennt die Quelle seines Geheimnisses. (`crates/mimir-core/tests/store.rs`, `core_profiles.rs`)
 - [ ] Löschen eines Profils löscht seine Geheimnisse (Profil und Jump Host).
-- [ ] Einmaliger Import von `ssh_profiles.json` (JSON-Liste mit den Schlüsseln `id`, `name`, `host`, `port`, `username`, `authMethod`, `keyPath`, `jumpHostEnabled`, `jumpHost`, `jumpPort`, `jumpUsername`, `jumpAuthMethod`, `jumpKeyPath`, `useTmux`, `agentHost`, `layoutOnHost`, `rcMode`, `rcSnippet`) und von `known_hosts` der Go-Version.
+- [ ] Einmaliger Import von `ssh_profiles.json` (JSON-Liste mit den Schlüsseln `id`, `name`, `host`, `port`, `username`, `authMethod`, `keyPath`, `jumpHostEnabled`, `jumpHost`, `jumpPort`, `jumpUsername`, `jumpAuthMethod`, `jumpKeyPath`, `useTmux`, `agentHost`, `layoutOnHost`, `rcMode`, `rcSnippet`) und von `known_hosts` der Go-Version. Stand: Die Funktion im Kern steht und ist getestet (`mimir_core::ssh_profile::import_go`); niemand ruft sie auf, es gibt noch keinen Weg im Fenster.
 
 Seite "SSH" (Eintrag in der Sidebar über "KI"):
 
-- [ ] Liste der Profile: Name, `benutzer@host:port`, bei Jump Host "über …"; Verbinden, Bearbeiten, Löschen (mit Rückfrage; die Go-Version löschte ohne), Neues Profil; Text für die leere Liste.
-- [ ] Editor als ganze Seite, Felder in der Reihenfolge der Go-Version: Name, Host, Port, Benutzer, Anmeldeart, dann je nach Art Passwort oder Hinweis zum Agenten oder Schlüsselpfad mit Auswahl und Passphrase; Jump Host mit seinen Feldern; tmux, Agenten-Host, Anordnung auf dem Host (nur mit tmux); Shell-Start; Speichern und Abbrechen.
-- [ ] Schlüssel auswählen: private Schlüssel aus `~/.ssh` auflisten (ohne `.pub`, `known_hosts`, `config`, `authorized_keys`), mit Art (ed25519, ecdsa, rsa); der Pfad lässt sich auch eintippen.
+- [x] Liste der Profile: Name, `benutzer@host:port`, bei Jump Host "über …"; Verbinden, Bearbeiten, Löschen (mit Rückfrage; die Go-Version löschte ohne), Neues Profil; Text für die leere Liste. (`crates/mimir-ui/tests/ssh_page.rs`; seit dem 20.12.2026 als Tabelle mit Anmeldeart und Sitzung)
+- [x] Editor als ganze Seite, Felder in der Reihenfolge der Go-Version: Name, Host, Port, Benutzer, Anmeldeart, dann je nach Art Passwort oder Hinweis zum Agenten oder Schlüsselpfad mit Auswahl und Passphrase; Jump Host mit seinen Feldern; tmux, Agenten-Host, Anordnung auf dem Host (nur mit tmux); Shell-Start; Speichern und Abbrechen. Passwort und Passphrase lassen sich eintippen, werden aber noch nicht gespeichert (siehe "Geheimnisse").
+- [x] Schlüssel auswählen: private Schlüssel aus `~/.ssh` auflisten (ohne `.pub`, `known_hosts`, `config`, `authorized_keys`), mit Art (ed25519, ecdsa, rsa); der Pfad lässt sich auch eintippen.
 - [ ] Ein Geheimnis wird nur gespeichert, wenn das Feld gefüllt ist; ein gespeichertes lässt sich ausdrücklich löschen (fehlte in der Go-Version).
 - [ ] Das Geheimnis hängt an der ID des gespeicherten Profils (die Go-Version suchte das neue Profil über Name und Host und konnte das Passwort beim falschen ablegen).
 - [ ] Hinweis, wenn Geheimnisse in der verschlüsselten Datei statt im Schlüsselbund liegen.
-- [ ] Sidebar: Profile unter "SSH-Hosts", ein Klick verbindet; Zahl der Sitzungen ohne Pane je Host.
+- [ ] Sidebar: Profile unter "SSH-Hosts", ein Klick verbindet; Zahl der Sitzungen ohne Pane je Host. Stand: Die Zahl der Sitzungen ohne Pane steht am Host; Profile ohne offenes Pane stehen noch nicht in der Sidebar.
 - [ ] Neu gegenüber der Go-Version: Verbindung testen, Profil duplizieren.
 
 Verbinden:
 
-- [ ] Weg 1, System-OpenSSH im PTY (Schlüssel, Agent, Hardware-Schlüssel, `~/.ssh/config`); Passphrase und Host-Schlüssel fragt `ssh` im Pane ab. Weg 2, eingebaute Bibliothek, für Profile mit gespeichertem Passwort.
-- [ ] Zeitgrenzen wie in der Go-Version: Verbindungsaufbau 10 s, Lebenszeichen alle 15 s (minimiert alle 30 s), ohne Antwort nach 10 s gilt die Verbindung als abgebrochen.
-- [ ] Terminal `xterm-256color`; eine Anmeldung je Pane (tmux-Erkennung über dieselbe Verbindung); keine Agent-Weiterleitung, keine Kompression.
-- [ ] Ein geteiltes SSH-Pane öffnet eine neue Verbindung zum selben Profil mit eigener Sitzung.
+- [ ] Weg 1, System-OpenSSH im PTY (Schlüssel, Agent, Hardware-Schlüssel, `~/.ssh/config`); Passphrase und Host-Schlüssel fragt `ssh` im Pane ab. Weg 2, eingebaute Bibliothek, für Profile mit gespeichertem Passwort. Stand: Weg 1 ist gebaut und geprüft; Weg 2 fehlt.
+- [x] Zeitgrenzen wie in der Go-Version: Verbindungsaufbau 10 s, Lebenszeichen alle 15 s (minimiert alle 30 s), ohne Antwort nach 10 s gilt die Verbindung als abgebrochen. Im Neubau über `ssh` selbst: `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=2`, also Abbruch nach 30 s ohne Antwort (die Go-Version: 10 s); für minimierte Panes gilt dasselbe wie für sichtbare.
+- [ ] Terminal `xterm-256color`; eine Anmeldung je Pane (tmux-Erkennung über dieselbe Verbindung); keine Agent-Weiterleitung, keine Kompression. Stand: `xterm-256color` ja. Anders als in der Go-Version meldet sich Mimir je Host einmal an, alle Panes teilen die Verbindung. Agent-Weiterleitung und Kompression schaltet Mimir nicht eigens ab; es gilt, was `ssh` und die Konfiguration des Nutzers sagen.
+- [ ] Ein geteiltes SSH-Pane öffnet eine neue Verbindung zum selben Profil mit eigener Sitzung. Stand: Teilen öffnet ein lokales Pane; ein zweites Pane desselben Hosts gibt es über die Seite "SSH".
 - [ ] Fehlertexte, die sagen, was zu tun ist: Anmeldung abgelehnt, Host nicht erreichbar, Schlüsseldatei nicht lesbar, Hardware-Schlüssel braucht den Agenten, kein Agent erreichbar, Agent ohne Schlüssel. Ohne doppelte Vorsätze wie in der Go-Version.
 - [ ] Grenze gegen Massenstarts (Go: 40 Verbindungen in 10 s).
 
@@ -102,7 +102,7 @@ Abbruch und Wiederverbinden:
 - [x] Wiederverbinden nimmt dieselbe tmux-Sitzung wieder auf (auch für lokale Sitzungen, deren tmux-Client verloren ging).
 - [ ] Beim Wiederverbinden wird der Jump Host neu aufgebaut (Jump Hosts sind noch nicht gebaut).
 - [x] Nach einem Neustart von Mimir kommen SSH-Panes mit ihrer Sitzung zurück; Sitzungen, deren Profil es nicht mehr gibt, werden nicht geöffnet, und Mimir sagt, wie viele das sind.
-- [ ] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen.
+- [ ] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen. Stand: Beim Abbruch sagt Mimir, dass die Sitzung womöglich weiterläuft; beim Schließen eines solchen Panes kommt noch kein Hinweis mit dem Namen. Die Sitzung steht danach als "ohne Pane" unter ihrem Host, solange dort ein anderes Pane offen ist.
 
 tmux auf dem Host:
 
@@ -123,8 +123,8 @@ Shell:
 
 Bilder und Dateien:
 
-- [ ] Bild aus der Zwischenablage in ein SSH-Pane: Upload über die bestehende Verbindung nach `~/.cache/mimir/paste/` (Verzeichnis 0700, Datei 0600, Name mit Zeit und Zufall, höchstens 32 MB, nur bekannte Bildarten), der Pfad wird eingefügt; Dateien älter als 7 Tage werden dabei aufgeräumt; Fortschritt und Fehler am Pane.
-- [ ] Datei oder Bild auf ein SSH-Pane ziehen: derselbe Upload (die Go-Version fügte nur den lokalen Pfad ein, der auf dem Host nichts nützt).
+- [x] Bild aus der Zwischenablage in ein SSH-Pane: Upload über die bestehende Verbindung nach `~/.cache/mimir/paste/` (Verzeichnis 0700, Datei 0600, Name mit Zeit und Zufall, höchstens 32 MB, nur bekannte Bildarten), der Pfad wird eingefügt; Dateien älter als 7 Tage werden dabei aufgeräumt; Fortschritt und Fehler am Pane. (`crates/mimir-core/tests/ssh.rs`, `crates/mimir-ui/tests/workspace.rs`; im gebauten Programm ist das Einfügen eines Bildes noch nicht ausprobiert)
+- [x] Datei oder Bild auf ein SSH-Pane ziehen: derselbe Upload (die Go-Version fügte nur den lokalen Pfad ein, der auf dem Host nichts nützt). Geprüft mit den Ereignissen von GPUI; echtes Ziehen aus einem Dateimanager im gebauten Programm steht aus.
 - entfällt: SFTP-Dateibrowser, Import von Notizen über SSH (Notizen sind nicht im Plan).
 
 Sonstiges:
