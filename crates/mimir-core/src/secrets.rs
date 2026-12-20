@@ -69,7 +69,22 @@ const SALT_LENGTH: usize = 32;
 const NONCE_LENGTH: usize = 24;
 const KEY_LENGTH: usize = 32;
 /// The format of the files. Another number is not read.
-const FORMAT: u32 = 1;
+/// The format of a vault whose key comes straight from the master
+/// password. It is read and moved over, never written.
+const FIRST_FORMAT: u32 = 1;
+/// The format with a key of the vault's own and ways in that wrap it.
+const FORMAT: u32 = 2;
+/// How many ways into one vault there may be.
+const MAX_WAYS: usize = 16;
+/// How long the name of a hardware key may be, in characters.
+const MAX_WAY_NAME: usize = 64;
+/// What a hardware key is asked in the name of: the same for every vault
+/// of Mimir, so that a key that was added on one machine answers on
+/// another.
+pub const RELYING_PARTY: &str = "vault.mimir";
+/// The way of the master password of a vault in the first format, which
+/// has no ways written down.
+const FIRST_WAY: &str = "first";
 const HEAD: &str = "vault.json";
 const ENTRIES: &str = "secrets";
 /// The largest file of the vault that is read: a sealed secret as hex with
@@ -78,7 +93,11 @@ const MAX_FILE: u64 = 4 * MAX_SECRET as u64;
 /// What is sealed in the head. It opens with the right master password
 /// and with no other.
 const CHECK: &[u8] = b"mimir vault";
-const CHECK_BOUND_TO: &[u8] = b"mimir vault head 1";
+const FIRST_CHECK_BOUND_TO: &[u8] = b"mimir vault head 1";
+const CHECK_BOUND_TO: &[u8] = b"mimir vault head 2";
+/// What the wrapped key of a way is bound to, before the id of the way
+/// and its kind: a wrapped key that is moved to another way opens nothing.
+const WAY_BOUND_TO: &str = "mimir vault way 2";
 const ENTRY_BOUND_TO: &str = "mimir vault secret 1";
 
 /// A secret in memory. It is wiped when it is dropped, and printing it
@@ -159,6 +178,15 @@ pub enum SecretError {
     /// path or what a file holds.
     #[error("the vault cannot be read or written: {0}")]
     Io(String),
+    /// The vault has no way in of this id, or it is of another kind.
+    #[error("the vault has no such way in")]
+    NoSuchWay,
+    /// Removing the way would leave the vault hanging on too little: no
+    /// master password and fewer than two other ways.
+    #[error("the vault needs a master password or at least two other ways in")]
+    TooFewWays,
+    #[error("the vault has as many ways in as it takes")]
+    TooManyWays,
 }
 
 impl From<io::Error> for SecretError {
@@ -195,17 +223,154 @@ pub enum VaultState {
     Unlocked,
 }
 
-/// The head of the vault as it is written.
-#[derive(Serialize, Deserialize)]
-struct Head {
+/// What kind a way into the vault is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayKind {
+    MasterPassword,
+    /// A FIDO2 key that makes key material for the vault (`hmac-secret`).
+    HardwareKey,
+}
+
+/// A way into the vault as anybody may know it: which, of what kind, and
+/// what the user calls it. Never anything a key is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Way {
+    pub id: String,
+    pub kind: WayKind,
+    /// The user's name for a hardware key; empty for the master password.
+    pub name: String,
+}
+
+/// What a hardware key has to be asked so that its answer opens the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyQuestion {
+    pub relying_party: String,
+    /// The credential the key made when it was added.
+    pub credential: Vec<u8>,
+    /// What the key mixes its secret with: no secret itself.
+    pub salt: [u8; KEY_LENGTH],
+}
+
+/// The head of a vault in the first format, as it was written.
+#[derive(Deserialize)]
+struct FirstHead {
     format: u32,
-    /// Always "argon2id"; written so that the file says what it is.
     key_from: String,
     memory_kib: u32,
     passes: u32,
     lanes: u32,
     salt: String,
     check: Sealed,
+}
+
+/// The head of the vault as it is written: a proof that a key is the
+/// vault's, and the ways in.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Head {
+    format: u32,
+    check: Sealed,
+    ways: Vec<WayOnDisk>,
+}
+
+/// A way in as it is written: how its key is made, and the key of the
+/// vault wrapped under that key.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum WayOnDisk {
+    MasterPassword {
+        id: String,
+        /// Always "argon2id"; written so that the file says what it is.
+        key_from: String,
+        memory_kib: u32,
+        passes: u32,
+        lanes: u32,
+        salt: String,
+        wrapped: Sealed,
+    },
+    HardwareKey {
+        id: String,
+        name: String,
+        relying_party: String,
+        credential: String,
+        salt: String,
+        wrapped: Sealed,
+    },
+}
+
+impl WayOnDisk {
+    fn id(&self) -> &str {
+        match self {
+            Self::MasterPassword { id, .. } | Self::HardwareKey { id, .. } => id,
+        }
+    }
+
+    fn kind(&self) -> WayKind {
+        match self {
+            Self::MasterPassword { .. } => WayKind::MasterPassword,
+            Self::HardwareKey { .. } => WayKind::HardwareKey,
+        }
+    }
+
+    fn wrapped(&self) -> &Sealed {
+        match self {
+            Self::MasterPassword { wrapped, .. } | Self::HardwareKey { wrapped, .. } => wrapped,
+        }
+    }
+
+    fn told(&self) -> Way {
+        Way {
+            id: self.id().to_owned(),
+            kind: self.kind(),
+            name: match self {
+                Self::MasterPassword { .. } => String::new(),
+                Self::HardwareKey { name, .. } => name.clone(),
+            },
+        }
+    }
+}
+
+/// What the wrapped key of a way is bound to.
+fn way_bound_to(id: &str, kind: WayKind) -> String {
+    let kind = match kind {
+        WayKind::MasterPassword => "master_password",
+        WayKind::HardwareKey => "hardware_key",
+    };
+    format!("{WAY_BOUND_TO}\0{id}\0{kind}")
+}
+
+/// Whether a vault may hang on these ways: a master password, or at least
+/// two others, so that one key that is lost or locked is not the end of
+/// what the vault keeps.
+fn enough(ways: &[WayOnDisk]) -> bool {
+    let passwords = ways
+        .iter()
+        .filter(|way| way.kind() == WayKind::MasterPassword)
+        .count();
+    passwords > 0 || ways.len() >= 2
+}
+
+/// The name of a hardware key as it is kept: one plain line, not too long.
+fn way_name(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .map(|character| {
+            if character.is_whitespace() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .filter(|character| !character.is_control())
+        .collect();
+    let words: Vec<&str> = plain.split(' ').filter(|word| !word.is_empty()).collect();
+    words.join(" ").chars().take(MAX_WAY_NAME).collect()
+}
+
+/// What a head on disk is.
+enum HeadOnDisk {
+    First(FirstHead),
+    Now(Head),
 }
 
 /// Something sealed, with the nonce it was sealed under, both as hex.
@@ -270,6 +435,57 @@ impl Vault {
         }
     }
 
+    /// The head as it is on disk; `None` if there is no vault.
+    fn head(&self) -> Result<Option<HeadOnDisk>, SecretError> {
+        let Some(text) = read_small(&self.head_file())? else {
+            return Ok(None);
+        };
+        #[derive(Deserialize)]
+        struct Format {
+            format: u32,
+        }
+        let format: Format = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
+        let head = match format.format {
+            FIRST_FORMAT => {
+                HeadOnDisk::First(serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?)
+            }
+            FORMAT => {
+                let head: Head = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
+                if head.ways.is_empty() || head.ways.len() > MAX_WAYS {
+                    return Err(SecretError::Damaged);
+                }
+                HeadOnDisk::Now(head)
+            }
+            _ => return Err(SecretError::Damaged),
+        };
+        Ok(Some(head))
+    }
+
+    /// The head of an open vault in the form that has ways.
+    fn ways_to_change(&self) -> Result<(VaultKey, Head), SecretError> {
+        let key = self.opened()?;
+        match self.head()? {
+            Some(HeadOnDisk::Now(head)) => Ok((key, head)),
+            // An open vault was moved over when it was opened; if that
+            // could not be written, nothing can be added to it either.
+            Some(HeadOnDisk::First(_)) => Err(SecretError::Io("ReadOnlyFilesystem".to_owned())),
+            None => Err(SecretError::NotSetUp),
+        }
+    }
+
+    /// The ways into the vault. No key is needed to know them.
+    pub fn ways(&self) -> Result<Vec<Way>, SecretError> {
+        match self.head()? {
+            None => Err(SecretError::NotSetUp),
+            Some(HeadOnDisk::First(_)) => Ok(vec![Way {
+                id: FIRST_WAY.to_owned(),
+                kind: WayKind::MasterPassword,
+                name: String::new(),
+            }]),
+            Some(HeadOnDisk::Now(head)) => Ok(head.ways.iter().map(WayOnDisk::told).collect()),
+        }
+    }
+
     /// Makes the vault with this master password and leaves it open. A
     /// vault that is there is never made again: its secrets would be
     /// locked out for good.
@@ -277,21 +493,11 @@ impl Vault {
         if self.head_file().exists() {
             return Err(SecretError::AlreadySetUp);
         }
-        let characters = std::str::from_utf8(master.expose())
-            .map_or(master.expose().len(), |text| text.chars().count());
-        if characters < MIN_MASTER {
-            return Err(SecretError::WeakMasterPassword);
-        }
-        let salt = random::<SALT_LENGTH>()?;
-        let key = key_from(master, &salt, MEMORY_KIB, PASSES, LANES)?;
+        let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
         let head = Head {
             format: FORMAT,
-            key_from: "argon2id".to_owned(),
-            memory_kib: MEMORY_KIB,
-            passes: PASSES,
-            lanes: LANES,
-            salt: hex(&salt),
             check: seal(&key, CHECK, CHECK_BOUND_TO)?,
+            ways: vec![password_way(master, &key)?],
         };
         private_directory(&self.directory)?;
         private_directory(&self.entries())?;
@@ -301,34 +507,184 @@ impl Vault {
         Ok(())
     }
 
-    /// Opens the vault with its master password.
+    /// Opens the vault with its master password. A vault in the first
+    /// format is moved over to the one with ways as it is opened; its
+    /// secrets stay as they are.
     pub fn unlock(&self, master: &Secret) -> Result<(), SecretError> {
-        let Some(text) = read_small(&self.head_file())? else {
-            return Err(SecretError::NotSetUp);
-        };
-        let head: Head = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
-        let salt = unhex(&head.salt).ok_or(SecretError::Damaged)?;
-        // Less work than this program sets makes guessing cheap; much more
-        // is a file that wants the machine's memory.
-        let trusted = head.format == FORMAT
-            && head.key_from == "argon2id"
-            && (MEMORY_KIB..=MOST_MEMORY_KIB).contains(&head.memory_kib)
-            && (PASSES..=MOST_PASSES).contains(&head.passes)
-            && (LANES..=MOST_LANES).contains(&head.lanes)
-            && salt.len() == SALT_LENGTH;
-        if !trusted {
-            return Err(SecretError::Damaged);
-        }
-        let key = key_from(master, &salt, head.memory_kib, head.passes, head.lanes)?;
-        match open(&key, &head.check, CHECK_BOUND_TO) {
-            Some(check) if check.expose() == CHECK => {
+        match self.head()?.ok_or(SecretError::NotSetUp)? {
+            HeadOnDisk::First(first) => {
+                let salt = unhex(&first.salt).ok_or(SecretError::Damaged)?;
+                if first.format != FIRST_FORMAT
+                    || first.key_from != "argon2id"
+                    || !work_is_trusted(first.memory_kib, first.passes, first.lanes)
+                    || salt.len() != SALT_LENGTH
+                {
+                    return Err(SecretError::Damaged);
+                }
+                let key = key_from(master, &salt, first.memory_kib, first.passes, first.lanes)?;
+                match open(&key, &first.check, FIRST_CHECK_BOUND_TO) {
+                    Some(check) if check.expose() == CHECK => {}
+                    _ => return Err(SecretError::Wrong),
+                }
+                // The key the secrets are sealed under stays the key of
+                // the vault; the master password becomes one way to it.
+                let head = Head {
+                    format: FORMAT,
+                    check: seal(&key, CHECK, CHECK_BOUND_TO)?,
+                    ways: vec![password_way(master, &key)?],
+                };
+                // A vault that cannot be written is opened all the same,
+                // as it is: it is moved over the next time.
+                let _ = write_whole(&self.head_file(), &as_text(&head)?);
                 *self.key() = Some(key);
                 Ok(())
             }
-            // A head that does not open with this key: the wrong master
-            // password is what that nearly always is.
-            _ => Err(SecretError::Wrong),
+            HeadOnDisk::Now(head) => {
+                for way in &head.ways {
+                    let WayOnDisk::MasterPassword {
+                        id,
+                        key_from: made_by,
+                        memory_kib,
+                        passes,
+                        lanes,
+                        salt,
+                        wrapped,
+                    } = way
+                    else {
+                        continue;
+                    };
+                    let salt = unhex(salt).ok_or(SecretError::Damaged)?;
+                    // Less work than this program sets makes guessing
+                    // cheap; much more is a file that wants the machine's
+                    // memory.
+                    if made_by != "argon2id"
+                        || !work_is_trusted(*memory_kib, *passes, *lanes)
+                        || salt.len() != SALT_LENGTH
+                    {
+                        return Err(SecretError::Damaged);
+                    }
+                    let own = key_from(master, &salt, *memory_kib, *passes, *lanes)?;
+                    let bound_to = way_bound_to(id, WayKind::MasterPassword);
+                    if let Some(key) = unwrapped(&own, wrapped, &bound_to, &head.check) {
+                        *self.key() = Some(key);
+                        return Ok(());
+                    }
+                }
+                // No way of a master password opens with this one: the
+                // wrong master password is what that nearly always is.
+                Err(SecretError::Wrong)
+            }
         }
+    }
+
+    /// What the hardware key of this way has to be asked. No key of the
+    /// vault is needed to know.
+    pub fn key_question(&self, way: &str) -> Result<KeyQuestion, SecretError> {
+        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+            return Err(SecretError::NoSuchWay);
+        };
+        for known in &head.ways {
+            if let WayOnDisk::HardwareKey {
+                id,
+                relying_party,
+                credential,
+                salt,
+                ..
+            } = known
+            {
+                if id == way {
+                    let credential = unhex(credential).ok_or(SecretError::Damaged)?;
+                    let salt: [u8; KEY_LENGTH] = unhex(salt)
+                        .and_then(|salt| salt.try_into().ok())
+                        .ok_or(SecretError::Damaged)?;
+                    if credential.is_empty() {
+                        return Err(SecretError::Damaged);
+                    }
+                    return Ok(KeyQuestion {
+                        relying_party: relying_party.clone(),
+                        credential,
+                        salt,
+                    });
+                }
+            }
+        }
+        Err(SecretError::NoSuchWay)
+    }
+
+    /// Opens the vault with what the hardware key of this way answered.
+    pub fn unlock_with_key(&self, way: &str, answer: &Secret) -> Result<(), SecretError> {
+        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+            return Err(SecretError::NoSuchWay);
+        };
+        let Some(known) = head
+            .ways
+            .iter()
+            .find(|known| known.kind() == WayKind::HardwareKey && known.id() == way)
+        else {
+            return Err(SecretError::NoSuchWay);
+        };
+        let Some(own) = key_of_answer(answer) else {
+            return Err(SecretError::Wrong);
+        };
+        let bound_to = way_bound_to(way, WayKind::HardwareKey);
+        match unwrapped(&own, known.wrapped(), &bound_to, &head.check) {
+            Some(key) => {
+                *self.key() = Some(key);
+                Ok(())
+            }
+            None => Err(SecretError::Wrong),
+        }
+    }
+
+    /// Adds a hardware key as a way into the open vault. `credential` is
+    /// what the key made for the vault, `salt` what it was asked with,
+    /// and `answer` what it answered: its key material, 32 bytes.
+    pub fn add_hardware_key(
+        &self,
+        name: &str,
+        credential: &[u8],
+        salt: [u8; KEY_LENGTH],
+        answer: &Secret,
+    ) -> Result<Way, SecretError> {
+        let (key, mut head) = self.ways_to_change()?;
+        if head.ways.len() >= MAX_WAYS {
+            return Err(SecretError::TooManyWays);
+        }
+        let own = key_of_answer(answer).ok_or(SecretError::Damaged)?;
+        if credential.is_empty() || credential.len() > 1024 {
+            return Err(SecretError::Damaged);
+        }
+        let id = hex(&random::<8>()?);
+        let way = WayOnDisk::HardwareKey {
+            wrapped: seal(
+                &own,
+                key.as_slice(),
+                way_bound_to(&id, WayKind::HardwareKey).as_bytes(),
+            )?,
+            id,
+            name: way_name(name),
+            relying_party: RELYING_PARTY.to_owned(),
+            credential: hex(credential),
+            salt: hex(&salt),
+        };
+        let told = way.told();
+        head.ways.push(way);
+        write_whole(&self.head_file(), &as_text(&head)?)?;
+        Ok(told)
+    }
+
+    /// Removes a way into the open vault, unless the vault would hang on
+    /// too little afterwards.
+    pub fn remove_way(&self, way: &str) -> Result<(), SecretError> {
+        let (_key, mut head) = self.ways_to_change()?;
+        let Some(at) = head.ways.iter().position(|known| known.id() == way) else {
+            return Err(SecretError::NoSuchWay);
+        };
+        head.ways.remove(at);
+        if !enough(&head.ways) {
+            return Err(SecretError::TooFewWays);
+        }
+        write_whole(&self.head_file(), &as_text(&head)?)
     }
 
     /// Forgets the key. Nothing is read or written until the vault is
@@ -425,6 +781,56 @@ impl SecretSource for Vault {
 /// What a sealed secret is bound to: the format and its name.
 fn bound_to(id: &SecretId) -> String {
     format!("{ENTRY_BOUND_TO}\0{}", id.as_str())
+}
+
+/// Whether the work a head asks of Argon2id is what this program trusts.
+fn work_is_trusted(memory_kib: u32, passes: u32, lanes: u32) -> bool {
+    (MEMORY_KIB..=MOST_MEMORY_KIB).contains(&memory_kib)
+        && (PASSES..=MOST_PASSES).contains(&passes)
+        && (LANES..=MOST_LANES).contains(&lanes)
+}
+
+/// The way of a master password to this key of the vault: a key made from
+/// the master password with a salt of its own, and the key of the vault
+/// wrapped under it.
+fn password_way(master: &Secret, key: &VaultKey) -> Result<WayOnDisk, SecretError> {
+    let characters = std::str::from_utf8(master.expose())
+        .map_or(master.expose().len(), |text| text.chars().count());
+    if characters < MIN_MASTER {
+        return Err(SecretError::WeakMasterPassword);
+    }
+    let salt = random::<SALT_LENGTH>()?;
+    let own = key_from(master, &salt, MEMORY_KIB, PASSES, LANES)?;
+    let id = hex(&random::<8>()?);
+    Ok(WayOnDisk::MasterPassword {
+        wrapped: seal(
+            &own,
+            key.as_slice(),
+            way_bound_to(&id, WayKind::MasterPassword).as_bytes(),
+        )?,
+        id,
+        key_from: "argon2id".to_owned(),
+        memory_kib: MEMORY_KIB,
+        passes: PASSES,
+        lanes: LANES,
+        salt: hex(&salt),
+    })
+}
+
+/// The key a way wraps with, from what a hardware key answered: exactly
+/// as many bytes as a key has, or it is no answer.
+fn key_of_answer(answer: &Secret) -> Option<VaultKey> {
+    let bytes: [u8; KEY_LENGTH] = answer.expose().try_into().ok()?;
+    Some(Zeroizing::new(bytes))
+}
+
+/// The key of the vault out of a way's wrapping, if `own` is the key of
+/// that way and what comes out is the key the head was made with.
+fn unwrapped(own: &VaultKey, wrapped: &Sealed, bound_to: &str, check: &Sealed) -> Option<VaultKey> {
+    let inner = open(own, wrapped, bound_to.as_bytes())?;
+    let key: VaultKey = Zeroizing::new(inner.expose().try_into().ok()?);
+    let proof = open(&key, check, CHECK_BOUND_TO)?;
+    (proof.expose() == CHECK).then_some(key)
 }
 
 /// The key of the vault from the master password.

@@ -1062,7 +1062,10 @@ fn with_vault(
                 SecretError::Wrong => ErrorCode::WrongSecret,
                 SecretError::AlreadySetUp
                 | SecretError::WeakMasterPassword
-                | SecretError::TooLarge => ErrorCode::Invalid,
+                | SecretError::TooLarge
+                | SecretError::NoSuchWay
+                | SecretError::TooFewWays
+                | SecretError::TooManyWays => ErrorCode::Invalid,
                 SecretError::Damaged | SecretError::Io(_) => ErrorCode::Unavailable,
             };
             error(code, failure.to_string())

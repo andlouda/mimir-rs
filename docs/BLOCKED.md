@@ -11,7 +11,7 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 1 | Versuch zu Probe 6 mit deiner Claude-Anmeldung (jetzt erste Aufgabe von Meilenstein 4) | "Agent darf" oder dein eigener Lauf (Abschnitt unten) |
 | 2 | Automatische Builds und Tests (Meilenstein 0) | ein Remote für das Repository (Abschnitt "CI") |
 | 3 | Fehlerbericht zum V3D-Scrollfehler (Meilenstein 0) | deine Freigabe zum Einreichen (Abschnitt "Fehlerbericht") |
-| 4 | FIDO2 und Passkeys im Secrets-Vault (Meilenstein 2) | `sudo apt install libudev-dev` auf dem Pi; bis dahin liegt FIDO2 hinter einem Cargo-Feature |
+| 4 | FIDO2 und Passkeys im Secrets-Vault (Meilenstein 2) | erledigt, was fehlte: `libudev-dev` ist seit dem 20. Dezember 2026 installiert (Freigabe des Nutzers), ein YubiKey (Firmware 5.5.6, `hmac-secret`, PIN gesetzt) hängt am Pi. Gebaut wird jetzt. |
 
 ## Entschieden am 19. Dezember 2026
 
@@ -39,6 +39,9 @@ Noch nicht entschieden, weil eine Messung fehlt: der Standardwert der Wartezeit 
 | --- | --- | --- |
 | Bekommt der Tresor Werkzeuge der Steuerschnittstelle, wie jede Funktion, die der Nutzer auslösen kann? | Nein für alles, was ein Geheimnis oder das Master-Passwort trägt (einrichten, öffnen, ein Geheimnis ablegen). Ein KI-Client kann den Tresor weder lesen noch öffnen. Offen bleibt, ob er den Zustand sehen und den Tresor sperren darf; das käme mit den Werkzeugen für SSH. | Ein Werkzeug mit Master-Passwort hieße, dass das Passwort durch einen KI-Client und dessen Anbieter läuft. Sperren ist die sichere Richtung. Ein Test hält fest, dass kein Werkzeug den Tresor berührt (`crates/mimir-proto/tests/wire_format.rs`). |
 | Welche SSH-Funktionen bekommen ein Werkzeug der Steuerschnittstelle? | Profile auflisten (Stufe 1) und zu einem Profil verbinden (Stufe 4, mit Rückfrage jedes Mal). Nicht: Profile anlegen, ändern, löschen, übernehmen. Sitzungen ohne Pane: auflisten (Stufe 1), öffnen und beenden (Stufe 4, mit Rückfrage jedes Mal), nie die Sitzung eines Panes. | Verbinden greift auf einen anderen Rechner hinaus und gehört deshalb auf die höchste Stufe. Ein Client, der Profile anlegen dürfte, könnte ein Ziel seiner Wahl festlegen und sich dann dorthin verbinden lassen; das bleibt bei dir. |
+| Öffnet eine bloße Zugangsprüfung (Browser ohne PRF, OIDC-Anmeldung) den Tresor? | Nein. Jeder Zugang muss Schlüsselmaterial liefern. OIDC bleibt für die Anmeldung an späteren Diensten. | Zero Knowledge: Wer die Dateien hat, darf eine Prüfung nicht umgehen können, und kein Server soll den Tresor öffnen können. Vorgabe des Nutzers war nur, dass nichts davon Pflicht ist. |
+| Darf ein Tresor an einem einzigen Hardware-Schlüssel hängen? | Nein: ein Master-Passwort oder mindestens zwei andere Zugänge. | Ein verlorener oder gesperrter Schlüssel darf nicht alle Geheimnisse kosten. |
+| Öffnet der Hardware-Schlüssel mit Berührung allein oder mit PIN und Berührung? | Mit PIN und Berührung. | Rechner und Schlüssel liegen oft zusammen; die Berührung allein wäre nur Besitz. |
 | Wo liegt der Tresor? | In einem eigenen Verzeichnis neben dem der Einträge (`mimir-rs-vault` neben `mimir-rs`), nie darin. | Geheimnisse sind keine Einträge; was später die Einträge abgleicht, soll den Tresor nicht versehentlich mitnehmen. |
 | Was geschieht mit einem getippten Passwort, wenn der Tresor zu ist? | Das Profil wird gespeichert, das Getippte verworfen, und das Fenster sagt beides. Es wird nichts zwischengelagert. | Ein Geheimnis, das unversiegelt irgendwo wartet, ist schlechter als eines, das noch einmal getippt werden muss. |
 
