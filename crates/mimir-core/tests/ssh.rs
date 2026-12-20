@@ -2604,3 +2604,111 @@ async fn a_place_on_a_connection_is_free_again_when_its_pane_is_closed() {
     assert_eq!(server.logins(), 2);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+/// Stores the profile of the test server with this change; the core gives
+/// the id.
+async fn stored_as(
+    core: &Core,
+    server: &Server,
+    change: impl FnOnce(&mut SshProfile),
+) -> SshProfile {
+    let mut profile = SshProfile {
+        id: String::new(),
+        ..server.profile()
+    };
+    change(&mut profile);
+    let profile = Box::new(profile);
+    match core.request(Request::SaveProfile { profile }).await {
+        Response::ProfileSaved { profile } => *profile,
+        other => panic!("not saved: {other:?}"),
+    }
+}
+
+/// What the variable `RC_MARK` holds in the shell of a new pane on the
+/// host of this profile, between brackets.
+async fn mark_in_a_new_pane(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    profile: &SshProfile,
+) -> String {
+    let Response::PaneOpened { pane } = open_on_host(core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert_eq!(kept(events, pane).await, profile.tmux);
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo \"mark=<$RC_MARK>\"\n".to_vec(),
+    })
+    .await;
+    // What was typed is echoed with the name of the variable in it; what
+    // the shell prints has its value there.
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                output.extend_from_slice(&bytes);
+                let text = String::from_utf8_lossy(&output).into_owned();
+                for value in ["from-the-host", ""] {
+                    if text.contains(&format!("mark=<{value}>")) {
+                        return value.to_owned();
+                    }
+                }
+            }
+            Ok(Some(_)) => {}
+            other => panic!(
+                "no mark: {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_profile_with_a_clean_shell_reads_none_of_the_settings_on_the_host() {
+    use mimir_proto::ssh::SshShell;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // Whatever a shell reads at its start on this "host" leaves a mark.
+    for file in [
+        ".profile",
+        ".bash_profile",
+        ".bashrc",
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+    ] {
+        std::fs::write(
+            server.path("home").join(file),
+            "export RC_MARK=from-the-host\n",
+        )
+        .unwrap();
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let mut kinds = vec![false];
+    if tmux_is_installed() {
+        kinds.push(true);
+    }
+    for tmux in kinds {
+        // The host's own settings are read, as the profile says ...
+        let own = stored_as(&core, &server, |profile| profile.tmux = tmux).await;
+        assert_eq!(
+            mark_in_a_new_pane(&core, &mut events, &own).await,
+            "from-the-host",
+            "tmux: {tmux}"
+        );
+        // ... and none of them where the profile asks for a clean shell.
+        let clean = stored_as(&core, &server, |profile| {
+            profile.tmux = tmux;
+            profile.shell = SshShell::Clean;
+        })
+        .await;
+        assert_eq!(
+            mark_in_a_new_pane(&core, &mut events, &clean).await,
+            "",
+            "tmux: {tmux}"
+        );
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}

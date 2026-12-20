@@ -21,7 +21,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mimir_proto::ssh::{SshAuth, SshJump, SshProfile};
+use mimir_proto::ssh::{SshAuth, SshJump, SshProfile, SshShell};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
@@ -54,6 +54,29 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 pub const MAX_UPLOAD: u64 = 32 << 20;
 /// The exit code of `ssh` when it failed itself, not the command.
 const SSH_FAILED: i32 = 255;
+/// The user's shell on the host, started so that it reads none of the
+/// settings files there and has nothing of them in its environment.
+///
+/// `sshd` hands every command to the user's login shell, and a bash that
+/// is started that way may read `~/.bashrc` before the command runs; what
+/// such a file exported would reach the clean shell through its
+/// environment. So the shell starts with an environment made anew: only
+/// what the system and Mimir set (who, where, which terminal, the
+/// connection, tmux) and a search path of the system's own places. A
+/// shell Mimir does not know how to start without its files gives way to
+/// `/bin/sh`, which reads none without `ENV`.
+const CLEAN_SHELL: &str = r#"set --
+for name in HOME USER LOGNAME SHELL TERM LANG LC_ALL LC_CTYPE TZ TMUX TMUX_PANE TMUX_TMPDIR COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK XDG_RUNTIME_DIR; do
+  eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""
+done
+shell=${SHELL:-/bin/sh}
+case "${shell##*/}" in
+  bash) set -- "$@" "$shell" --noprofile --norc -i ;;
+  zsh) set -- "$@" "$shell" -f -i ;;
+  fish) set -- "$@" "$shell" --no-config -i ;;
+  *) set -- "$@" /bin/sh -i ;;
+esac
+exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@""#;
 /// How many sessions that stay Mimir puts on one shared connection. An SSH
 /// server allows ten on a connection unless its owner says otherwise
 /// (`MaxSessions`); two are left for what is asked beside the panes.
@@ -587,6 +610,20 @@ impl SshHost {
     /// for it; the user's shell if none is named. The place is the
     /// caller's to keep until the session has ended.
     pub fn open_at(&self, place: &Place, spec: SessionSpec) -> Result<Session, HostError> {
+        // The shell of the pane is started the way the profile says. A
+        // program that was named is started as it was named, and a
+        // session that is there already has its shell.
+        let spec = match (&spec.command, self.profile.shell) {
+            (None, SshShell::Clean) => SessionSpec {
+                command: Some(
+                    ["/bin/sh", "-c", CLEAN_SHELL, "mimir"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+                ..spec
+            },
+            _ => spec,
+        };
         if let Some(session) = spec.session.clone() {
             return self.open_in_tmux(place.carrier, &session, spec);
         }

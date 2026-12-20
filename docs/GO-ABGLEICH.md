@@ -118,7 +118,7 @@ tmux auf dem Host:
 
 Shell:
 
-- [ ] Shell-Start je Profil: Vorgabe des Hosts; saubere Shell ohne die Dateien des Hosts (`bash --noprofile --rcfile /dev/null`, `zsh -f`); eigene Einstellungen ohne Datei auf dem Host (bash, höchstens 64 KiB). Das Hochladen einer Shell-Datei nach `~/.cache/mimir/shell/` entfällt.
+- [ ] Shell-Start je Profil: Vorgabe des Hosts; saubere Shell ohne die Dateien des Hosts (`bash --noprofile --rcfile /dev/null`, `zsh -f`); eigene Einstellungen ohne Datei auf dem Host (bash, höchstens 64 KiB). Das Hochladen einer Shell-Datei nach `~/.cache/mimir/shell/` entfällt. Stand 20.12.2026: Vorgabe des Hosts und saubere Shell sind gebaut (`crates/mimir-core/tests/ssh.rs`); eigene Einstellungen ohne Datei noch nicht, das Fenster sagt es beim Verbinden.
 - [ ] Sichtbar am Pane, ob eigene Einstellungen gelten; Hinweis, dass sie für eine wieder aufgenommene Sitzung nicht neu gelten.
 
 Bilder und Dateien:

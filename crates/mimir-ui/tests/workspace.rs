@@ -3530,6 +3530,50 @@ fn asking_twice_to_connect_before_the_core_answers_opens_one_pane(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_profile_that_asks_for_own_shell_settings_is_told_that_they_do_not_apply_yet(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::SshShell;
+    let mut setup = open_two(cx);
+    let own = SshProfile {
+        shell: SshShell::Own,
+        shell_settings: "~/.config/mimir/remote.bashrc".to_owned(),
+        ..build_box()
+    };
+    setup.core.profiles.borrow_mut().extend([own, staging()]);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    // A profile with the host's own settings: nothing to say.
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::ConnectRequested {
+            profile: staging().id,
+        },
+    );
+    setup.announce(3);
+    assert_eq!(notice_of(&mut setup), None);
+
+    // The pane opens all the same, with the settings of the host, and
+    // the window says so: nobody is left believing their own apply.
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::ConnectRequested {
+            profile: build_box().id,
+        },
+    );
+    setup.announce(4);
+    assert_eq!(setup.active(), Some(PaneId(4)));
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("own shell settings"), "{notice}");
+    assert!(says_a_failure(&mut setup));
+}
+
+#[gpui::test]
 fn the_sidebar_follows_the_profiles_the_core_keeps(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
 
