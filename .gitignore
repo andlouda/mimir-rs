@@ -2,3 +2,4 @@ target/
 *.log
 loop-logs/
 STOP
+dev/testhost/state/
