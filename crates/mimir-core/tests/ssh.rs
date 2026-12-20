@@ -18,7 +18,7 @@ use mimir_core::host::{Capabilities, Host, HostError, Session, SessionSpec};
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::ssh::{SshAuth, SshProfile};
+use mimir_proto::ssh::{SshAuth, SshJump, SshProfile};
 use mimir_proto::{
     ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, UploadSource,
 };
@@ -2143,4 +2143,218 @@ async fn a_session_without_a_pane_gets_one_and_can_be_ended_by_its_name() {
     connect(&host).await;
     host.end_session(&shown).await.unwrap();
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// The profile of `target`, reached through `jump`: the same user there,
+/// with the key the jump host knows.
+fn through(jump: &Server, target: &Server) -> SshProfile {
+    SshProfile {
+        jump: Some(SshJump {
+            host: "127.0.0.1".to_owned(),
+            port: jump.port,
+            user: String::new(),
+            auth: SshAuth::Key,
+            key_path: jump.path("user_key").to_string_lossy().into_owned(),
+        }),
+        ..target.profile()
+    }
+}
+
+/// A host behind a jump host, with a client that knows the host keys of
+/// both already.
+fn behind(jump: &Server, target: &Server) -> SshHost {
+    let known = std::fs::read_to_string(target.path("known_hosts")).unwrap()
+        + &std::fs::read_to_string(jump.path("known_hosts")).unwrap();
+    std::fs::write(target.path("known_hosts"), known).unwrap();
+    SshHost::new(through(jump, target), target.client()).expect("a good profile")
+}
+
+#[tokio::test]
+async fn a_profile_with_a_jump_host_reaches_its_host_through_it() {
+    let (Some(jump), Some(target)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    let host = behind(&jump, &target);
+
+    connect(&host).await;
+
+    // One login at each: the way to the target went through the jump host.
+    assert_eq!((jump.logins(), target.logins()), (1, 1));
+    // What runs, runs on the target: its home is the target's.
+    let home = host
+        .run(&words(&["sh", "-c", "echo \"$HOME\""]))
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&home).trim(),
+        target.path("home").to_string_lossy()
+    );
+    // A shell goes the same way, and nobody logs in again for it.
+    let mut shell = host
+        .open(SessionSpec {
+            session: None,
+            command: Some(words(&["sh", "-c", "echo shell-behind-the-jump"])),
+            directory: None,
+            size: SIZE,
+            scrollback: 1000,
+        })
+        .expect("ssh starts");
+    let (output, exit) = to_the_end(&mut shell).await;
+    assert!(output.contains("shell-behind-the-jump"), "{output}");
+    assert_eq!(exit, Exit::Code(0));
+    assert_eq!((jump.logins(), target.logins()), (1, 1));
+}
+
+#[tokio::test]
+async fn the_jump_host_and_the_target_are_asked_about_separately() {
+    let (Some(jump), Some(target)) = (Server::start_unknown(), Server::start_unknown()) else {
+        return;
+    };
+    let host = SshHost::new(through(&jump, &target), target.client()).expect("a good profile");
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+
+    // First the jump host, by its own address.
+    let first = output_until(&mut connecting, "(yes/no").await;
+    assert!(
+        first.contains(&format!("[127.0.0.1]:{}", jump.port)),
+        "{first}"
+    );
+    assert!(
+        !first.contains(&format!("[127.0.0.1]:{}", target.port)),
+        "{first}"
+    );
+    assert_eq!((jump.logins(), target.logins()), (0, 0));
+    connecting.try_write(b"yes\n".to_vec()).unwrap();
+
+    // Then the target, with its own key: a yes for the jump host is no
+    // yes for what is behind it.
+    let second = output_until(&mut connecting, "(yes/no").await;
+    assert!(
+        second.contains(&format!("[127.0.0.1]:{}", target.port)),
+        "{second}"
+    );
+    assert_eq!((jump.logins(), target.logins()), (1, 0));
+    connecting.try_write(b"no\n".to_vec()).unwrap();
+    let (_, exit) = to_the_end(&mut connecting).await;
+
+    assert_ne!(exit, Exit::Code(0));
+    assert!(!host.connected().await);
+    assert_eq!(target.logins(), 0);
+    // Only the jump host was taken into the file of known hosts.
+    let known = std::fs::read_to_string(target.path("known_hosts")).unwrap();
+    assert_eq!(known.lines().count(), 1, "{known}");
+    assert!(
+        known.contains(&format!("[127.0.0.1]:{}", jump.port)),
+        "{known}"
+    );
+}
+
+#[tokio::test]
+async fn without_the_shared_connection_nothing_goes_through_the_jump_host() {
+    let (Some(jump), Some(target)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    let host = behind(&jump, &target);
+    connect(&host).await;
+    host.disconnect().await;
+    assert!(!host.connected().await);
+
+    // The side channel never makes a connection of its own, and so no
+    // jump either: nobody logs in anywhere.
+    assert!(host.run(&words(&["true"])).await.is_err());
+    assert_eq!((jump.logins(), target.logins()), (1, 1));
+
+    // Connecting again makes the jump anew.
+    connect(&host).await;
+    assert_eq!((jump.logins(), target.logins()), (2, 2));
+}
+
+#[tokio::test]
+async fn a_shell_that_has_to_make_the_connection_itself_goes_through_the_jump_host_too() {
+    let (Some(jump), Some(target)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    let host = behind(&jump, &target);
+    assert!(!host.connected().await);
+
+    // Nobody made the shared connection: the shell makes it, and by the
+    // way the profile names, not straight to the target.
+    let mut shell = host
+        .open(SessionSpec {
+            session: None,
+            command: Some(words(&["sh", "-c", "echo made-it-myself"])),
+            directory: None,
+            size: SIZE,
+            scrollback: 1000,
+        })
+        .expect("ssh starts");
+    let (output, exit) = to_the_end(&mut shell).await;
+
+    assert!(output.contains("made-it-myself"), "{output}");
+    assert_eq!(exit, Exit::Code(0));
+    assert_eq!((jump.logins(), target.logins()), (1, 1));
+}
+
+#[test]
+fn values_of_a_jump_host_that_ssh_or_a_shell_would_read_differently_are_refused() {
+    let client = || SshClient {
+        program: "ssh".into(),
+        config: Some("/dev/null".into()),
+        known_hosts: None,
+        agent: false,
+        control_directory: "/nonexistent/control".into(),
+    };
+    let good = SshProfile {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        host: "example.invalid".to_owned(),
+        user: "dev".to_owned(),
+        jump: Some(SshJump {
+            host: "bastion.invalid".to_owned(),
+            port: 2222,
+            user: "ops".to_owned(),
+            auth: SshAuth::Key,
+            // A blank is no trouble: the word is quoted.
+            key_path: "~/.ssh/my key".to_owned(),
+        }),
+        ..SshProfile::default()
+    };
+    assert!(SshHost::new(good.clone(), client()).is_ok());
+    // Without a user of its own the jump host is asked as the target's.
+    let mut same_user = good.clone();
+    same_user.jump.as_mut().unwrap().user = String::new();
+    assert!(SshHost::new(same_user, client()).is_ok());
+
+    type Change = fn(&mut SshJump);
+    let changes: [(&str, Change); 14] = [
+        ("an option as host", |j| j.host = "-oProxyCommand=id".into()),
+        ("no host", |j| j.host = String::new()),
+        ("a host with a space", |j| j.host = "a b".into()),
+        ("a host with a command", |j| j.host = "a;id".into()),
+        ("a host with a quote", |j| j.host = "a'b".into()),
+        ("a user in the host", |j| {
+            j.host = "root@bastion.invalid".into()
+        }),
+        ("an option as user", |j| j.user = "-oProxyCommand=id".into()),
+        ("a user with a space", |j| j.user = "a b".into()),
+        ("a user that ends a quote in some shells", |j| {
+            j.user = "ops\\".into()
+        }),
+        ("port zero", |j| j.port = 0),
+        ("an option as key", |j| {
+            j.key_path = "-oProxyCommand=id".into()
+        }),
+        ("no key for a login with a key", |j| {
+            j.key_path = String::new()
+        }),
+        ("a key with a quote", |j| j.key_path = "~/.ssh/it's".into()),
+        ("a key with a token of ssh", |j| {
+            j.key_path = "~/.ssh/%h".into()
+        }),
+    ];
+    for (what, change) in changes {
+        let mut profile = good.clone();
+        change(profile.jump.as_mut().unwrap());
+        let refused = SshHost::new(profile, client());
+        assert!(matches!(refused, Err(HostError::Invalid(_))), "{what}");
+    }
 }
