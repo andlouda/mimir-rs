@@ -95,6 +95,9 @@ fn main() -> ExitCode {
     // What the core keeps lives with the data of the user's programs, and
     // the keys it offers for a profile are looked for where ssh has them.
     core_options.data = data_path(variable);
+    core_options.home = variable("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
     core_options.ssh_directory = variable("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())

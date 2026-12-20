@@ -1865,9 +1865,6 @@ impl Workspace {
         // Whether the profile asks for a session that outlives the
         // connection. If the host cannot keep one, the user is told.
         let wants_session = profile.tmux;
-        // Settings of the user's own are not carried to the host yet: the
-        // shell starts with the host's, and the user is told.
-        let own_settings = profile.shell == mimir_proto::ssh::SshShell::Own;
         // The page "SSH" shows at the profile that a pane is on its way,
         // if it was ever opened. The sidebar leads here without it.
         let page = self.ssh_page().cloned();
@@ -1891,9 +1888,6 @@ impl Workspace {
                 }
                 match response {
                     Response::PaneOpened { pane } => {
-                        if own_settings {
-                            this.notice = Some(t!("notice.own_settings_not_yet").into_owned());
-                        }
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, id.clone());
                         let not_kept = this.not_kept.remove(&pane);

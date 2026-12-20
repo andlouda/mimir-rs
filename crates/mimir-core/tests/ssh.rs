@@ -2712,3 +2712,192 @@ async fn a_profile_with_a_clean_shell_reads_none_of_the_settings_on_the_host() {
     }
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+/// Every file below the home of the "host", by its path from there.
+fn files_on_host(server: &Server) -> Vec<String> {
+    let home = server.path("home");
+    let mut found = Vec::new();
+    let mut left = vec![home.clone()];
+    while let Some(next) = left.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                found.push(path.strip_prefix(&home).unwrap().display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// What the shell of a pane prints for this text, once it has printed
+/// one of the answers that are expected.
+async fn answer_in(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    pane: PaneId,
+    typed: &str,
+    answers: &[&str],
+) -> String {
+    core.request(Request::Input {
+        pane,
+        bytes: format!("{typed}\n").into_bytes(),
+    })
+    .await;
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                output.extend_from_slice(&bytes);
+                let text = String::from_utf8_lossy(&output).into_owned();
+                if let Some(answer) = answers.iter().find(|answer| text.contains(**answer)) {
+                    return (*answer).to_owned();
+                }
+            }
+            Ok(Some(_)) => {}
+            other => panic!(
+                "no answer: {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_profile_with_own_settings_gets_them_without_a_file_on_the_host() {
+    use mimir_proto::ssh::SshShell;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // The settings of the host leave a mark; the user's own leave another.
+    for file in [".profile", ".bash_profile", ".bashrc"] {
+        std::fs::write(
+            server.path("home").join(file),
+            "export RC_MARK=from-the-host\n",
+        )
+        .unwrap();
+    }
+    // Larger than tmux takes in one command, with the signs that mean
+    // something to a shell, to ssh or to tmux, and with a last line that
+    // only counts if all of it arrived.
+    let mut own = String::from("-x() { :; }\nOWN_FIRST='it'\"'\"'s #{pane_id} %h $HOME;'\n");
+    while own.len() < 40_000 {
+        own.push_str("# a line of the user's own settings; with a semicolon;\n-y() { :; }\\\n\n");
+    }
+    own.push_str("OWN_LAST=all-of-it\n");
+    let local = server.path("own-settings.bashrc");
+    std::fs::write(&local, &own).unwrap();
+    let before = files_on_host(&server);
+
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let mut kinds = vec![false];
+    if tmux_is_installed() {
+        kinds.push(true);
+    }
+    for tmux in kinds {
+        let profile = stored_as(&core, &server, |profile| {
+            profile.tmux = tmux;
+            profile.shell = SshShell::Own;
+            profile.shell_settings = local.to_string_lossy().into_owned();
+        })
+        .await;
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane");
+        };
+        assert_eq!(kept(&mut events, pane).await, tmux);
+        // The user's own settings are there, whole and unchanged ...
+        let last = answer_in(
+            &core,
+            &mut events,
+            pane,
+            "echo \"last=<$OWN_LAST>\"",
+            &["last=<all-of-it>", "last=<>"],
+        )
+        .await;
+        assert_eq!(last, "last=<all-of-it>", "tmux: {tmux}");
+        // What is typed is echoed with the names of the variables in it;
+        // what the shell prints has their values there.
+        let first = answer_in(
+            &core,
+            &mut events,
+            pane,
+            "[ \"$OWN_FIRST\" = \"it's #{pane_id} %h \\$HOME;\" ]; echo \"first=<$?>\"",
+            &["first=<0>", "first=<1>"],
+        )
+        .await;
+        assert_eq!(first, "first=<0>", "tmux: {tmux}");
+        // ... and they stand in the place of the host's own: nothing of
+        // those reaches this shell, not even through its environment.
+        let host = answer_in(
+            &core,
+            &mut events,
+            pane,
+            "echo \"mark=<$RC_MARK>\"",
+            &["mark=<>", "mark=<from-the-host>"],
+        )
+        .await;
+        assert_eq!(host, "mark=<>", "tmux: {tmux}");
+    }
+    // Nothing was written on the host.
+    assert_eq!(files_on_host(&server), before);
+    // And tmux on the host keeps nothing of the settings.
+    if tmux_is_installed() {
+        let options = Command::new("tmux")
+            .args(["-L", "mimir", "-f", "/dev/null", "show-options", "-s"])
+            .env("TMUX_TMPDIR", server.path("tmux"))
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        let options = String::from_utf8_lossy(&options.stdout).into_owned();
+        assert!(!options.contains("@mimir-rc"), "{options}");
+        assert!(options.contains("exit-empty on"), "{options}");
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn own_settings_that_cannot_be_carried_end_the_pane_with_the_reason() {
+    use mimir_proto::ssh::SshShell;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let too_large = server.path("too-large.bashrc");
+    std::fs::write(&too_large, "#".repeat(70_000)).unwrap();
+    let cases = [
+        (server.path("missing.bashrc"), "cannot be read"),
+        (too_large, "65536"),
+    ];
+    for (file, reason) in cases {
+        let profile = stored_as(&core, &server, |profile| {
+            profile.tmux = false;
+            profile.shell = SshShell::Own;
+            profile.shell_settings = file.to_string_lossy().into_owned();
+        })
+        .await;
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane");
+        };
+        // No shell with other settings than those that were asked for:
+        // the pane ends and says why.
+        let mut output = Vec::new();
+        let exit = loop {
+            match timeout(PATIENCE, events.recv()).await {
+                Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                    output.extend_from_slice(&bytes)
+                }
+                Ok(Some(Event::PaneExited { pane: from, exit })) if from == pane => break exit,
+                Ok(Some(_)) => {}
+                other => panic!("no end: {other:?}"),
+            }
+        };
+        let said = String::from_utf8_lossy(&output).into_owned();
+        assert_eq!(exit, Exit::Lost, "{said}");
+        assert!(said.contains(reason), "{reason}: {said}");
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}

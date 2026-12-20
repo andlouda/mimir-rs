@@ -54,29 +54,54 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 pub const MAX_UPLOAD: u64 = 32 << 20;
 /// The exit code of `ssh` when it failed itself, not the command.
 const SSH_FAILED: i32 = 255;
-/// The user's shell on the host, started so that it reads none of the
-/// settings files there and has nothing of them in its environment.
+/// Starts the program that is named behind it with an environment made
+/// anew: only what the system and Mimir set (who, where, which terminal,
+/// the connection, tmux) and a search path of the system's own places.
 ///
 /// `sshd` hands every command to the user's login shell, and a bash that
 /// is started that way may read `~/.bashrc` before the command runs; what
-/// such a file exported would reach the clean shell through its
-/// environment. So the shell starts with an environment made anew: only
-/// what the system and Mimir set (who, where, which terminal, the
-/// connection, tmux) and a search path of the system's own places. A
-/// shell Mimir does not know how to start without its files gives way to
-/// `/bin/sh`, which reads none without `ENV`.
-const CLEAN_SHELL: &str = r#"set --
-for name in HOME USER LOGNAME SHELL TERM LANG LC_ALL LC_CTYPE TZ TMUX TMUX_PANE TMUX_TMPDIR COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK XDG_RUNTIME_DIR; do
-  eval "[ -n \"\${$name+set}\" ] && set -- \"\$@\" \"$name=\$$name\""
+/// such a file exported would reach a shell that is to have nothing of
+/// the host's settings through its environment.
+const FRESH_ENVIRONMENT: &str = r#"for name in XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do
+  eval "[ -n \"\${$name+set}\" ] && set -- \"$name=\$$name\" \"\$@\""
 done
-shell=${SHELL:-/bin/sh}
-case "${shell##*/}" in
-  bash) set -- "$@" "$shell" --noprofile --norc -i ;;
-  zsh) set -- "$@" "$shell" -f -i ;;
-  fish) set -- "$@" "$shell" --no-config -i ;;
-  *) set -- "$@" /bin/sh -i ;;
-esac
 exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@""#;
+/// The user's shell on the host, started so that it reads none of the
+/// settings files there. A shell Mimir does not know how to start without
+/// its files gives way to `/bin/sh`, which reads none without `ENV`.
+const CLEAN_SHELL: &str = r#"shell=${SHELL:-/bin/sh}
+case "${shell##*/}" in
+  bash) exec "$shell" --noprofile --norc -i ;;
+  zsh) exec "$shell" -f -i ;;
+  fish) exec "$shell" --no-config -i ;;
+  *) exec /bin/sh -i ;;
+esac"#;
+/// The most a file with the user's own shell settings may hold.
+pub const MAX_SHELL_SETTINGS: usize = 64 << 10;
+/// The longest line `ssh` is given for the host. A whole command goes to
+/// the login shell there as one word, and a system takes only so much in
+/// one word (131072 bytes on Linux).
+const MAX_REMOTE_LINE: usize = 120_000;
+/// How much of the settings goes to tmux in one piece: tmux takes about
+/// 16000 bytes in one command.
+const SETTINGS_PIECE: usize = 7000;
+/// bash with the user's own settings in the place of all others: it reads
+/// them from a pipe that is fed from its first word. No file is made.
+const OWN_SHELL: &str = r#"exec bash --noprofile --rcfile <(printf '%s' "$1") -i"#;
+/// The same in a tmux session, where the settings wait in an option of
+/// Mimir's tmux server: the shell reads them from there, takes them away,
+/// and lets the server end again when its last session has ended.
+const OWN_SHELL_IN_TMUX: &str = r#"exec bash --noprofile --rcfile <(tmux show-option -sqv "@mimir-rc-$1"; tmux set-option -suq "@mimir-rc-$1"; tmux set-option -s exit-empty on) -i"#;
+/// Starts Mimir's tmux server if it does not run, tells it to stay
+/// although it has no session yet, and empties the option for the
+/// settings of a session.
+const SETTINGS_START: &str = r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null start-server \; set-option -s exit-empty off \; set-option -s "@mimir-rc-$1" """#;
+/// Adds a piece to the settings of a session.
+const SETTINGS_PIECE_MORE: &str =
+    r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null set-option -as "@mimir-rc-$1" "$2""#;
+/// Takes the settings of a session away again and lets the server end
+/// when it is empty.
+const SETTINGS_DROP: &str = r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null set-option -suq "@mimir-rc-$1" \; set-option -s exit-empty on"#;
 /// How many sessions that stay Mimir puts on one shared connection. An SSH
 /// server allows ten on a connection unless its owner says otherwise
 /// (`MaxSessions`); two are left for what is asked beside the panes.
@@ -615,11 +640,7 @@ impl SshHost {
         // session that is there already has its shell.
         let spec = match (&spec.command, self.profile.shell) {
             (None, SshShell::Clean) => SessionSpec {
-                command: Some(
-                    ["/bin/sh", "-c", CLEAN_SHELL, "mimir"]
-                        .map(str::to_owned)
-                        .to_vec(),
-                ),
+                command: Some(afresh(&["/bin/sh", "-c", CLEAN_SHELL, "mimir"])),
                 ..spec
             },
             _ => spec,
@@ -651,6 +672,82 @@ impl SshHost {
         // with its terminal.
         let (pty, events) = self.spawn_in_terminal(place.carrier, arguments, spec.size, false)?;
         Ok(Session::new(Backend::Pty(pty), events))
+    }
+
+    /// A shell on the host with the user's own settings in the place of
+    /// the host's, at the place that was taken for it. The settings travel
+    /// with the start of the shell; no file is made on the host. Only
+    /// bash reads settings this way.
+    ///
+    /// Without a session they are one word of the command. With one they
+    /// are more than tmux takes in a command: they wait in an option of
+    /// Mimir's tmux server, put there in pieces, until the shell of the
+    /// session has read them.
+    pub async fn open_with_settings(
+        &self,
+        place: &Place,
+        spec: SessionSpec,
+        settings: &str,
+    ) -> Result<Session, HostError> {
+        if settings.len() > MAX_SHELL_SETTINGS {
+            return Err(invalid(format!(
+                "the file with the shell settings is larger than {MAX_SHELL_SETTINGS} bytes"
+            )));
+        }
+        if settings.contains('\0') {
+            return Err(invalid(
+                "the file with the shell settings has a NUL character",
+            ));
+        }
+        // Nothing of the host's settings is in the way of the user's own:
+        // the shell starts as a clean one does, and then reads them.
+        // The bash that only starts the shell reads no settings either:
+        // one that is run through `sshd` without a terminal of its own
+        // would read `~/.bashrc` of the host otherwise.
+        let own = |script: &str, word: &str| {
+            afresh(&["bash", "--noprofile", "--norc", "-c", script, "mimir", word])
+        };
+        let Some(session) = spec.session.clone() else {
+            let command = own(OWN_SHELL, settings);
+            // All of it is one word for the login shell on the host.
+            let words: Vec<&str> = std::iter::once("")
+                .chain(command.iter().map(String::as_str))
+                .collect();
+            if remote_command(START, &words)?.len() > MAX_REMOTE_LINE {
+                return Err(invalid(
+                    "the file with the shell settings is too large to carry in one command",
+                ));
+            }
+            let spec = SessionSpec {
+                command: Some(command),
+                ..spec
+            };
+            return self.open_at(place, spec);
+        };
+        check_session(&session).map_err(|failure| invalid(failure.to_string()))?;
+        let pieces = settings_pieces(settings)?;
+        self.side(SETTINGS_START, &[&session], None).await?;
+        let mut carried = Ok(());
+        for piece in &pieces {
+            carried = self
+                .side(SETTINGS_PIECE_MORE, &[&session, piece], None)
+                .await
+                .map(|_| ());
+            if carried.is_err() {
+                break;
+            }
+        }
+        let spec = SessionSpec {
+            command: Some(own(OWN_SHELL_IN_TMUX, &session)),
+            ..spec
+        };
+        let opened = carried.and_then(|()| self.open_at(place, spec));
+        if opened.is_err() {
+            // Nothing of the settings stays on the host without a shell
+            // that reads them.
+            let _ = self.side(SETTINGS_DROP, &[&session], None).await;
+        }
+        opened
     }
 
     /// How many more sessions a shared connection takes right now: none,
@@ -1014,6 +1111,50 @@ fn option(options: &mut Vec<OsString>, name: &str, value: &str) {
     options.push(format!("{name}={value}").into());
 }
 
+/// The words of a program, started with an environment made anew.
+fn afresh(program: &[&str]) -> Vec<String> {
+    ["/bin/sh", "-c", FRESH_ENVIRONMENT, "mimir"]
+        .iter()
+        .chain(program)
+        .map(|word| (*word).to_owned())
+        .collect()
+}
+
+/// The settings in pieces for tmux, which reads the last word of a command
+/// in its own way: a word that starts with a dash is an option to it, and
+/// one that ends with a semicolon or a backslash ends the command. The
+/// settings start with an empty line for that, and no piece is cut where
+/// its end or the start of the next would mean something to tmux.
+fn settings_pieces(settings: &str) -> Result<Vec<String>, HostError> {
+    let text = format!("\n{settings}");
+    let mut pieces = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(SETTINGS_PIECE);
+        loop {
+            while !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let (piece, next) = rest.split_at(cut);
+            let means_something =
+                piece.ends_with(';') || piece.ends_with('\\') || next.starts_with('-');
+            if !means_something {
+                break;
+            }
+            if cut <= 1 {
+                return Err(invalid(
+                    "the file with the shell settings cannot be carried to tmux as it is",
+                ));
+            }
+            cut -= 1;
+        }
+        let (piece, next) = rest.split_at(cut);
+        pieces.push(piece.to_owned());
+        rest = next;
+    }
+    Ok(pieces)
+}
+
 /// What the name or the address of a host is written with.
 fn host_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"._:%-".contains(&byte)
@@ -1283,6 +1424,44 @@ mod tests {
         // The start of the id is still there for whoever looks into the
         // directory.
         assert!(first.contains("/0123456789abcd00-"), "{first}");
+    }
+
+    #[test]
+    fn settings_go_to_tmux_in_pieces_that_mean_nothing_to_it() {
+        // Every cut would fall where tmux reads something into it: after
+        // a semicolon, after a backslash, before a dash.
+        let mut settings = String::from("-first() { :; }\n");
+        for line in 0..2000 {
+            settings.push_str(match line % 3 {
+                0 => "alias a='b';",
+                1 => "\\",
+                _ => "-",
+            });
+        }
+        settings.push_str("ä€🔑".repeat(3000).as_str());
+        let pieces = settings_pieces(&settings).expect("it can be carried");
+        assert!(pieces.len() > 3, "{}", pieces.len());
+        // Put together again they are the settings, after one empty line.
+        assert_eq!(pieces.concat(), format!("\n{settings}"));
+        for piece in &pieces {
+            assert!(!piece.is_empty() && piece.len() <= SETTINGS_PIECE);
+            assert!(
+                !piece.starts_with('-'),
+                "{:?}",
+                &piece[..8.min(piece.len())]
+            );
+            assert!(!piece.ends_with(';') && !piece.ends_with('\\'));
+        }
+        // Nothing at all is one piece, and it is not empty: tmux gets a
+        // word in every command.
+        assert_eq!(settings_pieces("").unwrap(), ["\n"]);
+        // A file that is nothing but signs tmux reads cannot be cut
+        // anywhere: said, not carried in a way that changes it.
+        let only_signs = ";".repeat(3 * SETTINGS_PIECE);
+        assert!(matches!(
+            settings_pieces(&only_signs),
+            Err(HostError::Invalid(_))
+        ));
     }
 
     #[test]

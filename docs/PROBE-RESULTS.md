@@ -872,6 +872,25 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 
 **Nicht geprüft:** ein echter Host; ein Server, der seine Grenze ändert, während Mimir läuft; mehr als 100 Verbindungen je Host (Mimir lehnt dann ab); Anmeldung mit Passwort an der zweiten Verbindung (sie fragt im Pane erneut).
 
+## Probe 12: Shell-Einstellungen ohne Datei auf dem Host, auch durch tmux (20. Dezember 2026)
+
+**Frage:** Wie bekommt die Shell eines Panes die eigenen Einstellungen des Nutzers, ohne dass auf dem Host eine Datei entsteht, und geht das auch für eine Sitzung in tmux?
+
+**Befehle:** zwei Skripte außerhalb des Repositorys mit einem eigenen tmux-Server in einem Wegwerf-Verzeichnis (`tmux -L rcprobe -f /dev/null`, eigenes `TMUX_TMPDIR`), bash 5.2.15 und tmux 3.3a auf dem Entwicklungsrechner. Geprüft wurde jeweils, ob eine Zeile am Ende der Einstellungen ausgeführt wird.
+
+**Beobachtung:**
+
+- bash liest seine Einstellungen aus einer Pipe (`bash --rcfile <(printf '%s' "$1")`); der Inhalt reist als ein Argument, bis mindestens 130 000 Bytes. Im Home bleibt keine Datei.
+- Als Befehl einer tmux-Sitzung geht dasselbe bis 16 000 Bytes; bei 20 000 meldet tmux `command too long`.
+- Eine Option des tmux-Servers nimmt den Inhalt in Stücken von 7000 Bytes (`set-option -as`), 60 000 Bytes kamen vollständig zurück, und die Shell einer Sitzung liest sie von dort (`tmux show-option -sqv`).
+- `set-option` kennt kein `--`: Ein Stück, das mit einem Bindestrich beginnt, liest tmux als Schalter.
+- Ein Server ohne Sitzung bleibt, wenn man ihm `exit-empty off` sagt; die Shell der Sitzung kann die Option nach dem Lesen entfernen und `exit-empty on` wieder setzen, danach endet der Server mit seiner letzten Sitzung wie zuvor.
+- Beim Bau im Test gegen den Test-Server gefunden: Eine bash, die über `sshd` ohne eigenes Terminal läuft (`bash -c`), liest `~/.bashrc` des Hosts von sich aus. Der Zwischenschritt, der die Shell startet, braucht deshalb `--norc`.
+
+**Entscheidung:** gebaut wie beobachtet, siehe `docs/SPEC.md` ("Shell-Einstellungen ohne Dateien"). Kein Hilfsprogramm auf dem Host außer bash und tmux; die Stücke werden so geschnitten, dass keines mit einem Bindestrich beginnt oder mit Semikolon oder Rückstrich endet, und die Einstellungen beginnen mit einer Leerzeile.
+
+**Nicht geprüft:** tmux 3.4 bis 3.6, ein echter Host, eine Login-Shell, die nicht bash ist, ein Host ohne bash (das Pane endet dann mit der Meldung der Shell).
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |

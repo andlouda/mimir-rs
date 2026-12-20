@@ -18,7 +18,7 @@ use crate::profiles::Profiles;
 use crate::pty::{Kept, PtyEvent, PtySize};
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
-use mimir_proto::ssh::SshProfile;
+use mimir_proto::ssh::{SshProfile, SshShell};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 
 /// Requests waiting for the core.
@@ -47,6 +47,9 @@ pub struct CoreOptions {
     /// Where the user's private SSH keys are looked for, to offer them for
     /// a profile. Without it none are offered.
     pub ssh_directory: Option<PathBuf>,
+    /// The home of the user on this machine: a path of a profile that
+    /// starts with `~/` is below it.
+    pub home: Option<PathBuf>,
     /// The directory of the vault of secrets. Without one the core keeps
     /// no secret and says so.
     pub vault: Option<PathBuf>,
@@ -94,6 +97,7 @@ impl Default for CoreOptions {
             tmux: TmuxServer::default(),
             data: None,
             ssh_directory: None,
+            home: None,
             go_profiles: None,
             vault: None,
             ssh: None,
@@ -849,6 +853,18 @@ impl State {
             .ssh_hosts
             .get(host.profile_id())
             .is_some_and(|(profile, _)| profile.tmux);
+        // The user's own shell settings, read from their file when the
+        // shell starts. A path that starts with `~/` is below the home.
+        let own_settings = self
+            .ssh_hosts
+            .get(host.profile_id())
+            .filter(|(profile, _)| profile.shell == SshShell::Own)
+            .map(
+                |(profile, _)| match profile.shell_settings.strip_prefix("~/") {
+                    Some(below) => self.options.home.clone().unwrap_or_default().join(below),
+                    None => PathBuf::from(&profile.shell_settings),
+                },
+            );
         // A session that is taken up is entered whatever the profile asks
         // for by now: it is there.
         if wants_session || taken_up.is_some() {
@@ -869,6 +885,7 @@ impl State {
             let pane = self.adopt(opened, size.columns, size.rows);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             let plan = Plan {
+                own_settings: own_settings.clone(),
                 wants_session: true,
                 session,
                 must_be_there,
@@ -888,6 +905,7 @@ impl State {
         let pane = self.adopt(opened, size.columns, size.rows);
         self.pane_hosts.insert(pane, Arc::clone(&host));
         let plan = Plan {
+            own_settings,
             wants_session: false,
             session: String::new(),
             must_be_there: false,
@@ -950,6 +968,25 @@ async fn relay_after(
             None => return Some(Exit::Unknown),
         }
     }
+}
+
+/// Reads the local file with the user's own shell settings.
+async fn read_settings(file: &std::path::Path) -> Result<String, HostError> {
+    let unreadable = |failure: std::io::Error| {
+        HostError::Invalid(format!(
+            "the file with the shell settings cannot be read: {failure}"
+        ))
+    };
+    let size = tokio::fs::metadata(file).await.map_err(unreadable)?.len();
+    if size > crate::ssh::MAX_SHELL_SETTINGS as u64 {
+        return Err(HostError::Invalid(format!(
+            "the file with the shell settings is larger than {} bytes",
+            crate::ssh::MAX_SHELL_SETTINGS
+        )));
+    }
+    let bytes = tokio::fs::read(file).await.map_err(unreadable)?;
+    String::from_utf8(bytes)
+        .map_err(|_| HostError::Invalid("the file with the shell settings is not text".to_owned()))
 }
 
 /// Ends a pane whose step could not start, with the reason in it.
@@ -1143,6 +1180,9 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
 
 /// What the steps of a pane on a host need to know.
 struct Plan {
+    /// The local file with the user's own shell settings, if the profile
+    /// asks for them: the shell of a new session starts with them.
+    own_settings: Option<PathBuf>,
     /// Whether the pane is to get a session in tmux on the host. Without
     /// one it gets a shell there, and the other fields about the session
     /// say nothing.
@@ -1203,6 +1243,7 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         }
     }
     let Plan {
+        own_settings,
         wants_session,
         session,
         must_be_there,
@@ -1236,7 +1277,18 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         size: stages.size(),
         scrollback,
     };
-    let opened = match host.open_at(&place, spec) {
+    // A session that is there has its shell; only a new one starts with
+    // the user's own settings. A file that cannot be read or carried ends
+    // the pane with the reason: no shell with other settings than those
+    // that were asked for.
+    let opened = match own_settings.filter(|_| !resumed) {
+        None => host.open_at(&place, spec),
+        Some(file) => match read_settings(&file).await {
+            Ok(settings) => host.open_with_settings(&place, spec, &settings).await,
+            Err(failure) => Err(failure),
+        },
+    };
+    let opened = match opened {
         Ok(opened) => opened,
         Err(failure) => return fail(&pane, &failure).await,
     };
