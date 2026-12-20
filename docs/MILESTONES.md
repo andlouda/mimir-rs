@@ -76,12 +76,12 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 
 **Fertig, wenn:** Abnahmetests 3 und 6 bestehen und ein wartender Agent auf einem SSH-Host binnen 3 Sekunden in der Inbox erscheint.
 
-- [ ] Erkennung von Claude Code und OpenCode im Pane, lokal und über SSH
-- [ ] Sitzungsdateien von Claude Code lesen (lokal und über den Seitenkanal)
+- [x] Erkennung von Claude Code und OpenCode im Pane, lokal und über SSH (über die Prozesse unter dem ersten Prozess des Panes; `crates/mimir-agents/tests/process.rs`, `crates/mimir-core/tests/agent.rs`, `tests/host.rs`, `tests/ssh.rs`; am gebauten Programm mit einem nachgestellten Claude Code lokal und über SSH gegen den Test-Host angesehen. OpenCode nur in den Tests. Auf einem Host ohne tmux-Sitzung wird nichts erkannt)
+- [x] Sitzungsdateien von Claude Code lesen (lokal und über den Seitenkanal) (`crates/mimir-agents/tests/`, `crates/mimir-core/tests/agent.rs`, `tests/ssh.rs`; am gebauten Programm lokal und über SSH mit erfundenen Sitzungsdateien angesehen. Nicht gegen eine echte Sitzungsdatei geprüft: die des Nutzers fasst der Loop nicht an)
 - [ ] OpenCode-Daten lokal; Weg über SSH klären (offener Punkt)
 - [ ] Zustand je Agent: arbeitet, wartet, fertig; laufender Tool-Aufruf mit Dauer
 - [ ] Sidebar nach Host und Git-Verzeichnis, Branch oder Worktree je Zeile
-- [ ] Agent-Panel: Antwort (formatiert, Codeblöcke mit Kopierknopf), Zustand
+- [x] Agent-Panel: Antwort (formatiert, Codeblöcke mit Kopierknopf), Zustand (`crates/mimir-ui/tests/agent_panel.rs`, `tests/workspace.rs`; am gebauten Programm breit und schmal, Englisch und Deutsch, lokal und über SSH angesehen. Der Zustand steht in der Kopfzeile des Panels; der Reiter "Zustand" mit Titel, Token und Verweisen gehört zu den offenen Punkten darunter)
 - [ ] Links über Zeilenumbrüche hinweg; MR- und Issue-Verweise über das Git-Remote auflösen
 - [ ] "Letzte Agenten-Antwort kopieren" aus der Sitzungsdatei
 - [ ] Inbox über alle Hosts

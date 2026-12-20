@@ -16,18 +16,18 @@ use gpui::{
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox,
     HitboxBehavior, ImageFormat, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
-    SharedString, Style, Subscription, TextAlign, TextRun, Window,
+    SharedString, Style, Subscription, Task, TextAlign, TextRun, Window,
 };
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
 use mimir_proto::{
-    ErrorCode, Event, Exit, PaneId, Request, Response, SecretSlot, SecretText, UploadSource,
-    VaultStatus,
+    AgentStamp, ErrorCode, Event, Exit, PaneId, Request, Response, SecretSlot, SecretText,
+    UploadSource, VaultStatus,
 };
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
-use crate::agent_panel;
+use crate::agent_panel::{self, AgentPanel};
 use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
@@ -45,6 +45,9 @@ use crate::theme;
 use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView};
 
 mod access;
+mod agent;
+
+pub use agent::{agent_width, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH};
 
 pub use access::Ask;
 
@@ -59,6 +62,9 @@ actions!(
         ClosePane,
         /// Puts the sidebar away or brings it back.
         ToggleSidebar,
+        /// Brings out the panel that shows what the agent of the active
+        /// pane said, or puts it away.
+        ToggleAgentPanel,
         /// Takes the active pane out of the arrangement; its program runs on.
         MinimizePane,
         /// Brings back the pane that was minimised last.
@@ -182,6 +188,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-8", Pane8, Some(KEY_CONTEXT)),
         KeyBinding::new("alt-9", Pane9, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-p", ToggleAgentPanel, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-m", MinimizePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-o", RestorePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-z", ZoomPane, Some(KEY_CONTEXT)),
@@ -373,6 +380,18 @@ pub struct Workspace {
     /// What the sidebar calls this machine.
     host: String,
     _sidebar_events: Subscription,
+    /// The panel that shows what the agent of the active pane said.
+    agent_panel: Entity<AgentPanel>,
+    _agent_panel_events: Subscription,
+    /// Whether it is shown at the right of the panes.
+    agent_shown: bool,
+    /// The pane the panel shows the agent of, with the stamp of the
+    /// session it shows, if it shows one.
+    agent_shows: Option<(PaneId, Option<AgentStamp>)>,
+    /// A question about the agent is on its way to the core.
+    agent_asking: bool,
+    /// Asks the core again and again while the panel is shown.
+    agent_watch: Option<Task<()>>,
     /// The page with the settings, while it is shown in the place of the
     /// panes, and what tells the workspace that the user wants back.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -471,6 +490,9 @@ impl Workspace {
         };
         let sidebar = cx.new(Sidebar::new);
         let sidebar_events = cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event);
+        let agent_panel = cx.new(AgentPanel::new);
+        let agent_panel_events =
+            cx.subscribe_in(&agent_panel, window, Self::handle_agent_panel_event);
         let mut workspace = Self {
             client,
             panes: HashMap::new(),
@@ -495,6 +517,12 @@ impl Workspace {
             // for it.
             host: t!("sidebar.this_machine").into_owned(),
             _sidebar_events: sidebar_events,
+            agent_panel,
+            _agent_panel_events: agent_panel_events,
+            agent_shown: false,
+            agent_shows: None,
+            agent_asking: false,
+            agent_watch: None,
             settings: None,
             settings_info: SettingsInfo::default(),
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
@@ -1388,6 +1416,7 @@ impl Workspace {
             self.active = Some(id);
             pane.view.focus_handle(cx).focus(window, cx);
             self.update_sidebar(cx);
+            self.ask_agent(cx);
             cx.notify();
         }
     }
@@ -3701,7 +3730,7 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoomed = self.zoomed.and_then(|id| Some((id, self.panes.get(&id)?)));
         let panes = match (zoomed, self.tree.root()) {
             (Some((id, pane)), _) => self.render_pane(id, pane),
@@ -3751,6 +3780,16 @@ impl Render for Workspace {
         } else {
             None
         };
+        // The agent panel stands at the right of the panes. A page takes
+        // the place of the panes and of what belongs to them.
+        let agent_panel = (self.agent_shown && page.is_none()).then(|| {
+            let width = agent::agent_width(f32::from(window.viewport_size().width));
+            div()
+                .flex_none()
+                .w(px(width))
+                .h_full()
+                .child(self.agent_panel.clone())
+        });
         let main = match page {
             Some(page) => div()
                 .flex_1()
@@ -3768,7 +3807,8 @@ impl Render for Workspace {
             .flex()
             .flex_row()
             .children(self.sidebar_shown.then(|| self.sidebar.clone()))
-            .child(main);
+            .child(main)
+            .children(agent_panel);
         div()
             .size_full()
             .flex()
@@ -3779,6 +3819,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::split_down))
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_agent_panel))
             .on_action(cx.listener(Self::minimize_active))
             .on_action(cx.listener(Self::restore_last))
             .on_action(cx.listener(Self::zoom_active))

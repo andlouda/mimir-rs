@@ -15,9 +15,11 @@ use mimir_core::access::{Carried, ClientInfo, Confirmation, Refusal, Role};
 use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
-    ErrorCode, Event, Exit, HostSession, KeptSecret, PaneId, ReadScope, Request, Response,
-    SecretSlot, SecretText, UploadSource, VaultStatus,
+    AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
+    Event, Exit, HostSession, KeptSecret, PaneId, ReadScope, Request, Response, Said, SecretSlot,
+    SecretText, UploadSource, VaultStatus,
 };
+use mimir_ui::agent_panel::{AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
@@ -70,6 +72,10 @@ struct FakeCore {
     /// What the core finds in the file of the old Mimir: the profiles it
     /// takes over, or why it takes none.
     old_profiles: RefCell<Option<Result<Vec<SshProfile>, String>>>,
+    /// The agent the core finds in a pane, by the number of the pane.
+    agents: RefCell<std::collections::HashMap<u64, AgentReport>>,
+    /// Whether the core cannot tell what runs in a pane.
+    agents_unknown: Cell<bool>,
 }
 
 impl FakeCore {
@@ -246,6 +252,24 @@ impl CoreClient for FakeCore {
                 columns: 80,
                 rows: 24,
             },
+            Request::Agent { .. } if self.agents_unknown.get() => Response::Error {
+                code: ErrorCode::Unavailable,
+                message: "what runs in this pane cannot be told".into(),
+            },
+            Request::Agent { pane, known } => {
+                let agent = self.agents.borrow().get(&pane.0).cloned();
+                let stamp = agent
+                    .as_ref()
+                    .and_then(|agent| agent.session.as_ref())
+                    .map(|session| &session.stamp);
+                // As the core does: a session in the state the asker
+                // knows is not sent again.
+                if known.is_some() && known.as_ref() == stamp {
+                    Response::AgentUnchanged
+                } else {
+                    Response::Agent { agent }
+                }
+            }
             _ => Response::Done,
         };
         self.requests.borrow_mut().push(request);
@@ -6215,4 +6239,351 @@ fn the_sidebar_is_told_which_page_is_open_and_when_the_panes_are_back(cx: &mut T
     assert_eq!(open_page(&mut setup), Some(PageKind::Audit));
     choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
     assert_eq!(open_page(&mut setup), None);
+}
+
+/// What the core reports of Claude Code in `/home/u/proj` once its session
+/// file has `size` bytes and the agent has answered with `answer`.
+fn agent_report(size: u64, answer: &str) -> AgentReport {
+    AgentReport {
+        kind: AgentKind::ClaudeCode,
+        directory: Some("/home/u/proj".to_owned()),
+        session: Some(AgentSession {
+            stamp: AgentStamp {
+                file: "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10.jsonl".to_owned(),
+                size,
+                modified_ms: size,
+            },
+            state: AgentState::Done,
+            turns: vec![
+                AgentTurn {
+                    from_user: true,
+                    time_ms: None,
+                    parts: vec![AgentPart::Text {
+                        text: Said::new("find the bug".to_owned()),
+                    }],
+                },
+                AgentTurn {
+                    from_user: false,
+                    time_ms: None,
+                    parts: vec![
+                        AgentPart::Tool {
+                            name: "Bash".to_owned(),
+                            on: Said::new("cargo test".to_owned()),
+                        },
+                        AgentPart::Text {
+                            text: Said::new(answer.to_owned()),
+                        },
+                    ],
+                },
+            ],
+            damaged: 2,
+        }),
+    }
+}
+
+/// The questions about agents among the requests: the pane, and the size
+/// of the session the asker said it knows.
+fn agent_questions(requests: &[Request]) -> Vec<(u64, Option<u64>)> {
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::Agent { pane, known } => {
+                Some((pane.0, known.as_ref().map(|stamp| stamp.size)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the agent panel of the window shows.
+fn panel_content(setup: &mut Setup) -> Option<PanelContent> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.agent_panel().read(cx).content().cloned()
+    })
+}
+
+fn panel_shown(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.agent_panel_shown())
+}
+
+/// Lets as much time pass as lies between two questions about the agent.
+fn a_while(setup: &mut Setup) {
+    setup
+        .cx
+        .executor()
+        .advance_clock(workspace::AGENT_EVERY + std::time::Duration::from_millis(50));
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_agent_panel_is_put_away_until_its_key_brings_it_out_at_the_right_of_the_panes(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+
+    // Put away, it is not there, and the core is asked nothing: Mimir does
+    // not look at what agents say unless the user wants to see it.
+    assert!(!panel_shown(&mut setup));
+    assert_eq!(setup.cx.debug_bounds("agent-panel"), None);
+    a_while(&mut setup);
+    a_while(&mut setup);
+    assert!(agent_questions(&setup.core.take()).is_empty());
+
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(panel_shown(&mut setup));
+    let window = setup.cx.update(|window, _| window.viewport_size());
+    let panel = setup
+        .cx
+        .debug_bounds("agent-panel")
+        .expect("the panel is shown");
+    let pane = setup.pane_bounds(1);
+    // At the right edge, as wide as a window of this width gives it, and
+    // the pane ends where it begins.
+    assert!(near(panel.right(), window.width), "{panel:?}");
+    assert!(near(
+        panel.size.width,
+        px(workspace::agent_width(f32::from(window.width)))
+    ));
+    assert!(near(pane.right(), panel.left()), "{pane:?} {panel:?}");
+    assert!(near(panel.size.height, pane.size.height), "{panel:?}");
+    // The keyboard stays in the pane: the panel is read while one types.
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+
+    // The same key puts it away again.
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    assert_eq!(setup.cx.debug_bounds("agent-panel"), None);
+    assert!(near(setup.pane_bounds(1).right(), window.width));
+}
+
+#[gpui::test]
+fn the_panel_shows_the_agent_of_the_active_pane_and_is_sent_only_what_is_new(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+
+    // Asked once, with nothing known.
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    let content = panel_content(&mut setup).expect("the panel shows the agent");
+    assert_eq!(content.agent, "Claude Code");
+    assert_eq!(content.place, "/home/u/proj");
+    assert_eq!(content.state, PanelState::Done);
+    assert_eq!(content.skipped, 2);
+    assert_eq!(content.turns.len(), 2);
+    assert!(content.turns[0].from_user);
+    assert_eq!(
+        content.turns[0].parts,
+        [PanelPart::Text("find the bug".to_owned())]
+    );
+    assert_eq!(
+        content.turns[1].parts,
+        [
+            PanelPart::Tool {
+                name: "Bash".to_owned(),
+                on: "cargo test".to_owned()
+            },
+            PanelPart::Text("The fix is in.".to_owned()),
+        ]
+    );
+
+    // The agent writes on: the core is asked again and again, each time
+    // with what the panel shows already, and what is shown stays.
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(100))]);
+    assert_eq!(panel_content(&mut setup), Some(content));
+
+    // The session has grown: the panel shows the new answer.
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(200, "And the tests pass."));
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(100))]);
+    let content = panel_content(&mut setup).expect("the panel shows the agent");
+    assert_eq!(
+        content.turns[1].parts[1],
+        PanelPart::Text("And the tests pass.".to_owned())
+    );
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(200))]);
+
+    // The agent has ended: the panel says that there is none.
+    setup.core.agents.borrow_mut().clear();
+    a_while(&mut setup);
+    assert_eq!(panel_content(&mut setup), None);
+    assert!(setup.cx.debug_bounds("agent-panel-empty").is_some());
+}
+
+#[gpui::test]
+fn the_panel_is_for_the_pane_that_has_the_keyboard(cx: &mut TestAppContext) {
+    // Panes 1 and 2; pane 2 has the keyboard and no agent, pane 1 has one.
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert_eq!(agent_questions(&setup.core.take()), [(2, None)]);
+    assert_eq!(panel_content(&mut setup), None);
+
+    // The keyboard goes to pane 1: its agent is asked for at once, not at
+    // the next round, and with nothing known, although a session is shown.
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    setup.cx.run_until_parked();
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    assert!(panel_content(&mut setup).is_some());
+
+    // And back: what pane 1 said is not left standing beside pane 2.
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    setup.cx.run_until_parked();
+    assert_eq!(agent_questions(&setup.core.take()), [(2, None)]);
+    assert_eq!(panel_content(&mut setup), None);
+}
+
+#[gpui::test]
+fn putting_the_panel_away_ends_the_questions_and_gives_up_what_it_showed(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(panel_content(&mut setup).is_some());
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert_eq!(panel_content(&mut setup), None);
+    a_while(&mut setup);
+    a_while(&mut setup);
+    assert!(agent_questions(&setup.core.take()).is_empty());
+
+    // Brought out again it starts with nothing known.
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    assert!(panel_content(&mut setup).is_some());
+
+    // And it asks once in a round, not once for every time it was brought
+    // out: what asked before it was put away is gone.
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(100))]);
+}
+
+#[gpui::test]
+fn a_core_that_cannot_tell_what_runs_in_a_pane_leaves_the_panel_without_an_agent(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup.core.agents_unknown.set(true);
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert_eq!(panel_content(&mut setup), None);
+    assert!(setup.cx.debug_bounds("agent-panel-empty").is_some());
+    // It is asked again all the same: the agent may start any moment.
+    setup.core.take();
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+
+    // An agent that was shown does not stay shown once the core cannot
+    // tell any more: what stands in the panel is what is true now.
+    setup.core.agents_unknown.set(false);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    a_while(&mut setup);
+    assert!(panel_content(&mut setup).is_some());
+    setup.core.agents_unknown.set(true);
+    a_while(&mut setup);
+    assert_eq!(panel_content(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_link_chosen_in_the_panel_is_handed_to_the_system_and_closing_the_panel_gives_the_keyboard_back(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    let panel = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.agent_panel().clone());
+
+    // The panel has checked the address and shown it; the window hands it
+    // to the system and opens nothing itself.
+    panel.update(setup.cx, |_, cx| {
+        cx.emit(AgentPanelEvent::LinkChosen(
+            "https://example.org/run/7".to_owned(),
+        ))
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(
+        setup.cx.opened_url().as_deref(),
+        Some("https://example.org/run/7")
+    );
+
+    // With the keyboard in the panel, its way out puts it away and the
+    // keyboard is in the pane again.
+    panel.update_in(setup.cx, |panel, window, cx| {
+        gpui::Focusable::focus_handle(panel, cx).focus(window, cx)
+    });
+    setup.cx.run_until_parked();
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("y");
+    assert!(setup.core.take().contains(&input(1, b"y")));
+}
+
+#[gpui::test]
+fn a_page_takes_the_place_of_the_panel_too_and_gives_it_back(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("agent-panel").is_some());
+
+    setup.cx.dispatch_action(OpenSettings);
+    setup.cx.run_until_parked();
+    assert_eq!(setup.cx.debug_bounds("agent-panel"), None);
+
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("agent-panel").is_some());
+    assert!(panel_shown(&mut setup));
+}
+
+#[test]
+fn the_panel_is_as_wide_as_the_window_has_room_for() {
+    // Its own width in a wide window, half of a narrower one, and never
+    // narrower than it can be read.
+    assert_eq!(workspace::agent_width(1700.), workspace::AGENT_WIDTH);
+    assert_eq!(workspace::agent_width(700.), 350.);
+    assert_eq!(workspace::agent_width(500.), workspace::AGENT_LEAST);
 }

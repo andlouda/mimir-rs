@@ -309,7 +309,7 @@ Der Hook kann nur verschärfen: Er lockert keine Verbotsregel des Agenten und gi
 | Zustand | Sitzungstitel, erster und letzter Prompt, Token je Modell mit Cache-Anteil, verlinkte Pull und Merge Requests, Zusammenfassung nach dem Verdichten des Kontexts |
 | Zeitleiste | Tool-Aufrufe mit Dauer und Ergebnis, Freigaben, Start und Stopp; Unteragenten eingerückt |
 
-Das Panel steht rechts neben den Panes und zeigt, was der Agent im aktiven Pane gesagt hat (Vorgabe des Nutzers vom 20. Dezember 2026: eine der wichtigsten Funktionen, sie soll nahtlos sein; im Terminal bricht die Antwort um und ist nur Text). Gebaut wird zuerst der Reiter "Antwort" mit dem Zustand des Agenten in der Kopfzeile; "Zustand" und "Zeitleiste" folgen. Für "Antwort" gilt:
+Das Panel steht rechts neben den Panes (Strg+Shift+P bringt es und räumt es weg; die Tastatur bleibt dabei im Pane) und zeigt, was der Agent im aktiven Pane gesagt hat (Vorgabe des Nutzers vom 20. Dezember 2026: eine der wichtigsten Funktionen, sie soll nahtlos sein; im Terminal bricht die Antwort um und ist nur Text). Gebaut wird zuerst der Reiter "Antwort" mit dem Zustand des Agenten in der Kopfzeile; "Zustand" und "Zeitleiste" folgen. Für "Antwort" gilt:
 
 - **Die Antwort zuerst.** Das Panel öffnet am Ende der Sitzung. Ältere Wortmeldungen stehen darüber; was der Nutzer getippt hat, ist leiser als die Antwort und an der Form zu erkennen, nicht nur an der Farbe. Ein Tool-Aufruf ist eine leise Zeile.
 - **Folgen, aber nie ziehen.** Solange das Ende im Blick ist, bleibt es beim Nachkommen neuer Inhalte im Blick. Wer nach oben gelesen hat, dem bewegt sich nichts unter den Augen; eine Marke sagt, dass unten Neues steht, und führt hin.
@@ -342,6 +342,14 @@ Die Zeitleiste übernimmt das Format der Go-Version: eine JSONL-Datei je Sitzung
 | --- | --- | --- |
 | Claude Code | Sitzungsdateien, Hooks, Telemetrie | dieselben über den Seitenkanal |
 | OpenCode | SQLite-Datenbank | offen; die Go-Version konnte das nicht, siehe offene Punkte |
+
+Wie der Agent eines Panes gefunden wird (festgelegt am 20. Dezember 2026 beim Bau, nach der Go-Version):
+
+- Ein Pane hat einen ersten Prozess: das Programm, das der Kern selbst gestartet hat, oder den Prozess im Terminal seiner tmux-Sitzung. Der Agent ist dieser Prozess oder der nächste darunter, dessen Befehlszeile ein Agent ist (das Programm selbst oder das Skript direkt hinter einem Interpreter, nie ein späteres Argument). Ein Pane auf einem Host ohne Sitzung hat keinen ersten Prozess, den Mimir kennt: Dort wird kein Agent erkannt.
+- Die Sitzung des Agenten ist die zuletzt geänderte Sitzungsdatei im Verzeichnis, das Claude Code für das Arbeitsverzeichnis des Agenten führt (`~/.claude/projects/<Name>/`). Zwei Agenten im selben Verzeichnis zeigen deshalb noch dieselbe Sitzung; ein anderes Konfigurationsverzeichnis (`CLAUDE_CONFIG_DIR`) wird noch nicht beachtet.
+- Alles läuft über die eine Host-Schnittstelle, mit fünf Fragen: erster Prozess einer Sitzung, Prozessliste, Arbeitsverzeichnis eines Prozesses, Dateien eines Verzeichnisses unter dem Home des Nutzers, Ende einer Datei dort. Unter dem Home gibt es nur schlichte Namen, kein Link wird verfolgt, und nur gewöhnliche Dateien werden gelistet und gelesen. Auf einem SSH-Host sind das feste Befehle über die bestehende Verbindung (`tmux list-panes`, `ps`, `readlink`, `find` mit `stat`, `tail`); sie schreiben nichts auf den Host und bauen keine Verbindung auf.
+- Gelesen wird das Ende der Datei (mindestens 4 MiB, bei längeren Dateien ab einer Stelle, die beim Wachsen lange dieselbe bleibt), und nur, wenn sich die Datei seit der letzten Antwort geändert hat. Gefragt wird nur, solange das Panel zu sehen ist, alle anderthalb Sekunden und sofort, wenn ein anderes Pane die Tastatur bekommt. Nichts aus einer Sitzung wird gespeichert oder ausgegeben: Die Nachricht, die es trägt, zeigt beim Ausgeben nur Längen.
+- Ein Link, der im Panel gewählt wird, geht an das System, das ihn mit dem Programm des Nutzers für das Web öffnet. Mimir selbst verbindet sich dafür nirgendwohin.
 
 ## Eingebaute KI und Steuerschnittstelle
 
