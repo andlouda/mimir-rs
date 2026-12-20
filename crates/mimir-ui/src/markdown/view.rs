@@ -48,9 +48,9 @@ use rust_i18n::t;
 use super::document::{Block, BlockKind, DocPoint, Document, InlineStyle};
 use crate::page::{self, Tone};
 use crate::theme::{
-    INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
-    RADIUS, ROW_HEIGHT, SELECTION, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
-    TEXT_SIZE, TEXT_SMALL,
+    self, m, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE,
+    PROSE_SIZE, RADIUS, ROW_HEIGHT, SELECTION, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE,
+    TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
 };
 
 actions!(
@@ -550,7 +550,7 @@ impl MarkdownView {
 
     /// Runs when a frame of the view is painted and every block has its
     /// place: from now on positions are asked of this frame.
-    fn settle(&mut self) -> Settled {
+    fn settle(&mut self, scale: f32) -> Settled {
         self.layouts = self.pending.clone();
         let mut links = Vec::with_capacity(self.links.len());
         for (number, link) in self.links.iter().enumerate() {
@@ -560,7 +560,8 @@ impl MarkdownView {
             links.push((number, rects_of(layout, &link.range)));
         }
         let reveal = if std::mem::take(&mut self.reveal) {
-            self.cursor.and_then(|stop| self.place_of(stop, &links))
+            self.cursor
+                .and_then(|stop| self.place_of(stop, &links, scale))
         } else {
             None
         };
@@ -578,6 +579,7 @@ impl MarkdownView {
         &self,
         stop: MarkdownStop,
         links: &[(usize, Vec<Bounds<Pixels>>)],
+        scale: f32,
     ) -> Option<Bounds<Pixels>> {
         match stop {
             MarkdownStop::Link(link) => links
@@ -588,7 +590,7 @@ impl MarkdownView {
                 let layout = self.layouts.get(block)?.as_ref()?;
                 let code = layout.bounds();
                 Some(Bounds::from_corners(
-                    point(code.left(), code.top() - px(CODE_HEAD)),
+                    point(code.left(), code.top() - px(CODE_HEAD * scale)),
                     point(code.right(), code.top() + layout.line_height()),
                 ))
             }
@@ -655,25 +657,25 @@ impl MarkdownView {
             BlockKind::Heading(level) => div()
                 .flex_none()
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(if *level <= 2 {
+                .text_size(m(if *level <= 2 {
                     PROSE_HEADING
                 } else {
                     PROSE_SIZE
                 }))
-                .when(number > 0, |heading| heading.pt(px(PAD_SMALL)))
+                .when(number > 0, |heading| heading.pt(m(PAD_SMALL)))
                 .child(text),
             BlockKind::Code { language } => {
                 self.code_block(number, code, language.as_deref(), text, cx)
             }
             BlockKind::ListItem { depth } => div()
                 .flex_none()
-                .pl(px(INDENT * (*depth).min(DEEPEST_INDENT) as f32))
+                .pl(m(INDENT * (*depth).min(DEEPEST_INDENT) as f32))
                 .child(text),
             // A quote steps back behind a hairline: it is somebody else's
             // sentence inside the answer.
             BlockKind::Quote => div()
                 .flex_none()
-                .pl(px(PAD))
+                .pl(m(PAD))
                 .border_l_1()
                 .border_color(rgb(LINE))
                 .text_color(rgb(TEXT_MUTED))
@@ -683,8 +685,8 @@ impl MarkdownView {
             BlockKind::TableRow { header } => div()
                 .flex_none()
                 .font_family(MONO_FONT)
-                .text_size(px(TEXT_SIZE))
-                .line_height(px(TEXT_LINE))
+                .text_size(m(TEXT_SIZE))
+                .line_height(m(TEXT_LINE))
                 .when(*header, |row| row.font_weight(FontWeight::BOLD))
                 .child(text),
             BlockKind::Paragraph | BlockKind::Rule => div().flex_none().child(text),
@@ -747,18 +749,18 @@ impl MarkdownView {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(TEXT_SMALL))
+                .text_size(m(TEXT_SMALL))
                 .text_color(rgb(TEXT_FAINT))
                 .child(language)
         });
         let head = div()
-            .h(px(CODE_HEAD))
+            .h(m(CODE_HEAD))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .children(name)
-            .child(page::rule().flex_1().min_w(px(INDENT)))
+            .child(page::rule().flex_1().min_w(m(INDENT)))
             .child(action);
         let lines = div()
             .id(("markdown-code", number))
@@ -768,15 +770,15 @@ impl MarkdownView {
             // The wheel over a code block scrolls what the block is part
             // of; only a sideways gesture moves the code.
             .restrict_scroll_to_axis()
-            .py(px(PAD_SMALL))
+            .py(m(PAD_SMALL))
             .whitespace_nowrap()
             .child(text);
         div()
             .flex_none()
             .min_w_0()
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .child(head)
             .child(lines)
             .child(page::rule())
@@ -944,11 +946,11 @@ impl Render for MarkdownView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .text_color(rgb(TEXT))
             .font_family(PROSE_FONT)
-            .text_size(px(PROSE_SIZE))
-            .line_height(px(PROSE_LINE))
+            .text_size(m(PROSE_SIZE))
+            .line_height(m(PROSE_LINE))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
@@ -969,7 +971,7 @@ impl Render for MarkdownView {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::copy))
-            .p(px(PAD))
+            .p(m(PAD))
             .into_any_element()
     }
 }
@@ -994,13 +996,13 @@ struct OverlayFrame {
 
 /// The frame around one line of a link. It shows only where the keyboard
 /// is, and it takes no clicks: the text under it does.
-fn link_mark(rect: Bounds<Pixels>, focused: bool, name: Option<String>) -> Div {
+fn link_mark(rect: Bounds<Pixels>, inset: Pixels, focused: bool, name: Option<String>) -> Div {
     let mark = div()
-        .w(rect.size.width + px(2. * MARK_INSET))
+        .w(rect.size.width + 2. * inset)
         .h(rect.size.height)
         .border_1()
         .border_color(page::outline(focused))
-        .rounded(px(RADIUS));
+        .rounded(m(RADIUS));
     match name {
         Some(name) => mark.debug_selector(move || name),
         None => mark,
@@ -1045,7 +1047,9 @@ impl Element for Overlay {
     ) -> Self::PrepaintState {
         // This element is the last child, so every block has its place in
         // this frame already.
-        let settled = self.view.update(cx, |view, _| view.settle());
+        let scale = theme::scale(window);
+        let settled = self.view.update(cx, |view, _| view.settle(scale));
+        let inset = px(MARK_INSET * scale);
         if let Some(place) = settled.reveal {
             // What the view is part of scrolls to this place, if it does
             // that for its parts.
@@ -1061,16 +1065,12 @@ impl Element for Overlay {
                 let name =
                     (line == 0).then(|| format!("{}{}", names.link, names.first_link + link));
                 let room = size(
-                    AvailableSpace::Definite(rect.size.width + px(2. * MARK_INSET)),
+                    AvailableSpace::Definite(rect.size.width + 2. * inset),
                     AvailableSpace::Definite(rect.size.height),
                 );
-                let mut mark = link_mark(rect, focused, name).into_any_element();
+                let mut mark = link_mark(rect, inset, focused, name).into_any_element();
                 mark.layout_as_root(room, window, cx);
-                mark.prepaint_at(
-                    point(rect.origin.x - px(MARK_INSET), rect.origin.y),
-                    window,
-                    cx,
-                );
+                mark.prepaint_at(point(rect.origin.x - inset, rect.origin.y), window, cx);
                 marks.push(mark);
             }
         }

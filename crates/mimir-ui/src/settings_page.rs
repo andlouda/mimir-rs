@@ -3,10 +3,13 @@
 //!
 //! A page takes the room of the panes instead of lying over the window as a
 //! dialog (docs/SPEC.md, "Seiten statt Dialoge"). This one shows what it is
-//! given and changes nothing: the settings file is edited by hand for now.
-//! Its owner fills in a [`SettingsInfo`]. When the user wants back to the
-//! panes the page says so with [`SettingsPageEvent::Closed`], and the owner
-//! decides what follows.
+//! given, and sets one thing: the text size (docs/SPEC.md, "Schriftgröße").
+//! Everything else in the settings file is edited by hand for now. Its
+//! owner fills in a [`SettingsInfo`] and says which text size is shown
+//! and where it is kept ([`SettingsPage::set_text_size`]). When the user
+//! wants back to the panes the page says so with
+//! [`SettingsPageEvent::Closed`], and when they choose a text size with
+//! [`SettingsPageEvent::TextSizeChosen`]; the owner decides what follows.
 //!
 //! # The look
 //!
@@ -15,7 +18,7 @@
 //!
 //! ```text
 //! +----------------------------------------------------------------------+
-//! | Settings                                         [Back to the panes]  |
+//! | Settings      Text size [12] [14] [16] [18] [20]  [Back to the panes]  |
 //! +---------------------------------------------------+------------------+
 //! | Keyboard shortcuts ------------------------------- | Settings file    |
 //! | In the window                                      | how the file is  |
@@ -40,6 +43,10 @@
 //!
 //! - **The band stays.** Only the main part scrolls; the name of the page
 //!   and the way back are there wherever the page is read.
+//! - **The text size is what the page does.** Its five steps stand in the
+//!   band, where a page has what can be done with it, one button each. The
+//!   chosen step is filled and has a bar under its number: it is told by
+//!   that shape, not by the shade alone.
 //! - **A shortcut is the keys to press.** Every key stands in its own cap,
 //!   and what the keys do starts at one edge in every row. "This
 //!   installation" has its values at the same edge.
@@ -62,14 +69,16 @@
 //!
 //! # The keyboard
 //!
-//! The page itself has the keyboard, and Escape leaves it. Its one control,
-//! the way back, is for the pointer.
+//! The page itself has the keyboard, and Escape leaves it. Tab takes the
+//! keyboard to the text size and back to the page; there the arrow keys
+//! choose the next smaller or larger step, and the frame of the chosen
+//! step is in the colour of text. The way back is for the pointer.
 
 use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{
-    actions, div, prelude::*, px, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
+    actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, KeyBinding, MouseButton, ScrollHandle, SharedString, Stateful, StyledText,
     Window,
 };
@@ -79,7 +88,7 @@ use crate::page::{self, Tone};
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
 use crate::theme::{
-    INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
+    m, TextSize, INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
@@ -88,10 +97,24 @@ actions!(
     [
         /// Leaves the page for the panes.
         Close,
+        /// Takes the keyboard from the page to the text size, or back.
+        FocusNext,
+        /// The same the other way round; with one control it is the same.
+        FocusPrevious,
+        /// Chooses the next smaller text size.
+        Smaller,
+        /// Chooses the next larger text size.
+        Larger,
     ]
 );
 
 const KEY_CONTEXT: &str = "SettingsPage";
+/// The context of the buttons of the text size while they have the
+/// keyboard: only there do the arrow keys choose a size.
+const SIZE_CONTEXT: &str = "SettingsTextSize";
+/// How high the bar under the chosen text size is, and how far it stands
+/// from the lower edge of its button.
+const CHOSEN_BAR: f32 = 2.;
 /// How wide the text of a page gets at most where the page is one column:
 /// 80 cells of the terminal's type. This page has the measures of the kit;
 /// the page "AI" is set on this one.
@@ -129,7 +152,13 @@ const PERSISTENCE_ENTRY: &str = r#""persistence": "tmux" | "none""#;
 /// Registers the key binding of the page. It only applies while the page
 /// has the keyboard, so Escape in a pane stays input for its program.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+        KeyBinding::new("left", Smaller, Some(SIZE_CONTEXT)),
+        KeyBinding::new("right", Larger, Some(SIZE_CONTEXT)),
+    ]);
 }
 
 /// What the page shows about this installation; the owner fills it in.
@@ -201,15 +230,40 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
     }
 }
 
+/// Where the text size that is shown is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TextSizeKept {
+    /// In the settings file: the next start has it too.
+    #[default]
+    InFile,
+    /// Only until Mimir ends: the place of the settings file is not known.
+    NoFile,
+    /// Only until Mimir ends: the settings file was invalid at the start,
+    /// and Mimir does not overwrite it, so that nothing in it is lost.
+    FileInvalid,
+    /// Only until Mimir ends: the settings file could not be written, for
+    /// this reason.
+    NotWritten(String),
+}
+
 /// What the page asks of its owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPageEvent {
     /// The user wants back to the panes.
     Closed,
+    /// The user chose this text size. The owner applies it and keeps it.
+    TextSizeChosen(TextSize),
 }
 
 pub struct SettingsPage {
     info: SettingsInfo,
+    /// The text size the window is drawn at, as the owner said or the user
+    /// chose last.
+    text_size: TextSize,
+    /// Where it is kept, as the owner said.
+    text_size_kept: TextSizeKept,
+    /// The keyboard on the buttons of the text size.
+    size_focus: FocusHandle,
     /// Where the main part is scrolled to. Held here and not by the
     /// element, so that the page is where the user left it when its owner
     /// shows it again.
@@ -223,9 +277,130 @@ impl SettingsPage {
     pub fn new(info: SettingsInfo, cx: &mut Context<Self>) -> Self {
         Self {
             info,
+            text_size: TextSize::DEFAULT,
+            text_size_kept: TextSizeKept::InFile,
+            size_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// The text size the page shows as chosen.
+    pub fn text_size(&self) -> TextSize {
+        self.text_size
+    }
+
+    /// Where the page says the text size is kept.
+    pub fn text_size_kept(&self) -> &TextSizeKept {
+        &self.text_size_kept
+    }
+
+    /// Says which text size the window is drawn at and where it is kept.
+    pub fn set_text_size(&mut self, size: TextSize, kept: TextSizeKept, cx: &mut Context<Self>) {
+        if self.text_size != size || self.text_size_kept != kept {
+            self.text_size = size;
+            self.text_size_kept = kept;
+            cx.notify();
+        }
+    }
+
+    /// The user chose a text size: the page shows it at once, and the owner
+    /// applies it. Choosing the size that is shown asks for nothing.
+    fn choose_text_size(&mut self, size: TextSize, cx: &mut Context<Self>) {
+        if size == self.text_size {
+            return;
+        }
+        self.text_size = size;
+        cx.emit(SettingsPageEvent::TextSizeChosen(size));
+        cx.notify();
+    }
+
+    /// The next smaller or larger step; nothing beyond the ends.
+    fn step_text_size(&mut self, larger: bool, cx: &mut Context<Self>) {
+        let steps = TextSize::STEPS;
+        let Some(at) = steps.iter().position(|step| *step == self.text_size) else {
+            return;
+        };
+        let next = if larger {
+            steps.get(at + 1)
+        } else {
+            at.checked_sub(1).and_then(|before| steps.get(before))
+        };
+        if let Some(next) = next {
+            self.choose_text_size(*next, cx);
+        }
+    }
+
+    fn smaller(&mut self, _: &Smaller, _window: &mut Window, cx: &mut Context<Self>) {
+        self.step_text_size(false, cx);
+    }
+
+    fn larger(&mut self, _: &Larger, _window: &mut Window, cx: &mut Context<Self>) {
+        self.step_text_size(true, cx);
+    }
+
+    /// Tab: from the page to the text size, and from there back to the
+    /// page. There is one control the keyboard can reach.
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_focus(window, cx);
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_focus(window, cx);
+    }
+
+    fn switch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.size_focus.is_focused(window) {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.size_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The text size in the band: its name and a button for each step. The
+    /// chosen one is filled and has a bar under its number.
+    fn text_size_choice(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let focused = self.size_focus.is_focused(window);
+        let mut choice = div()
+            .debug_selector(|| "settings-text-size".into())
+            .track_focus(&self.size_focus)
+            .key_context(SIZE_CONTEXT)
+            .on_action(cx.listener(Self::smaller))
+            .on_action(cx.listener(Self::larger))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(m(PAD_SMALL))
+            .child(
+                div()
+                    .flex_none()
+                    .mr(m(PAD_SMALL))
+                    .whitespace_nowrap()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(t!("settings.text_size").into_owned()),
+            );
+        for size in TextSize::STEPS {
+            let pixels = size.pixels();
+            let chosen = size == self.text_size;
+            // A press gives the keyboard to the buttons as well: from there
+            // the arrow keys go on.
+            let button = div()
+                .id(("settings-text-size", usize::from(pixels)))
+                .debug_selector(move || format!("settings-text-size-{pixels}"))
+                .relative()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.choose_text_size(size, cx)),
+                );
+            let tone = if chosen { Tone::Primary } else { Tone::Plain };
+            let button = page::button_look(button, tone, focused && chosen)
+                .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+                .child(pixels.to_string())
+                .when(chosen, |button| button.child(chosen_bar()));
+            choice = choice.child(button);
+        }
+        choice
     }
 
     pub fn info(&self) -> &SettingsInfo {
@@ -322,10 +497,10 @@ impl SettingsPage {
             children.push(
                 div()
                     .debug_selector(move || format!("settings-place-{index}"))
-                    .py(px(PLACE_INSET))
+                    .py(m(PLACE_INSET))
                     .flex()
                     .items_start()
-                    .gap(px(COLUMN_GAP))
+                    .gap(m(COLUMN_GAP))
                     .child(what_cell().child(what))
                     .child(where_cell().text_color(rgb(TEXT)).child(path)),
             );
@@ -372,6 +547,11 @@ impl SettingsPage {
     fn notes(&self) -> Div {
         let file = titled_note(t!("settings.file").into_owned(), file_hint())
             .debug_selector(|| "settings-file-note".into());
+        let text_size = titled_note(
+            t!("settings.text_size").into_owned(),
+            page::note(self.text_size_note()),
+        )
+        .debug_selector(|| "settings-text-size-note".into());
         let places = (!self.info.places.is_empty()).then(|| {
             let title = t!("settings.places_note_title").into_owned();
             let text = page::note(t!("settings.places_note").into_owned());
@@ -382,9 +562,25 @@ impl SettingsPage {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(2. * PAD))
+            .gap(m(2. * PAD))
+            .child(text_size)
             .child(file)
             .children(places)
+    }
+
+    /// What the note about the text size says: what it changes, and where
+    /// the choice is kept. Where it lasts only for this run, why.
+    fn text_size_note(&self) -> String {
+        let what = t!("settings.text_size_note").into_owned();
+        let kept = match &self.text_size_kept {
+            TextSizeKept::InFile => t!("settings.text_size_in_file").into_owned(),
+            TextSizeKept::NoFile => t!("settings.text_size_no_file").into_owned(),
+            TextSizeKept::FileInvalid => t!("settings.text_size_file_invalid").into_owned(),
+            TextSizeKept::NotWritten(reason) => {
+                t!("settings.text_size_not_written", reason = reason).into_owned()
+            }
+        };
+        format!("{what} {kept}")
     }
 
     /// The rail of a wide window, with the notes in it.
@@ -392,29 +588,42 @@ impl SettingsPage {
         page::rail()
             .debug_selector(|| "settings-rail".into())
             // The first note starts on the line of the first section's name.
-            .child(self.notes().mt(px(PAD + ROW_INSET)))
+            .child(self.notes().mt(m(PAD + ROW_INSET)))
     }
+}
+
+/// The mark of the chosen text size: a bar under its number, inside its
+/// frame, in the colour of text.
+fn chosen_bar() -> Div {
+    div()
+        .debug_selector(|| "settings-text-size-chosen".into())
+        .absolute()
+        .left(m(PAD_SMALL))
+        .right(m(PAD_SMALL))
+        .bottom(m(CHOSEN_BAR))
+        .h(m(CHOSEN_BAR))
+        .bg(rgb(TEXT))
 }
 
 /// The row above a table or a group, for the names that are read once.
 fn names_row() -> Div {
     div()
-        .h(px(ROW_HEIGHT))
+        .h(m(ROW_HEIGHT))
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(COLUMN_GAP))
+        .gap(m(COLUMN_GAP))
 }
 
 /// A row with a name and its value. The value is what is read; where it
 /// does not fit it takes another line, and it is never cut short.
 fn value_row(name: String, value: String, value_colour: u32) -> Div {
     div()
-        .min_h(px(ROW_HEIGHT))
-        .py(px(ROW_INSET))
+        .min_h(m(ROW_HEIGHT))
+        .py(m(ROW_INSET))
         .flex()
         .items_start()
-        .gap(px(COLUMN_GAP))
+        .gap(m(COLUMN_GAP))
         .child(page::cell(FIRST_COLUMN).child(name))
         .child(
             div()
@@ -435,7 +644,7 @@ fn what_cell() -> Div {
 /// [`WHERE_COLUMN`]. It is as wide in every row, whatever stands in it, so
 /// the paths start at one edge.
 fn where_cell() -> Div {
-    div().flex_1().min_w_0().max_w(px(WHERE_COLUMN))
+    div().flex_1().min_w_0().max_w(m(WHERE_COLUMN))
 }
 
 /// A row with a shortcut as the keys to press, and what they do. The row
@@ -446,7 +655,7 @@ fn shortcut_row(index: usize, shortcut: &Shortcut) -> Div {
     // their height.
     let keys = page::cell(FIRST_COLUMN)
         .debug_selector(move || format!("settings-keys-{index}"))
-        .min_h(px(ROW_HEIGHT))
+        .min_h(m(ROW_HEIGHT))
         .flex()
         .items_center()
         .child(page::keys(&shortcuts::display(shortcut.keys)));
@@ -454,13 +663,13 @@ fn shortcut_row(index: usize, shortcut: &Shortcut) -> Div {
         .debug_selector(move || format!("settings-shortcut-{index}"))
         .flex()
         .items_start()
-        .gap(px(COLUMN_GAP))
+        .gap(m(COLUMN_GAP))
         .child(keys)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .py(px(ROW_INSET))
+                .py(m(ROW_INSET))
                 .child(t!(label).into_owned()),
         )
 }
@@ -494,7 +703,7 @@ fn shortcut_groups() -> Vec<Div> {
         let name = if children.is_empty() {
             name
         } else {
-            name.mt(px(PAD))
+            name.mt(m(PAD))
         };
         children.push(name);
         children.extend(rows);
@@ -507,14 +716,14 @@ fn shortcut_groups() -> Vec<Div> {
 /// starts its sections with [`page::section`].
 pub(crate) fn section_title(title: String) -> Div {
     div()
-        .mt(px(2. * PAD))
-        .h(px(ROW_HEIGHT))
+        .mt(m(2. * PAD))
+        .h(m(ROW_HEIGHT))
         .flex_none()
         .flex()
         .items_center()
         .font_family(PROSE_FONT)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
+        .text_size(m(PROSE_SIZE))
+        .line_height(m(PROSE_LINE))
         .text_color(rgb(TEXT))
         .child(title)
 }
@@ -525,7 +734,7 @@ fn titled_note(title: String, text: Div) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(PAD_SMALL))
+        .gap(m(PAD_SMALL))
         .child(page::note_title(title))
         .child(text)
 }
@@ -571,8 +780,8 @@ fn file_hint() -> Div {
     div()
         .flex_none()
         .font_family(PROSE_FONT)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
+        .text_size(m(PROSE_SIZE))
+        .line_height(m(PROSE_LINE))
         .text_color(rgb(TEXT_MUTED))
         .child(hint)
 }
@@ -589,13 +798,14 @@ impl Render for SettingsPage {
         let band = page::band()
             .debug_selector(|| "settings-band".into())
             .child(page::band_title(t!("settings.title").into_owned()))
+            .child(self.text_size_choice(window, cx))
             .child(Self::back(cx));
         // The content, from the first row on: the rule of the first section
         // is the first thing under the band.
         let mut column = div()
             .max_w(page::main_width())
-            .px(px(2. * PAD))
-            .pb(px(2. * PAD))
+            .px(m(2. * PAD))
+            .pb(m(2. * PAD))
             .flex()
             .flex_col()
             .child(page::section(t!("settings.shortcuts").into_owned()))
@@ -608,8 +818,8 @@ impl Render for SettingsPage {
             // No room for the rail: the notes are the last blocks of the
             // main part, behind a rule.
             column = column
-                .child(page::rule().mt(px(2. * PAD)))
-                .child(self.notes().mt(px(PAD)).max_w(px(NOTES_WIDTH)));
+                .child(page::rule().mt(m(2. * PAD)))
+                .child(self.notes().mt(m(PAD)).max_w(m(NOTES_WIDTH)));
         }
         // Only this part scrolls. It sets no background: see the module
         // documentation.
@@ -639,9 +849,11 @@ impl Render for SettingsPage {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
             .child(body)

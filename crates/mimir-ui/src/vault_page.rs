@@ -266,7 +266,7 @@ use crate::ai_page::as_data;
 use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
+    self, m, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, WAITING,
 };
 
@@ -2351,9 +2351,10 @@ impl VaultPage {
 
     /// What Page Up and Page Down scroll by: what the window shows of the
     /// main part, less two rows that stay in view to read on from.
-    fn page_step(&self) -> f32 {
+    fn page_step(&self, window: &Window) -> f32 {
         let room = f32::from(self.scroll.bounds().size.height);
-        (room - 2. * ROW_HEIGHT).max(ROW_HEIGHT)
+        let row = ROW_HEIGHT * theme::scale(window);
+        (room - 2. * row).max(row)
     }
 
     /// An action was used, by a click or by a key.
@@ -2446,25 +2447,25 @@ impl VaultPage {
 
     fn scroll_up(&mut self, _: &ScrollUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(-SCROLL_STEP, cx);
+            self.scroll_by(-SCROLL_STEP * theme::scale(window), cx);
         }
     }
 
     fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(SCROLL_STEP, cx);
+            self.scroll_by(SCROLL_STEP * theme::scale(window), cx);
         }
     }
 
     fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(-self.page_step(), cx);
+            self.scroll_by(-self.page_step(window), cx);
         }
     }
 
     fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(self.page_step(), cx);
+            self.scroll_by(self.page_step(window), cx);
         }
     }
 
@@ -2645,19 +2646,19 @@ impl VaultPage {
         };
         option
             .max_w_full()
-            .min_h(px(ROW_HEIGHT))
-            .px(px(PAD))
+            .min_h(m(ROW_HEIGHT))
+            .px(m(PAD))
             .flex()
             .items_start()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .border_1()
             .border_color(page::frame(handle.is_focused(window)))
-            .rounded(px(RADIUS))
+            .rounded(m(RADIUS))
             .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
             .cursor_pointer()
             .hover(|style| style.text_color(rgb(TEXT)))
-            .child(div().flex_none().py(px(ROW_INSET - OUTLINE)).child(mark))
-            .child(div().min_w_0().py(px(ROW_INSET - OUTLINE)).child(words))
+            .child(div().flex_none().py(m(ROW_INSET - OUTLINE)).child(mark))
+            .child(div().min_w_0().py(m(ROW_INSET - OUTLINE)).child(words))
     }
 
     /// The cell of a field: the field in the width it may take. Takes the
@@ -2681,7 +2682,7 @@ impl VaultPage {
             .debug_selector(move || selector.into())
             .flex_1()
             .min_w_0()
-            .max_w(px(FIELD_WIDTH))
+            .max_w(m(FIELD_WIDTH))
             .child(field)
     }
 
@@ -2733,12 +2734,12 @@ impl VaultPage {
     fn state_line(&self) -> Div {
         let line = div()
             .debug_selector(|| "vault-state".into())
-            .py(px(ROW_INSET));
+            .py(m(ROW_INSET));
         match self.view.status {
             // No state yet: the mark of work that goes on, and no weight.
             None => line
                 .flex()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .child(AgentState::Working.mark())
                 .child(self.state()),
             Some(_) => line
@@ -2754,10 +2755,10 @@ impl VaultPage {
         let done = self.done?;
         let line = div()
             .debug_selector(|| "vault-done".into())
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .flex()
             .items_start()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .text_color(rgb(TEXT))
             .child(div().flex_none().child(AgentState::Done.mark()))
             .child(div().min_w_0().child(done.text()));
@@ -2819,7 +2820,7 @@ impl VaultPage {
         let head = block()
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(self.state_line())
             .children(self.done_line())
             .child(intro);
@@ -2838,7 +2839,7 @@ impl VaultPage {
             Some(under_master),
             marked,
         );
-        self.push(blocks, row.mt(px(PAD)));
+        self.push(blocks, row.mt(m(PAD)));
 
         let wrong = self.said_at(Place::Field(Stop::Again), problem);
         let marked = wrong.is_some();
@@ -2850,10 +2851,10 @@ impl VaultPage {
             wrong,
             marked,
         );
-        self.push(blocks, row.mt(px(PAD_SMALL)));
+        self.push(blocks, row.mt(m(PAD_SMALL)));
 
         let action = self.field_action(Stop::SetUp, window, cx);
-        self.push(blocks, beside_labels(action).mt(px(PAD)));
+        self.push(blocks, beside_labels(action).mt(m(PAD)));
     }
 
     /// A locked vault: the field of the master password with the action
@@ -2877,7 +2878,7 @@ impl VaultPage {
             wrong,
             marked,
         );
-        self.push(blocks, row.mt(px(PAD)));
+        self.push(blocks, row.mt(m(PAD)));
     }
 
     /// The form that is open in the slot, if one is.
@@ -2923,7 +2924,7 @@ impl VaultPage {
         let marked = wrong.is_some();
         let field = self.field_cell(stop);
         let row = field_row(label, field, None, wrong.or(hint), marked);
-        self.push(blocks, row.mt(px(gap)));
+        self.push(blocks, row.mt(m(gap)));
     }
 
     /// The way a form is about, named as the list names it: what it is,
@@ -2938,10 +2939,10 @@ impl VaultPage {
         let name = (!name.is_empty()).then(|| div().min_w_0().text_color(rgb(TEXT)).child(name));
         let line = div()
             .debug_selector(|| "vault-form-way".into())
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .flex()
             .flex_wrap()
-            .gap_x(px(PAD))
+            .gap_x(m(PAD))
             .child(div().flex_none().child(kind))
             .children(name);
         let row = form_row(
@@ -2949,7 +2950,7 @@ impl VaultPage {
             value_column().child(line),
             false,
         );
-        self.push(blocks, row.mt(px(PAD)));
+        self.push(blocks, row.mt(m(PAD)));
     }
 
     /// What the key that is plugged in says about itself, before any field
@@ -2968,7 +2969,7 @@ impl VaultPage {
             // Few are left, or so few that nothing is sent: the number is
             // the one loud thing of the form.
             let large = matches!(sends, KeySends::AfterYes | KeySends::NotReserve);
-            self.push(blocks, tries_row(tries, large).mt(px(PAD)));
+            self.push(blocks, tries_row(tries, large).mt(m(PAD)));
         }
 
         let sentences = self.key_says();
@@ -2996,7 +2997,7 @@ impl VaultPage {
             let mark = mark.map(|mark| {
                 div()
                     .flex_none()
-                    .line_height(px(PROSE_LINE))
+                    .line_height(m(PROSE_LINE))
                     .text_color(rgb(TEXT))
                     .child(mark)
             });
@@ -3006,12 +3007,12 @@ impl VaultPage {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .children(sentences.into_iter().map(said));
             let line = div()
                 .flex()
                 .items_start()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .children(mark)
                 .child(words);
             let gap = if matches!(status, Some(KeyStatus::Ready { .. })) {
@@ -3020,7 +3021,7 @@ impl VaultPage {
                 PAD
             };
             let row = form_row(None, value_column().child(line), false);
-            self.push(blocks, row.mt(px(gap)));
+            self.push(blocks, row.mt(m(gap)));
         }
 
         // Looking again helps where a key can be plugged in or its count
@@ -3049,12 +3050,12 @@ impl VaultPage {
                 cx,
             );
             let row = form_row(None, value_column().child(div().flex().child(look)), false);
-            self.push(blocks, row.mt(px(PAD_SMALL)));
+            self.push(blocks, row.mt(m(PAD_SMALL)));
         }
 
         if let Some(wrong) = self.said_at(Place::Key, problem) {
             let row = form_row(None, value_column().child(wrong), true);
-            self.push(blocks, row.mt(px(PAD_SMALL)));
+            self.push(blocks, row.mt(m(PAD_SMALL)));
         }
     }
 
@@ -3090,7 +3091,7 @@ impl VaultPage {
         let value = value_column()
             .child(div().flex().child(yes))
             .children(wrong);
-        self.push(blocks, form_row(None, value, marked).mt(px(PAD_SMALL)));
+        self.push(blocks, form_row(None, value, marked).mt(m(PAD_SMALL)));
     }
 
     /// The way in that is asked for once more, with the sentence that says
@@ -3108,7 +3109,7 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) {
         let why = form_sentence("vault-why-proof", t!("vault.why_proof").into_owned());
-        self.push(blocks, why.mt(px(PAD)));
+        self.push(blocks, why.mt(m(PAD)));
         match self.proof_by() {
             Some(ProofBy::Master) => self.typed_row(
                 blocks,
@@ -3121,7 +3122,7 @@ impl VaultPage {
             Some(ProofBy::Key) => {
                 let chosen = self.proving_key().map(|way| way.id.clone());
                 let keys: Vec<VaultWay> = self.key_ways().cloned().collect();
-                let mut options = div().flex().flex_wrap().items_start().gap(px(PAD_SMALL));
+                let mut options = div().flex().flex_wrap().items_start().gap(m(PAD_SMALL));
                 for (index, way) in keys.into_iter().enumerate() {
                     let on = chosen.as_deref() == Some(way.id.as_str());
                     let option = self.option(
@@ -3142,7 +3143,7 @@ impl VaultPage {
                     value_column().child(options),
                     false,
                 );
-                self.push(blocks, row.mt(px(PAD_SMALL)));
+                self.push(blocks, row.mt(m(PAD_SMALL)));
                 if at_the_key {
                     self.key_blocks(blocks, problem, window, cx);
                 }
@@ -3182,7 +3183,7 @@ impl VaultPage {
             above,
             marked,
         } = ends;
-        let mut row = div().flex().flex_wrap().items_center().gap(px(PAD_SMALL));
+        let mut row = div().flex().flex_wrap().items_center().gap(m(PAD_SMALL));
         if self.sent {
             row = row.child(going_on);
         } else if let Some(send) = send {
@@ -3190,7 +3191,7 @@ impl VaultPage {
         }
         let row = row.child(self.button(leave, window, cx));
         let value = value_column().children(above).child(row);
-        self.push(blocks, form_row(None, value, marked).mt(px(PAD)));
+        self.push(blocks, form_row(None, value, marked).mt(m(PAD)));
     }
 
     /// The action that leaves a form which neither removes nor deletes.
@@ -3269,7 +3270,7 @@ impl VaultPage {
         let ready = self.key_takes_pin();
         if ready {
             let hint = div()
-                .py(px(ROW_INSET))
+                .py(m(ROW_INSET))
                 .child(t!("vault.key_name_hint").into_owned());
             self.typed_row(
                 blocks,
@@ -3282,7 +3283,7 @@ impl VaultPage {
             self.proof_blocks(blocks, false, problem, window, cx);
             // Said before the first touch: there will be two, and why.
             let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
-            self.push(blocks, touches.mt(px(PAD)));
+            self.push(blocks, touches.mt(m(PAD)));
             self.typed_row(
                 blocks,
                 Stop::Pin,
@@ -3339,11 +3340,11 @@ impl VaultPage {
         };
         let question = div()
             .debug_selector(|| "vault-remove-question".into())
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .text_color(rgb(TEXT))
             .child(question);
         let row = form_row(None, value_column().child(question), false);
-        self.push(blocks, row.mt(px(PAD)));
+        self.push(blocks, row.mt(m(PAD)));
 
         let by_key = self.proof_by() == Some(ProofBy::Key);
         let send = (!by_key || self.key_takes_pin()).then(|| Button {
@@ -3451,7 +3452,7 @@ impl VaultPage {
             .text_color(rgb(TEXT))
             .debug_selector(|| "vault-delete-loses".into());
         let row = form_row(None, value_column().child(loses), false);
-        self.push(blocks, row.mt(px(PAD)));
+        self.push(blocks, row.mt(m(PAD)));
 
         self.proof_blocks(blocks, true, problem, window, cx);
 
@@ -3461,13 +3462,13 @@ impl VaultPage {
         // out either; such a vault is removed by hand.
         let name = div()
             .debug_selector(|| "vault-delete-name".into())
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .text_color(rgb(TEXT))
             .child(as_data(&self.view.name));
         let ask = value_column()
             .child(said(t!("vault.delete_name_ask").into_owned()))
             .child(name);
-        self.push(blocks, form_row(None, ask, false).mt(px(PAD)));
+        self.push(blocks, form_row(None, ask, false).mt(m(PAD)));
         self.typed_row(
             blocks,
             Stop::DeleteName,
@@ -3490,7 +3491,7 @@ impl VaultPage {
         let not_yet = (!armed && !self.sent).then(|| {
             div()
                 .debug_selector(|| "vault-delete-not-yet".into())
-                .py(px(ROW_INSET))
+                .py(m(ROW_INSET))
                 .text_color(rgb(TEXT_FAINT))
                 .child(t!("vault.delete_not_yet").into_owned())
         });
@@ -3516,7 +3517,7 @@ impl VaultPage {
 
         let by_hand = self.by_hand();
         let row = form_row(None, value_column().child(by_hand), false);
-        self.push(blocks, row.mt(px(PAD)));
+        self.push(blocks, row.mt(m(PAD)));
     }
 
     /// What is left to whoever has no way in any more: Mimir cannot delete
@@ -3532,7 +3533,7 @@ impl VaultPage {
             .debug_selector(|| "vault-delete-by-hand".into())
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(said(t!("vault.delete_by_hand").into_owned()))
             .child(div().text_color(rgb(colour)).child(path))
     }
@@ -3573,13 +3574,13 @@ impl VaultPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(px(PAD_SMALL)).flex().child(add));
+            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(add));
         }
         // Why there is no action for a hardware key, in one line.
         if self.view.key == Some(KeyStatus::Unavailable) {
             let line = said(t!("vault.keys_unavailable").into_owned())
                 .debug_selector(|| "vault-keys-unavailable".into());
-            self.push(blocks, block().mt(px(PAD_SMALL)).child(line));
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
     }
 
@@ -3618,7 +3619,7 @@ impl VaultPage {
             format!("vault-way-remove-{index}"),
             t!("vault.way_remove").into_owned(),
         );
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(PAD_SMALL));
+        let mut actions = div().flex().flex_wrap().items_center().gap(m(PAD_SMALL));
         for (form, stop, selector, label) in [own, remove] {
             if self.can_open(&form) {
                 let action = self.button(
@@ -3638,24 +3639,24 @@ impl VaultPage {
 
         let kind = page::cell(WAY_COLUMN)
             .debug_selector(move || format!("vault-way-kind-{index}"))
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .child(line.kind.clone());
         // A name is the user's own and as bright as text that is read. A
         // cell takes another line rather than cut a name short.
         let name = page::cell(WAY_NAME_COLUMN)
             .debug_selector(move || format!("vault-way-name-{index}"))
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .text_color(rgb(TEXT))
             .children((!line.name.is_empty()).then(|| line.name.clone()));
         // Where the main part is too narrow for all of it, the actions go
         // to another line, the way a word does.
         block()
             .debug_selector(move || format!("vault-way-{index}"))
-            .py(px(ROW_GAP))
+            .py(m(ROW_GAP))
             .flex()
             .flex_wrap()
             .items_start()
-            .gap_x(px(PAD))
+            .gap_x(m(PAD))
             .child(kind)
             .child(name)
             .child(actions)
@@ -3679,7 +3680,7 @@ impl VaultPage {
             // An empty list says what would be in it.
             let empty =
                 said(t!("vault.empty").into_owned()).debug_selector(|| "vault-empty".into());
-            self.push(blocks, block().mt(px(PAD_SMALL)).child(empty));
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(empty));
             return;
         }
         self.push(blocks, column_heads());
@@ -3713,11 +3714,11 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let actions = div()
-            .min_w(px(room))
+            .min_w(m(room))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL));
+            .gap(m(PAD_SMALL));
         let actions = if line.asks_delete {
             actions.child(self.question(index, question, window, cx))
         } else {
@@ -3747,24 +3748,24 @@ impl VaultPage {
         // A cell takes another line rather than cut a name short.
         let profile = page::cell(PROFILE_COLUMN)
             .debug_selector(move || format!("vault-profile-{index}"))
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .flex()
             .flex_col()
             .child(name)
             .children(id);
         let secret = page::cell(SECRET_COLUMN)
             .debug_selector(move || format!("vault-secret-{index}"))
-            .py(px(ROW_INSET))
+            .py(m(ROW_INSET))
             .child(line.secret.clone());
         // Where the main part is too narrow for all of it, the action goes
         // to another line, the way a word does.
         block()
             .debug_selector(move || format!("vault-row-{index}"))
-            .py(px(ROW_GAP))
+            .py(m(ROW_GAP))
             .flex()
             .flex_wrap()
             .items_start()
-            .gap_x(px(PAD))
+            .gap_x(m(PAD))
             .child(profile)
             .child(secret)
             .child(actions)
@@ -3812,14 +3813,14 @@ impl VaultPage {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(
                 // Where a row is too narrow for all of it, the words give
                 // way and the answers stay.
                 div()
                     .min_w_0()
                     .truncate()
-                    .pr(px(PAD_SMALL))
+                    .pr(m(PAD_SMALL))
                     .text_color(rgb(TEXT))
                     .child(t!("vault.delete_question").into_owned()),
             )
@@ -3849,7 +3850,7 @@ impl VaultPage {
 
         let about = said(t!("vault.delete_vault_about").into_owned())
             .debug_selector(|| "vault-delete-about".into());
-        self.push(blocks, block().mt(px(PAD_SMALL)).child(about));
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
 
         if self.can_open(&Form::DeleteVault) {
             let open = self.button(
@@ -3863,11 +3864,11 @@ impl VaultPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(px(PAD_SMALL)).flex().child(open));
+            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
         }
 
-        let by_hand = self.by_hand().max_w(px(PROSE_WIDTH));
-        self.push(blocks, block().mt(px(PAD)).child(by_hand));
+        let by_hand = self.by_hand().max_w(m(PROSE_WIDTH));
+        self.push(blocks, block().mt(m(PAD)).child(by_hand));
     }
 
     /// Why there is no vault in this run. There is nothing to type and no
@@ -3878,7 +3879,7 @@ impl VaultPage {
         let none = block()
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(self.state_line())
             .child(reason);
         self.push(blocks, none);
@@ -3945,10 +3946,10 @@ impl VaultPage {
     /// The notes as the last blocks of the main part, behind a rule: where
     /// they stand in a window too narrow for the rail.
     fn note_blocks(&mut self, blocks: &mut Vec<AnyElement>, notes: Vec<Div>) {
-        self.push(blocks, block().mt(px(2. * PAD)).child(page::rule()));
+        self.push(blocks, block().mt(m(2. * PAD)).child(page::rule()));
         for note in notes {
-            let note = note.max_w(px(PROSE_WIDTH));
-            self.push(blocks, block().mt(px(2. * PAD)).child(note));
+            let note = note.max_w(m(PROSE_WIDTH));
+            self.push(blocks, block().mt(m(2. * PAD)).child(note));
         }
     }
 
@@ -3960,7 +3961,7 @@ impl VaultPage {
         let notes = notes
             .into_iter()
             .enumerate()
-            .map(|(index, note)| note.when(index > 0, |note| note.mt(px(PAD))));
+            .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
         page::rail()
             .id("vault-rail")
             .debug_selector(|| "vault-rail".into())
@@ -4050,27 +4051,27 @@ pub fn way_row_width(locale: &str) -> f32 {
 /// the content is taller than the window. The main part scrolls to such
 /// parts.
 fn block() -> Div {
-    div().flex_none().w_full().px(px(PAD))
+    div().flex_none().w_full().px(m(PAD))
 }
 
 /// A sentence that stands in the main part: in the typeface of prose, and
 /// no wider than can be read.
 fn said(text: String) -> Div {
-    page::note(text).max_w(px(PROSE_WIDTH))
+    page::note(text).max_w(m(PROSE_WIDTH))
 }
 
 /// A note: its name, and under it what belongs to it.
 fn note_block() -> Div {
-    div().flex_none().flex().flex_col().gap(px(PAD_SMALL))
+    div().flex_none().flex().flex_col().gap(m(PAD_SMALL))
 }
 
 /// The name of a field, in the first column of a form. A row without a
 /// name keeps the column.
 fn label_cell(label: Option<String>) -> Div {
     div()
-        .w(px(LABEL_COLUMN))
+        .w(m(LABEL_COLUMN))
         .flex_none()
-        .py(px(ROW_INSET))
+        .py(m(ROW_INSET))
         .children(label)
 }
 
@@ -4088,7 +4089,7 @@ fn form_row(label: Option<String>, value: Div, marked: bool) -> Div {
         .relative()
         .flex()
         .items_start()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(label_cell(label))
         .child(value)
         // A bar at the edge marks the row: a problem is told by its place
@@ -4101,7 +4102,7 @@ fn form_row(label: Option<String>, value: Div, marked: bool) -> Div {
                     .left_0()
                     .top_0()
                     .bottom_0()
-                    .w(px(PROBLEM_BAR))
+                    .w(m(PROBLEM_BAR))
                     .bg(rgb(TEXT)),
             )
         })
@@ -4122,7 +4123,7 @@ fn field_row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .child(field)
                 .children(beside),
         )
@@ -4149,17 +4150,17 @@ fn tries_row(tries: u32, large: bool) -> Div {
         .child(tries.to_string());
     let number = if large {
         number
-            .text_size(px(TRIES_SIZE))
-            .line_height(px(TRIES_LINE))
+            .text_size(m(TRIES_SIZE))
+            .line_height(m(TRIES_LINE))
             .font_weight(FontWeight::BOLD)
     } else {
-        number.py(px(ROW_INSET))
+        number.py(m(ROW_INSET))
     };
     // The name stands at the middle of the number, however large that is.
     block()
         .flex()
         .items_center()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(label_cell(Some(t!("vault.tries").into_owned())))
         .child(value_column().child(div().flex().child(number)))
 }
@@ -4169,7 +4170,7 @@ fn rule_line() -> Div {
     let count = MIN_MASTER;
     div()
         .debug_selector(|| "vault-rule".into())
-        .py(px(ROW_INSET))
+        .py(m(ROW_INSET))
         .child(t!("vault.master_rule", count = count).into_owned())
 }
 
@@ -4180,8 +4181,8 @@ fn beside_labels(content: AnyElement) -> Div {
     block()
         .flex()
         .items_start()
-        .gap(px(PAD))
-        .child(div().w(px(LABEL_COLUMN)).flex_none())
+        .gap(m(PAD))
+        .child(div().w(m(LABEL_COLUMN)).flex_none())
         .child(div().flex_1().min_w_0().flex().child(content))
 }
 
@@ -4190,7 +4191,7 @@ fn beside_labels(content: AnyElement) -> Div {
 fn problem_line(text: String) -> Div {
     div()
         .debug_selector(|| "vault-problem".into())
-        .py(px(ROW_INSET))
+        .py(m(ROW_INSET))
         .text_color(rgb(TEXT))
         .child(text)
 }
@@ -4203,11 +4204,11 @@ fn notice(text: String) -> Div {
     div()
         .debug_selector(|| "vault-problem".into())
         .flex_none()
-        .px(px(PAD))
-        .py(px(PAD_SMALL))
+        .px(m(PAD))
+        .py(m(PAD_SMALL))
         .flex()
         .items_start()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .border_b_1()
         .border_color(rgb(LINE))
         .text_color(rgb(TEXT))
@@ -4220,12 +4221,12 @@ fn notice(text: String) -> Div {
 fn working(text: String) -> Div {
     div()
         .debug_selector(|| "vault-working".into())
-        .h(px(ROW_HEIGHT))
+        .h(m(ROW_HEIGHT))
         .flex_none()
-        .px(px(PAD + OUTLINE))
+        .px(m(PAD + OUTLINE))
         .flex()
         .items_center()
-        .gap(px(PAD_SMALL))
+        .gap(m(PAD_SMALL))
         .whitespace_nowrap()
         .text_color(rgb(TEXT))
         .child(AgentState::Working.mark())
@@ -4238,12 +4239,12 @@ fn working(text: String) -> Div {
 fn going_on(selector: &'static str, text: String) -> Div {
     div()
         .debug_selector(move || selector.into())
-        .min_h(px(ROW_HEIGHT))
+        .min_h(m(ROW_HEIGHT))
         .min_w_0()
-        .px(px(PAD + OUTLINE))
+        .px(m(PAD + OUTLINE))
         .flex()
         .items_center()
-        .gap(px(PAD_SMALL))
+        .gap(m(PAD_SMALL))
         .text_color(rgb(TEXT))
         .child(div().flex_none().child(AgentState::Working.mark()))
         .child(div().min_w_0().child(text))
@@ -4312,9 +4313,9 @@ fn touch_row(touch: u8, of: u8) -> Div {
             };
             div()
                 .flex_none()
-                .w(px(TOUCH_STEP_WIDTH))
-                .h(px(TOUCH_STEP_HEIGHT))
-                .rounded(px(TOUCH_STEP_HEIGHT / 2.))
+                .w(m(TOUCH_STEP_WIDTH))
+                .h(m(TOUCH_STEP_HEIGHT))
+                .rounded(m(TOUCH_STEP_HEIGHT / 2.))
                 .bg(rgb(colour))
         };
         div()
@@ -4322,7 +4323,7 @@ fn touch_row(touch: u8, of: u8) -> Div {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(TOUCH_STEP_GAP))
+            .gap(m(TOUCH_STEP_GAP))
             .children((1..=of).map(step))
     });
     let count = line.count.map(|count| {
@@ -4335,13 +4336,13 @@ fn touch_row(touch: u8, of: u8) -> Div {
     });
     div()
         .debug_selector(|| "vault-touch".into())
-        .min_h(px(ROW_HEIGHT))
+        .min_h(m(ROW_HEIGHT))
         .min_w_0()
-        .px(px(PAD + OUTLINE))
+        .px(m(PAD + OUTLINE))
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_x(px(PAD_SMALL))
+        .gap_x(m(PAD_SMALL))
         .text_color(rgb(TEXT))
         .child(
             div()
@@ -4361,7 +4362,7 @@ fn pin_kept_nowhere(selector: &'static str) -> Div {
     // and no wider than can be read.
     said(t!("vault.pin_kept_nowhere").into_owned())
         .debug_selector(move || selector.into())
-        .py(px(ROW_INSET))
+        .py(m(ROW_INSET))
 }
 
 /// The names of the columns, above the list. They stand in cells like
@@ -4374,9 +4375,9 @@ fn column_heads() -> Div {
     };
     block()
         .debug_selector(|| "vault-columns".into())
-        .mt(px(PAD_SMALL))
+        .mt(m(PAD_SMALL))
         .flex()
-        .gap_x(px(PAD))
+        .gap_x(m(PAD))
         .child(head(
             "vault-head-profile",
             PROFILE_COLUMN,
@@ -4398,9 +4399,9 @@ fn way_heads() -> Div {
     };
     block()
         .debug_selector(|| "vault-ways-columns".into())
-        .mt(px(PAD_SMALL))
+        .mt(m(PAD_SMALL))
         .flex()
-        .gap_x(px(PAD))
+        .gap_x(m(PAD))
         .child(head(
             "vault-head-kind",
             WAY_COLUMN,
@@ -4486,7 +4487,7 @@ impl Render for VaultPage {
             .min_w_0()
             .h_full()
             .max_w(page::main_width())
-            .py(px(PAD))
+            .py(m(PAD))
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -4520,8 +4521,8 @@ impl Render for VaultPage {
                 }
             }))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             // The band and what is said under it stay where they are.
             .child(band)

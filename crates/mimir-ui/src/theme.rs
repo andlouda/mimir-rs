@@ -72,6 +72,44 @@
 //!
 //! Every colour is `0xRRGGBB` for `gpui::rgb`, or `0xRRGGBBAA` for
 //! `gpui::rgba` where the name ends in `_VEIL`.
+//!
+//! # The text size
+//!
+//! The user chooses how large the text is ([`TextSize`], docs/SPEC.md,
+//! "Schriftgröße"), and every measure follows in the ratio of that size to
+//! [`TEXT_SIZE`]. The constants here stay the measures at the default size,
+//! so that what is said about them stays true there.
+//!
+//! The scale lives in one place: the rem size of the window. GPUI resolves a
+//! length in rems against `Window::rem_size` while it lays out, and
+//! [`apply_text_size`] sets it to [`REM`] times the scale and has the
+//! window drawn again. That is how a choice applies at once, without a
+//! context handed to every function that builds an element. At the default
+//! size the rem is [`REM`], GPUI's own, and a measure `x` in rems is
+//! `x / 16 * 16`, which is `x` exactly in floating point: Mimir is pixel for
+//! pixel what it was before the setting.
+//!
+//! There are two kinds of measure:
+//!
+//! - **Flowing measures** (paddings, gaps, widths of columns, sizes of
+//!   type, line heights) are written [`m`]`(VALUE)` where they used to be
+//!   `px(VALUE)`. GPUI snaps every such length to whole device pixels
+//!   while it lays out, and a line height to whole pixels as well, so the
+//!   rows of text stay sharp.
+//! - **Raster measures** that code computes with in pixels, outside of
+//!   layout (the header of a pane, whose buttons the workspace places
+//!   itself; the cells of the terminal; the height of a menu that is kept
+//!   inside its pane) use [`raster`]`(VALUE, scale)` with the scale of the
+//!   window ([`scale`]) or of the size ([`TextSize::scale`]): whole logical
+//!   pixels, computed the same way wherever the same row is measured.
+//!
+//! Hairlines (borders, [`GAP`]) stay one pixel at every size: a thicker line
+//! would read as a frame. Widths the user dragged (sidebar, agent panel)
+//! stay as dragged; what no longer fits in them is cut short as in a narrow
+//! window.
+
+use gpui::{px, rems, Pixels, Rems, Window};
+use serde::{Deserialize, Serialize};
 
 /// The background of the terminal, as `mimir_term::palette` has it. Chrome
 /// colours are chosen against it. It is black and nothing else, because a
@@ -161,6 +199,102 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 96.;
 /// The only rounding there is, for lamps, buttons and menus. Surfaces are
 /// square.
 pub const RADIUS: f32 = 2.;
+
+/// The rem size of a GPUI window at the default text size, in pixels.
+pub const REM: f32 = 16.;
+
+/// How large the text is, in pixels: one of [`TextSize::STEPS`].
+///
+/// In the settings file it is written as the number of pixels
+/// (`"text_size": 16`); any other number makes the file invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct TextSize(u8);
+
+impl TextSize {
+    /// Every size there is, from the smallest. Each one is tested; a free
+    /// number would not be.
+    pub const STEPS: [TextSize; 5] = [
+        TextSize(12),
+        TextSize(14),
+        TextSize(16),
+        TextSize(18),
+        TextSize(20),
+    ];
+    /// The size Mimir starts with: [`TEXT_SIZE`].
+    pub const DEFAULT: TextSize = TextSize(14);
+
+    /// The step of this many pixels, if there is one.
+    pub fn from_pixels(pixels: u32) -> Option<Self> {
+        Self::STEPS
+            .into_iter()
+            .find(|step| u32::from(step.0) == pixels)
+    }
+
+    /// How many pixels the text is high.
+    pub const fn pixels(self) -> u8 {
+        self.0
+    }
+
+    /// How much larger every measure is than at the default size: exactly
+    /// 1 at the default.
+    pub fn scale(self) -> f32 {
+        f32::from(self.0) / TEXT_SIZE
+    }
+
+    /// The rem size of the window at this size.
+    pub fn rem_size(self) -> Pixels {
+        px(REM * self.scale())
+    }
+}
+
+impl Default for TextSize {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl TryFrom<u32> for TextSize {
+    type Error = String;
+
+    fn try_from(pixels: u32) -> Result<Self, Self::Error> {
+        Self::from_pixels(pixels)
+            .ok_or_else(|| format!("text_size {pixels} is none of the sizes 12, 14, 16, 18 and 20"))
+    }
+}
+
+impl From<TextSize> for u32 {
+    fn from(size: TextSize) -> Self {
+        u32::from(size.0)
+    }
+}
+
+/// A flowing measure: `value` pixels at the default size, in the ratio of
+/// the chosen size otherwise. Use it where a style takes a length, in the
+/// place of `px(value)`.
+pub fn m(value: f32) -> Rems {
+    rems(value / REM)
+}
+
+/// The scale of the text size the window is drawn at: exactly 1 at the
+/// default size.
+pub fn scale(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / REM
+}
+
+/// A raster measure: `value` pixels at the default size, scaled and rounded
+/// to whole pixels. Use it where code computes with a measure in pixels and
+/// where the same row has to be as high wherever it is measured.
+pub fn raster(value: f32, scale: f32) -> Pixels {
+    px((value * scale).round())
+}
+
+/// Draws the window at this text size from the next frame on: every measure
+/// in rems follows, and every view is drawn anew.
+pub fn apply_text_size(size: TextSize, window: &mut Window) {
+    window.set_rem_size(size.rem_size());
+    window.refresh();
+}
 
 /// What an agent is doing, as the user has to see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -148,7 +148,10 @@ struct OpenSearch {
     recount: Option<Task<()>>,
     _events: Subscription,
 }
-// Typeface and size become settings later; the colours are the theme's.
+// The colours are the theme's. Size and line height are those at the
+// default text size; the pane sets them in rems, so that they follow the
+// text size the user chose (see `theme`), and the grid takes its cells from
+// what the text style resolves to.
 const FONT_FAMILY: &str = theme::MONO_FONT;
 const FONT_SIZE: f32 = theme::TEXT_SIZE;
 const LINE_HEIGHT: f32 = theme::TEXT_LINE;
@@ -292,6 +295,9 @@ pub struct TerminalView {
     scroll_remainder: f32,
     /// Columns and rows the pane has room for, as last told to the owner.
     fitting: Option<(u16, u16)>,
+    /// The size of a cell in whole pixels, as last told to the owner. It
+    /// changes with the text size, also where the number of cells does not.
+    cell_size: Option<(u16, u16)>,
     /// Pasted text that waits for the user's yes or no.
     held_back_paste: Option<String>,
     /// Where the context menu was opened, in window coordinates.
@@ -330,6 +336,7 @@ impl TerminalView {
             autoscroll: None,
             scroll_remainder: 0.,
             fitting: None,
+            cell_size: None,
             held_back_paste: None,
             menu: None,
             menu_address: None,
@@ -575,7 +582,7 @@ impl TerminalView {
                 .absolute()
                 .top_0()
                 .right_0()
-                .w(px(SEARCH_WIDTH))
+                .w(theme::m(SEARCH_WIDTH))
                 .max_w_full()
                 .occlude()
                 .key_context(SEARCH_CONTEXT)
@@ -590,9 +597,9 @@ impl TerminalView {
                 .child(
                     div()
                         .flex_none()
-                        .px(px(theme::PAD))
+                        .px(theme::m(theme::PAD))
                         .whitespace_nowrap()
-                        .text_size(px(theme::TEXT_SMALL))
+                        .text_size(theme::m(theme::TEXT_SMALL))
                         .text_color(rgb(theme::TEXT_MUTED))
                         .child(found),
                 ),
@@ -622,13 +629,18 @@ impl TerminalView {
                 MAX_SCREEN_LINES,
             ),
         );
-        if self.fitting != Some(fitting) {
+        let cell_size = (
+            f32::from(geometry.cell_width).round() as u16,
+            f32::from(geometry.line_height).round() as u16,
+        );
+        if self.fitting != Some(fitting) || self.cell_size != Some(cell_size) {
             self.fitting = Some(fitting);
+            self.cell_size = Some(cell_size);
             cx.emit(TerminalViewEvent::Resize {
                 columns: fitting.0,
                 rows: fitting.1,
-                cell_width: f32::from(geometry.cell_width).round() as u16,
-                cell_height: f32::from(geometry.line_height).round() as u16,
+                cell_width: cell_size.0,
+                cell_height: cell_size.1,
             });
         }
     }
@@ -1239,7 +1251,7 @@ impl TerminalView {
     /// covers the link it describes: where the link reaches into the rows
     /// the line would cover, it lies at the top edge of the pane instead.
     /// It takes no part in the mouse: the pointer stays on the grid under it.
-    fn link_target_line(&self) -> Option<impl IntoElement> {
+    fn link_target_line(&self, scale: f32) -> Option<impl IntoElement> {
         let link = self.pointed_link()?;
         let link_end = link.end;
         let LinkTarget {
@@ -1248,7 +1260,7 @@ impl TerminalView {
         } = target_of(link)?;
         let geometry = self.geometry?;
         // The line is set in the grid's typeface: a character takes a cell.
-        let text_width = geometry.bounds.size.width - px(2. * theme::PAD);
+        let text_width = geometry.bounds.size.width - px(2. * theme::PAD * scale);
         let room = (text_width / geometry.cell_width).floor().max(0.) as usize;
         let shown = shortened_target(&target, room);
         let differs_text = words_differ.then(|| t!("terminal.link_target_differs").into_owned());
@@ -1257,7 +1269,8 @@ impl TerminalView {
         // they wrap in that room, its insets and its hairline.
         let lines_of = |text: &str| text.chars().count().div_ceil(room.max(1)).max(1);
         let lines = lines_of(&shown) + differs_text.as_deref().map_or(0, lines_of);
-        let height = LINE_HEIGHT * lines as f32 + 2. * LINK_TARGET_INSET + 1.;
+        let height =
+            f32::from(geometry.line_height) * lines as f32 + 2. * LINK_TARGET_INSET * scale + 1.;
         let covered = (height / f32::from(geometry.line_height)).ceil().max(1.) as i32;
         let screen_lines = self.terminal.screen_lines() as i32;
         let last_row_of_link = link_end.line + self.terminal.display_offset() as i32;
@@ -1277,8 +1290,8 @@ impl TerminalView {
                 .right_0()
                 .when(at_top, |line| line.top_0().border_b_1())
                 .when(!at_top, |line| line.bottom_0().border_t_1())
-                .px(px(theme::PAD))
-                .py(px(LINK_TARGET_INSET))
+                .px(theme::m(theme::PAD))
+                .py(theme::m(LINK_TARGET_INSET))
                 .flex()
                 .flex_col()
                 .bg(rgb(theme::SURFACE))
@@ -1400,7 +1413,7 @@ impl TerminalView {
     }
 
     /// The menu of a right click, laid over the pane where it was opened.
-    fn context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn context_menu(&self, scale: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let position = self.menu?;
         let pane = self.geometry?.bounds;
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
@@ -1448,9 +1461,10 @@ impl TerminalView {
             },
         ]);
         // Opens at the pointer, moved as far as needed to stay in the pane.
-        let width = px(MENU_WIDTH);
+        let width = theme::raster(MENU_WIDTH, scale);
         // The border of one pixel on each side counts.
-        let height = px(MENU_ENTRY_HEIGHT * entries.len() as f32 + 2. * MENU_PADDING + 2.);
+        let height =
+            px((MENU_ENTRY_HEIGHT * entries.len() as f32 + 2. * MENU_PADDING) * scale + 2.);
         let left = (position.x - pane.origin.x)
             .min(pane.size.width - width)
             .max(px(0.));
@@ -1463,12 +1477,12 @@ impl TerminalView {
             .left(left)
             .top(top)
             .w(width)
-            .py(px(MENU_PADDING))
+            .py(theme::m(MENU_PADDING))
             .occlude()
             .bg(rgb(MENU_BACKGROUND))
             .border_1()
             .border_color(rgb(MENU_BORDER))
-            .text_size(px(13.));
+            .text_size(theme::m(13.));
         for entry in entries {
             let MenuEntry {
                 selector,
@@ -1479,7 +1493,7 @@ impl TerminalView {
             menu = menu.child(
                 div()
                     .debug_selector(move || selector.into())
-                    .h(px(MENU_ENTRY_HEIGHT))
+                    .h(theme::m(MENU_ENTRY_HEIGHT))
                     .px_3()
                     .flex()
                     .items_center()
@@ -1573,7 +1587,8 @@ impl Focusable for TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = theme::scale(window);
         div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1591,14 +1606,14 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .font_family(FONT_FAMILY)
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
+            .text_size(theme::m(FONT_SIZE))
+            .line_height(theme::m(LINE_HEIGHT))
             .text_color(rgb(FOREGROUND))
             .relative()
             .child(TerminalElement { view: cx.entity() })
-            .children(self.link_target_line())
+            .children(self.link_target_line(scale))
             .children(self.paste_question())
-            .children(self.context_menu(cx))
+            .children(self.context_menu(scale, cx))
             .children(self.search_bar(cx))
     }
 }
@@ -1692,6 +1707,7 @@ impl Element for TerminalElement {
     ) {
         let geometry = prepaint.geometry;
         let hitbox = prepaint.hitbox.clone();
+        let rise = theme::raster(LINK_LINE_RISE, theme::scale(window));
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
 
@@ -1764,7 +1780,7 @@ impl Element for TerminalElement {
             for (row, from, to) in &frame.link {
                 let cells = cell(*row, *from, *to);
                 let line = Bounds::new(
-                    point(cells.origin.x, cells.bottom() - px(LINK_LINE_RISE)),
+                    point(cells.origin.x, cells.bottom() - rise),
                     size(cells.size.width, px(LINK_LINE)),
                 );
                 window.paint_quad(fill(line, rgb(LINK_UNDERLINE)));

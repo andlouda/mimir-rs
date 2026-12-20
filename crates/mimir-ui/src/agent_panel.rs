@@ -99,9 +99,9 @@ use crate::markdown::{
 use crate::page::{self, Tone};
 use crate::shortcuts;
 use crate::theme::{
-    AgentState, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE,
-    PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE,
-    TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING, WAITING_SURFACE,
+    self, m, AgentState, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, PROSE_FONT,
+    PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
+    TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING, WAITING_SURFACE,
 };
 
 // What an address on the web is ([`web_addresses`]), which of them may
@@ -675,6 +675,10 @@ pub struct AgentPanel {
     /// Takes `answer_copied` back after [`SAID_FOR`].
     said_reset: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// The rem size the turns were last measured at. The list keeps the
+    /// height of every turn it has measured; another text size makes them
+    /// all wrong at once.
+    measured_at: Option<Pixels>,
 }
 
 impl EventEmitter<AgentPanelEvent> for AgentPanel {}
@@ -703,6 +707,7 @@ impl AgentPanel {
             answer_copied: false,
             said_reset: None,
             focus_handle: cx.focus_handle(),
+            measured_at: None,
         }
     }
 
@@ -1203,9 +1208,10 @@ impl AgentPanel {
 
     /// What Page Up and Page Down scroll by: what the list shows, less two
     /// lines that stay in view to read on from.
-    fn page_step(&self) -> f32 {
+    fn page_step(&self, window: &Window) -> f32 {
         let room = f32::from(self.list.viewport_bounds().size.height);
-        (room - 2. * TEXT_LINE).max(TEXT_LINE)
+        let line = TEXT_LINE * theme::scale(window);
+        (room - 2. * line).max(line)
     }
 
     fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1240,20 +1246,20 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn scroll_up(&mut self, _: &ScrollUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(-SCROLL_STEP, cx);
+    fn scroll_up(&mut self, _: &ScrollUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-SCROLL_STEP * theme::scale(window), cx);
     }
 
-    fn scroll_down(&mut self, _: &ScrollDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(SCROLL_STEP, cx);
+    fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(SCROLL_STEP * theme::scale(window), cx);
     }
 
-    fn page_up(&mut self, _: &PageUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(-self.page_step(), cx);
+    fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-self.page_step(window), cx);
     }
 
-    fn page_down(&mut self, _: &PageDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(self.page_step(), cx);
+    fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(self.page_step(window), cx);
     }
 
     fn copy_selection(&mut self, _: &CopySelection, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1360,11 +1366,11 @@ impl AgentPanel {
             // The list lays every turn out on its own; the turn takes the
             // width of the list.
             .w_full()
-            .px(px(PAD))
-            .pb(px(PAD))
+            .px(m(PAD))
+            .pb(m(PAD))
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(turn_head(who, turn.from_user, time))
             .children(parts)
             .into_any_element()
@@ -1425,12 +1431,12 @@ impl AgentPanel {
         div()
             .flex_none()
             .w_full()
-            .px(px(PAD))
-            .py(px(PAD_SMALL))
+            .px(m(PAD))
+            .py(m(PAD_SMALL))
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .border_t_1()
             .border_color(rgb(LINE))
             .child(marker)
@@ -1477,9 +1483,9 @@ impl AgentPanel {
             .left_0()
             .right_0()
             .bottom_0()
-            .min_h(px(FOOT_HEIGHT))
-            .px(px(PAD))
-            .py(px(ROW_INSET))
+            .min_h(m(FOOT_HEIGHT))
+            .px(m(PAD))
+            .py(m(ROW_INSET))
             .bg(rgb(SURFACE))
             .border_t_1()
             .border_color(rgb(LINE))
@@ -1505,8 +1511,8 @@ fn state_strip(content: &PanelContent) -> Div {
         .child(words);
     let state = match content.state {
         PanelState::Waiting => state
-            .px(px(PAD_SMALL))
-            .rounded(px(RADIUS))
+            .px(m(PAD_SMALL))
+            .rounded(m(RADIUS))
             .bg(rgb(WAITING))
             .text_color(rgb(ON_LAMP))
             .font_weight(FontWeight::BOLD),
@@ -1528,13 +1534,13 @@ fn state_strip(content: &PanelContent) -> Div {
         .debug_selector(|| "agent-panel-strip".into())
         .flex_none()
         .w_full()
-        .min_h(px(ROW_HEIGHT))
-        .px(px(PAD))
-        .py(px(ROW_INSET))
+        .min_h(m(ROW_HEIGHT))
+        .px(m(PAD))
+        .py(m(ROW_INSET))
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_x(px(PAD))
+        .gap_x(m(PAD))
         .border_b_1()
         .border_color(rgb(LINE))
         .when(waiting, |strip| strip.bg(rgb(WAITING_SURFACE)))
@@ -1546,8 +1552,8 @@ fn state_strip(content: &PanelContent) -> Div {
 fn said(selector: &'static str, text: String) -> Div {
     page::note(text)
         .debug_selector(move || selector.into())
-        .px(px(PAD))
-        .py(px(PAD))
+        .px(m(PAD))
+        .py(m(PAD))
 }
 
 /// The start of a turn: who speaks, on a rule that runs to the time. What
@@ -1557,16 +1563,16 @@ fn turn_head(who: String, from_user: bool, time: Option<String>) -> Div {
         div()
             .flex_none()
             .whitespace_nowrap()
-            .text_size(px(TEXT_SMALL))
+            .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_FAINT))
             .child(time)
     });
     div()
-        .h(px(ROW_HEIGHT))
+        .h(m(ROW_HEIGHT))
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(
             div()
                 .min_w_0()
@@ -1583,7 +1589,7 @@ fn turn_head(who: String, from_user: bool, time: Option<String>) -> Div {
 fn typed_lines(turn: usize, text: String, more: usize) -> Div {
     let more = (more > 0).then(|| {
         div()
-            .text_size(px(TEXT_SMALL))
+            .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_FAINT))
             .child(more_lines_text(more))
     });
@@ -1594,7 +1600,7 @@ fn typed_lines(turn: usize, text: String, more: usize) -> Div {
         .child(
             div()
                 .debug_selector(move || format!("agent-panel-prompt-{turn}"))
-                .w(px(INDENT))
+                .w(m(INDENT))
                 .flex_none()
                 .text_color(rgb(TEXT_FAINT))
                 .child(PROMPT_SIGN),
@@ -1615,17 +1621,17 @@ fn typed_lines(turn: usize, text: String, more: usize) -> Div {
 fn tool_line(number: usize, name: String, on: String) -> Div {
     div()
         .debug_selector(move || format!("agent-panel-tool-{number}"))
-        .h(px(TEXT_LINE))
+        .h(m(TEXT_LINE))
         .flex_none()
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(PAD))
-        .text_size(px(TEXT_SMALL))
+        .gap(m(PAD))
+        .text_size(m(TEXT_SMALL))
         .child(
             div()
                 .flex_none()
-                .max_w(px(TOOL_NAME_WIDTH))
+                .max_w(m(TOOL_NAME_WIDTH))
                 .truncate()
                 .text_color(rgb(TEXT_MUTED))
                 .child(name),
@@ -1644,7 +1650,7 @@ fn tool_line(number: usize, name: String, on: String) -> Div {
 fn cut_note(bytes: usize) -> Div {
     div()
         .flex_none()
-        .text_size(px(TEXT_SMALL))
+        .text_size(m(TEXT_SMALL))
         .text_color(rgb(TEXT_MUTED))
         .child(t!("agent_panel.text_cut", count = bytes).into_owned())
 }
@@ -1731,6 +1737,14 @@ impl Render for AgentPanel {
             self.cursor = Cursor::Close;
         }
         self.had_keyboard = focused;
+        let rem_size = window.rem_size();
+        if self
+            .measured_at
+            .is_some_and(|measured| measured != rem_size)
+        {
+            self.list.remeasure();
+        }
+        self.measured_at = Some(rem_size);
 
         let title = match &self.content {
             Some(content) => as_data(&content.agent),
@@ -1773,8 +1787,8 @@ impl Render for AgentPanel {
             .border_l_1()
             .border_color(rgb(LINE))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED));
 
         let Some(content) = &self.content else {
@@ -1791,13 +1805,13 @@ impl Render for AgentPanel {
                 .debug_selector(|| "agent-panel-skipped".into())
                 .flex_none()
                 .w_full()
-                .px(px(PAD))
-                .py(px(ROW_INSET))
+                .px(m(PAD))
+                .py(m(ROW_INSET))
                 .border_b_1()
                 .border_color(rgb(LINE))
                 .font_family(PROSE_FONT)
-                .text_size(px(PROSE_SIZE))
-                .line_height(px(PROSE_LINE))
+                .text_size(m(PROSE_SIZE))
+                .line_height(m(PROSE_LINE))
                 .text_color(rgb(TEXT))
                 .child(text)
         });
@@ -1830,7 +1844,7 @@ impl Render for AgentPanel {
             .children(marker)
             .child(Watch { panel: cx.entity() })
             // The room of the fixed line, which lies over it.
-            .child(div().h(px(FOOT_HEIGHT)).flex_none())
+            .child(div().h(m(FOOT_HEIGHT)).flex_none())
             .child(self.foot())
     }
 }

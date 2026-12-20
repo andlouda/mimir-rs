@@ -42,11 +42,11 @@
 //! Nothing here keeps state or takes the keyboard: these are the looks. A
 //! page puts its own handlers on what it gets.
 
-use gpui::{div, prelude::*, px, rgb, transparent_black, Div, Hsla, Pixels, Styled, Window};
+use gpui::{div, prelude::*, px, rgb, transparent_black, Div, Hsla, Rems, Styled, Window};
 
 use crate::theme::{
-    GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT,
-    SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
+    m, scale, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS,
+    ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
 };
 
 /// How high the band at the top of a page is: as high as the header of a
@@ -67,22 +67,23 @@ pub const WIDE_FROM: f32 = 1500.;
 /// How high a key cap is: a line of text and a pixel above and below.
 const CAP_HEIGHT: f32 = TEXT_LINE + 2.;
 
-/// Whether the window has room for the rail beside the main part.
+/// Whether the window has room for the rail beside the main part. At a
+/// larger text size the content needs more room, and so does the rail.
 pub fn is_wide(window: &Window) -> bool {
-    window.viewport_size().width >= px(WIDE_FROM)
+    window.viewport_size().width >= px(WIDE_FROM * scale(window))
 }
 
 /// The band at the top of a page. Its children stand in one row; the name
 /// of the page ([`band_title`]) takes the room the actions leave.
 pub fn band() -> Div {
     div()
-        .h(px(BAND_HEIGHT))
+        .h(m(BAND_HEIGHT))
         .flex_none()
         .w_full()
-        .px(px(PAD))
+        .px(m(PAD))
         .flex()
         .items_center()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .bg(rgb(SURFACE))
         .border_b_1()
         .border_color(rgb(LINE))
@@ -130,14 +131,14 @@ pub fn outline(focused: bool) -> Hsla {
 /// its handlers, its name for tests, its child.
 pub fn button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
     let element = element
-        .h(px(ROW_HEIGHT))
+        .h(m(ROW_HEIGHT))
         .flex_none()
-        .px(px(PAD))
+        .px(m(PAD))
         .flex()
         .items_center()
         .border_1()
         .border_color(frame(focused))
-        .rounded(px(RADIUS))
+        .rounded(m(RADIUS))
         .whitespace_nowrap()
         .cursor_pointer();
     match tone {
@@ -172,17 +173,17 @@ pub fn key_pieces(shortcut: &str) -> Vec<String> {
 /// One key in its cap.
 pub fn keycap(key: String) -> Div {
     div()
-        .h(px(CAP_HEIGHT))
-        .min_w(px(CAP_HEIGHT))
+        .h(m(CAP_HEIGHT))
+        .min_w(m(CAP_HEIGHT))
         .flex_none()
-        .px(px(PAD_SMALL + 1.))
+        .px(m(PAD_SMALL + 1.))
         .flex()
         .items_center()
         .justify_center()
         .bg(rgb(SURFACE))
         .border_1()
         .border_color(rgb(LINE))
-        .rounded(px(RADIUS))
+        .rounded(m(RADIUS))
         .whitespace_nowrap()
         .text_color(rgb(TEXT))
         .child(key)
@@ -194,19 +195,19 @@ pub fn keys(shortcut: &str) -> Div {
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(PAD_SMALL))
+        .gap(m(PAD_SMALL))
         .children(key_pieces(shortcut).into_iter().map(keycap))
 }
 
 /// The start of a section: its name, and a rule from there to the edge.
 pub fn section(title: String) -> Div {
     div()
-        .mt(px(2. * PAD))
-        .h(px(ROW_HEIGHT))
+        .mt(m(2. * PAD))
+        .h(m(ROW_HEIGHT))
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(
             div()
                 .flex_none()
@@ -229,33 +230,33 @@ pub fn column_head(name: String) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
-        .text_size(px(TEXT_SMALL))
+        .text_size(m(TEXT_SMALL))
         .text_color(rgb(TEXT_FAINT))
         .child(name)
 }
 
 /// A cell of a table that is as wide as its column, whatever stands in it.
 pub fn cell(width: f32) -> Div {
-    div().w(px(width)).flex_none().min_w_0()
+    div().w(m(width)).flex_none().min_w_0()
 }
 
 /// The main part of a page beside the rail: it takes the room there is, up
 /// to [`MAIN_MAX_WIDTH`].
-pub fn main_width() -> Pixels {
-    px(MAIN_MAX_WIDTH)
+pub fn main_width() -> Rems {
+    m(MAIN_MAX_WIDTH)
 }
 
 /// The rail: the notes of a page, behind a hairline at its left.
 pub fn rail() -> Div {
     div()
-        .w(px(RAIL_WIDTH))
+        .w(m(RAIL_WIDTH))
         .flex_none()
         .h_full()
-        .px(px(2. * PAD))
-        .py(px(PAD))
+        .px(m(2. * PAD))
+        .py(m(PAD))
         .flex()
         .flex_col()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .border_l_1()
         .border_color(rgb(LINE))
         .overflow_hidden()
@@ -271,8 +272,8 @@ pub fn note(text: String) -> Div {
     div()
         .flex_none()
         .font_family(PROSE_FONT)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
+        .text_size(m(PROSE_SIZE))
+        .line_height(m(PROSE_LINE))
         .text_color(rgb(TEXT_MUTED))
         .child(text)
 }

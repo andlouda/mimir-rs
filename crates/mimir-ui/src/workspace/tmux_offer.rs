@@ -23,7 +23,7 @@
 use mimir_proto::{PaneId, Request, Response, TmuxLack, TmuxOffer};
 use rust_i18n::t;
 
-use gpui::{div, prelude::*, px, rgb, ClipboardItem, Context, Div, MouseButton};
+use gpui::{div, prelude::*, rgb, ClipboardItem, Context, Div, MouseButton};
 
 use super::Workspace;
 use crate::theme;
@@ -150,7 +150,7 @@ impl Workspace {
                 .id(name)
                 .debug_selector(move || name.into())
                 .flex_none()
-                .px(px(theme::PAD))
+                .px(theme::m(theme::PAD))
                 .border_1()
                 .border_color(rgb(theme::LINE))
                 .text_color(rgb(theme::TEXT))
@@ -188,16 +188,16 @@ impl Workspace {
                 .flex_shrink_0()
                 .flex()
                 .items_start()
-                .gap(px(theme::PAD))
-                .px(px(theme::PAD))
-                .py(px(theme::PAD_SMALL))
+                .gap(theme::m(theme::PAD))
+                .px(theme::m(theme::PAD))
+                .py(theme::m(theme::PAD_SMALL))
                 .border_t_1()
                 .border_color(rgb(theme::LINE))
                 .bg(rgb(theme::SURFACE_RAISED))
                 .text_color(rgb(theme::TEXT))
                 .font_family(theme::PROSE_FONT)
-                .text_size(px(theme::PROSE_SIZE))
-                .line_height(px(theme::PROSE_LINE))
+                .text_size(theme::m(theme::PROSE_SIZE))
+                .line_height(theme::m(theme::PROSE_LINE))
                 .child(
                     div()
                         .flex_1()

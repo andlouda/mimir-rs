@@ -105,9 +105,9 @@ use crate::page;
 use crate::settings_page::{section_title, COLUMN_WIDTH};
 use crate::shortcuts;
 use crate::theme::{
-    INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
-    RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
-    TEXT_SMALL,
+    self, m, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE,
+    PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
+    TEXT_SIZE, TEXT_SMALL,
 };
 
 actions!(
@@ -1001,9 +1001,10 @@ impl AiPage {
 
     /// What Page Up and Page Down scroll by: what the window shows of the
     /// page, less two rows that stay in view to read on from.
-    fn page_step(&self) -> f32 {
+    fn page_step(&self, window: &Window) -> f32 {
         let room = f32::from(self.scroll.bounds().size.height);
-        (room - 2. * ROW_HEIGHT).max(ROW_HEIGHT)
+        let row = ROW_HEIGHT * theme::scale(window);
+        (room - 2. * row).max(row)
     }
 
     /// Asks in place whether to disconnect every client. The keyboard goes
@@ -1117,20 +1118,20 @@ impl AiPage {
         self.step(false, window, cx);
     }
 
-    fn scroll_up(&mut self, _: &ScrollUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(-SCROLL_STEP, cx);
+    fn scroll_up(&mut self, _: &ScrollUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-SCROLL_STEP * theme::scale(window), cx);
     }
 
-    fn scroll_down(&mut self, _: &ScrollDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(SCROLL_STEP, cx);
+    fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(SCROLL_STEP * theme::scale(window), cx);
     }
 
-    fn page_up(&mut self, _: &PageUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(-self.page_step(), cx);
+    fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-self.page_step(window), cx);
     }
 
-    fn page_down(&mut self, _: &PageDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_by(self.page_step(), cx);
+    fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(self.page_step(window), cx);
     }
 
     fn scroll_to_top(&mut self, _: &ScrollToTop, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1269,7 +1270,7 @@ impl AiPage {
             // stands where theirs stands: at the edge of the text when the
             // frame starts at the edge of the column.
             Tone::Framed => {
-                page::button_look(action, page::Tone::Plain, focused).px(px(PAD - OUTLINE))
+                page::button_look(action, page::Tone::Plain, focused).px(m(PAD - OUTLINE))
             }
         };
         action
@@ -1293,14 +1294,14 @@ impl AiPage {
             .id(selector)
             .debug_selector(move || selector.into())
             .max_w_full()
-            .min_h(px(ROW_HEIGHT))
-            .py(px(ROW_INSET - OUTLINE))
-            .px(px(PAD - OUTLINE))
+            .min_h(m(ROW_HEIGHT))
+            .py(m(ROW_INSET - OUTLINE))
+            .px(m(PAD - OUTLINE))
             .flex()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .border_1()
-            .rounded(px(RADIUS))
+            .rounded(m(RADIUS))
             .child(switch_mark(on, available, selector))
             .child(div().min_w_0().child(label));
         if !available {
@@ -1360,11 +1361,11 @@ impl AiPage {
         div()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(
                 div()
                     .debug_selector(|| "ai-disconnect-question".into())
-                    .pr(px(PAD_SMALL))
+                    .pr(m(PAD_SMALL))
                     .whitespace_nowrap()
                     .text_color(rgb(TEXT))
                     .child(text),
@@ -1385,8 +1386,8 @@ impl AiPage {
             .min_w_0()
             .truncate()
             .font_family(PROSE_FONT)
-            .text_size(px(PROSE_HEADING))
-            .line_height(px(ROW_HEIGHT))
+            .text_size(m(PROSE_HEADING))
+            .line_height(m(ROW_HEIGHT))
             .text_color(rgb(TEXT))
             .child(t!("ai.title").into_owned());
         let back = self.button(
@@ -1404,7 +1405,7 @@ impl AiPage {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(title)
             .child(back);
         self.push(blocks, head);
@@ -1417,8 +1418,8 @@ impl AiPage {
         let sentence = div()
             .debug_selector(|| "ai-summary".into())
             .font_family(PROSE_FONT)
-            .text_size(px(PROSE_HEADING))
-            .line_height(px(ROW_HEIGHT))
+            .text_size(m(PROSE_HEADING))
+            .line_height(m(ROW_HEIGHT))
             .text_color(rgb(TEXT))
             .child(summary_text(&self.state));
         // The reason comes from the program and is shown as it is.
@@ -1437,14 +1438,14 @@ impl AiPage {
             let time = utc_time(now);
             div()
                 .debug_selector(|| "ai-as-of".into())
-                .text_size(px(TEXT_SMALL))
+                .text_size(m(TEXT_SMALL))
                 .child(t!("ai.as_of", day = day, time = time).into_owned())
         });
         let summary = block()
-            .mt(px(PAD))
+            .mt(m(PAD))
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(sentence)
             .children(reason)
             .children(test)
@@ -1473,12 +1474,12 @@ impl AiPage {
             cx,
         );
         let help = prose(t!("ai.access_help").into_owned())
-            .pl(px(HANG))
-            .pr(px(PAD));
+            .pl(m(HANG))
+            .pr(m(PAD));
         // The switch reaches to the edge of the column, so that its outline
         // stands clear of its mark and the mark stands at the text's edge.
         let access = bare_block()
-            .mt(px(2. * PAD))
+            .mt(m(2. * PAD))
             .flex()
             .flex_col()
             .child(div().flex().child(switch))
@@ -1522,15 +1523,15 @@ impl AiPage {
                 .children(lines.iter().map(tool_row));
             // What the level covers and means hangs under its name.
             let detail = div()
-                .pl(px(HANG))
-                .pr(px(PAD))
+                .pl(m(HANG))
+                .pr(m(PAD))
                 .flex()
                 .flex_col()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .child(tools)
                 .child(prose(level_meaning(level)));
             let level_block = bare_block()
-                .mt(px(PAD))
+                .mt(m(PAD))
                 .flex()
                 .flex_col()
                 .child(div().flex().child(switch))
@@ -1555,7 +1556,7 @@ impl AiPage {
         let rules = block()
             .flex()
             .flex_col()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(prose(t!("ai.rule_checked").into_owned()))
             .child(isolation)
             .child(prose(t!("ai.rule_marked_data").into_owned()))
@@ -1578,7 +1579,7 @@ impl AiPage {
             .map(|danger| danger_name(&danger))
             .collect();
         let fixed = prose(names.join("; ")).debug_selector(|| "ai-dangers".into());
-        self.push(blocks, block().mt(px(PAD_SMALL)).child(fixed));
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(fixed));
         let own = if self.state.own_patterns.is_empty() {
             prose(t!("ai.dangers_own_none").into_owned())
         } else {
@@ -1593,7 +1594,7 @@ impl AiPage {
         self.push(
             blocks,
             block()
-                .mt(px(PAD_SMALL))
+                .mt(m(PAD_SMALL))
                 .child(own.debug_selector(|| "ai-dangers-own".into())),
         );
         if let Some(place) = &self.state.patterns_place {
@@ -1602,12 +1603,12 @@ impl AiPage {
                 place = as_data(&place.to_string_lossy())
             )
             .into_owned();
-            self.push(blocks, block().mt(px(PAD_SMALL)).child(prose(place)));
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(prose(place)));
         }
         self.push(
             blocks,
             block()
-                .mt(px(PAD_SMALL))
+                .mt(m(PAD_SMALL))
                 .child(prose(t!("ai.dangers_net").into_owned())),
         );
     }
@@ -1659,12 +1660,12 @@ impl AiPage {
                 window,
                 cx,
             );
-            self.push(blocks, bare_block().mt(px(PAD)).flex().child(switch));
+            self.push(blocks, bare_block().mt(m(PAD)).flex().child(switch));
         }
         self.push(
             blocks,
             block()
-                .mt(px(PAD_SMALL))
+                .mt(m(PAD_SMALL))
                 .child(prose(t!("ai.developer_bounds").into_owned())),
         );
     }
@@ -1692,7 +1693,7 @@ impl AiPage {
         if self.state.rules.is_empty() {
             let none = prose(t!("ai.permissions_none").into_owned())
                 .debug_selector(|| "ai-permissions-none".into());
-            self.push(blocks, block().mt(px(PAD_SMALL)).child(none));
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(none));
         }
         let rules = self.state.rules.clone();
         for (row, rule) in rules.iter().enumerate() {
@@ -1716,11 +1717,11 @@ impl AiPage {
                 cx,
             );
             let line = block()
-                .mt(px(PAD_SMALL))
+                .mt(m(PAD_SMALL))
                 .flex()
                 .items_start()
                 .justify_between()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .debug_selector(|| "ai-permission".into())
                 .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(words))
                 .child(remove);
@@ -1737,7 +1738,7 @@ impl AiPage {
         self.push(
             blocks,
             block()
-                .mt(px(PAD_SMALL))
+                .mt(m(PAD_SMALL))
                 .child(prose(place).debug_selector(|| "ai-permissions-place".into())),
         );
     }
@@ -1773,17 +1774,17 @@ impl AiPage {
                     .debug_selector(|| "ai-command".into())
                     .flex_1()
                     .min_w_0()
-                    .px(px(PAD - OUTLINE))
-                    .py(px(ROW_INSET - OUTLINE))
+                    .px(m(PAD - OUTLINE))
+                    .py(m(ROW_INSET - OUTLINE))
                     .border_1()
                     .border_color(rgb(LINE))
                     .text_color(rgb(TEXT))
                     .child(command);
                 let row = bare_block()
-                    .mt(px(PAD_SMALL))
+                    .mt(m(PAD_SMALL))
                     .flex()
                     .items_start()
-                    .gap(px(PAD_SMALL))
+                    .gap(m(PAD_SMALL))
                     .child(line)
                     .child(copy);
                 self.push(blocks, row);
@@ -1804,7 +1805,7 @@ impl AiPage {
         let socket = pair(t!("ai.socket").into_owned(), socket, colour)
             .debug_selector(|| "ai-socket".into());
         let place = block()
-            .mt(px(PAD_SMALL))
+            .mt(m(PAD_SMALL))
             .flex()
             .flex_col()
             .child(socket)
@@ -1845,7 +1846,7 @@ impl AiPage {
             .flex()
             .items_end()
             .justify_between()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(section_title(t!("ai.clients_title").into_owned()))
             .children(action);
         self.push(blocks, head);
@@ -1860,7 +1861,7 @@ impl AiPage {
             self.push(blocks, client_row(index, line));
         }
         let note = prose(t!("ai.clients_note").into_owned());
-        self.push(blocks, block().mt(px(PAD_SMALL)).child(note));
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
     }
 
     /// The way to the log, where its entries stood: one sentence that says
@@ -1895,11 +1896,11 @@ impl AiPage {
         // the frame of the command. Where the row is too narrow for both,
         // the keys go under the action.
         let way = bare_block()
-            .mt(px(PAD))
+            .mt(m(PAD))
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(open)
             .children(keys);
         self.push(blocks, way);
@@ -1913,7 +1914,7 @@ impl AiPage {
         }
         let note = prose(t!("ai.test_interface").into_owned())
             .debug_selector(|| "ai-test-interface".into());
-        self.push(blocks, block().mt(px(2. * PAD)).child(note));
+        self.push(blocks, block().mt(m(2. * PAD)).child(note));
     }
 }
 
@@ -1922,14 +1923,14 @@ impl AiPage {
 fn own_look(action: Stateful<Div>, text: u32, frame: Hsla, focused: bool) -> Stateful<Div> {
     let frame: Hsla = if focused { rgb(TEXT).into() } else { frame };
     action
-        .h(px(ROW_HEIGHT))
+        .h(m(ROW_HEIGHT))
         .flex_none()
-        .px(px(PAD - OUTLINE))
+        .px(m(PAD - OUTLINE))
         .flex()
         .items_center()
         .border_1()
         .border_color(frame)
-        .rounded(px(RADIUS))
+        .rounded(m(RADIUS))
         .whitespace_nowrap()
         .text_color(rgb(text))
         .cursor_pointer()
@@ -1949,41 +1950,38 @@ fn outline(on: bool) -> Hsla {
 /// the page, and never squeezed when the page is taller than the window.
 /// The page scrolls to such parts.
 fn bare_block() -> Div {
-    div()
-        .flex_none()
-        .w_full()
-        .max_w(px(COLUMN_WIDTH + 2. * PAD))
+    div().flex_none().w_full().max_w(m(COLUMN_WIDTH + 2. * PAD))
 }
 
 /// A block whose content keeps away from the edges of the column.
 fn block() -> Div {
-    bare_block().px(px(PAD))
+    bare_block().px(m(PAD))
 }
 
 /// A sentence that explains, in the typeface of prose.
 fn prose(text: String) -> Div {
     div()
-        .max_w(px(PROSE_WIDTH))
+        .max_w(m(PROSE_WIDTH))
         .font_family(PROSE_FONT)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
+        .text_size(m(PROSE_SIZE))
+        .line_height(m(PROSE_LINE))
         .child(text)
 }
 
 /// A cell of a row that is as wide as its column, whatever stands in it.
 fn cell(width: f32) -> Div {
-    div().w(px(width)).flex_none()
+    div().w(m(width)).flex_none()
 }
 
 /// A name and its value in one row. The value is what is read; it takes
 /// another line where it does not fit and is never cut short.
 fn pair(name: String, value: String, value_colour: u32) -> Div {
     div()
-        .min_h(px(ROW_HEIGHT))
-        .py(px(ROW_INSET))
+        .min_h(m(ROW_HEIGHT))
+        .py(m(ROW_INSET))
         .flex()
         .items_start()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(cell(FIRST_COLUMN).child(name))
         .child(
             div()
@@ -2000,7 +1998,7 @@ fn tool_row(tool: &ToolLine) -> Div {
     div()
         .flex()
         .items_start()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(cell(TOOL_COLUMN).text_color(rgb(TEXT)).child(tool.name))
         .child(div().flex_1().min_w_0().child(tool.words.clone()))
 }
@@ -2020,14 +2018,14 @@ fn client_row(index: usize, line: &ClientLine) -> Div {
     let who = div()
         .flex()
         .items_start()
-        .gap(px(2. * PAD))
+        .gap(m(2. * PAD))
         .child(div().min_w_0().child(line.role.clone()))
         .child(name.flex_1().min_w_0());
     // Since when and for how long, set apart by room.
     let when = div()
         .flex()
         .items_start()
-        .gap(px(2. * PAD))
+        .gap(m(2. * PAD))
         .child(div().min_w_0().child(line.since.clone()))
         .children(
             line.duration
@@ -2036,7 +2034,7 @@ fn client_row(index: usize, line: &ClientLine) -> Div {
         );
     block()
         .debug_selector(move || format!("ai-client-{index}"))
-        .py(px(ROW_INSET))
+        .py(m(ROW_INSET))
         .flex()
         .flex_col()
         .child(who)
@@ -2055,23 +2053,23 @@ fn switch_mark(on: bool, available: bool, selector: &'static str) -> Div {
     };
     let knob = div()
         .debug_selector(move || format!("{selector}-knob"))
-        .w(px(KNOB_WIDTH))
-        .h(px(SWITCH_HEIGHT - 4.))
+        .w(m(KNOB_WIDTH))
+        .h(m(SWITCH_HEIGHT - 4.))
         .flex_none()
         .border_1()
         .border_color(rgb(colour))
         .when(on, |knob| knob.bg(rgb(colour)));
     let track = div()
         .debug_selector(move || format!("{selector}-track"))
-        .w(px(SWITCH_WIDTH))
-        .h(px(SWITCH_HEIGHT))
+        .w(m(SWITCH_WIDTH))
+        .h(m(SWITCH_HEIGHT))
         .flex_none()
         .p(px(1.))
         .flex()
         .items_center()
         .border_1()
         .border_color(rgb(colour))
-        .rounded(px(RADIUS));
+        .rounded(m(RADIUS));
     if on {
         track.justify_end().child(knob)
     } else {
@@ -2114,7 +2112,7 @@ impl Render for AiPage {
             .id("ai-page")
             .debug_selector(|| "ai-page".into())
             .size_full()
-            .p(px(PAD))
+            .p(m(PAD))
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -2138,8 +2136,8 @@ impl Render for AiPage {
                 }
             }))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .children(blocks)
     }

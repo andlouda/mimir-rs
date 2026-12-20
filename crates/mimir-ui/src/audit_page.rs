@@ -153,8 +153,8 @@ use crate::ai_page::{
 use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT,
-    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
+    self, m, AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED,
+    TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
 };
 
 actions!(
@@ -931,9 +931,10 @@ impl AuditPage {
 
     /// What Page Up and Page Down scroll by: what the window shows of the
     /// main part, less two rows that stay in view to read on from.
-    fn page_step(&self) -> f32 {
+    fn page_step(&self, window: &Window) -> f32 {
         let room = f32::from(self.scroll.bounds().size.height);
-        (room - 2. * ROW_HEIGHT).max(ROW_HEIGHT)
+        let row = ROW_HEIGHT * theme::scale(window);
+        (room - 2. * row).max(row)
     }
 
     /// An action was used, by a click or by a key.
@@ -989,25 +990,25 @@ impl AuditPage {
 
     fn scroll_up(&mut self, _: &ScrollUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(-SCROLL_STEP, cx);
+            self.scroll_by(-SCROLL_STEP * theme::scale(window), cx);
         }
     }
 
     fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(SCROLL_STEP, cx);
+            self.scroll_by(SCROLL_STEP * theme::scale(window), cx);
         }
     }
 
     fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(-self.page_step(), cx);
+            self.scroll_by(-self.page_step(window), cx);
         }
     }
 
     fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads(window, cx) {
-            self.scroll_by(self.page_step(), cx);
+            self.scroll_by(self.page_step(window), cx);
         }
     }
 
@@ -1133,7 +1134,7 @@ impl AuditPage {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL));
+            .gap(m(PAD_SMALL));
         for filter in AuditFilter::ALL {
             let on = filter == chosen;
             let selector = filter.selector();
@@ -1155,7 +1156,7 @@ impl AuditPage {
                 .child(filter.label());
             group = group.child(
                 page::button_look(option, Tone::Plain, focused && on)
-                    .gap(px(PAD))
+                    .gap(m(PAD))
                     .hover(|style| style.text_color(rgb(TEXT)))
                     .child(choice_mark(on))
                     .child(label)
@@ -1172,8 +1173,8 @@ impl AuditPage {
         div()
             .debug_selector(|| "audit-search".into())
             .flex_1()
-            .min_w(px(FIELD_MIN_WIDTH))
-            .max_w(px(FIELD_MAX_WIDTH))
+            .min_w(m(FIELD_MIN_WIDTH))
+            .max_w(m(FIELD_MAX_WIDTH))
             .child(self.field.clone())
     }
 
@@ -1293,7 +1294,7 @@ impl AuditPage {
         let none = block()
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(reason)
             .children(self.damaged_line())
             .child(empty);
@@ -1318,7 +1319,7 @@ impl AuditPage {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(filter)
             .child(search);
         self.push(blocks, controls);
@@ -1335,10 +1336,10 @@ impl AuditPage {
             // The list is empty because of the lines that could not be
             // read, or in spite of them: how many there are is said first.
             let none = block()
-                .mt(px(2. * PAD))
+                .mt(m(2. * PAD))
                 .flex()
                 .flex_col()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .children(self.damaged_line())
                 .child(empty);
             self.push(blocks, none);
@@ -1353,12 +1354,12 @@ impl AuditPage {
             .child(count_text(view.lines.len(), view.total, view.refused));
         let times = div()
             .debug_selector(|| "audit-times".into())
-            .text_size(px(TEXT_SMALL))
+            .text_size(m(TEXT_SMALL))
             .child(self.times());
         // Lines that could not be read are not among the entries counted:
         // the count is not read without them.
         let beside = block()
-            .mt(px(PAD))
+            .mt(m(PAD))
             .flex()
             .flex_col()
             .child(count)
@@ -1370,7 +1371,7 @@ impl AuditPage {
             let with_text = !needle(&self.text).is_empty();
             let none = said(none_text(self.filter, with_text))
                 .debug_selector(|| "audit-none-match".into());
-            self.push(blocks, block().mt(px(2. * PAD)).child(none));
+            self.push(blocks, block().mt(m(2. * PAD)).child(none));
             let clear = self.button(
                 Button {
                     stop: Stop::Clear,
@@ -1382,7 +1383,7 @@ impl AuditPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(px(PAD)).flex().child(clear));
+            self.push(blocks, block().mt(m(PAD)).flex().child(clear));
             return;
         }
 
@@ -1422,10 +1423,10 @@ impl AuditPage {
             .min_w_0()
             .child(left_text(left));
         let older = block()
-            .mt(px(PAD))
+            .mt(m(PAD))
             .flex()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(more)
             .child(note);
         self.push(blocks, older);
@@ -1434,10 +1435,10 @@ impl AuditPage {
     /// The notes as the last blocks of the main part, behind a rule: where
     /// they stand in a window too narrow for the rail.
     fn note_blocks(&mut self, blocks: &mut Vec<AnyElement>, notes: Vec<Div>) {
-        self.push(blocks, block().mt(px(2. * PAD)).child(page::rule()));
+        self.push(blocks, block().mt(m(2. * PAD)).child(page::rule()));
         for note in notes {
-            let note = note.max_w(px(PROSE_WIDTH));
-            self.push(blocks, block().mt(px(2. * PAD)).child(note));
+            let note = note.max_w(m(PROSE_WIDTH));
+            self.push(blocks, block().mt(m(2. * PAD)).child(note));
         }
     }
 
@@ -1449,7 +1450,7 @@ impl AuditPage {
         let notes = notes
             .into_iter()
             .enumerate()
-            .map(|(index, note)| note.when(index > 0, |note| note.mt(px(PAD))));
+            .map(|(index, note)| note.when(index > 0, |note| note.mt(m(PAD))));
         page::rail()
             .id("audit-rail")
             .debug_selector(|| "audit-rail".into())
@@ -1463,24 +1464,24 @@ impl AuditPage {
 /// part, with its content kept away from the edges, and never squeezed when
 /// the log is taller than the window. The main part scrolls to such parts.
 fn block() -> Div {
-    div().flex_none().w_full().px(px(PAD))
+    div().flex_none().w_full().px(m(PAD))
 }
 
 /// A sentence that stands in the main part where the table would: in the
 /// typeface of prose, and no wider than can be read.
 fn said(text: String) -> Div {
-    page::note(text).max_w(px(PROSE_WIDTH))
+    page::note(text).max_w(m(PROSE_WIDTH))
 }
 
 /// A note: its name or its first sentence, and under it what belongs to it.
 fn note_block() -> Div {
-    div().flex_none().flex().flex_col().gap(px(PAD_SMALL))
+    div().flex_none().flex().flex_col().gap(m(PAD_SMALL))
 }
 
 /// A row of the table: the time at its left edge, and beside it the other
 /// cells ([`rest_of_row`]).
 fn table_row() -> Div {
-    block().py(px(ROW_INSET)).flex().items_start().gap(px(PAD))
+    block().py(m(ROW_INSET)).flex().items_start().gap(m(PAD))
 }
 
 /// The cells of a row after the time, side by side. Where the main part is
@@ -1494,7 +1495,7 @@ fn rest_of_row() -> Div {
         .flex()
         .flex_wrap()
         .items_start()
-        .gap_x(px(PAD))
+        .gap_x(m(PAD))
 }
 
 /// The end of a row: who called and, once the owner has said what time it
@@ -1509,10 +1510,10 @@ fn row_end(with_ago: bool) -> Div {
     };
     div()
         .flex_1()
-        .min_w(px(least))
+        .min_w(m(least))
         .flex()
         .items_start()
-        .gap(px(PAD))
+        .gap(m(PAD))
 }
 
 /// The names of the columns, above the table. They stand in cells like
@@ -1529,7 +1530,7 @@ fn column_heads(with_ago: bool) -> Div {
         .child(row_end(with_ago).child(client));
     table_row()
         .debug_selector(|| "audit-columns".into())
-        .mt(px(PAD))
+        .mt(m(PAD))
         .child(head(TIME_COLUMN, t!("audit.column_time").into_owned()))
         .child(rest)
 }
@@ -1538,16 +1539,16 @@ fn column_heads(with_ago: bool) -> Div {
 /// chosen one. The choice is told by a shape, not by a colour.
 fn choice_mark(on: bool) -> Div {
     div()
-        .size(px(MARK_SIZE))
+        .size(m(MARK_SIZE))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .border_1()
         .border_color(rgb(if on { TEXT } else { TEXT_MUTED }))
-        .rounded(px(RADIUS))
+        .rounded(m(RADIUS))
         .when(on, |mark| {
-            mark.child(div().size(px(MARK_SIZE - 6.)).bg(rgb(TEXT)))
+            mark.child(div().size(m(MARK_SIZE - 6.)).bg(rgb(TEXT)))
         })
 }
 
@@ -1560,8 +1561,8 @@ fn day_row(index: usize, day: &str) -> Div {
     let above = if index == 0 { 0. } else { 2. * PAD };
     block()
         .debug_selector(move || format!("audit-day-{index}"))
-        .mt(px(above))
-        .child(page::section(day.to_owned()).mt(px(0.)))
+        .mt(m(above))
+        .child(page::section(day.to_owned()).mt(m(0.)))
 }
 
 /// An entry of the log in the columns of the table: when, what became of
@@ -1586,7 +1587,7 @@ fn log_row(index: usize, line: &LogLine, mark: &'static str, with_ago: bool) -> 
         .flex()
         .items_start()
         .when(line.refused, |result| result.text_color(rgb(TEXT)))
-        .child(div().w(px(MARK_COLUMN)).flex_none().child(mark))
+        .child(div().w(m(MARK_COLUMN)).flex_none().child(mark))
         .child(words);
     let tool = page::cell(TOOL_COLUMN)
         .text_color(rgb(TEXT))
@@ -1610,7 +1611,7 @@ fn log_row(index: usize, line: &LogLine, mark: &'static str, with_ago: bool) -> 
         .min_w_0()
         .flex()
         .flex_wrap()
-        .gap_x(px(PAD))
+        .gap_x(m(PAD))
         .child(div().min_w_0().child(line.role.clone()))
         .child(client.min_w_0());
     // How long ago is the time said a second way: it is faint, and it
@@ -1677,7 +1678,7 @@ impl Render for AuditPage {
             .min_w_0()
             .h_full()
             .max_w(page::main_width())
-            .py(px(PAD))
+            .py(m(PAD))
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -1710,8 +1711,8 @@ impl Render for AuditPage {
                 }
             }))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
             .child(below)

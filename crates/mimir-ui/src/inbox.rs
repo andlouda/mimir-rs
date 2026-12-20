@@ -52,7 +52,7 @@
 use std::fmt;
 
 use gpui::{
-    actions, div, prelude::*, px, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
+    actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
     FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Window,
 };
 use mimir_proto::PaneId;
@@ -63,8 +63,8 @@ use crate::ai_page::as_data;
 use crate::page::{self, Tone};
 use crate::shortcuts;
 use crate::theme::{
-    AgentState, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT,
-    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
+    m, AgentState, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED,
+    TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
 };
 
 actions!(
@@ -271,8 +271,8 @@ impl Inbox {
             .debug_selector(move || format!("inbox-agent-{number}"))
             .flex_none()
             .whitespace_nowrap()
-            .px(px(PAD_SMALL))
-            .rounded(px(RADIUS))
+            .px(m(PAD_SMALL))
+            .rounded(m(RADIUS))
             .bg(rgb(WAITING))
             .text_color(rgb(ON_LAMP))
             .font_weight(FontWeight::BOLD)
@@ -290,7 +290,7 @@ impl Inbox {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(PAD))
+            .gap_x(m(PAD))
             .child(agent)
             .child(host);
         let directory = entry.directory.as_deref().map(|directory| {
@@ -312,7 +312,7 @@ impl Inbox {
             InboxCall::Tool { name, on } => div()
                 .flex()
                 .items_start()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .child(
                     div()
                         .debug_selector(move || format!("inbox-tool-{number}"))
@@ -332,11 +332,11 @@ impl Inbox {
         };
         let on_cursor = focused && index == self.cursor;
         let inner = div()
-            .px(px(PAD - 1.))
-            .py(px(ROW_INSET + PAD_SMALL - 1.))
+            .px(m(PAD - 1.))
+            .py(m(ROW_INSET + PAD_SMALL - 1.))
             .flex()
             .flex_col()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .border_1()
             .border_color(page::outline(on_cursor))
             .child(head)
@@ -375,7 +375,7 @@ impl Inbox {
             div()
                 .flex()
                 .items_center()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .child(page::keys(&shortcuts::display(keys)))
                 .child(words)
         };
@@ -383,16 +383,16 @@ impl Inbox {
             .debug_selector(|| "inbox-foot".into())
             .flex_none()
             .w_full()
-            .px(px(PAD))
-            .py(px(ROW_INSET))
+            .px(m(PAD))
+            .py(m(ROW_INSET))
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_x(px(2. * PAD))
-            .gap_y(px(PAD_SMALL))
+            .gap_x(m(2. * PAD))
+            .gap_y(m(PAD_SMALL))
             .border_t_1()
             .border_color(rgb(LINE))
-            .text_size(px(TEXT_SMALL))
+            .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_FAINT))
             .child(pair("enter", t!("inbox.key_choose").into_owned()))
             .child(pair("escape", t!("inbox.key_close").into_owned()))
@@ -449,8 +449,8 @@ impl Render for Inbox {
             list.child(
                 page::note(t!("inbox.empty").into_owned())
                     .debug_selector(|| "inbox-empty".into())
-                    .px(px(PAD))
-                    .py(px(PAD)),
+                    .px(m(PAD))
+                    .py(m(PAD)),
             )
         } else {
             let view: &Context<Self> = cx;
@@ -473,8 +473,8 @@ impl Render for Inbox {
             .border_l_1()
             .border_color(rgb(LINE))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(Self::band(cx))
             .child(list)

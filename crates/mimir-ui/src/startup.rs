@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::layout::Fixed;
+use crate::theme::TextSize;
 
 /// Who draws the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -167,13 +168,21 @@ pub enum Persistence {
 pub struct Settings {
     pub rendering: Rendering,
     pub persistence: Persistence,
+    /// How large the text is in the whole window.
+    pub text_size: TextSize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
     #[error("{path}: {reason}")]
     Invalid { path: PathBuf, reason: String },
+    /// The file could not be written; it is as it was.
+    #[error("{path}: {reason}")]
+    Unwritten { path: PathBuf, reason: String },
 }
+
+/// The key of the text size in the settings file.
+const TEXT_SIZE_KEY: &str = "text_size";
 
 impl Settings {
     /// Reads the settings; a file that is not there means the defaults.
@@ -182,21 +191,124 @@ impl Settings {
             path: path.to_owned(),
             reason,
         };
-        match std::fs::read_to_string(path) {
-            Ok(content) => {
-                // A list would pass for a struct whose fields all have
-                // defaults; the file has to be an object.
-                let value: serde_json::Value =
-                    serde_json::from_str(&content).map_err(|error| invalid(error.to_string()))?;
-                if !value.is_object() {
-                    return Err(invalid("the settings are not a JSON object".to_owned()));
-                }
-                serde_json::from_value(value).map_err(|error| invalid(error.to_string()))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(invalid(error.to_string())),
+        match read_object(path)? {
+            Some(object) => serde_json::from_value(serde_json::Value::Object(object))
+                .map_err(|error| invalid(error.to_string())),
+            None => Ok(Self::default()),
         }
     }
+
+    /// Writes the text size into the settings file and leaves everything
+    /// else in it as it was.
+    ///
+    /// The file is either the old one or the new one at every moment: the
+    /// new one is written beside it, only for the user to read, and then
+    /// takes its place. A file that is not valid settings now is not
+    /// touched: what the user had in it would be lost. A file that is not
+    /// there is made, with the text size alone in it.
+    pub fn save_text_size(path: &Path, size: TextSize) -> Result<(), SettingsError> {
+        let unwritten = |reason: String| SettingsError::Unwritten {
+            path: path.to_owned(),
+            reason,
+        };
+        let invalid = |error: serde_json::Error| SettingsError::Invalid {
+            path: path.to_owned(),
+            reason: error.to_string(),
+        };
+        let object = read_object(path)?.unwrap_or_default();
+        // The file has to be valid settings as it stands, and what is
+        // written has to be read back as valid settings.
+        let mut content = serde_json::Value::Object(object);
+        serde_json::from_value::<Settings>(content.clone()).map_err(invalid)?;
+        if let serde_json::Value::Object(object) = &mut content {
+            object.insert(
+                TEXT_SIZE_KEY.to_owned(),
+                serde_json::Value::from(u32::from(size)),
+            );
+        }
+        serde_json::from_value::<Settings>(content.clone()).map_err(invalid)?;
+        let mut text =
+            serde_json::to_string_pretty(&content).map_err(|error| unwritten(error.to_string()))?;
+        text.push('\n');
+        write_beside_then_rename(path, text.as_bytes())
+            .map_err(|error| unwritten(error.to_string()))
+    }
+}
+
+/// The settings file as a JSON object; `None` if there is no file.
+fn read_object(
+    path: &Path,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, SettingsError> {
+    let invalid = |reason: String| SettingsError::Invalid {
+        path: path.to_owned(),
+        reason,
+    };
+    match std::fs::read_to_string(path) {
+        Ok(content) => {
+            // A list would pass for a struct whose fields all have
+            // defaults; the file has to be an object.
+            let value: serde_json::Value =
+                serde_json::from_str(&content).map_err(|error| invalid(error.to_string()))?;
+            match value {
+                serde_json::Value::Object(object) => Ok(Some(object)),
+                _ => Err(invalid("the settings are not a JSON object".to_owned())),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(invalid(error.to_string())),
+    }
+}
+
+/// Writes a file so that it is either the old one or the new one: first
+/// beside it, under the same name with `.new` behind it, only for the user
+/// to read and write, then over it. The directory is made, only for the
+/// user, if it is not there. Nothing is left beside the file.
+fn write_beside_then_rename(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::other("the settings file has no directory"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    // What an earlier run left there is not ours to trust: it goes, and the
+    // new file is made afresh, never through a link.
+    match std::fs::remove_file(&beside) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fn write_and_rename(
+        beside: &Path,
+        path: &Path,
+        parent: &Path,
+        content: &[u8],
+    ) -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(beside)?;
+        // The mode above is held back by the umask; this one is not.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        std::fs::rename(beside, path)?;
+        // The new name is in the directory for good.
+        std::fs::File::open(parent)?.sync_all()
+    }
+    let written = write_and_rename(&beside, path, parent, content);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
 }
 
 /// Where the settings file is, from the environment. `variable` looks up an

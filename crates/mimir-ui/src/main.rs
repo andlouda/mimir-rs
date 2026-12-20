@@ -34,6 +34,7 @@ use mimir_ui::startup::{
 };
 use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
+use mimir_ui::theme::TextSize;
 use mimir_ui::workspace::Ask;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
 use rust_i18n::t;
@@ -89,10 +90,14 @@ fn main() -> ExitCode {
 
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    // A file that is refused here is never written by this run: what the
+    // user had in it would be lost.
+    let mut settings_refused = false;
     let settings = match settings_path(variable).map(|path| Settings::load(&path)) {
         Some(Ok(settings)) => settings,
         Some(Err(error)) => {
             notices.push(t!("notice.settings_invalid", reason = error.to_string()).into_owned());
+            settings_refused = true;
             Settings::default()
         }
         None => Settings::default(),
@@ -319,6 +324,8 @@ fn main() -> ExitCode {
             persistence: settings.persistence,
             places,
         },
+        text_size: settings.text_size,
+        settings_refused,
         layout_file,
         // A file whose arrangement was refused holds something this run
         // would not write: it is written anew at the first look.
@@ -373,6 +380,11 @@ struct Start {
     software: bool,
     /// What the settings page says about this installation.
     settings_info: SettingsInfo,
+    /// How large the text is, as the settings file says.
+    text_size: TextSize,
+    /// Whether the settings file was refused at the start. Then a text size
+    /// the user chooses is not written into it.
+    settings_refused: bool,
     /// Where the arrangement of the panes and the place of the window are
     /// kept between runs, if anywhere.
     layout_file: Option<PathBuf>,
@@ -562,6 +574,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         persistence,
         software,
         settings_info,
+        text_size,
+        settings_refused,
         layout_file,
         kept,
         written,
@@ -707,6 +721,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     workspace.set_notifier(Rc::new(SystemNotifier::new()));
                 }
                 workspace.set_host(&host, cx);
+                // The text size applies before the first frame, and the
+                // settings page writes a new choice to the same file.
+                workspace.keep_text_size_in(settings_info.file.clone(), settings_refused);
+                workspace.set_text_size(text_size, window, cx);
                 workspace.set_settings_info(settings_info, cx);
                 // Before the core has answered for the first pane.
                 if let Some(layout) = restored {

@@ -35,17 +35,19 @@ use crate::desktop_notice::{DesktopNotifier, SilentNotifier};
 use crate::inbox::{self, Inbox};
 use crate::layout::{self, Layout};
 use crate::pane_names::{self, PaneNames, SessionKey};
-use crate::settings_page::{self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent};
+use crate::settings_page::{
+    self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept,
+};
 use crate::sidebar::{
     self, AgentRow, DirectoryGroup, HostGroup, Overview, PageKind, ProfileRow, SessionRow, Sidebar,
     SidebarEvent,
 };
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
-use crate::startup::Persistence;
+use crate::startup::{Persistence, Settings};
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme;
+use crate::theme::{self, TextSize};
 use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView};
 
 mod access;
@@ -350,7 +352,8 @@ const HEADER_BUTTONS: [HeaderButton; 6] = [
     HeaderButton::Close,
 ];
 /// A button is a square of the header's height, with its sign in the
-/// middle.
+/// middle. This and the measures below are those at the default text size;
+/// they are scaled where they are used.
 const BUTTON_WIDTH: f32 = theme::ROW_HEIGHT;
 /// How wide and how high the sign of a button is at most.
 const SIGN: (f32, f32) = (12., 10.);
@@ -364,30 +367,33 @@ const CELL: f32 = theme::INDENT / 2.;
 /// How wide a button is. All are squares but the one for the agent panel:
 /// that one has its sign in a square like the others and its word behind
 /// it, with as much room after the word as a sign has beside it.
-fn button_width(button: HeaderButton) -> f32 {
+fn button_width(button: HeaderButton, scale: f32) -> f32 {
+    // As high as the header, in whole pixels.
+    let square = f32::from(theme::raster(BUTTON_WIDTH, scale));
     match button {
         HeaderButton::AgentPanel => {
-            let word = t!("pane.agent_panel").chars().count() as f32 * CELL;
-            (BUTTON_WIDTH + word + (BUTTON_WIDTH - SIGN.0) / 2.).ceil()
+            let word = t!("pane.agent_panel").chars().count() as f32 * CELL * scale;
+            (square + word + (square - SIGN.0 * scale) / 2.).ceil()
         }
         HeaderButton::SplitRight
         | HeaderButton::SplitDown
         | HeaderButton::Zoom
         | HeaderButton::Minimize
-        | HeaderButton::Close => BUTTON_WIDTH,
+        | HeaderButton::Close => square,
     }
 }
 
-/// The buttons a header shows and where, at its right end.
-fn header_buttons(header: Rect) -> Vec<(HeaderButton, Rect)> {
-    let mut room = header.width - TITLE_ROOM;
+/// The buttons a header shows and where, at its right end, at a text size
+/// of this scale.
+fn header_buttons(header: Rect, scale: f32) -> Vec<(HeaderButton, Rect)> {
+    let mut room = header.width - TITLE_ROOM * scale;
     let mut right = header.x + header.width;
     let mut shown = Vec::with_capacity(HEADER_BUTTONS.len());
     // From the right end, so that a button stands where it stands whatever
     // is left of it. The first that has no room ends the row: nothing
     // further left is shown in its place.
     for button in HEADER_BUTTONS.into_iter().rev() {
-        let width = button_width(button);
+        let width = button_width(button, scale);
         if width > room {
             break;
         }
@@ -520,6 +526,15 @@ pub struct Workspace {
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// What the page says about this installation.
     settings_info: SettingsInfo,
+    /// How large the text is in the whole window. The window's rem size
+    /// follows it (see `theme`); the workspace computes the headers of the
+    /// panes from it.
+    text_size: TextSize,
+    /// The settings file a chosen text size is written to, if its place is
+    /// known and the file was valid at the start.
+    text_size_file: Option<PathBuf>,
+    /// Where the text size that is shown is kept, for the settings page.
+    text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
     keyboard_layout: String,
     /// The page about AI, while it is shown in the place of the panes. Of
@@ -691,6 +706,9 @@ impl Workspace {
             notifier: Rc::new(SilentNotifier),
             settings: None,
             settings_info: SettingsInfo::default(),
+            text_size: TextSize::DEFAULT,
+            text_size_file: None,
+            text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
             ssh_shown: false,
@@ -790,6 +808,65 @@ impl Workspace {
         self.settings_info = info.clone();
         if let Some((page, _)) = &self.settings {
             page.update(cx, |page, cx| page.set_info(info, cx));
+        }
+    }
+
+    /// The text size the window is drawn at.
+    pub fn text_size(&self) -> TextSize {
+        self.text_size
+    }
+
+    /// How much larger every measure is than at the default text size.
+    fn scale(&self) -> f32 {
+        self.text_size.scale()
+    }
+
+    /// Says where a text size the user chooses is written: the settings
+    /// file, if its place is known. A file that was invalid at the start
+    /// (`refused`) is never written; the choice then holds for this run,
+    /// and the settings page says why.
+    pub fn keep_text_size_in(&mut self, file: Option<PathBuf>, refused: bool) {
+        self.text_size_kept = match (&file, refused) {
+            (_, true) => TextSizeKept::FileInvalid,
+            (None, false) => TextSizeKept::NoFile,
+            (Some(_), false) => TextSizeKept::InFile,
+        };
+        self.text_size_file = file.filter(|_| !refused);
+    }
+
+    /// Draws the whole window at this text size from the next frame on,
+    /// without writing it anywhere. The panes find room for other numbers
+    /// of cells and tell the core, which tells their programs.
+    pub fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_size = size;
+        theme::apply_text_size(size, window);
+        self.tell_settings_text_size(cx);
+        cx.notify();
+    }
+
+    /// The user chose a text size on the settings page: it applies at once
+    /// and is written to the settings file, where there is one to write.
+    pub fn choose_text_size(
+        &mut self,
+        size: TextSize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(file) = &self.text_size_file {
+            self.text_size_kept = match Settings::save_text_size(file, size) {
+                Ok(()) => TextSizeKept::InFile,
+                Err(error) => TextSizeKept::NotWritten(error.to_string()),
+            };
+        }
+        self.set_text_size(size, window, cx);
+    }
+
+    /// Tells the settings page, while it is shown, the text size and where
+    /// it is kept.
+    fn tell_settings_text_size(&self, cx: &mut Context<Self>) {
+        if let Some((page, _)) = &self.settings {
+            let (size, kept) = (self.text_size, self.text_size_kept.clone());
+            page.update(cx, |page, cx| page.set_text_size(size, kept, cx));
         }
     }
 
@@ -1332,7 +1409,7 @@ impl Workspace {
     /// Where the header of a pane is in the window.
     pub fn header_bounds(&self, pane: PaneId) -> Option<Bounds<Pixels>> {
         let rect = self.pane_rect(pane)?;
-        Some(to_bounds(header_of(rect)))
+        Some(to_bounds(header_of(rect, self.scale())))
     }
 
     /// Where a button in the header of a pane is in the window; `None` if
@@ -1342,8 +1419,8 @@ impl Workspace {
         pane: PaneId,
         button: HeaderButton,
     ) -> Option<Bounds<Pixels>> {
-        let header = header_of(self.pane_rect(pane)?);
-        header_buttons(header)
+        let header = header_of(self.pane_rect(pane)?, self.scale());
+        header_buttons(header, self.scale())
             .into_iter()
             .find(|(other, _)| *other == button)
             .map(|(_, place)| to_bounds(place))
@@ -1894,12 +1971,20 @@ impl Workspace {
         self.audit_shown = false;
         if self.settings.is_none() {
             let info = self.settings_info.clone();
-            let page = cx.new(|cx| SettingsPage::new(info, cx));
+            let (size, kept) = (self.text_size, self.text_size_kept.clone());
+            let page = cx.new(|cx| {
+                let mut page = SettingsPage::new(info, cx);
+                page.set_text_size(size, kept, cx);
+                page
+            });
             let closed = cx.subscribe_in(
                 &page,
                 window,
                 |this, _, event: &SettingsPageEvent, window, cx| match event {
                     SettingsPageEvent::Closed => this.close_settings(window, cx),
+                    SettingsPageEvent::TextSizeChosen(size) => {
+                        this.choose_text_size(*size, window, cx)
+                    }
                 },
             );
             self.settings = Some((page, closed));
@@ -3701,7 +3786,7 @@ impl Workspace {
     fn headers(&self) -> Vec<(PaneId, Bounds<Pixels>)> {
         self.layout()
             .into_iter()
-            .map(|(pane, rect)| (pane, to_bounds(header_of(rect))))
+            .map(|(pane, rect)| (pane, to_bounds(header_of(rect, self.scale()))))
             .collect()
     }
 
@@ -4083,8 +4168,9 @@ impl Workspace {
         };
         // As wide as the pane was in the last frame; before the first one
         // the title gets all the room.
+        let scale = self.scale();
         let buttons = self.pane_rect(id).map_or(0., |rect| {
-            let shown = header_buttons(header_of(rect));
+            let shown = header_buttons(header_of(rect, scale), scale);
             shown.iter().map(|(_, place)| place.width).sum::<f32>()
         });
         div()
@@ -4093,9 +4179,11 @@ impl Workspace {
             .flex_col()
             .child(
                 div()
-                    .h(px(HEADER_HEIGHT))
+                    // In whole pixels, as `header_of` has it: the workspace
+                    // places the buttons and takes the pointer there.
+                    .h(theme::raster(HEADER_HEIGHT, scale))
                     .flex_shrink_0()
-                    .px(px(theme::PAD))
+                    .px(theme::m(theme::PAD))
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -4103,8 +4191,8 @@ impl Workspace {
                     .bg(rgb(background))
                     .text_color(rgb(text))
                     .font_family(theme::MONO_FONT)
-                    .text_size(px(theme::TEXT_SIZE))
-                    .line_height(px(theme::TEXT_LINE))
+                    .text_size(theme::m(theme::TEXT_SIZE))
+                    .line_height(theme::m(theme::TEXT_LINE))
                     // The buttons are painted over the right end of the
                     // header; the title ends before them.
                     .pr(px(buttons))
@@ -4119,9 +4207,9 @@ impl Workspace {
                             div()
                                 .debug_selector(move || format!("pane-mouse-{id}"))
                                 .min_w_0()
-                                .ml(px(theme::PAD))
+                                .ml(theme::m(theme::PAD))
                                 .truncate()
-                                .text_size(px(theme::TEXT_SMALL))
+                                .text_size(theme::m(theme::TEXT_SMALL))
                                 .text_color(rgb(theme::TEXT_FAINT))
                                 .child(t!("pane.program_has_mouse").into_owned()),
                         )
@@ -4166,7 +4254,7 @@ impl Workspace {
                     // Gives up its room long before the name does.
                     .flex_shrink(1000.)
                     .truncate()
-                    .ml(px(theme::PAD))
+                    .ml(theme::m(theme::PAD))
                     .text_color(rgb(theme::TEXT_FAINT))
                     .child(title.to_owned())
                     .into_any_element(),
@@ -4206,6 +4294,7 @@ fn paint_button(
     button: HeaderButton,
     place: Bounds<Pixels>,
     look: ButtonLook,
+    scale: f32,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -4223,9 +4312,15 @@ fn paint_button(
     window.paint_quad(fill(place, rgb(ground)));
     // The sign stands in the middle of a square at the left end of the
     // button. For every button but the one with a word that is the button.
-    let square = BUTTON_WIDTH.min(f32::from(place.size.width));
+    let square = f32::from(theme::raster(BUTTON_WIDTH, scale)).min(f32::from(place.size.width));
     let centre = point(place.left() + px(square / 2.), place.center().y);
+    // The signs grow with the text, in whole pixels so that their lines
+    // stay sharp.
     let frame = |width: f32, height: f32| {
+        let (width, height) = (
+            f32::from(theme::raster(width, scale)),
+            f32::from(theme::raster(height, scale)),
+        );
         Bounds::new(
             point(centre.x - px(width / 2.), centre.y - px(height / 2.)),
             size(px(width), px(height)),
@@ -4244,11 +4339,11 @@ fn paint_button(
             underline: None,
             strikethrough: None,
         };
-        let font_size = px(theme::TEXT_SIZE);
+        let font_size = px(theme::TEXT_SIZE * scale);
         let shaped = window
             .text_system()
             .shape_line(text, font_size, &[run], None);
-        let line_height = px(theme::TEXT_LINE);
+        let line_height = theme::raster(theme::TEXT_LINE, scale);
         let left = left.unwrap_or(centre.x - shaped.width / 2.);
         let origin = point(left, centre.y - line_height / 2.);
         let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
@@ -4258,7 +4353,7 @@ fn paint_button(
             let frame = frame(SIGN.0, SIGN.1);
             window.paint_quad(outline(frame, ink, BorderStyle::Solid));
             // The panel in the sign: a third of the frame, at its right.
-            let column = px(SIGN.0 / 3.);
+            let column = (frame.size.width / 3.).round();
             let width = if out { column } else { line };
             let panel = Bounds::new(
                 point(frame.right() - column, frame.top()),
@@ -4298,8 +4393,11 @@ fn paint_button(
         }
         HeaderButton::Minimize => {
             let stroke = Bounds::new(
-                point(centre.x - px(5.), centre.y + px(4.)),
-                size(px(10.), line),
+                point(
+                    centre.x - theme::raster(5., scale),
+                    centre.y + theme::raster(4., scale),
+                ),
+                size(theme::raster(10., scale), line),
             );
             window.paint_quad(fill(stroke, ink));
         }
@@ -4361,10 +4459,13 @@ fn session_number(name: &str) -> Option<u64> {
     (session_name(number) == name).then_some(number)
 }
 
-/// The header at the top of a pane.
-fn header_of(pane: Rect) -> Rect {
+/// The header at the top of a pane, at a text size of this scale: a row of
+/// chrome in whole pixels, as the pane lays it out.
+fn header_of(pane: Rect, scale: f32) -> Rect {
     Rect {
-        height: pane.height.min(HEADER_HEIGHT),
+        height: pane
+            .height
+            .min(f32::from(theme::raster(HEADER_HEIGHT, scale))),
         ..pane
     }
 }
@@ -4429,12 +4530,12 @@ impl Render for Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(theme::PAD))
+                .p(theme::m(theme::PAD))
                 .bg(rgb(theme::GROUND))
                 .text_color(rgb(theme::TEXT_FAINT))
                 .font_family(theme::PROSE_FONT)
-                .text_size(px(theme::PROSE_SIZE))
-                .line_height(px(theme::PROSE_LINE))
+                .text_size(theme::m(theme::PROSE_SIZE))
+                .line_height(theme::m(theme::PROSE_LINE))
                 .child(t!("workspace.all_minimised").into_owned())
                 .into_any_element(),
             (None, None) => div().into_any_element(),
@@ -4542,15 +4643,15 @@ impl Render for Workspace {
                 div()
                     .debug_selector(|| "developer-mark".into())
                     .flex_shrink_0()
-                    .px(px(theme::PAD))
-                    .py(px(theme::PAD_SMALL))
+                    .px(theme::m(theme::PAD))
+                    .py(theme::m(theme::PAD_SMALL))
                     .border_b_1()
                     .border_color(rgb(theme::LINE))
                     .bg(rgb(theme::SURFACE_RAISED))
                     .text_color(rgb(theme::TEXT))
                     .font_family(theme::PROSE_FONT)
-                    .text_size(px(theme::PROSE_SIZE))
-                    .line_height(px(theme::PROSE_LINE))
+                    .text_size(theme::m(theme::PROSE_SIZE))
+                    .line_height(theme::m(theme::PROSE_LINE))
                     .child(mark)
             }))
             .child(beside)
@@ -4567,13 +4668,13 @@ impl Render for Workspace {
                 div()
                     .debug_selector(|| "notice".into())
                     .flex_shrink_0()
-                    .px(px(theme::PAD))
-                    .py(px(theme::PAD_SMALL))
+                    .px(theme::m(theme::PAD))
+                    .py(theme::m(theme::PAD_SMALL))
                     .bg(rgb(background))
                     .text_color(rgb(NOTICE_TEXT))
                     .font_family(theme::PROSE_FONT)
-                    .text_size(px(theme::PROSE_SIZE))
-                    .line_height(px(theme::PROSE_LINE))
+                    .text_size(theme::m(theme::PROSE_SIZE))
+                    .line_height(theme::m(theme::PROSE_LINE))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| this.dismiss_notice(cx)),
@@ -4654,13 +4755,14 @@ impl Element for Arranger {
     ) -> Self::PrepaintState {
         // Hands the room to the workspace without `cx.notify()`: this
         // records where the panes are, it does not change what is shown.
-        let (headers, borders, sidebar, naming) = self.view.update(cx, |workspace, _| {
+        let (headers, borders, sidebar, naming, scale) = self.view.update(cx, |workspace, _| {
             workspace.room = Some(bounds);
             (
                 workspace.headers(),
                 workspace.borders(),
                 workspace.sidebar_shown,
                 workspace.naming.as_ref().map(|naming| naming.pane),
+                workspace.scale(),
             )
         });
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
@@ -4673,7 +4775,7 @@ impl Element for Arranger {
                 grips.push((Grip::Pane(pane), hitbox));
             }
             // The buttons lie over the header and keep a press from it.
-            for (button, place) in header_buttons(to_rect(header)) {
+            for (button, place) in header_buttons(to_rect(header), scale) {
                 let hitbox =
                     window.insert_hitbox(to_bounds(place), HitboxBehavior::BlockMouseExceptScroll);
                 grips.push((Grip::Button(pane, button), hitbox));
@@ -4723,7 +4825,7 @@ impl Element for Arranger {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (drop_zone, drag_cursor, active, zoomed, hovered) = {
+        let (drop_zone, drag_cursor, active, zoomed, hovered, scale) = {
             let workspace = self.view.read(cx);
             (
                 workspace.drop_zone(),
@@ -4731,6 +4833,7 @@ impl Element for Arranger {
                 workspace.active,
                 workspace.zoomed,
                 workspace.hovered,
+                workspace.scale(),
             )
         };
         let agent_out = {
@@ -4746,7 +4849,7 @@ impl Element for Arranger {
                 // The panel is for the pane with the keyboard.
                 agent_out: agent_out && active == Some(*pane),
             };
-            paint_button(*button, *place, look, window, cx);
+            paint_button(*button, *place, look, scale, window, cx);
         }
         if let Some(drop_zone) = drop_zone {
             window.paint_quad(fill(drop_zone, rgba(DROP_ZONE)));

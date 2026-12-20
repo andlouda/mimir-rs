@@ -26,7 +26,7 @@ use gpui::{
 };
 
 use crate::theme::{
-    GROUND, LINE, MONO_FONT, PAD, ROW_HEIGHT, SELECTION, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_SIZE,
+    m, GROUND, LINE, MONO_FONT, PAD, ROW_HEIGHT, SELECTION, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_SIZE,
 };
 
 use zeroize::{Zeroize, Zeroizing};
@@ -1336,8 +1336,8 @@ impl Render for TextField {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::left_pressed))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_pressed))
             .w_full()
-            .h(px(ROW_HEIGHT))
-            .px(px(PAD))
+            .h(m(ROW_HEIGHT))
+            .px(m(PAD))
             .flex()
             .items_center()
             .cursor_text()
@@ -1345,8 +1345,8 @@ impl Render for TextField {
             .border_1()
             .border_color(rgb(border))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT))
             .child(FieldElement { field: cx.entity() })
     }
@@ -1420,10 +1420,11 @@ impl Element for FieldElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        // As wide as the field lets it be, one line high.
+        // As wide as the field lets it be, one line high: the line of the
+        // text size the window is drawn at.
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = px(TEXT_LINE).into();
+        style.size.height = m(TEXT_LINE).into();
         (window.request_layout(style, [], cx), ())
     }
 

@@ -165,9 +165,9 @@ use rust_i18n::t;
 use crate::page;
 use crate::shortcuts;
 use crate::theme::{
-    AgentKind, AgentState, FAILED, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, RADIUS,
-    ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
-    TEXT_SIZE, TEXT_SMALL, WAITING,
+    m, raster, scale, AgentKind, AgentState, FAILED, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD,
+    PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
+    TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
 };
 
 actions!(
@@ -992,20 +992,21 @@ fn logo() -> Arc<Image> {
 }
 
 /// The first row of the sidebar: the mark and the name. It is as high as
-/// the header of the pane beside it.
-fn brand_row() -> Div {
+/// the header of the pane beside it, in whole pixels as that one is, at a
+/// text size of this scale.
+fn brand_row(scale: f32) -> Div {
     div()
         .debug_selector(|| "sidebar-brand".into())
-        .h(px(ROW_HEIGHT))
+        .h(raster(ROW_HEIGHT, scale))
         .flex_none()
-        .px(px(PAD))
+        .px(m(PAD))
         .flex()
         .items_center()
-        .gap(px(PAD))
+        .gap(m(PAD))
         .child(
             img(logo())
                 .debug_selector(|| "sidebar-logo".into())
-                .size(px(LOGO_SIZE))
+                .size(m(LOGO_SIZE))
                 .flex_none(),
         )
         .child(NAME)
@@ -1448,7 +1449,8 @@ impl Sidebar {
 
     /// The first row: a lit tile across the row while someone waits, a dark
     /// row that says so while nobody does. `width` is how wide the sidebar
-    /// is: the lamp says what is whole in it.
+    /// is, in measures of the default text size: the lamp says what is
+    /// whole in it.
     fn lamp_row(waiting: usize, width: f32, on_cursor: bool, cx: &mut Context<Self>) -> Div {
         let lit = waiting > 0;
         let tile = div()
@@ -1457,8 +1459,8 @@ impl Sidebar {
             .flex()
             .items_center()
             // The text starts where the names of the hosts start.
-            .px(px(LAMP_PAD))
-            .rounded(px(RADIUS))
+            .px(m(LAMP_PAD))
+            .rounded(m(RADIUS))
             .child(
                 div()
                     .debug_selector(|| "sidebar-lamp-text".into())
@@ -1476,12 +1478,12 @@ impl Sidebar {
         };
         div()
             .debug_selector(|| "sidebar-lamp".into())
-            .h(px(ROW_HEIGHT))
+            .h(m(ROW_HEIGHT))
             .flex_none()
             .flex()
             // The tile keeps a pixel away from the outline, so that the
             // outline of the cursor shows against the lit lamp.
-            .p(px(OUTLINE))
+            .p(m(OUTLINE))
             .border_1()
             .border_color(outline(on_cursor))
             .child(tile)
@@ -1500,9 +1502,12 @@ impl Sidebar {
 
     /// The foot of the sidebar: the way to the pages, laid out as
     /// [`foot_plan`] says for the width the sidebar has.
-    fn foot(&self, cx: &mut Context<Self>) -> Div {
+    ///
+    /// The plan counts in measures of the default text size; at a larger
+    /// size the sidebar is as much narrower in those measures.
+    fn foot(&self, scale: f32, cx: &mut Context<Self>) -> Div {
         let texts = FootTexts::shown();
-        let plan = foot_plan(self.width, &texts, self.ai_clients);
+        let plan = foot_plan(self.width / scale, &texts, self.ai_clients);
         let [ssh, vault, ai, audit, settings] =
             PageKind::ALL.map(|page| self.page_entry(page, &texts, plan, cx));
         let foot = div()
@@ -1545,12 +1550,12 @@ impl Sidebar {
             .id(selector)
             .debug_selector(move || selector.into())
             .relative()
-            .h(px(ROW_HEIGHT))
+            .h(m(ROW_HEIGHT))
             .flex_none()
-            .px(px(PAD))
+            .px(m(PAD))
             .flex()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .overflow_hidden()
             // The hairline over the entry is the entry's own, inside its
             // row: the foot is divided and no pixel higher for it.
@@ -1634,8 +1639,8 @@ impl Sidebar {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(PAD))
-            .pr(px(PAD - OUTLINE))
+            .gap(m(PAD))
+            .pr(m(PAD - OUTLINE))
             .overflow_hidden()
             .border_1()
             .border_color(outline(on_cursor))
@@ -1653,14 +1658,14 @@ impl Sidebar {
             // What ends a program is never cut short: this line is as high
             // as its words need, and a row at least.
             Line::End { .. } => row
-                .min_h(px(ROW_HEIGHT))
-                .py(px((ROW_HEIGHT - TEXT_LINE) / 2. - OUTLINE)),
+                .min_h(m(ROW_HEIGHT))
+                .py(m((ROW_HEIGHT - TEXT_LINE) / 2. - OUTLINE)),
             Line::Host { .. }
             | Line::Directory { .. }
             | Line::Agent(_)
             | Line::Pane(_)
             | Line::Session { .. }
-            | Line::Profile { .. } => row.h(px(ROW_HEIGHT)),
+            | Line::Profile { .. } => row.h(m(ROW_HEIGHT)),
         };
         match line {
             Line::Host {
@@ -1697,7 +1702,7 @@ impl Sidebar {
                     0
                 };
                 let target = line.target();
-                row.pl(px(left))
+                row.pl(m(left))
                     .text_color(rgb(TEXT_MUTED))
                     .child(name)
                     .children(group_marks(index, sessions, *folded, *tally))
@@ -1714,18 +1719,18 @@ impl Sidebar {
                     div()
                         .debug_selector(move || format!("sidebar-digit-{digit}"))
                         .absolute()
-                        .left(px(PAD))
+                        .left(m(PAD))
                         .top_0()
                         .h_full()
                         .flex()
                         .items_center()
-                        .text_size(px(TEXT_SMALL))
+                        .text_size(m(TEXT_SMALL))
                         .text_color(rgb(TEXT_FAINT))
                         .child(digit.to_string())
                 });
                 // The tile has padding of its own; the marks still stand
                 // two steps in.
-                row.pl(px(left - PAD_SMALL))
+                row.pl(m(left - PAD_SMALL))
                     .relative()
                     .when(self.active == Some(pane), |row| row.bg(rgb(SURFACE_RAISED)))
                     .children(digit)
@@ -1745,7 +1750,7 @@ impl Sidebar {
                 let asked = self.asked.as_ref() == Some(session);
                 let chosen = line.target();
                 let session = session.clone();
-                row.pl(px(left))
+                row.pl(m(left))
                     .text_color(rgb(TEXT_MUTED))
                     // The session a question is about is picked out, so
                     // that the answer under it is read with it.
@@ -1755,13 +1760,13 @@ impl Sidebar {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(PAD_SMALL))
+                            .gap(m(PAD_SMALL))
                             // The mark is made of dots: in the brighter
                             // text it weighs as much as the words.
                             .child(
                                 div()
                                     .flex_none()
-                                    .w(px(INDENT / 2.))
+                                    .w(m(INDENT / 2.))
                                     .text_color(rgb(TEXT))
                                     .child(WITHOUT_PANE_MARK),
                             )
@@ -1780,7 +1785,7 @@ impl Sidebar {
                         div()
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(TEXT_SMALL))
+                            .text_size(m(TEXT_SMALL))
                             .child(tail.clone()),
                     )
                     .on_mouse_down(
@@ -1812,7 +1817,7 @@ impl Sidebar {
                 // The answer starts under the words of its session, behind
                 // the mark. It is in the brighter text, because here
                 // something is decided, and faint once it is.
-                row.pl(px(left - INDENT + MARK_STEP))
+                row.pl(m(left - INDENT + MARK_STEP))
                     .text_color(rgb(if *answered { TEXT_FAINT } else { TEXT }))
                     .child(
                         div()
@@ -1844,7 +1849,7 @@ impl Sidebar {
                 let mark = div()
                     .debug_selector(move || format!("sidebar-profile-{place}-mark"))
                     .flex_none()
-                    .w(px(INDENT))
+                    .w(m(INDENT))
                     .child(PROFILE_MARK);
                 // The name tells such profiles apart. It gives way last,
                 // and then it ends with the sign of a cut.
@@ -1867,9 +1872,9 @@ impl Sidebar {
                     .child(
                         div()
                             .min_w_0()
-                            .pl(px(PAD))
+                            .pl(m(PAD))
                             .truncate()
-                            .text_size(px(TEXT_SMALL))
+                            .text_size(m(TEXT_SMALL))
                             .text_color(rgb(TEXT_MUTED))
                             .child(t!("sidebar.connect").into_owned()),
                     );
@@ -1885,12 +1890,12 @@ impl Sidebar {
                         .invisible()
                         .group_hover(group.clone(), |style| style.visible())
                 };
-                row.pl(px(left))
-                    .gap(px(0.))
+                row.pl(m(left))
+                    .gap(m(0.))
                     .group(group)
                     // Room above the first of them, so that they are not
                     // read as part of the host above.
-                    .when(place == 0 && index > 0, |row| row.mt(px(PAD)))
+                    .when(place == 0 && index > 0, |row| row.mt(m(PAD)))
                     // As bright as the name of a host: this name is read to
                     // be chosen. Brighter where the keyboard is, as under
                     // the pointer.
@@ -1936,14 +1941,14 @@ fn outline(on_cursor: bool) -> Hsla {
 }
 
 /// A row of the foot with two entries: the first as wide as the left
-/// column, the second in the room that is left, behind a hairline of its
-/// own.
+/// column (in measures of the default text size, as the plan counts), the
+/// second in the room that is left, behind a hairline of its own.
 fn foot_row(left: f32, first: Stateful<Div>, second: Stateful<Div>) -> Div {
     div()
-        .h(px(ROW_HEIGHT))
+        .h(m(ROW_HEIGHT))
         .flex_none()
         .flex()
-        .child(first.w(px(left)))
+        .child(first.w(m(left)))
         .child(second.flex_1().min_w_0().border_l_1())
 }
 
@@ -1959,7 +1964,7 @@ fn open_bar() -> Div {
         .left_0()
         .top_0()
         .h_full()
-        .w(px(OPEN_BAR))
+        .w(m(OPEN_BAR))
         .bg(rgb(TEXT))
 }
 
@@ -1989,9 +1994,9 @@ fn ai_count(clients: usize, word: Option<String>) -> Option<Div> {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .whitespace_nowrap()
-            .text_size(px(TEXT_SMALL))
+            .text_size(m(TEXT_SMALL))
             .child(number)
             .children(word),
     )
@@ -2002,16 +2007,16 @@ fn ai_count(clients: usize, word: Option<String>) -> Option<Div> {
 fn key_hint(tag: &'static str, shortcut: &str) -> Div {
     let caps = page::key_pieces(shortcut).into_iter().map(|key| {
         div()
-            .h(px(CAP))
-            .min_w(px(CAP))
+            .h(m(CAP))
+            .min_w(m(CAP))
             .flex_none()
-            .px(px(PAD_SMALL))
+            .px(m(PAD_SMALL))
             .flex()
             .items_center()
             .justify_center()
             .border_1()
             .border_color(rgb(LINE))
-            .rounded(px(RADIUS))
+            .rounded(m(RADIUS))
             .whitespace_nowrap()
             .child(key)
     });
@@ -2020,8 +2025,8 @@ fn key_hint(tag: &'static str, shortcut: &str) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(PAD_SMALL))
-        .text_size(px(TEXT_SMALL))
+        .gap(m(PAD_SMALL))
+        .text_size(m(TEXT_SMALL))
         .text_color(rgb(TEXT_FAINT))
         .children(caps)
 }
@@ -2043,15 +2048,15 @@ fn state_tile(agent: &AgentRow) -> Div {
         Some(state) => div().flex_none().child(state.mark()),
         // One cell wide like a mark, so that the label of a pane without an
         // agent starts where the other labels start.
-        None => div().flex_none().w(px(INDENT / 2.)),
+        None => div().flex_none().w(m(INDENT / 2.)),
     };
     div()
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(PAD_SMALL))
-        .px(px(PAD_SMALL))
-        .rounded(px(RADIUS))
+        .gap(m(PAD_SMALL))
+        .px(m(PAD_SMALL))
+        .rounded(m(RADIUS))
         .overflow_hidden()
         .text_color(rgb(colour))
         .when_some(lamp, |tile, lamp| tile.bg(rgb(lamp)))
@@ -2083,9 +2088,9 @@ fn running(agent: &AgentRow) -> Option<Div> {
         div()
             .flex_none()
             .flex()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .whitespace_nowrap()
-            .text_size(px(TEXT_SMALL))
+            .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_MUTED))
             .child(tool.name.clone())
             .child(format_duration(tool.running_for)),
@@ -2102,9 +2107,9 @@ fn folded_mark(folded: bool, tally: Tally) -> Option<Div> {
     }
     let mark = div()
         .flex_none()
-        .px(px(PAD_SMALL))
-        .rounded(px(RADIUS))
-        .text_size(px(TEXT_SMALL));
+        .px(m(PAD_SMALL))
+        .rounded(m(RADIUS))
+        .text_size(m(TEXT_SMALL));
     Some(match tally.lamp() {
         Some((lamp, count)) => mark
             .bg(rgb(lamp))
@@ -2138,7 +2143,7 @@ fn group_marks(index: usize, without_pane: usize, folded: bool, tally: Tally) ->
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .children(sessions)
                 .children(folded),
         ),
@@ -2187,8 +2192,16 @@ impl Render for Sidebar {
                 .is_some_and(|cursor| line.target() == *cursor);
             rows.push(self.line_row(index, line, on_cursor, cx));
         }
-        let lamp = Self::lamp_row(waiting, self.width, cursor == Some(Target::Lamp), cx);
-        let foot = self.foot(cx);
+        // Whatever counts what fits counts in measures of the default text
+        // size: at a larger one the sidebar is as much narrower in them.
+        let scale = scale(window);
+        let lamp = Self::lamp_row(
+            waiting,
+            self.width / scale,
+            cursor == Some(Target::Lamp),
+            cx,
+        );
+        let foot = self.foot(scale, cx);
 
         div()
             .debug_selector(|| "sidebar".into())
@@ -2215,10 +2228,10 @@ impl Render for Sidebar {
             .border_r_1()
             .border_color(rgb(LINE))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT))
-            .child(brand_row())
+            .child(brand_row(scale))
             .child(lamp)
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
             .child(

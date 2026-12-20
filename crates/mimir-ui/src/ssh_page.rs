@@ -127,9 +127,9 @@ use rust_i18n::t;
 use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    AgentState, GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE,
-    RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
-    TEXT_SMALL,
+    m, AgentState, GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE,
+    PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
+    TEXT_SIZE, TEXT_SMALL,
 };
 
 actions!(
@@ -2067,14 +2067,14 @@ impl SshPage {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL))
+            .gap(m(PAD_SMALL))
             .child(
                 // Where a band is too narrow for all of it, the words give
                 // way and the answers stay.
                 div()
                     .min_w_0()
                     .truncate()
-                    .pr(px(PAD_SMALL))
+                    .pr(m(PAD_SMALL))
                     .text_color(rgb(TEXT))
                     .child(text),
             )
@@ -2161,11 +2161,11 @@ impl SshPage {
         let id = row.id.clone();
 
         let mut actions = div()
-            .min_w(px(columns.actions))
+            .min_w(m(columns.actions))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(PAD_SMALL));
+            .gap(m(PAD_SMALL));
         if row.asks_delete {
             actions = actions.child(self.question(
                 Question::Delete(id.clone()),
@@ -2188,12 +2188,12 @@ impl SshPage {
                 actions.child(
                     div()
                         .debug_selector(move || format!("ssh-connecting-{index}"))
-                        .h(px(ROW_HEIGHT))
+                        .h(m(ROW_HEIGHT))
                         .flex_none()
-                        .px(px(PAD + OUTLINE))
+                        .px(m(PAD + OUTLINE))
                         .flex()
                         .items_center()
-                        .gap(px(PAD_SMALL))
+                        .gap(m(PAD_SMALL))
                         .whitespace_nowrap()
                         .text_color(rgb(TEXT))
                         .child(AgentState::Working.mark())
@@ -2288,8 +2288,8 @@ impl SshPage {
             )
             // Room above and below, so that the frames of two rows do not
             // touch.
-            .py(px(PAD_SMALL - OUTLINE))
-            .px(px(PAD - OUTLINE))
+            .py(m(PAD_SMALL - OUTLINE))
+            .px(m(PAD - OUTLINE))
             .flex()
             .flex_wrap()
             .items_start()
@@ -2332,7 +2332,7 @@ impl SshPage {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .child(new)
                 .child(import);
             let invitation = block()
@@ -2340,7 +2340,7 @@ impl SshPage {
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .child(prose(t!("ssh.empty").into_owned()))
                 .child(actions)
                 .child(prose(t!("ssh.import_note").into_owned()));
@@ -2364,11 +2364,11 @@ impl SshPage {
             // profiles of the old Mimir, with what it does and does not.
             let import = self.import_button(window, cx);
             let offer = block()
-                .mt(px(2. * PAD))
+                .mt(m(2. * PAD))
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(px(PAD_SMALL))
+                .gap(m(PAD_SMALL))
                 .child(import)
                 .child(prose(t!("ssh.import_note").into_owned()));
             self.push(blocks, offer);
@@ -2410,9 +2410,9 @@ impl SshPage {
             .debug_selector(move || format!("ssh-field-{selector}"))
             .min_w_0();
         let cell = if input.port() {
-            cell.w(px(PORT_WIDTH)).flex_none()
+            cell.w(m(PORT_WIDTH)).flex_none()
         } else {
-            cell.flex_1().max_w(px(FIELD_WIDTH))
+            cell.flex_1().max_w(m(FIELD_WIDTH))
         };
         cell.child(self.field(input).clone())
     }
@@ -2431,7 +2431,7 @@ impl SshPage {
         let line = problem.map(|problem| {
             div()
                 .debug_selector(move || format!("ssh-problem-{selector}"))
-                .py(px(ROW_INSET))
+                .py(m(ROW_INSET))
                 .text_color(rgb(TEXT))
                 .child(problem_text(problem))
         });
@@ -2444,17 +2444,17 @@ impl SshPage {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(PAD))
+                    .gap(m(PAD))
                     .child(field)
                     .children(beside),
             )
             .children(line);
         block()
-            .mt(px(PAD_SMALL))
+            .mt(m(PAD_SMALL))
             .relative()
             .flex()
             .items_start()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .child(label_cell(label))
             .child(value)
             // A bar at the edge marks the field: a problem is told by its
@@ -2467,7 +2467,7 @@ impl SshPage {
                         .left_0()
                         .top_0()
                         .bottom_0()
-                        .w(px(PROBLEM_BAR))
+                        .w(m(PROBLEM_BAR))
                         .bg(rgb(TEXT)),
                 )
             })
@@ -2500,7 +2500,7 @@ impl SshPage {
             // The logins are three short names: they stand in one row, the
             // way the arrow keys go through them, and take another line
             // where the window is narrow.
-            Choice::Auth { .. } => group.flex_wrap().items_center().gap(px(PAD)),
+            Choice::Auth { .. } => group.flex_wrap().items_center().gap(m(PAD)),
             // The shells are sentences: one under the other.
             Choice::Shell => group.flex_col().items_start(),
         };
@@ -2516,15 +2516,15 @@ impl SshPage {
                     .id(selector)
                     .debug_selector(move || selector.into())
                     .max_w_full()
-                    .min_h(px(ROW_HEIGHT))
-                    .py(px(ROW_INSET - OUTLINE))
-                    .px(px(PAD - OUTLINE))
+                    .min_h(m(ROW_HEIGHT))
+                    .py(m(ROW_INSET - OUTLINE))
+                    .px(m(PAD - OUTLINE))
                     .flex()
                     .items_center()
-                    .gap(px(PAD))
+                    .gap(m(PAD))
                     .border_1()
                     .border_color(page::outline(focused && on))
-                    .rounded(px(RADIUS))
+                    .rounded(m(RADIUS))
                     .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
                     .cursor_pointer()
                     .hover(|style| style.text_color(rgb(TEXT)))
@@ -2559,14 +2559,14 @@ impl SshPage {
             .id(selector)
             .debug_selector(move || selector.into())
             .max_w_full()
-            .min_h(px(ROW_HEIGHT))
-            .py(px(ROW_INSET - OUTLINE))
-            .px(px(PAD - OUTLINE))
+            .min_h(m(ROW_HEIGHT))
+            .py(m(ROW_INSET - OUTLINE))
+            .px(m(PAD - OUTLINE))
             .flex()
             .items_center()
-            .gap(px(PAD))
+            .gap(m(PAD))
             .border_1()
-            .rounded(px(RADIUS))
+            .rounded(m(RADIUS))
             .child(switch_mark(on, available))
             .child(div().min_w_0().child(switch.label()));
         let row = if available {
@@ -2600,7 +2600,7 @@ impl SshPage {
             .items_start()
             .child(row)
             // The sentence starts where the words of the switch start.
-            .children(hint.map(|text| prose(text).pl(px(PAD + SWITCH_WIDTH + PAD))))
+            .children(hint.map(|text| prose(text).pl(m(PAD + SWITCH_WIDTH + PAD))))
     }
 
     /// The keys that were found on this machine, under the field they are
@@ -2642,14 +2642,14 @@ impl SshPage {
                         }),
                     )
                     .max_w_full()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(PAD - OUTLINE))
+                    .h(m(ROW_HEIGHT))
+                    .px(m(PAD - OUTLINE))
                     .flex()
                     .items_center()
-                    .gap(px(2. * PAD))
+                    .gap(m(2. * PAD))
                     .border_1()
                     .border_color(page::outline(handle.is_focused(window)))
-                    .rounded(px(RADIUS))
+                    .rounded(m(RADIUS))
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(SURFACE_RAISED)))
                     .child(
@@ -2662,7 +2662,7 @@ impl SshPage {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(TEXT_SMALL))
+                            .text_size(m(TEXT_SMALL))
                             .child(key.kind.clone()),
                     ),
             );
@@ -2685,7 +2685,7 @@ impl SshPage {
         // the page; what belongs to a field stands in the column of the
         // fields.
         let choice = self.choice(Choice::Auth { jump }, window, cx);
-        self.push(blocks, bare_block().mt(px(PAD_SMALL)).child(choice));
+        self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(choice));
 
         match draft.auth_of(jump) {
             SshAuth::Agent => {
@@ -2698,7 +2698,7 @@ impl SshPage {
                 };
                 let help = prose(t!("ssh.auth_agent_help").into_owned())
                     .debug_selector(move || selector.into());
-                self.push(blocks, block().mt(px(PAD_SMALL)).child(help));
+                self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
             }
             SshAuth::Key => {
                 let path = Input::key_path(jump);
@@ -2727,7 +2727,7 @@ impl SshPage {
                 self.push(blocks, row);
                 if choosing == Some(jump) {
                     let keys = self.key_list(jump, window, cx);
-                    self.push(blocks, beside_labels(keys).mt(px(PAD_SMALL)));
+                    self.push(blocks, beside_labels(keys).mt(m(PAD_SMALL)));
                 }
                 let passphrase = if jump {
                     Input::JumpPassphrase
@@ -2802,7 +2802,7 @@ impl SshPage {
                 cx,
             ))
         };
-        self.push(blocks, beside_labels(row).mt(px(PAD_SMALL)));
+        self.push(blocks, beside_labels(row).mt(m(PAD_SMALL)));
     }
 
     fn switch_block(
@@ -2815,7 +2815,7 @@ impl SshPage {
     ) {
         // A switch starts at the left edge, as a choice does.
         let switch = self.switch(switch, hint, window, cx);
-        self.push(blocks, bare_block().mt(px(PAD_SMALL)).child(switch));
+        self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(switch));
     }
 
     /// The start of a group of the editor: its name on a rule.
@@ -2824,7 +2824,7 @@ impl SshPage {
         // The first group stands right under the band, as the names of the
         // columns do in the list.
         let section = if blocks.is_empty() {
-            section.mt(px(0.))
+            section.mt(m(0.))
         } else {
             section
         };
@@ -2904,11 +2904,11 @@ impl SshPage {
             div()
                 .debug_selector(|| "ssh-not-saved".into())
                 .flex_none()
-                .px(px(PAD))
-                .py(px(PAD_SMALL))
+                .px(m(PAD))
+                .py(m(PAD_SMALL))
                 .flex()
                 .items_start()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .border_b_1()
                 .border_color(rgb(LINE))
                 .text_color(rgb(TEXT))
@@ -3000,7 +3000,7 @@ impl SshPage {
 
         self.section(blocks, t!("ssh.section_shell").into_owned());
         let shell = self.choice(Choice::Shell, window, cx);
-        self.push(blocks, bare_block().mt(px(PAD_SMALL)).child(shell));
+        self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(shell));
         if draft.shell == SshShell::Own {
             self.plain_field(
                 blocks,
@@ -3041,12 +3041,12 @@ impl SshPage {
         if !page::is_wide(window) {
             let below = block()
                 .debug_selector(|| "ssh-notes".into())
-                .mt(px(3. * PAD))
+                .mt(m(3. * PAD))
                 .flex()
                 .flex_col()
-                .gap(px(PAD))
+                .gap(m(PAD))
                 .child(page::rule())
-                .children(notes.into_iter().map(|note| note.max_w(px(PROSE_WIDTH))));
+                .children(notes.into_iter().map(|note| note.max_w(m(PROSE_WIDTH))));
             self.push(blocks, below);
             return Vec::new();
         }
@@ -3076,14 +3076,14 @@ fn bare_block() -> Div {
 
 /// A block whose content keeps away from the edges of the main part.
 fn block() -> Div {
-    bare_block().px(px(PAD))
+    bare_block().px(m(PAD))
 }
 
 /// A cell of the list: as wide as its column and a row high. Its text
 /// takes as many lines as it needs, and the gutter to the next column is
 /// part of the cell.
 fn list_cell(width: f32) -> Div {
-    page::cell(width).py(px(ROW_INSET)).pr(px(INDENT))
+    page::cell(width).py(m(ROW_INSET)).pr(m(INDENT))
 }
 
 /// The names of the columns above the list. They are set as a row is set,
@@ -3097,7 +3097,7 @@ fn list_head(heads: [String; 4], columns: Columns) -> Div {
             .child(page::column_head(text))
     };
     bare_block()
-        .px(px(PAD))
+        .px(m(PAD))
         .flex()
         .flex_wrap()
         .child(head("ssh-head-name", columns.name, name))
@@ -3112,7 +3112,7 @@ fn note(title: String, text: String) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(PAD_SMALL))
+        .gap(m(PAD_SMALL))
         .child(page::note_title(title))
         .child(page::note(text))
 }
@@ -3132,9 +3132,9 @@ fn session_note(title: String) -> Div {
 /// The name of a field, in the first column of the editor.
 fn label_cell(label: String) -> Div {
     div()
-        .w(px(LABEL_COLUMN))
+        .w(m(LABEL_COLUMN))
         .flex_none()
-        .py(px(ROW_INSET))
+        .py(m(ROW_INSET))
         .child(label)
 }
 
@@ -3144,8 +3144,8 @@ fn beside_labels(content: impl IntoElement) -> Div {
     block()
         .flex()
         .items_start()
-        .gap(px(PAD))
-        .child(div().w(px(LABEL_COLUMN)).flex_none())
+        .gap(m(PAD))
+        .child(div().w(m(LABEL_COLUMN)).flex_none())
         .child(div().flex_1().min_w_0().child(content))
 }
 
@@ -3153,10 +3153,10 @@ fn beside_labels(content: impl IntoElement) -> Div {
 /// typeface of prose.
 fn prose(text: String) -> Div {
     div()
-        .max_w(px(PROSE_WIDTH))
+        .max_w(m(PROSE_WIDTH))
         .font_family(PROSE_FONT)
-        .text_size(px(PROSE_SIZE))
-        .line_height(px(PROSE_LINE))
+        .text_size(m(PROSE_SIZE))
+        .line_height(m(PROSE_LINE))
         .child(text)
 }
 
@@ -3164,16 +3164,16 @@ fn prose(text: String) -> Div {
 /// chosen one.
 fn choice_mark(on: bool) -> Div {
     div()
-        .size(px(MARK_SIZE))
+        .size(m(MARK_SIZE))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .border_1()
         .border_color(rgb(if on { TEXT } else { TEXT_MUTED }))
-        .rounded(px(RADIUS))
+        .rounded(m(RADIUS))
         .when(on, |mark| {
-            mark.child(div().size(px(MARK_SIZE - 6.)).bg(rgb(TEXT)))
+            mark.child(div().size(m(MARK_SIZE - 6.)).bg(rgb(TEXT)))
         })
 }
 
@@ -3187,22 +3187,22 @@ fn switch_mark(on: bool, available: bool) -> Div {
         (true, true) => TEXT,
     };
     let knob = div()
-        .w(px(KNOB_WIDTH))
-        .h(px(SWITCH_HEIGHT - 4.))
+        .w(m(KNOB_WIDTH))
+        .h(m(SWITCH_HEIGHT - 4.))
         .flex_none()
         .border_1()
         .border_color(rgb(colour))
         .when(on, |knob| knob.bg(rgb(colour)));
     let track = div()
-        .w(px(SWITCH_WIDTH))
-        .h(px(SWITCH_HEIGHT))
+        .w(m(SWITCH_WIDTH))
+        .h(m(SWITCH_HEIGHT))
         .flex_none()
         .p(px(1.))
         .flex()
         .items_center()
         .border_1()
         .border_color(rgb(colour))
-        .rounded(px(RADIUS));
+        .rounded(m(RADIUS));
     if on {
         track.justify_end().child(knob)
     } else {
@@ -3255,7 +3255,7 @@ impl Render for SshPage {
             .min_w_0()
             .max_w(page::main_width())
             .h_full()
-            .p(px(PAD))
+            .p(m(PAD))
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -3285,8 +3285,8 @@ impl Render for SshPage {
                 }
             }))
             .font_family(MONO_FONT)
-            .text_size(px(TEXT_SIZE))
-            .line_height(px(TEXT_LINE))
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             // The band and what is said under it stay where they are.
             .child(band)
