@@ -1270,6 +1270,25 @@ impl Workspace {
             return;
         }
         self.minimized.retain(|entry| entry.pane != id);
+        // A pane that had lost the way to its session goes, and the
+        // session does not: closing such a pane ends nothing on the host.
+        // The user is told which session runs on and where. A pane whose
+        // session another pane has taken up has no session any more: the
+        // session was handed over to that pane, and nothing is said.
+        let lost = self.ended.get(&id) == Some(&Exit::Lost);
+        if let (true, Some(session)) = (lost, self.sessions.get(&id)) {
+            let host = self
+                .pane_hosts
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| self.host.clone());
+            // What was said when the pane was cut off is said by this now.
+            if self.notice.as_deref() == Some(&*t!("notice.pane_lost")) {
+                self.notice = None;
+            }
+            self.note =
+                Some(t!("notice.session_runs_on", session = session, host = host).into_owned());
+        }
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
         self.wants_session.remove(&id);

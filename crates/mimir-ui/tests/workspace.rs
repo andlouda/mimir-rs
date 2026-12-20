@@ -3793,6 +3793,70 @@ fn a_pane_that_lost_the_way_to_its_session_stays_and_says_so(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn closing_a_pane_that_lost_its_session_says_that_the_session_runs_on(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+
+    // The user closes the pane: that ends nothing on the host.
+    setup.cx.dispatch_action(ClosePane);
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    // Nobody is left thinking the program is gone with its pane: the
+    // window names the session and the host it runs on.
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains(SESSION_ON_HOST), "{notice}");
+    assert!(notice.contains("Build box"), "{notice}");
+    // It is something to know, not something that went wrong; what the
+    // window said when the pane was cut off has made room for it.
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_pane_that_is_closed_with_its_session_says_nothing_about_a_session_that_runs_on(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+
+    // The way to the session stands: closing the pane ends the session.
+    setup.cx.dispatch_action(ClosePane);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_lost_pane_that_is_taken_up_again_says_nothing_about_a_session_left_behind(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+
+    // Enter takes the session up again: a new pane takes the place of the
+    // old one, which goes without a word about a session that runs on.
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+    setup.announce(4);
+    setup.event(Event::PaneKept {
+        pane: PaneId(4),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: true,
+    });
+    // The core closes the lost pane, as the window asked it to.
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    let notice = notice_of(&mut setup).unwrap_or_default();
+    assert!(!notice.contains(SESSION_ON_HOST), "{notice}");
+    assert!(!notice.contains("without a pane"), "{notice}");
+}
+
+#[gpui::test]
 fn a_pane_without_a_session_stays_when_nobody_says_how_it_ended(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     connect_to_build_box(&mut setup);

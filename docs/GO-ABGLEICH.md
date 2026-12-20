@@ -82,7 +82,7 @@ Verbinden:
 - [ ] Terminal `xterm-256color`; eine Anmeldung je Pane (tmux-Erkennung über dieselbe Verbindung); keine Agent-Weiterleitung, keine Kompression. Stand: `xterm-256color` ja. Anders als in der Go-Version meldet sich Mimir je Host einmal an und alle Panes teilen die Verbindung; ab dem neunten Pane kommt eine weitere Verbindung dazu, weil ein SSH-Server nur zehn Sitzungen je Verbindung erlaubt (Probe 11). Agent-Weiterleitung und Kompression schaltet Mimir nicht eigens ab; es gilt, was `ssh` und die Konfiguration des Nutzers sagen.
 - [x] Ein geteiltes SSH-Pane öffnet ein weiteres Pane desselben Profils mit eigener Sitzung. Anders als in der Go-Version ohne neue Anmeldung: Die Verbindung wird geteilt.
 - [ ] Fehlertexte, die sagen, was zu tun ist: Anmeldung abgelehnt, Host nicht erreichbar, Schlüsseldatei nicht lesbar, Hardware-Schlüssel braucht den Agenten, kein Agent erreichbar, Agent ohne Schlüssel. Ohne doppelte Vorsätze wie in der Go-Version.
-- [ ] Grenze gegen Massenstarts (Go: 40 Verbindungen in 10 s).
+- [ ] Grenze gegen Massenstarts (Go: 40 Verbindungen in 10 s). Stand 20.12.2026: anders gelöst, keine Zählgrenze. Panes eines Hosts gehen einzeln nacheinander auf ihren Weg und teilen Verbindungen (höchstens eine neue Anmeldung je acht Panes, Probe 11); eine Grenze über alle Hosts gibt es nicht.
 
 Host-Schlüssel (Weg 2):
 
@@ -102,7 +102,7 @@ Abbruch und Wiederverbinden:
 - [x] Wiederverbinden nimmt dieselbe tmux-Sitzung wieder auf (auch für lokale Sitzungen, deren tmux-Client verloren ging).
 - [x] Beim Wiederverbinden wird der Jump Host neu aufgebaut; der Seitenkanal baut nie einen eigenen Sprung. (`crates/mimir-core/tests/ssh.rs`)
 - [x] Nach einem Neustart von Mimir kommen SSH-Panes mit ihrer Sitzung zurück; Sitzungen, deren Profil es nicht mehr gibt, werden nicht geöffnet, und Mimir sagt, wie viele das sind.
-- [ ] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen. Stand: Beim Abbruch sagt Mimir, dass die Sitzung womöglich weiterläuft; beim Schließen eines solchen Panes kommt noch kein Hinweis mit dem Namen. Die Sitzung steht danach als "ohne Pane" unter ihrem Host, solange dort ein anderes Pane offen ist.
+- [x] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen und dem Host, und wie man wieder zu ihr kommt. (`crates/mimir-ui/tests/workspace.rs`)
 
 tmux auf dem Host:
 
