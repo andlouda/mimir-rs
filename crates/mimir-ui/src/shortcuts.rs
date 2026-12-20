@@ -65,6 +65,8 @@ const ALL: &[Shortcut] = &[
     shortcut("enter", "keys.sidebar_choose", Scope::Sidebar),
     shortcut("left", "keys.sidebar_fold", Scope::Sidebar),
     shortcut("right", "keys.sidebar_unfold", Scope::Sidebar),
+    shortcut("delete", "keys.sidebar_end", Scope::Sidebar),
+    shortcut("escape", "keys.sidebar_keep", Scope::Sidebar),
 ];
 
 /// Every shortcut, in the order the page lists them: what works in the

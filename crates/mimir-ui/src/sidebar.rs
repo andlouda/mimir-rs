@@ -15,6 +15,44 @@
 //!
 //! Painting and the keyboard walk the same list, [`visible_lines`], so the
 //! cursor can only be on something that is shown.
+//!
+//! # Sessions without a pane
+//!
+//! A session on a host that no pane shows is not lost: it has a line under
+//! the panes of its host, and the host says how many there are, folded or
+//! not.
+//!
+//! ```text
+//!  build              ⬚ 2     the host: the mark and the number
+//! 3    zsh                    a pane, with its digit
+//!    ⬚ runs without… 89ab     a session: mark, words, the end of its name
+//!      End the session,       the answer, only while the user has asked
+//!      its program ends       for it
+//!    ⬚ runs without… c3f0
+//! ```
+//!
+//! - **It is not a pane, and looks like none.** It has no digit and is
+//!   never the active pane. Its mark is the outline of a pane in dots,
+//!   where a pane would be; no state of an agent has that shape. Its words
+//!   say what it is, and they are the part that gives way in a narrow
+//!   sidebar: the end of the name, which tells the sessions of a host
+//!   apart, is never cut. No lamp is lit for it; nobody waits and nothing
+//!   has failed.
+//! - **Choosing it opens it.** Enter or a click asks the owner for a pane
+//!   that shows the session.
+//! - **Ending it takes two steps on purpose,** because the program in it
+//!   ends. Delete or a right click on the session puts the answer that
+//!   ends it under its line, in words that are never cut short. The cursor
+//!   stays on the session, where Enter still opens it. Only Enter or a
+//!   click on the answer itself ends the session. Everything else takes
+//!   the answer away again: Escape, a second right click, the cursor or a
+//!   click elsewhere, the keyboard leaving the sidebar, the session going
+//!   away.
+//! - **The answer is given once, and nothing moves when it is.** The owner
+//!   is asked to end the session, and the answer stays where it is, faint
+//!   and not to be chosen again, until the session leaves the list or the
+//!   user turns away. A key that is held down or a double click ends
+//!   nothing else and opens nothing.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
@@ -22,8 +60,8 @@ use std::time::Duration;
 
 use gpui::{
     actions, div, img, prelude::*, px, rgb, transparent_black, App, Context, Div, EventEmitter,
-    FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, MouseButton, ScrollHandle,
-    Stateful, Window,
+    FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, MouseButton, MouseDownEvent,
+    ScrollHandle, Stateful, Window,
 };
 use mimir_proto::PaneId;
 use rust_i18n::t;
@@ -47,6 +85,10 @@ actions!(
         Fold,
         /// Unfolds the group the cursor is on.
         Unfold,
+        /// Asks whether the session the cursor is on is to be ended.
+        AskToEnd,
+        /// Takes that question back.
+        TakeBack,
     ]
 );
 
@@ -64,6 +106,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Activate, Some(KEY_CONTEXT)),
         KeyBinding::new("left", Fold, Some(KEY_CONTEXT)),
         KeyBinding::new("right", Unfold, Some(KEY_CONTEXT)),
+        KeyBinding::new("delete", AskToEnd, Some(KEY_CONTEXT)),
+        KeyBinding::new("escape", TakeBack, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -79,6 +123,18 @@ pub struct Overview {
 pub struct HostGroup {
     pub host: String,
     pub directories: Vec<DirectoryGroup>,
+    /// The sessions on this host that run without a pane, in the order of
+    /// their names. Empty for this machine for now.
+    pub without_pane: Vec<SessionRow>,
+}
+
+/// A session on a host that no pane shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    /// The id of the SSH profile the session belongs to.
+    pub profile: String,
+    /// The name of the session on the host, e.g. "mimir-0123abcd-0123456789ab".
+    pub session: String,
 }
 
 /// The panes in one directory of a host.
@@ -133,6 +189,47 @@ pub fn lamp_text(waiting: usize) -> String {
         1 => t!("sidebar.waiting_one").into_owned(),
         count => t!("sidebar.waiting_many", count = count).into_owned(),
     }
+}
+
+/// The mark of a session that runs without a pane: the outline of a pane in
+/// dots, where a pane would be. It stands before every such session and,
+/// with their number, at their host. Like the marks of [`AgentState`] it is
+/// in the terminal's typeface.
+const WITHOUT_PANE_MARK: &str = "\u{2b1a}";
+/// How many characters of its name the line of a session shows at least.
+const TAIL: usize = 4;
+
+/// What the line of a host says about its sessions that run without a
+/// pane: their mark and how many there are. Nothing while there are none.
+pub fn without_pane_text(sessions: usize) -> Option<String> {
+    (sessions > 0).then(|| format!("{WITHOUT_PANE_MARK} {sessions}"))
+}
+
+/// The end of the name of a session, which is what its line shows of it:
+/// the names Mimir gives are long and start alike. It is as long as it
+/// takes to tell the session from the others on its host, four characters
+/// at least, and a shorter name whole.
+pub fn session_tail(session: &str, on_host: &[SessionRow]) -> String {
+    let whole = session.chars().count();
+    let mut shown = TAIL.min(whole);
+    while shown < whole
+        && on_host.iter().any(|other| {
+            other.session != session && other.session.ends_with(end_of(session, shown))
+        })
+    {
+        shown += 1;
+    }
+    end_of(session, shown).to_owned()
+}
+
+/// The last characters of a name, or all of it if it has no more.
+fn end_of(name: &str, characters: usize) -> &str {
+    let skipped = name.chars().count().saturating_sub(characters);
+    let start = name
+        .char_indices()
+        .nth(skipped)
+        .map_or(name.len(), |(start, _)| start);
+    &name[start..]
 }
 
 /// A duration in its two largest units: `7 s`, `3 min 05 s`, `1 h 02 min`.
@@ -269,16 +366,34 @@ pub enum Line {
     Agent(AgentRow),
     /// A pane whose directory is not known: it stands right under its host.
     Pane(AgentRow),
+    /// A session that runs without a pane: it stands under the panes of
+    /// its host.
+    Session {
+        session: SessionRow,
+        /// What the line shows of the name, see [`session_tail`].
+        tail: String,
+    },
+    /// The answer that ends a session, under the line of that session. It
+    /// is only in the list of a sidebar whose user has asked for it
+    /// ([`Sidebar::lines`]); [`visible_lines`] alone never has it.
+    End {
+        session: SessionRow,
+        /// Whether the answer has been given. It is given once: after that
+        /// the line is not to be chosen again, and it stays until the
+        /// session is gone or the user turns away.
+        answered: bool,
+    },
 }
 
 impl Line {
-    /// How far the line is indented: a host not at all, a directory and a
-    /// pane without one a step, a pane in a directory two.
+    /// How far the line is indented: a host not at all; a directory, a
+    /// pane without one and a session without a pane a step; a pane in a
+    /// directory and the answer under a session two.
     pub fn depth(&self) -> usize {
         match self {
             Line::Host { .. } => 0,
-            Line::Directory { .. } | Line::Pane(_) => 1,
-            Line::Agent(_) => 2,
+            Line::Directory { .. } | Line::Pane(_) | Line::Session { .. } => 1,
+            Line::Agent(_) | Line::End { .. } => 2,
         }
     }
 
@@ -291,13 +406,15 @@ impl Line {
                 path: path.clone(),
             },
             Line::Agent(agent) | Line::Pane(agent) => Target::Pane(agent.pane),
+            Line::Session { session, .. } => Target::Session(session.clone()),
+            Line::End { session, .. } => Target::End(session.clone()),
         }
     }
 }
 
-/// What the cursor can be on, and what a click or Enter acts on. Groups and
-/// panes are named, not counted, so that the cursor stays with its line when
-/// the list changes around it.
+/// What the cursor can be on, and what a click or Enter acts on. Groups,
+/// panes and sessions are named, not counted, so that the cursor stays with
+/// its line when the list changes around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// The lamp row. Only while it is lit.
@@ -308,11 +425,17 @@ pub enum Target {
         path: String,
     },
     Pane(PaneId),
+    /// A session that runs without a pane. Choosing it opens it.
+    Session(SessionRow),
+    /// The answer under a session the user has asked to end. Choosing it
+    /// ends the session.
+    End(SessionRow),
 }
 
 /// The lines that are shown, top to bottom: every host, under it its
 /// directories unless the host is folded, under each directory its agents
-/// unless the directory is folded.
+/// unless the directory is folded, and after the directories of a host its
+/// sessions that run without a pane.
 pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
     let mut lines = Vec::new();
     for host in &overview.hosts {
@@ -344,6 +467,12 @@ pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
             }
             lines.extend(directory.rows.iter().cloned().map(Line::Agent));
         }
+        // Under the panes, whatever their directories: a session without a
+        // pane is in none of them as far as the sidebar knows.
+        lines.extend(host.without_pane.iter().map(|session| Line::Session {
+            session: session.clone(),
+            tail: session_tail(&session.session, &host.without_pane),
+        }));
     }
     lines
 }
@@ -374,6 +503,10 @@ pub enum SidebarEvent {
     SshRequested,
     /// The user wants the page with the log.
     AuditRequested,
+    /// The user wants a pane for this session.
+    SessionOpenRequested { profile: String, session: String },
+    /// The user wants this session ended, and has said so twice.
+    SessionEndRequested { profile: String, session: String },
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
@@ -382,6 +515,9 @@ const MINIMIZED_MARK: &str = "\u{2581}";
 const NAME: &str = "Mimir";
 /// How large the mark is drawn in its row, in pixels.
 const LOGO_SIZE: f32 = 16.;
+/// From where a line with a mark starts to where its words start: the mark
+/// is one cell wide.
+const MARK_STEP: f32 = INDENT / 2. + PAD_SMALL;
 
 /// The mark of Mimir, as it is built into the program: the rune with the
 /// cursor stroke, taken over from the Go version.
@@ -424,6 +560,13 @@ pub struct Sidebar {
     /// What the cursor was put on last. Where the cursor is follows from it
     /// in [`Sidebar::cursor`]: the thing may be gone or folded away.
     cursor: Option<Target>,
+    /// The session the user has asked to end: the answer that ends it
+    /// stands under its line. The question is open only while the cursor
+    /// is on that session or on the answer.
+    asked: Option<SessionRow>,
+    /// Whether the answer to that question has been given, and the owner
+    /// asked to end the session.
+    answered: bool,
     /// Whether the sidebar had the keyboard in the last frame.
     had_keyboard: bool,
     /// How wide the sidebar is, in pixels.
@@ -443,6 +586,8 @@ impl Sidebar {
             folded: Folded::default(),
             active: None,
             cursor: None,
+            asked: None,
+            answered: false,
             had_keyboard: false,
             width: SIDEBAR_WIDTH,
             scroll: ScrollHandle::new(),
@@ -456,6 +601,8 @@ impl Sidebar {
         // nothing in it is new.
         if self.overview != overview {
             self.overview = overview;
+            // A session that is gone takes the question about it along.
+            self.settle_question();
             cx.notify();
         }
     }
@@ -502,6 +649,8 @@ impl Sidebar {
         if self.active != pane {
             self.active = pane;
             self.cursor = None;
+            // The cursor has left the session a question was about.
+            self.drop_question();
             cx.notify();
         }
     }
@@ -510,9 +659,33 @@ impl Sidebar {
         self.active
     }
 
-    /// The lines of the list as they are shown now.
+    /// The lines of the list as they are shown now: those of the overview,
+    /// and under a session the user has asked to end the answer that ends
+    /// it.
     pub fn lines(&self) -> Vec<Line> {
-        visible_lines(&self.overview, &self.folded)
+        let mut lines = visible_lines(&self.overview, &self.folded);
+        if let Some(asked) = &self.asked {
+            let line = lines
+                .iter()
+                .position(|line| matches!(line, Line::Session { session, .. } if session == asked));
+            if let Some(line) = line {
+                let answer = Line::End {
+                    session: asked.clone(),
+                    answered: self.answered,
+                };
+                lines.insert(line + 1, answer);
+            }
+        }
+        lines
+    }
+
+    /// How many sessions on a host run without a pane.
+    fn sessions_on(&self, host: &str) -> usize {
+        self.overview
+            .hosts
+            .iter()
+            .find(|group| group.host == host)
+            .map_or(0, |group| group.without_pane.len())
     }
 
     /// What the cursor is on. It is only shown while the sidebar has the
@@ -562,11 +735,17 @@ impl Sidebar {
     /// Puts the cursor on something and brings its line into view. The lamp
     /// row is always in view.
     fn put_cursor(&mut self, target: Target, cx: &mut Context<Self>) {
-        let line = self.lines().iter().position(|line| line.target() == target);
+        self.cursor = Some(target);
+        // First: an answer the cursor has left is no line any more, and the
+        // lines below it move up.
+        self.settle_question();
+        let line = self
+            .lines()
+            .iter()
+            .position(|line| Some(line.target()) == self.cursor);
         if let Some(line) = line {
             self.scroll.scroll_to_item(line);
         }
-        self.cursor = Some(target);
         cx.notify();
     }
 
@@ -589,16 +768,43 @@ impl Sidebar {
     }
 
     /// Does what a line is there for: the lamp leads to the inbox, an agent
-    /// to its pane, a group folds or unfolds.
+    /// to its pane, a group folds or unfolds, a session without a pane is
+    /// opened, and the answer under a session ends it.
     fn activate(&mut self, target: Target, cx: &mut Context<Self>) {
         // A click comes from a listener as old as the last frame; what it
-        // was on may be gone, and a dark lamp does nothing.
+        // was on may be gone, and a dark lamp does nothing. An answer is
+        // only a stop while its question is open.
         if !self.stops().contains(&target) {
             return;
         }
         match &target {
             Target::Lamp => cx.emit(SidebarEvent::InboxRequested),
             Target::Pane(pane) => cx.emit(SidebarEvent::PaneChosen(*pane)),
+            Target::Session(session) => {
+                cx.emit(SidebarEvent::SessionOpenRequested {
+                    profile: session.profile.clone(),
+                    session: session.session.clone(),
+                });
+                // Whoever opens a session does not want it ended.
+                self.drop_question();
+                cx.notify();
+            }
+            Target::End(session) => {
+                // The answer is given once. A key that is held down or the
+                // second click of a double click says nothing more.
+                if self.answered {
+                    return;
+                }
+                cx.emit(SidebarEvent::SessionEndRequested {
+                    profile: session.profile.clone(),
+                    session: session.session.clone(),
+                });
+                // The answer stays where it is, and the cursor with it,
+                // until the owner takes the session out of the list:
+                // nothing moves at the moment something ends.
+                self.answered = true;
+                cx.notify();
+            }
             Target::Host(_) | Target::Directory { .. } => {
                 let folded = self.is_folded(&target);
                 self.set_folded(&target, !folded, cx);
@@ -610,21 +816,23 @@ impl Sidebar {
         match target {
             Target::Host(host) => self.folded.host(host),
             Target::Directory { host, path } => self.folded.directory(host, path),
-            Target::Lamp | Target::Pane(_) => false,
+            Target::Lamp | Target::Pane(_) | Target::Session(_) | Target::End(_) => false,
         }
     }
 
-    /// Folds or unfolds a group. The lamp and the line of an agent have
-    /// nothing to fold.
+    /// Folds or unfolds a group. The lamp, the line of an agent and the
+    /// line of a session have nothing to fold.
     fn set_folded(&mut self, target: &Target, folded: bool, cx: &mut Context<Self>) {
         match target {
             Target::Host(host) => self.folded.set_host(host, folded),
             Target::Directory { host, path } => self.folded.set_directory(host, path, folded),
-            Target::Lamp | Target::Pane(_) => return,
+            Target::Lamp | Target::Pane(_) | Target::Session(_) | Target::End(_) => return,
         }
         // The cursor stays on the group, also if it was only there because
         // it had not been put anywhere yet.
         self.cursor = Some(target.clone());
+        // On a group it is on no session.
+        self.drop_question();
         cx.notify();
     }
 
@@ -632,7 +840,75 @@ impl Sidebar {
     fn clicked(&mut self, target: Target, cx: &mut Context<Self>) {
         self.cursor = Some(target.clone());
         self.activate(target, cx);
+        // A click elsewhere has left the question behind.
+        self.settle_question();
         cx.notify();
+    }
+
+    /// Asks whether a session is to be ended: the answer that ends it
+    /// comes to stand under its line. Nothing ends here.
+    fn ask_to_end(&mut self, session: SessionRow, cx: &mut Context<Self>) {
+        let target = Target::Session(session.clone());
+        // A press comes from a listener as old as the last frame; the
+        // session may be gone or folded away.
+        if !self.stops().contains(&target) {
+            return;
+        }
+        // The cursor is on the session and never on the answer from the
+        // start: Enter still opens the session, and ending it takes a step
+        // on purpose.
+        self.cursor = Some(target);
+        self.asked = Some(session);
+        // Asked anew, an answer that was given can be given again.
+        self.answered = false;
+        // The answer has to be read before it is given: it comes into view.
+        let answer = self
+            .lines()
+            .iter()
+            .position(|line| matches!(line, Line::End { .. }));
+        if let Some(answer) = answer {
+            self.scroll.scroll_to_item(answer);
+        }
+        cx.notify();
+    }
+
+    /// The right button went down on a session: that asks whether it is to
+    /// be ended, and takes the question back if it was open.
+    fn right_clicked(&mut self, session: SessionRow, cx: &mut Context<Self>) {
+        if self.asked.as_ref() == Some(&session) {
+            self.drop_question();
+            cx.notify();
+        } else {
+            self.ask_to_end(session, cx);
+        }
+    }
+
+    /// Takes the question back: its answer leaves the list. A cursor that
+    /// was on the answer goes back to the session.
+    fn drop_question(&mut self) {
+        self.answered = false;
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        if matches!(&self.cursor, Some(Target::End(session)) if *session == asked) {
+            self.cursor = Some(Target::Session(asked));
+        }
+    }
+
+    /// Takes the question back if the cursor has left it. A question is
+    /// open as long as the cursor is on its session or on its answer, and
+    /// they are shown.
+    fn settle_question(&mut self) {
+        let Some(asked) = &self.asked else {
+            return;
+        };
+        let on_it = matches!(
+            self.cursor(),
+            Some(Target::Session(session) | Target::End(session)) if session == *asked
+        );
+        if !on_it {
+            self.drop_question();
+        }
     }
 
     fn move_up(&mut self, _: &MoveUp, _window: &mut Window, cx: &mut Context<Self>) {
@@ -659,6 +935,19 @@ impl Sidebar {
         if let Some(cursor) = self.cursor() {
             self.set_folded(&cursor, false, cx);
         }
+    }
+
+    fn ask_cursor(&mut self, _: &AskToEnd, _window: &mut Window, cx: &mut Context<Self>) {
+        // Only a session can be asked to end. On its answer the question
+        // is open already, and a key that is held down changes nothing.
+        if let Some(Target::Session(session)) = self.cursor() {
+            self.ask_to_end(session, cx);
+        }
+    }
+
+    fn take_back(&mut self, _: &TakeBack, _window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_question();
+        cx.notify();
     }
 
     /// The first row: a lit tile across the row while someone waits, a dark
@@ -741,11 +1030,13 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let left = PAD - OUTLINE + INDENT * line.depth() as f32;
+        // An answer that is given is not to be chosen again: it does not
+        // answer the pointer either.
+        let given = matches!(line, Line::End { answered: true, .. });
         // The id lets the line repaint when the pointer comes or goes.
         let row = div()
             .id(("sidebar-line", index))
             .debug_selector(move || format!("sidebar-line-{index}"))
-            .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
             .justify_between()
@@ -754,7 +1045,21 @@ impl Sidebar {
             .overflow_hidden()
             .border_1()
             .border_color(outline(on_cursor))
-            .hover(|style| style.bg(rgb(SURFACE_RAISED)));
+            .when(!given, |row| {
+                row.hover(|style| style.bg(rgb(SURFACE_RAISED)))
+            });
+        let row = match line {
+            // What ends a program is never cut short: this line is as high
+            // as its words need, and a row at least.
+            Line::End { .. } => row
+                .min_h(px(ROW_HEIGHT))
+                .py(px((ROW_HEIGHT - TEXT_LINE) / 2. - OUTLINE)),
+            Line::Host { .. }
+            | Line::Directory { .. }
+            | Line::Agent(_)
+            | Line::Pane(_)
+            | Line::Session { .. } => row.h(px(ROW_HEIGHT)),
+        };
         match line {
             Line::Host {
                 host: name,
@@ -776,13 +1081,23 @@ impl Sidebar {
                     // Directories differ at the end of their paths, so a
                     // path that does not fit is cut at its start.
                     Line::Directory { .. } => name.text_ellipsis_start(),
-                    Line::Host { .. } | Line::Agent(_) | Line::Pane(_) => name.text_ellipsis(),
+                    Line::Host { .. }
+                    | Line::Agent(_)
+                    | Line::Pane(_)
+                    | Line::Session { .. }
+                    | Line::End { .. } => name.text_ellipsis(),
+                };
+                // Only a host has sessions of its own.
+                let sessions = if let Line::Host { host, .. } = line {
+                    self.sessions_on(host)
+                } else {
+                    0
                 };
                 let target = line.target();
                 row.pl(px(left))
                     .text_color(rgb(TEXT_MUTED))
                     .child(name)
-                    .children(folded_mark(*folded, *tally))
+                    .children(group_marks(index, sessions, *folded, *tally))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| this.clicked(target.clone(), cx)),
@@ -820,6 +1135,96 @@ impl Sidebar {
                             // does not stop at the sidebar on the way.
                             window.prevent_default();
                             this.clicked(Target::Pane(pane), cx);
+                        }),
+                    )
+            }
+            Line::Session { session, tail } => {
+                let asked = self.asked.as_ref() == Some(session);
+                let chosen = line.target();
+                let session = session.clone();
+                row.pl(px(left))
+                    .text_color(rgb(TEXT_MUTED))
+                    // The session a question is about is picked out, so
+                    // that the answer under it is read with it.
+                    .when(asked, |row| row.bg(rgb(SURFACE_RAISED)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(PAD_SMALL))
+                            // The mark is made of dots: in the brighter
+                            // text it weighs as much as the words.
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(INDENT / 2.))
+                                    .text_color(rgb(TEXT))
+                                    .child(WITHOUT_PANE_MARK),
+                            )
+                            // The words are the same in every such line:
+                            // where the room is short, they give way.
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(t!("sidebar.without_pane").into_owned()),
+                            ),
+                    )
+                    // The end of the name tells the sessions apart and is
+                    // never cut short.
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(TEXT_SMALL))
+                            .child(tail.clone()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // The owner opens a pane and gives it the
+                            // keyboard; it does not stop at the sidebar on
+                            // the way.
+                            window.prevent_default();
+                            // The second click of a double click is no
+                            // second wish.
+                            if event.click_count <= 1 {
+                                this.clicked(chosen.clone(), cx);
+                            }
+                        }),
+                    )
+                    // The keyboard comes to the sidebar with this press:
+                    // the question is open while it stays, and Escape
+                    // takes it back.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.right_clicked(session.clone(), cx);
+                        }),
+                    )
+            }
+            Line::End { answered, .. } => {
+                let answer = line.target();
+                // The answer starts under the words of its session, behind
+                // the mark. It is in the brighter text, because here
+                // something is decided, and faint once it is.
+                row.pl(px(left - INDENT + MARK_STEP))
+                    .text_color(rgb(if *answered { TEXT_FAINT } else { TEXT }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(t!("sidebar.end_session").into_owned()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            // The second click of a double click is no
+                            // second wish.
+                            if event.click_count <= 1 {
+                                this.clicked(answer.clone(), cx);
+                            }
                         }),
                     )
             }
@@ -927,6 +1332,35 @@ fn folded_mark(folded: bool, tally: Tally) -> Option<Div> {
     })
 }
 
+/// What stands at the right end of the line of a group. For a host that is
+/// first the number of its sessions that run without a pane, whether the
+/// host is folded or not, so that folding hides none of them; then what
+/// [`folded_mark`] says.
+fn group_marks(index: usize, without_pane: usize, folded: bool, tally: Tally) -> Option<Div> {
+    let sessions = without_pane_text(without_pane).map(|text| {
+        div()
+            .debug_selector(move || format!("sidebar-line-{index}-without-pane-{without_pane}"))
+            .flex_none()
+            .whitespace_nowrap()
+            // As bright as the mark in the lines of the sessions. It is no
+            // lamp: nobody waits, and nothing has failed.
+            .text_color(rgb(TEXT))
+            .child(text)
+    });
+    match (sessions, folded_mark(folded, tally)) {
+        (None, folded) => folded,
+        (sessions, folded) => Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(PAD))
+                .children(sessions)
+                .children(folded),
+        ),
+    }
+}
+
 impl Focusable for Sidebar {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -935,9 +1369,15 @@ impl Focusable for Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_keyboard = self.focus_handle.is_focused(window);
+        if !has_keyboard {
+            // A question is open only while the keys come here. Who has
+            // gone elsewhere has not said yes, and the answer that ends a
+            // session must not lie in wait for a stray click.
+            self.drop_question();
+        }
         let waiting = waiting_count(&self.overview);
         let lines = self.lines();
-        let has_keyboard = self.focus_handle.is_focused(window);
         // The cursor is only to be seen while the keys come here.
         let cursor = if has_keyboard {
             self.cursor_among(&stops_of(waiting > 0, &lines))
@@ -979,6 +1419,13 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::activate_cursor))
             .on_action(cx.listener(Self::fold_cursor))
             .on_action(cx.listener(Self::unfold_cursor))
+            .on_action(cx.listener(Self::ask_cursor))
+            // Escape is taken only while there is a question to take back.
+            // Otherwise it goes on to whoever else listens for it, such as
+            // the workspace that gives up a drag.
+            .when(self.asked.is_some(), |sidebar| {
+                sidebar.on_action(cx.listener(Self::take_back))
+            })
             .bg(rgb(SURFACE))
             .border_r_1()
             .border_color(rgb(LINE))

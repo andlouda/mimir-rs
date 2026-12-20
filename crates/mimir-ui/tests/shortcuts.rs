@@ -77,7 +77,7 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_and_of_the_sidebar() {
     );
     assert_eq!(
         keys_in(Scope::Sidebar),
-        ["up", "down", "enter", "left", "right"]
+        ["up", "down", "enter", "left", "right", "delete", "escape"]
     );
 }
 

@@ -1,5 +1,6 @@
 //! The sidebar: agents by host and directory, the lamp that says who waits,
-//! folding, and the keyboard in the list.
+//! folding, the keyboard in the list, and the sessions that run without a
+//! pane.
 //!
 //! What the sidebar paints is read from the frame: a lit lamp, the picked-out
 //! line and the outline of the cursor are rectangles in a colour of the
@@ -11,13 +12,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    point, px, Bounds, Entity, Focusable, Hsla, Modifiers, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualContext, VisualTestContext,
+    point, px, Bounds, Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent, Pixels,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
 use mimir_proto::PaneId;
 use mimir_ui::sidebar::{
-    self, format_duration, lamp_text, visible_lines, waiting_count, AgentRow, DirectoryGroup,
-    Folded, HostGroup, Line, Overview, Sidebar, SidebarEvent, Tally, Target, ToolCall,
+    self, format_duration, lamp_text, session_tail, visible_lines, waiting_count,
+    without_pane_text, AgentRow, DirectoryGroup, Folded, HostGroup, Line, Overview, SessionRow,
+    Sidebar, SidebarEvent, Tally, Target, ToolCall,
 };
 use mimir_ui::theme::{AgentKind, AgentState, FAILED, SURFACE_RAISED, TEXT, WAITING};
 
@@ -82,6 +84,7 @@ fn overview() -> Overview {
                         rows: vec![shell(3, "zsh")],
                     },
                 ],
+                without_pane: Vec::new(),
             },
             HostGroup {
                 host: "build".into(),
@@ -89,6 +92,7 @@ fn overview() -> Overview {
                     path: "/srv/app".into(),
                     rows: vec![agent(4, "release", AgentState::Working)],
                 }],
+                without_pane: Vec::new(),
             },
         ],
     }
@@ -122,6 +126,7 @@ fn long_overview(panes: u64) -> Overview {
                     .map(|pane| agent(pane, &format!("worktree-{pane}"), AgentState::Done))
                     .collect(),
             }],
+            without_pane: Vec::new(),
         }],
     }
 }
@@ -141,16 +146,80 @@ fn pane(pane: u64) -> Target {
     Target::Pane(PaneId(pane))
 }
 
+/// The SSH profile the sessions of these tests belong to.
+const PROFILE: &str = "0123abcd";
+/// Two sessions on a host as Mimir names them, in the order of their names.
+const FIRST: &str = "mimir-0123abcd-0123456789ab";
+const SECOND: &str = "mimir-0123abcd-fedcba98c3f0";
+
+/// A session on a host that no pane shows.
+fn session(name: &str) -> SessionRow {
+    SessionRow {
+        profile: PROFILE.into(),
+        session: name.into(),
+    }
+}
+
+// The overview with two sessions on the second host that no pane shows.
+// Their lines follow the panes of that host:
+//
+//   6  build
+//   7    /srv/app
+//   8      release        pane 4, works
+//   9    session 89ab     runs without a pane
+//  10    session c3f0     runs without a pane
+fn with_sessions() -> Overview {
+    let mut overview = overview();
+    overview.hosts[1].without_pane = vec![session(FIRST), session(SECOND)];
+    overview
+}
+
+/// The line of a session that runs without a pane.
+fn lost(name: &str) -> Target {
+    Target::Session(session(name))
+}
+
+/// The answer that ends a session, under its line.
+fn answer(name: &str) -> Target {
+    Target::End(session(name))
+}
+
+fn open_requested(name: &str) -> SidebarEvent {
+    SidebarEvent::SessionOpenRequested {
+        profile: PROFILE.into(),
+        session: name.into(),
+    }
+}
+
+fn end_requested(name: &str) -> SidebarEvent {
+    SidebarEvent::SessionEndRequested {
+        profile: PROFILE.into(),
+        session: name.into(),
+    }
+}
+
+/// The lines of an overview with nothing folded and nothing asked.
+fn open_list(overview: &Overview) -> Vec<String> {
+    listing(&visible_lines(overview, &Folded::default()))
+}
+
 /// The lines as text, indented by their depth, so that a list reads in a
-/// test the way it reads in the sidebar.
+/// test the way it reads in the sidebar. A session without a pane is
+/// written with the end of its name, as its row shows it, and the answer
+/// that ends a session as "end", or as "end, said" once it is given.
 fn listing(lines: &[Line]) -> Vec<String> {
     lines
         .iter()
         .map(|line| {
             let (name, folded) = match line {
-                Line::Host { host, folded, .. } => (host.as_str(), *folded),
-                Line::Directory { path, folded, .. } => (path.as_str(), *folded),
-                Line::Agent(row) | Line::Pane(row) => (row.label.as_str(), false),
+                Line::Host { host, folded, .. } => (host.clone(), *folded),
+                Line::Directory { path, folded, .. } => (path.clone(), *folded),
+                Line::Agent(row) | Line::Pane(row) => (row.label.clone(), false),
+                Line::Session { tail, .. } => (format!("session {tail}"), false),
+                Line::End { answered, .. } => {
+                    let name = if *answered { "end, said" } else { "end" };
+                    (name.to_owned(), false)
+                }
             };
             let indent = "  ".repeat(line.depth());
             let folded = if folded { " [folded]" } else { "" };
@@ -215,6 +284,7 @@ fn panes_whose_directory_is_not_known_stand_under_their_host_without_a_line_for_
                     rows: vec![shell(3, "zsh")],
                 },
             ],
+            without_pane: Vec::new(),
         }],
     };
 
@@ -451,6 +521,63 @@ fn click(cx: &mut VisualTestContext, row: Bounds<Pixels>) {
 fn click_line(cx: &mut VisualTestContext, index: usize) {
     let row = line_row(cx, index);
     click(cx, row);
+}
+
+fn right_click_line(cx: &mut VisualTestContext, index: usize) {
+    let position = line_row(cx, index).center();
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+}
+
+/// The second press of a double click on a row.
+fn press_again(cx: &mut VisualTestContext, row: Bounds<Pixels>) {
+    cx.simulate_event(MouseDownEvent {
+        position: row.center(),
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+}
+
+/// Gives the keyboard to the sidebar and moves the cursor down by so many
+/// stops, one at least, from where it starts.
+fn go_down(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext, stops: usize) {
+    cx.focus(sidebar);
+    let presses = vec!["down"; stops].join(" ");
+    cx.simulate_keystrokes(&presses);
+}
+
+/// Whether the list holds the answer that ends a session.
+fn offered(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> bool {
+    sidebar.read_with(cx, |sidebar, _| {
+        sidebar
+            .lines()
+            .iter()
+            .any(|line| matches!(line, Line::End { .. }))
+    })
+}
+
+/// Where something with a name of its own was painted, if it was.
+fn named(cx: &mut VisualTestContext, name: String) -> Option<Bounds<Pixels>> {
+    // `debug_bounds` wants a name that lives as long as the program.
+    let selector: &'static str = Box::leak(name.into_boxed_str());
+    cx.debug_bounds(selector)
+}
+
+/// Where the line of a host says that so many of its sessions run without
+/// a pane, if it says so.
+fn count_at(cx: &mut VisualTestContext, line: usize, count: usize) -> Option<Bounds<Pixels>> {
+    named(cx, format!("sidebar-line-{line}-without-pane-{count}"))
+}
+
+/// Whether one thing was painted inside another, but for rounding.
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let slack = px(1.);
+    inner.left() >= outer.left() - slack
+        && inner.top() >= outer.top() - slack
+        && inner.right() <= outer.right() + slack
+        && inner.bottom() <= outer.bottom() + slack
 }
 
 /// Every rectangle of the frame in a colour of the theme, as a background
@@ -1066,6 +1193,7 @@ fn a_minimised_pane_is_marked_and_a_click_away(cx: &mut TestAppContext) {
                 path: String::new(),
                 rows: vec![shell(1, "Shell"), away],
             }],
+            without_pane: Vec::new(),
         }],
     };
     let (_sidebar, cx, events) = open(cx, overview);
@@ -1146,6 +1274,7 @@ fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext
                     numbered(3, "late", None),
                 ],
             }],
+            without_pane: Vec::new(),
         }],
     };
     let (_sidebar, cx, _events) = open(cx, overview);
@@ -1198,4 +1327,845 @@ fn the_way_to_the_log_stands_between_ai_and_the_settings(cx: &mut TestAppContext
 
     click(cx, log);
     assert_eq!(*events.borrow(), [SidebarEvent::AuditRequested]);
+}
+
+// Sessions that run without a pane. In `with_sessions` they are the lines 9
+// and 10, under the one pane of the host "build".
+
+#[test]
+fn sessions_without_a_pane_are_listed_under_their_host_after_its_panes() {
+    let lines = visible_lines(&with_sessions(), &Folded::default());
+
+    assert_eq!(
+        listing(&lines),
+        [
+            "pi5",
+            "  ~/mimir",
+            "    main",
+            "    fix-paste",
+            "  ~/notes",
+            "    zsh",
+            "build",
+            "  /srv/app",
+            "    release",
+            "  session 89ab",
+            "  session c3f0",
+        ]
+    );
+    assert_eq!(
+        lines[9],
+        Line::Session {
+            session: session(FIRST),
+            tail: "89ab".into(),
+        }
+    );
+    // Such a line stands for its session, not for a pane.
+    assert_eq!(lines[9].target(), lost(FIRST));
+    assert_eq!(lines[10].target(), lost(SECOND));
+}
+
+#[test]
+fn such_sessions_follow_panes_without_a_directory_and_stand_on_a_host_without_panes() {
+    let overview = Overview {
+        hosts: vec![
+            HostGroup {
+                host: "pi5".into(),
+                directories: vec![DirectoryGroup {
+                    path: String::new(),
+                    rows: vec![shell(1, "Shell"), shell(2, "vim")],
+                }],
+                without_pane: vec![session(FIRST)],
+            },
+            HostGroup {
+                host: "build".into(),
+                directories: Vec::new(),
+                without_pane: vec![session(SECOND)],
+            },
+        ],
+    };
+
+    assert_eq!(
+        open_list(&overview),
+        [
+            "pi5",
+            "  Shell",
+            "  vim",
+            "  session 89ab",
+            "build",
+            "  session c3f0",
+        ]
+    );
+}
+
+#[test]
+fn a_folded_host_hides_its_sessions_and_a_folded_directory_does_not() {
+    let mut folded = Folded::default();
+    folded.set_directory("build", "/srv/app", true);
+    assert_eq!(
+        listing(&visible_lines(&with_sessions(), &folded))[6..],
+        [
+            "build",
+            "  /srv/app [folded]",
+            "  session 89ab",
+            "  session c3f0",
+        ]
+    );
+
+    folded.set_host("build", true);
+    assert_eq!(
+        listing(&visible_lines(&with_sessions(), &folded))[6..],
+        ["build [folded]"]
+    );
+}
+
+#[test]
+fn a_session_is_told_from_the_others_on_its_host_by_the_end_of_its_name() {
+    let on_host = [session(FIRST), session(SECOND)];
+    assert_eq!(session_tail(FIRST, &on_host), "89ab");
+    assert_eq!(session_tail(SECOND, &on_host), "c3f0");
+
+    // Two that end alike show as much as tells them apart.
+    let alike = [
+        session("mimir-0123abcd-00000a89ab"),
+        session("mimir-0123abcd-00000b89ab"),
+    ];
+    assert_eq!(session_tail("mimir-0123abcd-00000a89ab", &alike), "a89ab");
+    assert_eq!(session_tail("mimir-0123abcd-00000b89ab", &alike), "b89ab");
+
+    // A short name is shown whole, and a longer one that ends like it shows
+    // one character more.
+    let short = [session("ab"), session("work"), session("homework")];
+    assert_eq!(session_tail("ab", &short), "ab");
+    assert_eq!(session_tail("work", &short), "work");
+    assert_eq!(session_tail("homework", &short), "ework");
+
+    // Characters are counted, not bytes.
+    assert_eq!(session_tail("büro-äöüß", &[session("büro-äöüß")]), "äöüß");
+
+    // The same name under two profiles cannot be told apart by its end,
+    // and the end does not grow for it.
+    let twice = [
+        session(FIRST),
+        SessionRow {
+            profile: "89abcdef".into(),
+            session: FIRST.into(),
+        },
+    ];
+    assert_eq!(session_tail(FIRST, &twice), "89ab");
+}
+
+#[test]
+fn a_host_says_how_many_of_its_sessions_run_without_a_pane() {
+    assert_eq!(without_pane_text(0), None, "with none, nothing is said");
+    // The mark of the lines below, and the number.
+    assert_eq!(without_pane_text(1).as_deref(), Some("\u{2b1a} 1"));
+    assert_eq!(without_pane_text(12).as_deref(), Some("\u{2b1a} 12"));
+}
+
+#[test]
+fn the_texts_about_sessions_without_a_pane_exist_in_german_and_english() {
+    let text = mimir_ui::text;
+
+    assert_eq!(text("sidebar.without_pane", "de"), "ohne Pane");
+    assert_eq!(text("sidebar.without_pane", "en"), "no pane");
+    assert_eq!(
+        text("sidebar.end_session", "de"),
+        "Sitzung beenden, ihr Programm endet"
+    );
+    assert_eq!(
+        text("sidebar.end_session", "en"),
+        "End the session, its program ends"
+    );
+    // What the two keys do, for the list of shortcuts.
+    assert_eq!(
+        text("keys.sidebar_end", "de"),
+        "Beenden einer Sitzung ohne Pane anbieten, wie mit einem Rechtsklick"
+    );
+    assert_eq!(
+        text("keys.sidebar_end", "en"),
+        "Offer to end a session without a pane, as a right click does"
+    );
+    assert_eq!(
+        text("keys.sidebar_keep", "de"),
+        "Angebot zurücknehmen, die Sitzung läuft weiter"
+    );
+    assert_eq!(
+        text("keys.sidebar_keep", "en"),
+        "Take the offer back, the session runs on"
+    );
+}
+
+#[gpui::test]
+fn the_count_stands_at_the_host_folded_and_unfolded_and_only_where_there_are_such_sessions(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, with_sessions());
+    let host_line = line_row(cx, 6);
+
+    let count = count_at(cx, 6, 2).expect("the host says that two sessions run without a pane");
+    assert!(inside(count, host_line));
+    assert!(
+        count_at(cx, 0, 0).is_none(),
+        "with none, nothing is said at a host"
+    );
+
+    // Folded, the sessions are hidden and their number is not.
+    click(cx, host_line);
+    assert_eq!(shown(&sidebar, cx)[6..], ["build [folded]"]);
+    let count = count_at(cx, 6, 2).expect("the folded host still says so");
+    assert!(inside(count, host_line));
+
+    // The number follows the sessions.
+    let mut one_left = with_sessions();
+    one_left.hosts[1].without_pane.pop();
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(one_left, cx));
+    assert!(count_at(cx, 6, 2).is_none());
+    assert!(count_at(cx, 6, 1).is_some());
+
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview(), cx));
+    assert!(count_at(cx, 6, 1).is_none());
+    assert!(count_at(cx, 6, 0).is_none(), "with none, nothing is said");
+}
+
+#[gpui::test]
+fn the_count_of_a_folded_host_stands_beside_its_lamp_and_is_none_itself(cx: &mut TestAppContext) {
+    let waiting = with_state(with_sessions(), 4, AgentState::Waiting);
+    let (_sidebar, cx, _events) = open(cx, waiting);
+    click_line(cx, 6);
+    let host_line = line_row(cx, 6);
+
+    assert!(lit(cx, WAITING, host_line), "the agent that waits");
+    let count = count_at(cx, 6, 2).expect("and the sessions without a pane");
+    assert!(inside(count, host_line));
+    assert!(!lit(cx, WAITING, count));
+    assert!(!lit(cx, FAILED, count));
+}
+
+#[gpui::test]
+fn a_session_without_a_pane_is_no_pane(cx: &mut TestAppContext) {
+    // Every pane has a digit, as the workspace gives them out.
+    let mut overview = with_sessions();
+    let panes = overview
+        .hosts
+        .iter_mut()
+        .flat_map(|host| &mut host.directories)
+        .flat_map(|directory| &mut directory.rows);
+    for (place, row) in panes.enumerate() {
+        row.digit = u8::try_from(place + 1).ok();
+    }
+    let (sidebar, cx, events) = open(cx, overview.clone());
+    let rows = [line_row(cx, 9), line_row(cx, 10)];
+
+    // No digit stands in its line.
+    assert!(
+        named(cx, "sidebar-digit-4".to_owned()).is_some(),
+        "the panes have their digits"
+    );
+    for digit in 1..=9 {
+        let Some(mark) = named(cx, format!("sidebar-digit-{digit}")) else {
+            continue;
+        };
+        for row in rows {
+            assert!(
+                mark.bottom() <= row.top() + px(1.) || mark.top() >= row.bottom() - px(1.),
+                "digit {digit} stands in the line of a session"
+            );
+        }
+    }
+
+    // It lights no lamp, and it is not counted among the panes of its host.
+    for row in rows {
+        assert!(!lit(cx, WAITING, row));
+        assert!(!lit(cx, FAILED, row));
+    }
+    assert_eq!(waiting_count(&overview), 0);
+    let host_line = sidebar.read_with(cx, |sidebar, _| sidebar.lines()[6].clone());
+    assert_eq!(
+        host_line,
+        Line::Host {
+            host: "build".into(),
+            folded: false,
+            tally: Tally {
+                rows: 1,
+                waiting: 0,
+                failed: 0,
+            },
+        }
+    );
+
+    // It is never the active pane, whichever pane has the keyboard.
+    for pane in 1..=4 {
+        sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(PaneId(pane)), cx));
+        for row in rows {
+            assert!(!covered(cx, SURFACE_RAISED, row));
+        }
+    }
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn a_click_on_a_session_without_a_pane_asks_for_a_pane_that_shows_it(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+
+    click_line(cx, 9);
+
+    assert_eq!(*events.borrow(), [open_requested(FIRST)]);
+    assert!(
+        !has_keyboard(&sidebar, cx),
+        "the owner gives the keyboard to the new pane, it does not stop here"
+    );
+
+    click_line(cx, 10);
+    assert_eq!(
+        *events.borrow(),
+        [open_requested(FIRST), open_requested(SECOND)]
+    );
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+}
+
+#[gpui::test]
+fn enter_on_a_session_without_a_pane_asks_for_a_pane_that_shows_it(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+
+    go_down(&sidebar, cx, 9);
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(*events.borrow(), [open_requested(FIRST)]);
+
+    // The last session holds the cursor like any last line.
+    cx.simulate_keystrokes("down down");
+    assert_eq!(cursor(&sidebar, cx), Some(lost(SECOND)));
+    // And there is nothing to fold on it.
+    cx.simulate_keystrokes("left right");
+    assert_eq!(cursor(&sidebar, cx), Some(lost(SECOND)));
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+}
+
+#[gpui::test]
+fn the_second_click_of_a_double_click_is_no_second_wish(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    let row = line_row(cx, 9);
+
+    click(cx, row);
+    press_again(cx, row);
+    assert_eq!(*events.borrow(), [open_requested(FIRST)]);
+
+    // On the answer the second press says nothing more either, and no
+    // other line has come under the pointer.
+    right_click_line(cx, 9);
+    let answer_row = line_row(cx, 10);
+    click(cx, answer_row);
+    press_again(cx, answer_row);
+    assert_eq!(
+        *events.borrow(),
+        [open_requested(FIRST), end_requested(FIRST)]
+    );
+    assert_eq!(line_row(cx, 10), answer_row);
+    assert_eq!(
+        shown(&sidebar, cx)[9..],
+        ["  session 89ab", "    end, said", "  session c3f0"]
+    );
+}
+
+#[gpui::test]
+fn a_pane_beside_such_sessions_behaves_as_before(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+
+    click_line(cx, 8);
+    assert_eq!(*events.borrow(), [SidebarEvent::PaneChosen(PaneId(4))]);
+    assert!(!has_keyboard(&sidebar, cx));
+
+    // The cursor starts on the active pane, Enter chooses it, and the keys
+    // and the button that offer to end a session offer nothing on it.
+    sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(PaneId(4)), cx));
+    cx.focus(&sidebar);
+    assert_eq!(cursor(&sidebar, cx), Some(pane(4)));
+    cx.simulate_keystrokes("delete enter");
+    right_click_line(cx, 8);
+    assert_eq!(
+        *events.borrow(),
+        [
+            SidebarEvent::PaneChosen(PaneId(4)),
+            SidebarEvent::PaneChosen(PaneId(4))
+        ]
+    );
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+
+    // Its directory is above it, the sessions are below.
+    cx.simulate_keystrokes("up");
+    assert_eq!(cursor(&sidebar, cx), Some(directory("build", "/srv/app")));
+    cx.simulate_keystrokes("down down");
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+}
+
+#[gpui::test]
+fn delete_on_a_session_offers_to_end_it_and_ends_nothing(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+
+    cx.simulate_keystrokes("delete");
+
+    // The answer that ends the session stands under it. The cursor stays
+    // on the session.
+    let offer = ["    release", "  session 89ab", "    end", "  session c3f0"];
+    assert_eq!(shown(&sidebar, cx)[8..], offer);
+    let under = sidebar.read_with(cx, |sidebar, _| sidebar.lines()[10].target());
+    assert_eq!(under, answer(FIRST));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+    assert_eq!(*events.borrow(), []);
+
+    // A key that is held down asks no second time and answers nothing.
+    cx.simulate_keystrokes("delete delete delete");
+    assert_eq!(shown(&sidebar, cx)[8..], offer);
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+    assert_eq!(*events.borrow(), []);
+
+    // Enter on the session still opens it, and that takes the offer back.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [open_requested(FIRST)]);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+}
+
+#[gpui::test]
+fn the_keyboard_alone_ends_a_session_in_two_steps(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+
+    cx.simulate_keystrokes("delete down");
+    assert_eq!(cursor(&sidebar, cx), Some(answer(FIRST)));
+    assert_eq!(
+        *events.borrow(),
+        [],
+        "the cursor on the answer is no answer yet"
+    );
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+    // The answer is given. It stays where it is, and the cursor on it, so
+    // that nothing moves at the moment something ends.
+    let said = ["  session 89ab", "    end, said", "  session c3f0"];
+    assert_eq!(shown(&sidebar, cx)[9..], said);
+    assert_eq!(cursor(&sidebar, cx), Some(answer(FIRST)));
+
+    // It is given once: a key that is held down ends nothing else and
+    // opens nothing.
+    cx.simulate_keystrokes("enter enter enter");
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+    assert_eq!(shown(&sidebar, cx)[9..], said);
+
+    // The owner takes the session out of the list when it has ended, and
+    // the answer goes with it.
+    let mut ended = with_sessions();
+    ended.hosts[1].without_pane.remove(0);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(ended.clone(), cx));
+    assert_eq!(shown(&sidebar, cx), open_list(&ended));
+    assert_eq!(cursor(&sidebar, cx), Some(host("pi5")));
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+}
+
+#[gpui::test]
+fn the_pointer_alone_ends_a_session_in_two_steps(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+
+    right_click_line(cx, 9);
+    assert_eq!(
+        shown(&sidebar, cx)[9..],
+        ["  session 89ab", "    end", "  session c3f0"]
+    );
+    assert_eq!(*events.borrow(), [], "the offer ends nothing");
+    assert!(
+        has_keyboard(&sidebar, cx),
+        "the offer stands while the keyboard is here, and Escape takes it back"
+    );
+
+    click_line(cx, 10);
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+    // The answer is given and stays under the pointer; another click on it
+    // says nothing more.
+    let said = ["  session 89ab", "    end, said", "  session c3f0"];
+    assert_eq!(shown(&sidebar, cx)[9..], said);
+    click_line(cx, 10);
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+    assert_eq!(shown(&sidebar, cx)[9..], said);
+
+    // The owner takes the session out of the list when it has ended.
+    let mut ended = with_sessions();
+    ended.hosts[1].without_pane.remove(0);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(ended.clone(), cx));
+    assert_eq!(shown(&sidebar, cx), open_list(&ended));
+}
+
+#[gpui::test]
+fn an_answer_that_is_given_can_be_taken_away_or_asked_for_anew(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+    cx.simulate_keystrokes("delete down enter");
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+
+    // Escape takes it away like one that was not given.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+
+    // The session is still there, so its end may have failed. Asked anew,
+    // the answer can be given again, on purpose.
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        shown(&sidebar, cx)[9..],
+        ["  session 89ab", "    end", "  session c3f0"]
+    );
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        *events.borrow(),
+        [end_requested(FIRST), end_requested(FIRST)]
+    );
+
+    // From a given answer back on the session, Delete asks anew as well.
+    cx.simulate_keystrokes("up delete");
+    assert_eq!(
+        shown(&sidebar, cx)[9..],
+        ["  session 89ab", "    end", "  session c3f0"]
+    );
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+
+    // And a second right click on the session takes a given answer away.
+    cx.simulate_keystrokes("down enter");
+    right_click_line(cx, 9);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(
+        *events.borrow(),
+        [
+            end_requested(FIRST),
+            end_requested(FIRST),
+            end_requested(FIRST)
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_given_answer_does_not_answer_the_pointer(cx: &mut TestAppContext) {
+    let (_sidebar, cx, events) = open(cx, with_sessions());
+    right_click_line(cx, 9);
+    let answer_row = line_row(cx, 10);
+
+    // Before it is given it is picked out under the pointer, like every
+    // line that can be chosen.
+    cx.simulate_mouse_move(answer_row.center(), None, Modifiers::none());
+    assert!(covered(cx, SURFACE_RAISED, answer_row));
+
+    click(cx, answer_row);
+
+    assert_eq!(*events.borrow(), [end_requested(FIRST)]);
+    assert_eq!(line_row(cx, 10), answer_row);
+    assert!(!covered(cx, SURFACE_RAISED, answer_row));
+}
+
+#[gpui::test]
+fn escape_takes_the_offer_back(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+
+    cx.simulate_keystrokes("delete escape");
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+
+    // From the answer as well; the cursor goes back to the session.
+    cx.simulate_keystrokes("delete down escape");
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+
+    // With nothing offered, Escape changes nothing here.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+    assert!(has_keyboard(&sidebar, cx));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn moving_the_cursor_away_takes_the_offer_back(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+
+    cx.simulate_keystrokes("delete up");
+    assert_eq!(cursor(&sidebar, cx), Some(pane(4)));
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+
+    // The offer stands while the cursor goes between the session and its
+    // answer.
+    cx.simulate_keystrokes("down delete down up down");
+    assert_eq!(cursor(&sidebar, cx), Some(answer(FIRST)));
+    assert!(offered(&sidebar, cx));
+
+    // Past the answer it is gone, and Enter on the next line is no answer.
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&sidebar, cx), Some(lost(SECOND)));
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [open_requested(SECOND)]);
+}
+
+#[gpui::test]
+fn a_click_on_another_line_takes_the_offer_back(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+
+    // On a pane: the pane is chosen and nothing is ended.
+    right_click_line(cx, 9);
+    click_line(cx, 8);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+
+    // On the session itself: it is opened, as without the offer.
+    right_click_line(cx, 9);
+    click_line(cx, 9);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+
+    // On the other session, which stands below the answer.
+    right_click_line(cx, 9);
+    click_line(cx, 11);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+
+    assert_eq!(
+        *events.borrow(),
+        [
+            SidebarEvent::PaneChosen(PaneId(4)),
+            open_requested(FIRST),
+            open_requested(SECOND)
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_second_right_click_takes_the_offer_back_and_one_on_another_session_moves_it(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+
+    right_click_line(cx, 9);
+    right_click_line(cx, 9);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+
+    right_click_line(cx, 9);
+    // The other session stands below the answer.
+    right_click_line(cx, 11);
+    assert_eq!(
+        shown(&sidebar, cx)[9..],
+        ["  session 89ab", "  session c3f0", "    end"]
+    );
+    let under = sidebar.read_with(cx, |sidebar, _| sidebar.lines()[11].target());
+    assert_eq!(under, answer(SECOND));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(SECOND)));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn folding_the_host_takes_the_offer_back(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    right_click_line(cx, 9);
+    assert!(offered(&sidebar, cx));
+
+    click_line(cx, 6);
+    assert_eq!(shown(&sidebar, cx)[6..], ["build [folded]"]);
+
+    // Unfolded again, the sessions are back and the offer is not.
+    click_line(cx, 6);
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn the_offer_is_taken_back_when_the_keyboard_leaves_the_sidebar(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+    cx.simulate_keystrokes("delete down");
+    assert_eq!(cursor(&sidebar, cx), Some(answer(FIRST)));
+
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!offered(&sidebar, cx));
+
+    // Back in the sidebar the cursor is on the session, not on an answer
+    // nobody sees, and Enter opens the session.
+    cx.focus(&sidebar);
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [open_requested(FIRST)]);
+}
+
+#[gpui::test]
+fn the_offer_is_taken_back_when_another_pane_gets_the_keyboard(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+    cx.simulate_keystrokes("delete");
+    assert!(offered(&sidebar, cx));
+
+    sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(PaneId(1)), cx));
+
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(cursor(&sidebar, cx), Some(pane(1)));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn the_offer_goes_with_its_session_and_does_not_come_back_with_it(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+    cx.simulate_keystrokes("delete down");
+
+    // A new overview that still has the session leaves the offer and the
+    // cursor where they are.
+    let moved_on = with_state(with_sessions(), 4, AgentState::Done);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(moved_on, cx));
+    assert!(offered(&sidebar, cx));
+    assert_eq!(cursor(&sidebar, cx), Some(answer(FIRST)));
+
+    // The session is gone, ended from somewhere else: so is the offer.
+    let mut without = with_sessions();
+    without.hosts[1].without_pane.remove(0);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(without.clone(), cx));
+    assert_eq!(shown(&sidebar, cx), open_list(&without));
+
+    // A session of that name that comes back is not asked about, and the
+    // cursor is on the session, not on an answer.
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(with_sessions(), cx));
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn nothing_but_a_session_can_be_asked_to_end(cx: &mut TestAppContext) {
+    let waiting = with_state(with_sessions(), 2, AgentState::Waiting);
+    let (sidebar, cx, events) = open(cx, waiting.clone());
+    cx.focus(&sidebar);
+
+    // The lamp, then the nine lines above the sessions: hosts, directories
+    // and panes.
+    for _ in 0..10 {
+        cx.simulate_keystrokes("delete");
+        assert_eq!(shown(&sidebar, cx), open_list(&waiting));
+        cx.simulate_keystrokes("down");
+    }
+    assert_eq!(
+        cursor(&sidebar, cx),
+        Some(lost(FIRST)),
+        "every stop above the sessions was tried"
+    );
+
+    // A right click offers nothing there either, and does nothing else.
+    for line in [0, 1, 3, 6, 8] {
+        right_click_line(cx, line);
+        assert_eq!(shown(&sidebar, cx), open_list(&waiting));
+    }
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn delete_and_escape_do_nothing_while_the_keyboard_is_elsewhere(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_sessions());
+    // A click on a session puts the cursor there and leaves the keyboard
+    // where it was.
+    click_line(cx, 9);
+    assert!(!has_keyboard(&sidebar, cx));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+
+    cx.simulate_keystrokes("delete down enter escape");
+
+    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    assert_eq!(*events.borrow(), [open_requested(FIRST)]);
+}
+
+#[gpui::test]
+fn the_cursor_stays_with_its_session_when_the_list_changes_around_it(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 10);
+    assert_eq!(cursor(&sidebar, cx), Some(lost(SECOND)));
+
+    // A directory goes away above, and another session comes before it.
+    let mut next = with_sessions();
+    next.hosts[0].directories.pop();
+    next.hosts[1]
+        .without_pane
+        .insert(0, session("mimir-0123abcd-000000000000"));
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(next, cx));
+    assert_eq!(cursor(&sidebar, cx), Some(lost(SECOND)));
+
+    // Its session is gone: the cursor is at the top again.
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview(), cx));
+    assert_eq!(cursor(&sidebar, cx), Some(host("pi5")));
+}
+
+#[gpui::test]
+fn the_answer_stands_under_its_session_and_the_session_is_picked_out(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, with_sessions());
+    go_down(&sidebar, cx, 9);
+    let session_row = line_row(cx, 9);
+    assert!(!covered(cx, SURFACE_RAISED, session_row));
+
+    cx.simulate_keystrokes("delete");
+
+    let answer_row = line_row(cx, 10);
+    let other = line_row(cx, 11);
+    assert_eq!(
+        line_row(cx, 9),
+        session_row,
+        "the session stays in its place"
+    );
+    assert!(near(answer_row.top(), session_row.bottom()));
+    assert!(
+        answer_row.size.height >= px(mimir_ui::theme::ROW_HEIGHT),
+        "the answer takes the lines its words need: {answer_row:?}"
+    );
+    assert!(
+        near(other.top(), answer_row.bottom()),
+        "and the list goes on below them"
+    );
+
+    // The session the offer is about is picked out. Nothing lights a lamp
+    // for it: the two lamps mean something else.
+    assert!(covered(cx, SURFACE_RAISED, session_row));
+    assert!(!covered(cx, SURFACE_RAISED, other));
+    for row in [session_row, answer_row] {
+        assert!(!lit(cx, WAITING, row));
+        assert!(!lit(cx, FAILED, row));
+    }
+
+    // The cursor is outlined on the session, and on the answer once it is
+    // put there.
+    assert!(covered(cx, TEXT, session_row));
+    assert!(!covered(cx, TEXT, answer_row));
+    cx.simulate_keystrokes("down");
+    assert!(covered(cx, TEXT, answer_row));
+    assert!(!covered(cx, TEXT, session_row));
+}
+
+#[gpui::test]
+fn the_answer_comes_into_view_under_a_session_at_the_end_of_the_room(cx: &mut TestAppContext) {
+    // The session is the last line of a list longer than the window: line
+    // 82, under the eighty panes.
+    let mut long = long_overview(80);
+    long.hosts[0].without_pane = vec![session(FIRST)];
+    let (sidebar, cx, _events) = open(cx, long);
+    cx.focus(&sidebar);
+    let presses = vec!["down"; 90].join(" ");
+    cx.simulate_keystrokes(&presses);
+    assert_eq!(cursor(&sidebar, cx), Some(lost(FIRST)));
+
+    cx.simulate_keystrokes("delete");
+
+    // The answer has to be read before it is given: it is between the lamp
+    // and the rows at the bottom, not below the edge of the list.
+    let answer_row = line_row(cx, 83);
+    let lamp = lamp_row(cx);
+    let below = cx
+        .debug_bounds("sidebar-ssh")
+        .expect("the first row under the list");
+    assert!(
+        answer_row.top() >= lamp.bottom() - px(1.) && answer_row.bottom() <= below.top() + px(1.),
+        "the answer is in view: {answer_row:?} between {lamp:?} and {below:?}"
+    );
+    let session_row = line_row(cx, 82);
+    assert!(
+        session_row.top() >= lamp.bottom() - px(1.),
+        "and so is its session: {session_row:?}"
+    );
 }

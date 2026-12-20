@@ -111,7 +111,8 @@ tmux auf dem Host:
 - [x] Sitzungsnamen nach festem Muster je Profil (`mimir-<Profil>-<zufällig>`), beendet wird immer mit genauem Ziel (`=name`). Anders als in der Go-Version liegen Mimirs Sitzungen auf einem eigenen tmux-Server des Hosts (`tmux -L mimir`): Die Sitzungen des Nutzers sind dort gar nicht, also auch nicht zu verwechseln.
 - [x] Pane schließen beendet die Sitzung; Mimir beenden, Abbruch und Minimieren lassen sie laufen.
 - [x] Nach einem Neustart von Mimir sind die Panes der Hosts wieder da, am alten Platz und in ihrer Sitzung (in der Go-Version über die Sitzungsliste des Fensters; im Neubau merkt sich der Kern jede Sitzung als einzelnen Eintrag). Eine Sitzung, die der Host inzwischen verloren hat, kommt als "neu gestartet" zurück.
-- [ ] Sitzungen je Host auflisten (Befehl, Zustand "im Pane", "anderswo verbunden", "ohne Pane", Verzeichnis, Alter, fremde Sitzungen nur lesend); zeigen, öffnen, alle ohne Pane öffnen, beenden mit zweitem Klick.
+- [x] Sitzungen ohne Pane je Host in der Sidebar: öffnen, beenden mit zweitem Schritt. Anders als in der Go-Version stehen dort nur Mimirs eigene Sitzungen des Profils (eigener tmux-Server), keine fremden.
+- [ ] Zu einer Sitzung ohne Pane auch Befehl, Verzeichnis und Alter zeigen; "anderswo verbunden" erkennen; alle ohne Pane auf einmal öffnen; Hosts ohne offenes Pane.
 - [ ] Verlauf nach einer Breitenänderung: im Neubau durch den Steuermodus von tmux gelöst (anders).
 - [ ] Anordnung und Namen der Panes auf dem Host merken (tmux-Option `@mimir-pane`, streng geprüft: höchstens 1500 Bytes, Name 80 Zeichen, Tiefe 24), wenn im Profil eingeschaltet.
 

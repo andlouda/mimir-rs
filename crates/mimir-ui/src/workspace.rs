@@ -29,7 +29,9 @@ use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
-use crate::sidebar::{self, AgentRow, DirectoryGroup, HostGroup, Overview, Sidebar, SidebarEvent};
+use crate::sidebar::{
+    self, AgentRow, DirectoryGroup, HostGroup, Overview, SessionRow, Sidebar, SidebarEvent,
+};
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
 use crate::startup::Persistence;
@@ -383,6 +385,11 @@ pub struct Workspace {
     pane_profiles: HashMap<PaneId, String>,
     /// The panes for which a way back to their session is being asked for.
     coming_back: HashSet<PaneId>,
+    /// The sessions of each profile on its host, as the core found them
+    /// last over the connection that stands: with and without a pane.
+    host_sessions: HashMap<String, Vec<String>>,
+    /// The sessions for which a pane is being asked for.
+    opening: HashSet<String>,
     /// The panes that are kept in a session on their host.
     kept: HashSet<PaneId>,
     /// The panes that take up a session an earlier run left, until the
@@ -461,6 +468,8 @@ impl Workspace {
             wants_session: HashSet::new(),
             pane_profiles: HashMap::new(),
             coming_back: HashSet::new(),
+            host_sessions: HashMap::new(),
+            opening: HashSet::new(),
             kept: HashSet::new(),
             taken_up: HashSet::new(),
             restarted: HashSet::new(),
@@ -890,6 +899,11 @@ impl Workspace {
                 // The layout names a pane by its session: with the name the
                 // next run finds the place of this one.
                 self.sessions.insert(pane, name);
+                // The connection stands now: the host can say which other
+                // sessions of the profile it has.
+                if let Some(profile) = self.pane_profiles.get(&pane).cloned() {
+                    self.look_at_host(profile, window, cx);
+                }
                 // A pane that was to come back to its program and found
                 // the session gone has a new one. Nobody is to take that
                 // for what ran before.
@@ -1135,7 +1149,16 @@ impl Workspace {
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
         self.wants_session.remove(&id);
-        self.pane_profiles.remove(&id);
+        // A pane of a host that goes may leave its session behind, or have
+        // taken it along: the host says which.
+        if let Some(profile) = self.pane_profiles.remove(&id) {
+            if self.pane_profiles.values().any(|other| *other == profile) {
+                self.look_at_host(profile, window, cx);
+            } else {
+                // No pane of the profile is left to list anything under.
+                self.host_sessions.remove(&profile);
+            }
+        }
         self.coming_back.remove(&id);
         self.kept.remove(&id);
         self.taken_up.remove(&id);
@@ -1571,6 +1594,7 @@ impl Workspace {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
+                this.opening.remove(&name);
                 match response {
                     Response::PaneOpened { pane } => {
                         // A pane that was isolated in the last run is
@@ -1998,12 +2022,14 @@ impl Workspace {
                         }
                     })
                     .collect();
+                let without_pane = self.sessions_without_pane(&host);
                 HostGroup {
                     host,
                     directories: vec![DirectoryGroup {
                         path: String::new(),
                         rows,
                     }],
+                    without_pane,
                 }
             })
             .collect();
@@ -2033,7 +2059,124 @@ impl Workspace {
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::SshRequested => self.show_ssh(window, cx),
             SidebarEvent::AuditRequested => self.show_audit(window, cx),
+            SidebarEvent::SessionOpenRequested { profile, session } => {
+                self.open_session(profile.clone(), session.clone(), window, cx);
+            }
+            SidebarEvent::SessionEndRequested { profile, session } => {
+                self.end_session(profile.clone(), session.clone(), window, cx);
+            }
         }
+    }
+
+    /// The sessions on the host of this name that no pane shows: what the
+    /// core found there for the profiles of the host's panes, without the
+    /// sessions that have a pane or are getting one.
+    fn sessions_without_pane(&self, host: &str) -> Vec<SessionRow> {
+        let mut profiles: Vec<&String> = self
+            .pane_profiles
+            .iter()
+            .filter(|(pane, _)| self.pane_hosts.get(pane).is_some_and(|name| name == host))
+            .map(|(_, profile)| profile)
+            .collect();
+        profiles.sort_unstable();
+        profiles.dedup();
+        let mut rows: Vec<SessionRow> = profiles
+            .into_iter()
+            .flat_map(|profile| {
+                let found = self.host_sessions.get(profile).into_iter().flatten();
+                found.map(move |session| SessionRow {
+                    profile: profile.clone(),
+                    session: session.clone(),
+                })
+            })
+            .filter(|row| {
+                !self.opening.contains(&row.session)
+                    && !self.sessions.values().any(|shown| *shown == row.session)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.session.cmp(&b.session));
+        rows
+    }
+
+    /// Asks the core which sessions of a profile are on its host. It
+    /// answers over the connection that stands and makes none; without one
+    /// nothing is known about the host, and nothing is listed.
+    fn look_at_host(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::ListSessionsOnHost {
+            profile: profile.clone(),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                match response {
+                    Response::SessionsOnHost {
+                        connected: true,
+                        sessions,
+                    } => {
+                        this.host_sessions.insert(profile, sessions);
+                    }
+                    _ => {
+                        this.host_sessions.remove(&profile);
+                    }
+                }
+                this.update_sidebar(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a pane for a session on a host that has none. Asked for
+    /// again while the pane is on its way, nothing more happens.
+    fn open_session(
+        &mut self,
+        profile: String,
+        session: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.sessions.values().any(|name| *name == session);
+        if shown || !self.opening.insert(session.clone()) {
+            return;
+        }
+        // What the sidebar calls the host: the panes of the profile say.
+        let label = self
+            .pane_profiles
+            .iter()
+            .find(|(_, known)| **known == profile)
+            .and_then(|(pane, _)| self.pane_hosts.get(pane).cloned())
+            .unwrap_or_default();
+        let left = mimir_proto::HostSession { profile, session };
+        self.take_up(left, label, window, cx);
+        self.update_sidebar(cx);
+    }
+
+    /// Ends a session on a host, and the program in it. The user has said
+    /// so twice in the sidebar.
+    fn end_session(
+        &mut self,
+        profile: String,
+        session: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let response = self.client.send(Request::EndHostSession {
+            profile: profile.clone(),
+            session,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Response::Error { message, .. } = response {
+                    this.notice =
+                        Some(t!("notice.session_not_ended", reason = message).into_owned());
+                }
+                // Whatever came of it, the host says what is there now.
+                this.look_at_host(profile, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
