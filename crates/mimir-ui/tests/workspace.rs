@@ -3979,6 +3979,92 @@ fn a_pane_without_a_session_that_has_ended_says_how_it_ended_instead(cx: &mut Te
     assert!(!label.contains("no session"), "{label}");
 }
 
+#[gpui::test]
+fn splitting_a_pane_on_a_host_opens_another_pane_on_that_host_beside_it(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+    setup.core.take();
+    let before = setup.shape();
+
+    // Whoever splits a pane wants more room for the same work, on the same
+    // machine.
+    setup.cx.dispatch_action(SplitRight);
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: None,
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(4);
+    // It stands at the right of the pane that was split, and the sidebar
+    // has it under the same host.
+    // (A row takes the new pane into itself, right behind the one that was
+    // split.)
+    assert_eq!(setup.shape(), before.replace('3', "3 4"));
+    let hosts: Vec<(String, usize)> = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview();
+        overview
+            .hosts
+            .iter()
+            .map(|group| {
+                let panes = group.directories.iter().map(|d| d.rows.len()).sum();
+                (group.host.clone(), panes)
+            })
+            .collect()
+    });
+    assert!(
+        hosts
+            .iter()
+            .any(|(host, panes)| host.contains("Build box") && *panes == 2),
+        "{hosts:?}"
+    );
+    // Its profile asks for a session: nothing is claimed while it connects,
+    // and the next split from it goes to the host as well.
+    assert!(!label_of(&mut setup, 4).contains("no session"));
+    setup.cx.dispatch_action(SplitDown);
+    assert!(matches!(
+        setup.core.take().as_slice(),
+        [Request::OpenSshPane { session: None, .. }]
+    ));
+}
+
+#[gpui::test]
+fn splitting_a_pane_without_a_session_gives_a_pane_that_says_so_too(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_without_a_session(&mut setup);
+
+    setup.cx.dispatch_action(SplitRight);
+    setup.announce(4);
+
+    assert!(label_of(&mut setup, 4).contains("no session"));
+}
+
+#[gpui::test]
+fn splitting_a_pane_of_this_machine_stays_on_this_machine(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    // The keyboard goes back to a local pane.
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+    setup.core.take();
+
+    setup.cx.dispatch_action(SplitRight);
+
+    let asked = setup.core.take();
+    assert!(
+        matches!(asked.as_slice(), [Request::OpenPane { .. }]),
+        "{asked:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The window as the gate of the control interface sees it. The gate has
 // decided already; the window carries out and never widens.

@@ -80,7 +80,7 @@ Verbinden:
 - [ ] Weg 1, System-OpenSSH im PTY (Schlüssel, Agent, Hardware-Schlüssel, `~/.ssh/config`); Passphrase und Host-Schlüssel fragt `ssh` im Pane ab. Weg 2, eingebaute Bibliothek, für Profile mit gespeichertem Passwort. Stand: Weg 1 ist gebaut und geprüft; Weg 2 fehlt.
 - [x] Zeitgrenzen wie in der Go-Version: Verbindungsaufbau 10 s, Lebenszeichen alle 15 s (minimiert alle 30 s), ohne Antwort nach 10 s gilt die Verbindung als abgebrochen. Im Neubau über `ssh` selbst: `ConnectTimeout=10`, `ServerAliveInterval=15`, `ServerAliveCountMax=2`, also Abbruch nach 30 s ohne Antwort (die Go-Version: 10 s); für minimierte Panes gilt dasselbe wie für sichtbare.
 - [ ] Terminal `xterm-256color`; eine Anmeldung je Pane (tmux-Erkennung über dieselbe Verbindung); keine Agent-Weiterleitung, keine Kompression. Stand: `xterm-256color` ja. Anders als in der Go-Version meldet sich Mimir je Host einmal an, alle Panes teilen die Verbindung. Agent-Weiterleitung und Kompression schaltet Mimir nicht eigens ab; es gilt, was `ssh` und die Konfiguration des Nutzers sagen.
-- [ ] Ein geteiltes SSH-Pane öffnet eine neue Verbindung zum selben Profil mit eigener Sitzung. Stand: Teilen öffnet ein lokales Pane; ein zweites Pane desselben Hosts gibt es über die Seite "SSH".
+- [x] Ein geteiltes SSH-Pane öffnet ein weiteres Pane desselben Profils mit eigener Sitzung. Anders als in der Go-Version ohne neue Anmeldung: Die Verbindung wird geteilt.
 - [ ] Fehlertexte, die sagen, was zu tun ist: Anmeldung abgelehnt, Host nicht erreichbar, Schlüsseldatei nicht lesbar, Hardware-Schlüssel braucht den Agenten, kein Agent erreichbar, Agent ohne Schlüssel. Ohne doppelte Vorsätze wie in der Go-Version.
 - [ ] Grenze gegen Massenstarts (Go: 40 Verbindungen in 10 s).
 

@@ -983,7 +983,77 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_pane_for(placement, None, window, cx);
+        // A pane beside one on a host is a pane on that host: whoever
+        // splits a pane wants more room for the same work.
+        let host = placement.and_then(|(beside, _)| {
+            let profile = self.pane_profiles.get(&beside)?.clone();
+            let label = self.pane_hosts.get(&beside)?.clone();
+            Some((beside, profile, label))
+        });
+        match host {
+            Some((beside, profile, label)) => {
+                self.open_beside_on_host(beside, placement, profile, label, window, cx);
+            }
+            None => self.open_pane_for(placement, None, window, cx),
+        }
+    }
+
+    /// Asks the core for another pane on the host of `beside`, for the
+    /// same profile. It gets a session of its own if the profile asks for
+    /// sessions, and no second login: the connection is shared.
+    fn open_beside_on_host(
+        &mut self,
+        beside: PaneId,
+        placement: Option<(PaneId, Edge)>,
+        profile: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // What the profile asks for; if the window does not have the
+        // profile, what holds for the pane that is split.
+        let wants_session = self
+            .profiles
+            .iter()
+            .find(|known| known.id == profile)
+            .map_or_else(|| !self.no_session.contains(&beside), |known| known.tmux);
+        let response = self.client.send(Request::OpenSshPane {
+            profile: profile.clone(),
+            session: None,
+            columns: FIRST_COLUMNS,
+            rows: FIRST_ROWS,
+        });
+        self.awaited += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.awaited = this.awaited.saturating_sub(1);
+                match response {
+                    Response::PaneOpened { pane } => {
+                        this.pane_hosts.insert(pane, label);
+                        this.pane_profiles.insert(pane, profile);
+                        let not_kept = this.not_kept.remove(&pane);
+                        if wants_session {
+                            this.wants_session.insert(pane);
+                            if not_kept {
+                                this.say_not_kept(pane);
+                            }
+                        } else {
+                            this.no_session.insert(pane);
+                        }
+                        this.place(pane, placement, cx);
+                        this.update_sidebar(cx);
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                    }
+                    _ => {}
+                }
+                this.arrange_as_saved(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The same, and `opened` hears which pane it became, or that none
