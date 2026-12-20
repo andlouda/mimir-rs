@@ -22,11 +22,15 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::ssh_page::SshView;
+use mimir_ui::vault_page::{KeptRow, VaultView};
 use mimir_ui::workspace::{
     self, Ask, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane,
     SplitDown, SplitRight, ToggleIsolation, ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane,
     DROP_ZONE,
 };
+
+/// The master password of the fake core's vault. It is nobody's.
+const MASTER: &str = "not-a-real-master-password";
 
 #[derive(Default)]
 struct FakeCore {
@@ -58,8 +62,9 @@ struct FakeCore {
     ending_fails: RefCell<Option<String>>,
     /// Whether the answer to a pane on a host never comes.
     host_pane_hangs: Cell<bool>,
-    /// Whether the vault of the core is open; a vault nobody set is closed.
-    vault_open: Cell<bool>,
+    /// How the vault of the core stands; one nobody said anything about is
+    /// locked.
+    vault: Cell<Option<VaultStatus>>,
     /// The secrets of profiles the vault keeps.
     kept: RefCell<Vec<KeptSecret>>,
     /// What the core finds in the file of the old Mimir: the profiles it
@@ -70,6 +75,10 @@ struct FakeCore {
 impl FakeCore {
     /// The requests since the last call, without the resizes that every
     /// repaint may add.
+    fn vault_status(&self) -> VaultStatus {
+        self.vault.get().unwrap_or(VaultStatus::Locked)
+    }
+
     fn take(&self) -> Vec<Request> {
         self.requests
             .borrow_mut()
@@ -160,14 +169,32 @@ impl CoreClient for FakeCore {
                 keys: self.keys.borrow().clone(),
             },
             Request::Vault {} => Response::Vault {
-                status: if self.vault_open.get() {
-                    VaultStatus::Unlocked
-                } else {
-                    VaultStatus::Locked
-                },
+                status: self.vault_status(),
                 kept: self.kept.borrow().clone(),
             },
-            Request::StoreSecret { profile, slot, .. } if self.vault_open.get() => {
+            Request::SetUpVault { .. } if self.vault_status() == VaultStatus::NotSetUp => {
+                self.vault.set(Some(VaultStatus::Unlocked));
+                Response::Done
+            }
+            Request::SetUpVault { .. } => Response::Error {
+                code: ErrorCode::Invalid,
+                message: "the vault is set up already".into(),
+            },
+            Request::UnlockVault { master } if master.expose() == MASTER => {
+                self.vault.set(Some(VaultStatus::Unlocked));
+                Response::Done
+            }
+            Request::UnlockVault { .. } => Response::Error {
+                code: ErrorCode::WrongSecret,
+                message: "this is not the master password of the vault".into(),
+            },
+            Request::LockVault {} => {
+                self.vault.set(Some(VaultStatus::Locked));
+                Response::Done
+            }
+            Request::StoreSecret { profile, slot, .. }
+                if self.vault_status() == VaultStatus::Unlocked =>
+            {
                 self.kept.borrow_mut().push(KeptSecret {
                     profile: profile.clone(),
                     slot: *slot,
@@ -3000,7 +3027,7 @@ fn type_a_profile_with_a_password(setup: &mut Setup, password: &str) {
 #[gpui::test]
 fn a_password_typed_for_a_profile_goes_into_the_open_vault(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    setup.core.vault_open.set(true);
+    setup.core.vault.set(Some(VaultStatus::Unlocked));
     type_a_profile_with_a_password(&mut setup, "not-a-real-password");
 
     setup.cx.simulate_keystrokes("enter");
@@ -3065,7 +3092,7 @@ fn with_the_vault_closed_a_typed_password_is_not_kept_and_the_window_says_so(
 #[gpui::test]
 fn a_profile_saved_without_a_typed_secret_asks_the_vault_for_nothing(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    setup.core.vault_open.set(true);
+    setup.core.vault.set(Some(VaultStatus::Unlocked));
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
     press(&mut setup, "ssh-new");
     type_into_ssh_field(&mut setup, "host", "lab.example.org");
@@ -3125,6 +3152,236 @@ fn a_kept_secret_is_named_at_its_profile_and_forgotten_when_the_user_says_so(
     // The vault was asked again, and nothing is left to forget.
     assert!(setup.cx.debug_bounds("ssh-forget").is_none());
     assert_eq!(notice_of(&mut setup), None);
+}
+
+/// What the page "Vault" shows; `None` while it is not shown.
+fn vault_view(setup: &mut Setup) -> Option<VaultView> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .vault_page()
+            .map(|page| page.read(cx).view().clone())
+    })
+}
+
+/// Clicks into a field of the page "Vault" and types into it.
+fn type_into_vault_field(setup: &mut Setup, field: &str, text: &str) {
+    press(setup, field);
+    setup.cx.simulate_input(text);
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
+    let mut setup = open_two(cx);
+    let panes_began = setup.pane_bounds(1).left();
+    let places = vec![Place {
+        kind: PlaceKind::Vault,
+        path: "/home/someone/.local/share/mimir-rs-vault".into(),
+    }];
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        let info = SettingsInfo {
+            places,
+            ..SettingsInfo::default()
+        };
+        workspace.set_settings_info(info, cx)
+    });
+    setup.core.profiles.borrow_mut().push(build_box());
+    // One secret of a profile that is there, one of a profile that is gone.
+    *setup.core.kept.borrow_mut() = vec![
+        KeptSecret {
+            profile: build_box().id,
+            slot: SecretSlot::Login,
+        },
+        KeptSecret {
+            profile: "000000000000000000000000000000ff".to_owned(),
+            slot: SecretSlot::Jump,
+        },
+    ];
+    assert_eq!(vault_view(&mut setup), None);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+
+    assert_eq!(
+        vault_view(&mut setup),
+        Some(VaultView {
+            status: Some(VaultStatus::Locked),
+            kept: vec![
+                KeptRow {
+                    profile: build_box().id,
+                    name: Some("Build box".to_owned()),
+                    slot: SecretSlot::Login,
+                },
+                KeptRow {
+                    profile: "000000000000000000000000000000ff".to_owned(),
+                    name: None,
+                    slot: SecretSlot::Jump,
+                },
+            ],
+            directory: Some("/home/someone/.local/share/mimir-rs-vault".into()),
+        })
+    );
+    // The page stands in the place of the panes; their programs run on
+    // behind it.
+    let page = setup
+        .cx
+        .debug_bounds("vault-page")
+        .expect("the page was painted");
+    assert_eq!(page.left(), panes_began);
+    let hidden = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)));
+    assert_eq!(hidden, None);
+    assert_eq!(setup.shape(), "[1 2]");
+}
+
+#[gpui::test]
+fn the_key_for_the_vault_opens_it_and_escape_goes_back_to_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let active = setup.active();
+
+    setup.cx.simulate_keystrokes("ctrl-shift-k");
+    setup.cx.run_until_parked();
+    assert!(vault_view(&mut setup).is_some());
+
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert_eq!(vault_view(&mut setup), None);
+    assert_eq!(setup.active(), active);
+    assert!(setup.cx.debug_bounds("vault-page").is_none());
+}
+
+#[gpui::test]
+fn setting_the_vault_up_hands_the_master_password_to_the_core_and_to_nobody_else(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.core.vault.set(Some(VaultStatus::NotSetUp));
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    assert_eq!(
+        vault_view(&mut setup).and_then(|view| view.status),
+        Some(VaultStatus::NotSetUp)
+    );
+    setup.core.take();
+
+    type_into_vault_field(&mut setup, "vault-master", MASTER);
+    type_into_vault_field(&mut setup, "vault-master-again", MASTER);
+    press(&mut setup, "vault-set-up");
+
+    let asked = setup.core.take();
+    assert_eq!(
+        asked.first(),
+        Some(&Request::SetUpVault {
+            master: SecretText::new(MASTER.to_owned()),
+        }),
+        "{asked:?}"
+    );
+    // Once, and what is printed of it shows nothing.
+    let set_ups = asked
+        .iter()
+        .filter(|request| matches!(request, Request::SetUpVault { .. }))
+        .count();
+    assert_eq!(set_ups, 1);
+    assert!(!format!("{asked:?}").contains(MASTER));
+    // The page shows the vault as it stands now: open.
+    assert_eq!(
+        vault_view(&mut setup).and_then(|view| view.status),
+        Some(VaultStatus::Unlocked)
+    );
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn the_vault_is_opened_with_its_master_password_and_locked_again(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.core.take();
+
+    // A wrong master password: the page says so at the field, the vault
+    // stays locked, and the bar at the bottom has nothing to add.
+    type_into_vault_field(&mut setup, "vault-master", "not-the-master-password");
+    press(&mut setup, "vault-unlock");
+    assert!(matches!(
+        setup.core.take()[..],
+        [Request::UnlockVault { .. }]
+    ));
+    assert!(setup.cx.debug_bounds("vault-problem").is_some());
+    assert_eq!(
+        vault_view(&mut setup).and_then(|view| view.status),
+        Some(VaultStatus::Locked)
+    );
+    assert_eq!(notice_of(&mut setup), None);
+
+    type_into_vault_field(&mut setup, "vault-master", MASTER);
+    press(&mut setup, "vault-unlock");
+    assert_eq!(
+        vault_view(&mut setup).and_then(|view| view.status),
+        Some(VaultStatus::Unlocked)
+    );
+    assert!(setup.cx.debug_bounds("vault-problem").is_none());
+    setup.core.take();
+
+    press(&mut setup, "vault-lock");
+    assert_eq!(setup.core.take().first(), Some(&Request::LockVault {}));
+    assert_eq!(
+        vault_view(&mut setup).and_then(|view| view.status),
+        Some(VaultStatus::Locked)
+    );
+}
+
+#[gpui::test]
+fn a_secret_is_deleted_on_the_vault_page_after_the_second_step(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    setup.core.kept.borrow_mut().push(KeptSecret {
+        profile: build_box().id,
+        slot: SecretSlot::Login,
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.core.take();
+
+    press(&mut setup, "vault-delete-0");
+    assert_eq!(setup.core.take(), [], "the first click only asks");
+    press(&mut setup, "vault-delete-yes-0");
+
+    assert_eq!(
+        setup.core.take().first(),
+        Some(&Request::ForgetSecret {
+            profile: build_box().id,
+            slot: SecretSlot::Login,
+        })
+    );
+    assert_eq!(*setup.core.kept.borrow(), []);
+    assert_eq!(vault_view(&mut setup).map(|view| view.kept), Some(vec![]));
+    assert!(setup.cx.debug_bounds("vault-row-0").is_none());
+}
+
+#[gpui::test]
+fn what_was_typed_into_the_vault_page_is_gone_when_the_page_is_left(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    type_into_vault_field(&mut setup, "vault-master", "half-typed");
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.vault_page().cloned())
+        .expect("the page is shown")
+        .downgrade();
+
+    // Another page takes its place: the page with what was typed is not
+    // kept behind it.
+    choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
+    assert_eq!(vault_view(&mut setup), None);
+    setup.cx.run_until_parked();
+    assert!(page.upgrade().is_none(), "the page is still alive");
+
+    // Coming back, it asks the core anew and starts empty.
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    assert_eq!(
+        vault_view(&mut setup).and_then(|view| view.status),
+        Some(VaultStatus::Locked)
+    );
 }
 
 #[gpui::test]

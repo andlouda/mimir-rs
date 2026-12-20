@@ -31,7 +31,7 @@ use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
 use crate::layout::{self, Layout};
-use crate::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
+use crate::settings_page::{self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{
     self, AgentRow, DirectoryGroup, HostGroup, Overview, SessionRow, Sidebar, SidebarEvent,
 };
@@ -40,6 +40,7 @@ use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
 use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::theme;
+use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView};
 
 mod access;
 
@@ -68,6 +69,8 @@ actions!(
         OpenSsh,
         /// Shows the page with the log in the place of the panes.
         OpenAudit,
+        /// Shows the page with the vault in the place of the panes.
+        OpenVault,
         /// Isolates the active pane from AI clients, or ends its isolation.
         ToggleIsolation,
         /// Says yes to what an AI client asks to do.
@@ -132,9 +135,11 @@ pub fn init(cx: &mut App) {
     ai_page::init(cx);
     audit_page::init(cx);
     ssh_page::init(cx);
+    vault_page::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-k", OpenVault, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
@@ -374,6 +379,11 @@ pub struct Workspace {
     /// once opened, so that a filter set there stays.
     audit: Option<(Entity<AuditPage>, Subscription)>,
     audit_shown: bool,
+    /// The page with the vault while it is shown. It is not kept behind
+    /// the panes: what was typed into it goes with it.
+    vault: Option<(Entity<VaultPage>, Subscription)>,
+    /// How the vault stood when the core last said so, and what it keeps.
+    vault_state: Option<(VaultStatus, Vec<mimir_proto::KeptSecret>)>,
     /// What that page shows, as its owner read it last, and the time that
     /// state is of.
     audit_state: AuditState,
@@ -473,6 +483,8 @@ impl Workspace {
             ssh_shown: false,
             audit: None,
             audit_shown: false,
+            vault: None,
+            vault_state: None,
             audit_state: AuditState::default(),
             audit_now: None,
             profiles: Vec::new(),
@@ -585,6 +597,12 @@ impl Workspace {
     /// The page with the SSH profiles, once it was opened.
     pub fn ssh_page(&self) -> Option<&Entity<SshPage>> {
         self.ssh.as_ref().map(|(page, _)| page)
+    }
+
+    /// The page with the vault, while it is shown in the place of the
+    /// panes.
+    pub fn vault_page(&self) -> Option<&Entity<VaultPage>> {
+        self.vault.as_ref().map(|(page, _)| page)
     }
 
     /// Whether the page with the log is shown in the place of the panes.
@@ -1305,6 +1323,7 @@ impl Workspace {
             // place of the panes goes.
             self.settings = None;
             self.ai = None;
+            self.vault = None;
             self.ssh_shown = false;
             self.audit_shown = false;
             // Another pane than the zoomed one is to be seen.
@@ -1322,6 +1341,7 @@ impl Workspace {
     /// programs run on behind it.
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai = None;
+        self.vault = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.settings.is_none() {
@@ -1348,6 +1368,7 @@ impl Workspace {
     /// Shows the page about AI in the place of the panes.
     fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
+        self.vault = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.ai.is_none() {
@@ -1392,7 +1413,8 @@ impl Workspace {
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ssh = std::mem::take(&mut self.ssh_shown);
         let audit = std::mem::take(&mut self.audit_shown);
-        if self.settings.take().is_none() && self.ai.take().is_none() && !ssh && !audit {
+        let vault = self.vault.take().is_some();
+        if self.settings.take().is_none() && self.ai.take().is_none() && !ssh && !audit && !vault {
             return;
         }
         self.ai = None;
@@ -1415,11 +1437,127 @@ impl Workspace {
         self.show_audit(window, cx);
     }
 
+    fn open_vault(&mut self, _: &OpenVault, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_vault(window, cx);
+    }
+
+    /// Shows the page with the vault in the place of the panes and asks
+    /// the core how the vault stands: that is the core's to say.
+    fn show_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.ai = None;
+        self.ssh_shown = false;
+        self.audit_shown = false;
+        if self.vault.is_none() {
+            // Nothing is taken from an earlier look at the vault: until
+            // the core answers, the page says that it does not know.
+            self.vault_state = None;
+            let view = self.vault_view();
+            let page = cx.new(|cx| VaultPage::new(view, cx));
+            let events = cx.subscribe_in(&page, window, Self::handle_vault_event);
+            self.vault = Some((page, events));
+        }
+        self.drag = None;
+        self.hovered = None;
+        if let Some((page, _)) = &self.vault {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        // The names of the profiles come with it: a secret is named by
+        // the profile it belongs to.
+        self.load_profiles(window, cx);
+        cx.notify();
+    }
+
+    /// What the page "Vault" shows, from what the core last said.
+    fn vault_view(&self) -> VaultView {
+        let directory = self
+            .settings_info
+            .places
+            .iter()
+            .find(|place| place.kind == PlaceKind::Vault)
+            .map(|place| place.path.clone());
+        let (status, kept) = match &self.vault_state {
+            Some((status, kept)) => (Some(*status), kept.as_slice()),
+            None => (None, &[][..]),
+        };
+        let kept = kept
+            .iter()
+            .map(|secret| KeptRow {
+                profile: secret.profile.clone(),
+                name: self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == secret.profile)
+                    .map(|profile| profile.label()),
+                slot: secret.slot,
+            })
+            .collect();
+        VaultView {
+            status,
+            kept,
+            directory,
+        }
+    }
+
+    /// Asks the core for what the user asked of the vault. A master
+    /// password goes from the page's event into the request and nowhere
+    /// else.
+    fn handle_vault_event(
+        &mut self,
+        _page: &Entity<VaultPage>,
+        event: &VaultPageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = match event {
+            VaultPageEvent::Closed => return self.close_settings(window, cx),
+            VaultPageEvent::SetUpRequested(master) => Request::SetUpVault {
+                master: master.clone(),
+            },
+            VaultPageEvent::UnlockRequested(master) => Request::UnlockVault {
+                master: master.clone(),
+            },
+            VaultPageEvent::LockRequested => Request::LockVault {},
+            VaultPageEvent::ForgetRequested { profile, slot } => Request::ForgetSecret {
+                profile: profile.clone(),
+                slot: *slot,
+            },
+        };
+        let response = self.client.send(request);
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match response {
+                    Response::Error { code, message } => {
+                        let refusal = if code == ErrorCode::WrongSecret {
+                            // The page says this at the field.
+                            VaultRefusal::Wrong
+                        } else {
+                            // What the core says is the kind of the
+                            // failure, never anything of a secret.
+                            this.notice =
+                                Some(t!("notice.vault_failed", reason = message).into_owned());
+                            VaultRefusal::Failed
+                        };
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.refuse(refusal, cx));
+                        }
+                    }
+                    // Done: the page shows how the vault stands now.
+                    _ => this.load_profiles(window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Shows the page with the log in the place of the panes and asks its
     /// owner to read the log.
     fn show_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.ai = None;
+        self.vault = None;
         self.ssh_shown = false;
         if self.audit.is_none() {
             let state = self.audit_state.clone();
@@ -1457,6 +1595,7 @@ impl Workspace {
     fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.ai = None;
+        self.vault = None;
         self.audit_shown = false;
         if self.ssh.is_none() {
             let page = cx.new(SshPage::new);
@@ -1513,9 +1652,19 @@ impl Workspace {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
                 let (in_file, kept) = match response {
-                    Response::Vault { status, kept } => (status != VaultStatus::Unavailable, kept),
-                    _ => (false, Vec::new()),
+                    Response::Vault { status, kept } => {
+                        this.vault_state = Some((status, kept.clone()));
+                        (status != VaultStatus::Unavailable, kept)
+                    }
+                    _ => {
+                        this.vault_state = None;
+                        (false, Vec::new())
+                    }
                 };
+                if let Some((page, _)) = &this.vault {
+                    let view = this.vault_view();
+                    page.update(cx, |page, cx| page.set_view(view, cx));
+                }
                 let kept = kept
                     .into_iter()
                     .map(|secret| crate::ssh_page::KeptSecret {
@@ -2309,6 +2458,7 @@ impl Workspace {
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::SshRequested => self.show_ssh(window, cx),
             SidebarEvent::AuditRequested => self.show_audit(window, cx),
+            SidebarEvent::VaultRequested => self.show_vault(window, cx),
             SidebarEvent::SessionOpenRequested { profile, session } => {
                 self.open_session(profile.clone(), session.clone(), window, cx);
             }
@@ -2566,7 +2716,12 @@ impl Workspace {
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
         // Behind a page no pane is shown.
-        if self.settings.is_some() || self.ai.is_some() || self.ssh_shown || self.audit_shown {
+        if self.settings.is_some()
+            || self.ai.is_some()
+            || self.vault.is_some()
+            || self.ssh_shown
+            || self.audit_shown
+        {
             return Vec::new();
         }
         match (self.room, self.zoomed) {
@@ -3238,6 +3393,8 @@ impl Render for Workspace {
             Some(page.clone().into_any_element())
         } else if let Some((page, _)) = &self.ai {
             Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.vault {
+            Some(page.clone().into_any_element())
         } else if self.ssh_shown {
             kept(&self.ssh)
         } else if self.audit_shown {
@@ -3281,6 +3438,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_ssh))
             .on_action(cx.listener(Self::open_audit))
+            .on_action(cx.listener(Self::open_vault))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

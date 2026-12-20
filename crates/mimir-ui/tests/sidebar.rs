@@ -1293,7 +1293,9 @@ fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_way_to_the_ssh_profiles_stands_above_the_page_about_ai(cx: &mut TestAppContext) {
+fn the_way_to_the_ssh_profiles_stands_above_the_vault_and_the_page_about_ai(
+    cx: &mut TestAppContext,
+) {
     let (_sidebar, cx, events) = open(cx, overview());
 
     let ssh = cx
@@ -1303,11 +1305,20 @@ fn the_way_to_the_ssh_profiles_stands_above_the_page_about_ai(cx: &mut TestAppCo
         .debug_bounds("sidebar-ai")
         .expect("the row for the page about AI was painted");
 
-    assert!(near(ssh.bottom(), ai.top()));
+    // The vault stands between them: its secrets belong to the profiles.
+    let vault = cx
+        .debug_bounds("sidebar-vault")
+        .expect("the row for the vault was painted");
+    assert!(near(ssh.bottom(), vault.top()));
+    assert!(near(vault.bottom(), ai.top()));
     assert_eq!(ssh.size.height, px(mimir_ui::theme::ROW_HEIGHT));
+    assert_eq!(vault.size.height, px(mimir_ui::theme::ROW_HEIGHT));
 
     click(cx, ssh);
     assert_eq!(*events.borrow(), [SidebarEvent::SshRequested]);
+    events.borrow_mut().clear();
+    click(cx, vault);
+    assert_eq!(*events.borrow(), [SidebarEvent::VaultRequested]);
 }
 
 #[gpui::test]

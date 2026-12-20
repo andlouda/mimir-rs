@@ -58,7 +58,7 @@ Entscheidungen des Nutzers vom 19. Dezember 2026: Der SFTP-Dateibrowser bleibt w
 Profile (Daten):
 
 - [x] Felder: Name, Host, Port (Vorgabe 22, erlaubt 1 bis 65535), Benutzer, Anmeldeart (Passwort, Schlüssel, Agent oder Hardware-Schlüssel), Schlüsselpfad (mit `~`), tmux verwenden (Vorgabe ja), Agenten-Host, Anordnung auf dem Host merken, Shell-Start. (`crates/mimir-core/tests/ssh_profile.rs`, `crates/mimir-proto/tests/ssh_wire.rs`)
-- [x] Jump Host, ein Sprung: Host, Port, Benutzer, eigene Anmeldeart, eigener Schlüsselpfad. Nur als Daten und im Editor: Verbinden über einen Jump Host ist noch nicht gebaut, ein solches Profil wird beim Verbinden abgelehnt.
+- [x] Jump Host, ein Sprung: Host, Port, Benutzer, eigene Anmeldeart, eigener Schlüsselpfad. Verbunden wird über ein eigenes `ssh` zum Jump Host (seit 20.12.2026, `crates/mimir-core/tests/ssh.rs`); die Anmeldung am Jump Host mit einem abgelegten Passwort hängt wie beim Ziel an der offenen Frage in `docs/BLOCKED.md`, bis dahin fragt `ssh` im Pane.
 - [x] Prüfung: Host und Benutzer Pflicht; Jump Host Pflicht, wenn eingeschaltet; Längen (Name 200, Host 253, Benutzer 128, Pfad 1024); keine NUL-Zeichen; Leerzeichen am Rand fallen weg; unbekannte Anmeldeart wird nicht still zu "Passwort", sondern abgelehnt (anders als in der Go-Version, die sicherere Wahl).
 - [x] Speicherung als einzelne Einträge (ein Profil je Datei, zufällige ID, Änderungszeit, Gerät, Löschvermerk). Geheimnisse stehen nie im Profil; das Profil nennt die Quelle seines Geheimnisses. (`crates/mimir-core/tests/store.rs`, `core_profiles.rs`)
 - [x] Löschen eines Profils löscht seine Geheimnisse (Profil und Jump Host). (`crates/mimir-core/tests/core_secrets.rs`)
@@ -88,19 +88,19 @@ Host-Schlüssel (Weg 2):
 
 - [ ] Eigene `known_hosts` im OpenSSH-Format (`host` oder `[host]:port`), atomar geschrieben; Ergebnis bekannt, unbekannt oder abweichend; im Zweifel ablehnen.
 - [ ] Bestätigung im Pane der Verbindung: Host, Schlüsselart, Fingerabdruck (SHA256); "Vertrauen und verbinden" oder "Ablehnen"; bei abweichendem Schlüssel eine deutliche Warnung und kein Annehmen mit einem Tastendruck.
-- [ ] Jump Host und Ziel werden getrennt geprüft.
+- [x] Jump Host und Ziel werden getrennt geprüft: jeder mit seinem Host-Schlüssel, jeder im Pane gefragt; ein Ja für den Jump Host ist kein Ja für das Ziel. (`crates/mimir-core/tests/ssh.rs`)
 
 Geheimnisse:
 
 - [ ] Kennungen je Profil und je Jump Host; Quelle System-Schlüsselbund, sonst verschlüsselte Datei (Argon2id, AES-GCM, je Eintrag an seine Kennung gebunden, FIDO2-Slot); gesperrt heißt: kein Zugriff, klare Meldung.
-- [ ] Einrichten und Entsperren als Seite; Hauptpasswort mindestens 8 Zeichen (Go) oder strenger.
-- [ ] Import der verschlüsselten Datei der Go-Version (Format 2), wenn der Nutzer es will.
+- [x] Einrichten und Entsperren als Seite (Seite "Tresor", Strg+Shift+K); Hauptpasswort mindestens 12 Zeichen. (`crates/mimir-ui/tests/vault_page.rs`, `crates/mimir-ui/tests/workspace.rs`)
+- [ ] Import der verschlüsselten Datei der Go-Version (Format 2), wenn der Nutzer es will. (Laut `docs/SPEC.md` nicht vorgesehen: Passwörter werden einmal neu eingegeben.)
 
 Abbruch und Wiederverbinden:
 
 - [x] Bricht die Verbindung ab, bleibt das Pane mit seinem Inhalt; es heißt "nicht erreichbar", nennt den Grund, und Mimir sagt, dass Enter in diesem Pane die Sitzung wieder aufnimmt. Anders als in der Go-Version tritt ein neues Pane an die Stelle des alten; scheitert der Weg zurück, steht der Fehler von `ssh` darin, und Enter versucht es wieder.
 - [x] Wiederverbinden nimmt dieselbe tmux-Sitzung wieder auf (auch für lokale Sitzungen, deren tmux-Client verloren ging).
-- [ ] Beim Wiederverbinden wird der Jump Host neu aufgebaut (Jump Hosts sind noch nicht gebaut).
+- [x] Beim Wiederverbinden wird der Jump Host neu aufgebaut; der Seitenkanal baut nie einen eigenen Sprung. (`crates/mimir-core/tests/ssh.rs`)
 - [x] Nach einem Neustart von Mimir kommen SSH-Panes mit ihrer Sitzung zurück; Sitzungen, deren Profil es nicht mehr gibt, werden nicht geöffnet, und Mimir sagt, wie viele das sind.
 - [ ] Ein Pane ohne Verbindung schließen: Hinweis, dass die Sitzung auf dem Host weiterläuft, mit ihrem Namen. Stand: Beim Abbruch sagt Mimir, dass die Sitzung womöglich weiterläuft; beim Schließen eines solchen Panes kommt noch kein Hinweis mit dem Namen. Die Sitzung steht danach als "ohne Pane" unter ihrem Host, solange dort ein anderes Pane offen ist.
 

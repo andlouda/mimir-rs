@@ -17,6 +17,7 @@ pub mod terminal;
 pub mod test_interface;
 pub mod text_field;
 pub mod theme;
+pub mod vault_page;
 pub mod workspace;
 
 // The texts of the interface live in `locales/`, one file per language;

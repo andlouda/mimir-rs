@@ -33,6 +33,14 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 
 Noch nicht entschieden, weil eine Messung fehlt: der Standardwert der Wartezeit der Einmal-Freigabe (Meilenstein 4, nach dem Versuch aus Probe 6).
 
+## Entschieden am 20. Dezember 2026
+
+| Frage | Entscheidung | Grund |
+| --- | --- | --- |
+| Bekommt der Tresor Werkzeuge der Steuerschnittstelle, wie jede Funktion, die der Nutzer auslösen kann? | Nein für alles, was ein Geheimnis oder das Master-Passwort trägt (einrichten, öffnen, ein Geheimnis ablegen). Ein KI-Client kann den Tresor weder lesen noch öffnen. Offen bleibt, ob er den Zustand sehen und den Tresor sperren darf; das käme mit den Werkzeugen für SSH. | Ein Werkzeug mit Master-Passwort hieße, dass das Passwort durch einen KI-Client und dessen Anbieter läuft. Sperren ist die sichere Richtung. Ein Test hält fest, dass kein Werkzeug den Tresor berührt (`crates/mimir-proto/tests/wire_format.rs`). |
+| Wo liegt der Tresor? | In einem eigenen Verzeichnis neben dem der Einträge (`mimir-rs-vault` neben `mimir-rs`), nie darin. | Geheimnisse sind keine Einträge; was später die Einträge abgleicht, soll den Tresor nicht versehentlich mitnehmen. |
+| Was geschieht mit einem getippten Passwort, wenn der Tresor zu ist? | Das Profil wird gespeichert, das Getippte verworfen, und das Fenster sagt beides. Es wird nichts zwischengelagert. | Ein Geheimnis, das unversiegelt irgendwo wartet, ist schlechter als eines, das noch einmal getippt werden muss. |
+
 ## Probe 6: Versuch mit Claude Code braucht deine Zustimmung
 
 **Seit:** 19. Dezember 2026

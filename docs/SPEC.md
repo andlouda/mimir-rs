@@ -112,7 +112,7 @@ Ergänzt am 19. Dezember 2026: In der Go-Version lag das Anlegen eines SSH-Profi
 - Eingaben einer Seite gehen nicht verloren, wenn das Fenster den Fokus verliert, seine Größe ändert oder ein Pane dazwischen eine Meldung zeigt.
 - Nur kurze Fragen stehen dort, wo sie entstehen: die Rückfrage vor dem Einfügen im Pane, die Bestätigung eines Host-Schlüssels im Pane der Verbindung, die Rückfrage beim Schließen.
 - SSH war in der Go-Version die meistgenutzte Funktion. Profile sind deshalb mit zwei Schritten erreichbar: aus der Sidebar am Host und über ein Tastenkürzel.
-- Unten in der Sidebar stehen die Seiten in dieser Reihenfolge: SSH (Profile anlegen, bearbeiten, verbinden), KI, Protokoll, Einstellungen (Wünsche des Nutzers vom 19. Dezember 2026). Strg+Shift+S öffnet die Seite SSH, Strg+Shift+L das Protokoll.
+- Unten in der Sidebar stehen die Seiten in dieser Reihenfolge: SSH (Profile anlegen, bearbeiten, verbinden), Tresor, KI, Protokoll, Einstellungen (Wünsche des Nutzers vom 19. Dezember 2026; der Tresor kam am 20. Dezember 2026 beim Bau dazu und steht unter SSH, weil seine Geheimnisse zu den Profilen gehören). Strg+Shift+S öffnet die Seite SSH, Strg+Shift+K den Tresor, Strg+Shift+L das Protokoll.
 - Aufbau der Seiten (Wunsch des Nutzers vom 19. Dezember 2026: Protokoll, Einstellungen und SSH gestalterisch überarbeiten). Eine Seite steht im Platz der Panes und ist gebaut wie ein Pane:
   - Oben die Kopfzeile eines Panes: links der Name der Seite, rechts, was sich mit ihr tun lässt, zuletzt der Weg zurück zu den Panes.
   - Der Inhalt beginnt in der ersten Zeile darunter: die Liste, die Tabelle, das Formular. Sätze, die erklären (was das Protokoll enthält und was nie, wo etwas liegt, was eine Einstellung bedeutet), stehen in einer Randspalte rechts daneben und schieben den Inhalt nicht nach unten. Ist das Fenster zu schmal für beides, folgen sie unter dem Inhalt.
@@ -265,6 +265,8 @@ Jedes SSH-Profil legt fest, wie die Sitzung gehalten wird; tmux ist der Standard
 - **Eingebaute Bibliothek** für Profile mit gespeichertem Passwort. Host-Schlüssel werden beim ersten Kontakt bestätigt und danach geprüft, wie in der Go-Version. Unsichere Altverfahren bleiben abgeschaltet.
 
 **Funktionen je Profil:** Jump Hosts, lokale und entfernte Port-Weiterleitung, gespeichertes Passwort oder Passphrase im Vault.
+
+**Jump Host** (festgelegt am 20. Dezember 2026 beim Bau): Ein Profil kann einen Sprung haben. Die Verbindung zum Ziel läuft dann durch ein eigenes `ssh` zum Jump Host, das Mimir mit denselben Vorgaben startet wie das zum Ziel (eigene Datei bekannter Hosts, Anmeldeart und Schlüssel des Jump Hosts, kein Agent, wo der Agent aus ist). Es zählt, was im Profil steht, nicht ein `ProxyJump` aus `~/.ssh/config`. Jump Host und Ziel werden getrennt geprüft und getrennt gefragt, beides im Pane: erst Host-Schlüssel und Anmeldung des Jump Hosts, dann die des Ziels. Die geteilte Verbindung zum Ziel trägt den Sprung in sich; der Seitenkanal baut nie einen eigenen. Nach einem Abbruch entsteht der Sprung mit der neuen Verbindung neu. Ein Wert des Jump Hosts, den `ssh` oder eine Shell anders lesen könnte, als er gemeint ist, wird abgelehnt, bevor etwas startet.
 
 **Shell-Einstellungen ohne Dateien:** Eine lokale Datei mit Aliasen und Prompt reist beim Verbindungsaufbau im Startbefehl mit und wird von bash direkt aus dem Speicher gelesen. Auf dem Host entsteht keine Datei, und `~/.bashrc` wird nicht angefasst. Die Größe ist auf einige zehn Kilobyte begrenzt. Für zsh ist der Weg offen, siehe offene Punkte.
 

@@ -503,6 +503,8 @@ pub enum SidebarEvent {
     SshRequested,
     /// The user wants the page with the log.
     AuditRequested,
+    /// The user wants the page with the vault of secrets.
+    VaultRequested,
     /// The user wants a pane for this session.
     SessionOpenRequested { profile: String, session: String },
     /// The user wants this session ended, and has said so twice.
@@ -1452,6 +1454,12 @@ impl Render for Sidebar {
                 "sidebar-ssh",
                 t!("sidebar.ssh").into_owned(),
                 SidebarEvent::SshRequested,
+                cx,
+            ))
+            .child(Self::page_row(
+                "sidebar-vault",
+                t!("sidebar.vault").into_owned(),
+                SidebarEvent::VaultRequested,
                 cx,
             ))
             .child(Self::page_row(
