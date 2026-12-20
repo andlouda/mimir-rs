@@ -449,7 +449,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
             .map(|span| t!("audit.ago", span = span).into_owned()),
         role: role_text(&entry.role),
         client: as_data(&entry.client),
-        tool: as_data(&entry.tool),
+        // A key that was sent stands beside the tool: a key is no secret.
+        tool: match entry.key.as_deref() {
+            Some(key) => format!("{} {}", as_data(&entry.tool), as_data(key)),
+            None => as_data(&entry.tool),
+        },
         // A call is about a pane or about a profile: the one it names
         // stands here. The name of a profile is the user's word: data.
         pane: entry

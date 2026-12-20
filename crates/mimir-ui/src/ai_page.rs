@@ -96,7 +96,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Window,
 };
-use mimir_proto::control::{Level, Levels, ReadWhat, Tool};
+use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, Tool};
 use rust_i18n::t;
 
 use crate::page;
@@ -239,6 +239,8 @@ pub struct LogRow {
     /// holds it, or what the user calls the profile where the owner of
     /// the row knows that.
     pub profile: Option<String>,
+    /// The key a `send_key` call sent, by its name in the log.
+    pub key: Option<String>,
     pub outcome: LogOutcome,
 }
 
@@ -426,6 +428,12 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             text: String::new(),
         },
         Tool::SendEnter { pane: 0 },
+        // The level of a call follows from its key: one that only moves is
+        // written like text. The keys that run are added below.
+        Tool::SendKey {
+            pane: 0,
+            key: NamedKey::Up,
+        },
         Tool::ClosePane { pane: 0 },
         Tool::ListProfiles {},
         Tool::ConnectProfile {
@@ -463,6 +471,18 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             words: t!("ai.tool_write_text_keys").into_owned(),
         });
     }
+    // `send_key` stands at both levels: with the keys that move at the
+    // first (from the list above), with the keys that run at the second.
+    let running_key = Tool::SendKey {
+        pane: 0,
+        key: NamedKey::Escape,
+    };
+    if running_key.level() == level {
+        lines.push(ToolLine {
+            name: running_key.name(),
+            words: t!("ai.tool_send_key_run").into_owned(),
+        });
+    }
     lines
 }
 
@@ -480,6 +500,7 @@ fn tool_words(name: &str) -> String {
         "zoom_pane" => t!("ai.tool_zoom_pane").into_owned(),
         "write_text" => t!("ai.tool_write_text").into_owned(),
         "send_enter" => t!("ai.tool_send_enter").into_owned(),
+        "send_key" => t!("ai.tool_send_key").into_owned(),
         "close_pane" => t!("ai.tool_close_pane").into_owned(),
         "list_profiles" => t!("ai.tool_list_profiles").into_owned(),
         "connect_profile" => t!("ai.tool_connect_profile").into_owned(),

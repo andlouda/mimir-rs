@@ -428,6 +428,7 @@ impl Gate {
             level: Some(record.level),
             pane: record.pane,
             profile: record.profile.clone(),
+            key: record.key,
             outcome,
         }
     }
@@ -544,6 +545,7 @@ impl Gate {
             | Tool::ZoomPane { .. }
             | Tool::WriteText { .. }
             | Tool::SendEnter { .. }
+            | Tool::SendKey { .. }
             | Tool::ClosePane { .. } => Expected::Done,
         };
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
@@ -665,6 +667,7 @@ impl Service for Gate {
             level: None,
             pane: None,
             profile: None,
+            key: None,
             outcome,
         };
         match admitted {
@@ -715,6 +718,9 @@ struct Record {
     /// The profile the call names, if it names one by an id. What has
     /// not the form of an id is not taken into the log.
     profile: Option<String>,
+    /// The key a `Tool::SendKey` sends. A key is no secret and no content:
+    /// the list of keys is closed, so the log names it.
+    key: Option<&'static str>,
 }
 
 impl Record {
@@ -736,6 +742,10 @@ impl Record {
                 {
                     Some(profile.clone())
                 }
+                _ => None,
+            },
+            key: match tool {
+                Tool::SendKey { key, .. } => Some(key.name()),
                 _ => None,
             },
         }

@@ -318,6 +318,7 @@ fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
                     level: entry.level,
                     pane: entry.pane,
                     profile: entry.profile,
+                    key: entry.key,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,

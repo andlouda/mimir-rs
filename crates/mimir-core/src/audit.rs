@@ -59,7 +59,7 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, Per
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mimir_proto::control::{RefusalCode, Tool};
+use mimir_proto::control::{NamedKey, RefusalCode, Tool};
 use serde_json::Value;
 
 /// The roles a client can have, as they stand in `AuditEntry::role`.
@@ -108,6 +108,9 @@ pub struct AuditEntry {
     /// (32 characters of 0-9 and a-f), so this is no place for other
     /// text either: an entry with anything else here is not written.
     pub profile: Option<String>,
+    /// The key a `send_key` call sends, by its name on the wire. The list of
+    /// keys is closed: an entry with another name here is not written.
+    pub key: Option<&'static str>,
     pub outcome: AuditOutcome,
 }
 
@@ -176,6 +179,8 @@ pub struct ReadEntry {
     pub pane: Option<u64>,
     /// The id of an SSH profile, in the form of one.
     pub profile: Option<String>,
+    /// The name of a key, one of the closed list of `NamedKey`.
+    pub key: Option<String>,
     pub outcome: ReadOutcome,
 }
 
@@ -569,6 +574,12 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         Some(_) => return None,
         None => String::new(),
     };
+    let key = match entry.key {
+        Some(name) if NamedKey::NAMES.contains(&name) => format!(r#","key":"{name}""#),
+        // Not a key of the list: not a thing this log holds.
+        Some(_) => return None,
+        None => String::new(),
+    };
     let (outcome, code) = match entry.outcome {
         AuditOutcome::Allowed => ("allowed", String::new()),
         AuditOutcome::Done => ("done", String::new()),
@@ -578,7 +589,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -627,6 +638,11 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         Some(_) => return None,
         None => None,
     };
+    let key = match fields.remove("key") {
+        Some(Value::String(name)) if NamedKey::NAMES.contains(&name.as_str()) => Some(name),
+        Some(_) => return None,
+        None => None,
+    };
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -646,6 +662,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         level,
         pane,
         profile,
+        key,
         outcome,
     })
 }

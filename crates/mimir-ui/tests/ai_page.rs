@@ -367,7 +367,9 @@ fn each_level_names_the_tools_it_covers() {
             "zoom_pane"
         ]
     );
-    assert_eq!(names(Level::Write), ["write_text"]);
+    // `send_key` stands at both levels it has: the keys that only move
+    // under writing, the keys that trigger, abort or end under running.
+    assert_eq!(names(Level::Write), ["write_text", "send_key"]);
     // Text with a line break in it is a key press: `write_text` stands
     // under running as well, with words of its own.
     // A connection to a host stands under running too: it reaches another
@@ -380,7 +382,8 @@ fn each_level_names_the_tools_it_covers() {
             "connect_profile",
             "open_host_session",
             "end_host_session",
-            "write_text"
+            "write_text",
+            "send_key"
         ]
     );
     let writing = level_tools(Level::Write);
@@ -400,6 +403,23 @@ fn each_level_names_the_tools_it_covers() {
     );
     assert_ne!(plain.words, with_keys.words);
     assert!(with_keys.words.contains("line break"), "{with_keys:?}");
+
+    // The same tool says, at each level, which keys it covers there.
+    let (moving, triggering) = (&writing[1], &running[6]);
+    assert_eq!((moving.name, triggering.name), ("send_key", "send_key"));
+    assert_ne!(moving.words, triggering.words);
+    assert!(moving.words.contains("arrow"), "{moving:?}");
+    for key in ["Escape", "Ctrl+C", "Ctrl+D"] {
+        assert!(triggering.words.contains(key), "{triggering:?}");
+        assert!(!moving.words.contains(key), "{moving:?}");
+    }
+    for key in ["Escape", "Strg+C", "Strg+D"] {
+        assert!(
+            mimir_ui::text("ai.tool_send_key_run", "de").contains(key),
+            "{key}"
+        );
+    }
+    assert!(mimir_ui::text("ai.tool_send_key", "de").contains("Pfeil"));
 
     // The words for it say what a client learns (whether an agent runs
     // there, which one and where), what it does not learn, and where the

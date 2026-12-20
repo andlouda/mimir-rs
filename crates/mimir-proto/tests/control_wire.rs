@@ -5,8 +5,8 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side,
-    Tool, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Level, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode,
+    ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde::de::DeserializeOwned;
@@ -49,6 +49,7 @@ fn place(tool: &Tool) -> usize {
         Tool::OpenHostSession { .. } => 13,
         Tool::EndHostSession { .. } => 14,
         Tool::ReadAgent { .. } => 15,
+        Tool::SendKey { .. } => 16,
     }
 }
 
@@ -132,6 +133,13 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             Tool::ReadAgent { pane: 3 },
             r#"{"type":"read_agent","pane":3}"#,
         ),
+        (
+            Tool::SendKey {
+                pane: 3,
+                key: NamedKey::Down,
+            },
+            r#"{"type":"send_key","pane":3,"key":"down"}"#,
+        ),
     ]
 }
 
@@ -140,6 +148,10 @@ fn write(text: &str) -> Tool {
         pane: 1,
         text: text.into(),
     }
+}
+
+fn key(key: NamedKey) -> Tool {
+    Tool::SendKey { pane: 1, key }
 }
 
 #[test]
@@ -310,6 +322,23 @@ fn the_level_of_every_tool() {
         // Which agent runs in a pane is told to whoever may read the
         // pane: the level of `read_pane`.
         (Tool::ReadAgent { pane: 1 }, Level::Read),
+        // A key that only moves or changes text is written like text; one
+        // that triggers, aborts or ends something runs, like Enter.
+        (key(NamedKey::Up), Level::Write),
+        (key(NamedKey::Down), Level::Write),
+        (key(NamedKey::Left), Level::Write),
+        (key(NamedKey::Right), Level::Write),
+        (key(NamedKey::Home), Level::Write),
+        (key(NamedKey::End), Level::Write),
+        (key(NamedKey::PageUp), Level::Write),
+        (key(NamedKey::PageDown), Level::Write),
+        (key(NamedKey::Tab), Level::Write),
+        (key(NamedKey::ShiftTab), Level::Write),
+        (key(NamedKey::Backspace), Level::Write),
+        (key(NamedKey::Delete), Level::Write),
+        (key(NamedKey::Escape), Level::Run),
+        (key(NamedKey::CtrlC), Level::Run),
+        (key(NamedKey::CtrlD), Level::Run),
     ];
 
     // No variant is missing from the table.
@@ -967,4 +996,83 @@ fn the_longest_answer_about_an_agent_fits_a_line_many_times() {
         serde_json::from_str::<ServerMessage>(&line).unwrap(),
         answer
     );
+}
+
+#[test]
+fn every_key_on_the_wire_in_snake_case() {
+    let wire = [
+        (NamedKey::Up, "up"),
+        (NamedKey::Down, "down"),
+        (NamedKey::Left, "left"),
+        (NamedKey::Right, "right"),
+        (NamedKey::Home, "home"),
+        (NamedKey::End, "end"),
+        (NamedKey::PageUp, "page_up"),
+        (NamedKey::PageDown, "page_down"),
+        (NamedKey::Tab, "tab"),
+        (NamedKey::ShiftTab, "shift_tab"),
+        (NamedKey::Backspace, "backspace"),
+        (NamedKey::Delete, "delete"),
+        (NamedKey::Escape, "escape"),
+        (NamedKey::CtrlC, "ctrl_c"),
+        (NamedKey::CtrlD, "ctrl_d"),
+    ];
+    // The list is closed: this table holds every key, once.
+    assert_eq!(wire.len(), NamedKey::ALL.len());
+    for (index, (named, word)) in wire.iter().enumerate() {
+        assert_eq!(NamedKey::ALL[index], *named);
+        assert_eq!(NamedKey::NAMES[index], *word);
+        assert_eq!(named.name(), *word);
+        pinned(
+            &Tool::SendKey {
+                pane: 2,
+                key: *named,
+            },
+            &format!(r#"{{"type":"send_key","pane":2,"key":"{word}"}}"#),
+        );
+    }
+}
+
+#[test]
+fn a_key_that_is_none_is_not_understood() {
+    for wrong in [
+        r#"{"type":"send_key","pane":1,"key":"enter"}"#,
+        r#"{"type":"send_key","pane":1,"key":"f5"}"#,
+        r#"{"type":"send_key","pane":1,"key":"a"}"#,
+        r#"{"type":"send_key","pane":1,"key":"Up"}"#,
+        r#"{"type":"send_key","pane":1,"key":"PageUp"}"#,
+        r#"{"type":"send_key","pane":1,"key":"pageup"}"#,
+        r#"{"type":"send_key","pane":1,"key":"ctrl_z"}"#,
+        r#"{"type":"send_key","pane":1,"key":" up"}"#,
+        r#"{"type":"send_key","pane":1,"key":""}"#,
+        r#"{"type":"send_key","pane":1,"key":null}"#,
+        r#"{"type":"send_key","pane":1,"key":3}"#,
+        r#"{"type":"send_key","pane":1,"key":["up"]}"#,
+        r#"{"type":"send_key","pane":1}"#,
+        r#"{"type":"send_key","key":"up"}"#,
+        r#"{"type":"send_key","pane":1,"key":"up","text":"x"}"#,
+    ] {
+        refused::<Tool>(wrong);
+    }
+    // Inside a call of a client it is no better.
+    refused::<ClientMessage>(
+        r#"{"type":"call","id":1,"tool":{"type":"send_key","pane":1,"key":"enter"}}"#,
+    );
+}
+
+#[test]
+fn a_key_names_its_pane_and_its_level_follows_from_it() {
+    for named in NamedKey::ALL {
+        let tool = key(named);
+        assert_eq!(tool.pane(), Some(1));
+        assert_eq!(tool.level(), named.level());
+        assert_eq!(tool.name(), "send_key");
+    }
+    // Exactly these three trigger, abort or end something.
+    let running: Vec<&str> = NamedKey::ALL
+        .into_iter()
+        .filter(|named| named.level() == Level::Run)
+        .map(NamedKey::name)
+        .collect();
+    assert_eq!(running, ["escape", "ctrl_c", "ctrl_d"]);
 }

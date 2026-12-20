@@ -18,9 +18,11 @@
 
 use mimir_core::access::{Carried, Confirmation, Refusal, Role};
 use mimir_proto::control::{
-    AgentInfo, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool, MAX_AGENT_DIRECTORY,
+    AgentInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
+    MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
+use mimir_term::{encode_key, KeyModifiers};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
@@ -30,6 +32,49 @@ use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
 use crate::split::Edge;
 use crate::theme;
+
+/// The bytes a named key sends for a terminal in the given mode: what
+/// `encode_key` gives for it, the one table of key sequences, as for a key
+/// the user types. Only the names of the keys are mapped here.
+fn key_bytes(key: NamedKey, application_cursor: bool) -> Option<Vec<u8>> {
+    let none = KeyModifiers::default();
+    let (name, modifiers) = match key {
+        NamedKey::Up => ("up", none),
+        NamedKey::Down => ("down", none),
+        NamedKey::Left => ("left", none),
+        NamedKey::Right => ("right", none),
+        NamedKey::Home => ("home", none),
+        NamedKey::End => ("end", none),
+        NamedKey::PageUp => ("pageup", none),
+        NamedKey::PageDown => ("pagedown", none),
+        NamedKey::Tab => ("tab", none),
+        NamedKey::ShiftTab => (
+            "tab",
+            KeyModifiers {
+                shift: true,
+                ..none
+            },
+        ),
+        NamedKey::Backspace => ("backspace", none),
+        NamedKey::Delete => ("delete", none),
+        NamedKey::Escape => ("escape", none),
+        NamedKey::CtrlC => (
+            "c",
+            KeyModifiers {
+                control: true,
+                ..none
+            },
+        ),
+        NamedKey::CtrlD => (
+            "d",
+            KeyModifiers {
+                control: true,
+                ..none
+            },
+        ),
+    };
+    encode_key(name, None, modifiers, application_cursor)
+}
 
 /// Where the answer to a tool goes.
 pub type Answer = oneshot::Sender<Result<Carried, Refusal>>;
@@ -185,6 +230,13 @@ impl Workspace {
             Tool::SendEnter { .. } => {
                 t!("question.enter", client = client, pane = pane).into_owned()
             }
+            Tool::SendKey { key, .. } => t!(
+                "question.key",
+                client = client,
+                pane = pane,
+                key = key.name()
+            )
+            .into_owned(),
             Tool::ClosePane { .. } => {
                 t!("question.close", client = client, pane = pane).into_owned()
             }
@@ -435,6 +487,28 @@ impl Workspace {
                         text,
                         confirmed: true,
                     }
+                };
+                self.send_for(request, reply, window, cx);
+            }
+            Tool::SendKey { pane, key } => {
+                // The mode the pane's terminal is in right now decides the
+                // bytes, as it does for a key the user types.
+                let application_cursor = self
+                    .panes
+                    .get(&PaneId(pane))
+                    .is_some_and(|held| held.view.read(cx).terminal().application_cursor());
+                let Some(bytes) = key_bytes(key, application_cursor) else {
+                    let _ = reply.send(Err(refusal(
+                        RefusalCode::Invalid,
+                        "This key sends nothing.",
+                    )));
+                    return;
+                };
+                // The user sees that a client sent a key, and which.
+                self.note = Some(t!("notice.ai_key", pane = pane, key = key.name()).into_owned());
+                let request = Request::Input {
+                    pane: PaneId(pane),
+                    bytes,
                 };
                 self.send_for(request, reply, window, cx);
             }

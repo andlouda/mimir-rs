@@ -59,6 +59,7 @@ fn done(time: u64) -> AuditEntry {
         level: Some(1),
         pane: Some(3),
         profile: None,
+        key: None,
         outcome: AuditOutcome::Done,
     }
 }
@@ -94,6 +95,7 @@ fn read_done(time: u64) -> ReadEntry {
         level: Some(1),
         pane: Some(3),
         profile: None,
+        key: None,
         outcome: ReadOutcome::Done,
     }
 }
@@ -247,6 +249,7 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         level: None,
         pane: None,
         profile: None,
+        key: None,
         outcome: AuditOutcome::Refused(RefusalCode::Disabled),
     };
 
@@ -272,6 +275,7 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         level: Some(1),
         pane: None,
         profile: None,
+        key: None,
         outcome: AuditOutcome::Allowed,
     };
     let without_both = AuditEntry {
@@ -401,6 +405,7 @@ fn what_is_read_back_is_what_was_written() {
         level: Some(4),
         pane: Some(12),
         profile: None,
+        key: None,
         outcome: AuditOutcome::Allowed,
     };
     let refused = AuditEntry {
@@ -411,6 +416,7 @@ fn what_is_read_back_is_what_was_written() {
         level: Some(3),
         pane: Some(u64::MAX),
         profile: None,
+        key: None,
         outcome: AuditOutcome::Refused(RefusalCode::Isolated),
     };
     let hello = AuditEntry {
@@ -421,6 +427,7 @@ fn what_is_read_back_is_what_was_written() {
         level: None,
         pane: None,
         profile: None,
+        key: None,
         outcome: AuditOutcome::Done,
     };
 
@@ -440,6 +447,7 @@ fn what_is_read_back_is_what_was_written() {
                     level: Some(4),
                     pane: Some(12),
                     profile: None,
+                    key: None,
                     outcome: ReadOutcome::Allowed,
                 },
                 ReadEntry {
@@ -450,6 +458,7 @@ fn what_is_read_back_is_what_was_written() {
                     level: Some(3),
                     pane: Some(u64::MAX),
                     profile: None,
+                    key: None,
                     outcome: ReadOutcome::Refused("isolated".to_owned()),
                 },
                 ReadEntry {
@@ -460,6 +469,7 @@ fn what_is_read_back_is_what_was_written() {
                     level: None,
                     pane: None,
                     profile: None,
+                    key: None,
                     outcome: ReadOutcome::Done,
                 },
             ],
@@ -981,6 +991,7 @@ fn connected(time: u64) -> AuditEntry {
         level: Some(4),
         pane: None,
         profile: Some(PROFILE.to_owned()),
+        key: None,
         ..done(time)
     }
 }
@@ -1026,6 +1037,7 @@ fn what_has_not_the_form_of_an_id_is_not_written_as_a_profile() {
         let setup = setup();
         let entry = AuditEntry {
             profile: Some(no_id.to_owned()),
+            key: None,
             ..connected(START)
         };
         assert!(setup.log.record(&entry).is_err(), "{no_id:?}");
@@ -1791,4 +1803,90 @@ fn no_error_and_no_count_shows_what_is_in_a_file() {
     let shown = format!("{not_written} | {not_written:?}");
     assert!(!shown.contains(SECRET), "{shown}");
     assert_eq!(not_written.to_string(), "the audit log cannot be written");
+}
+
+/// A key a client sent to a pane.
+fn key_sent(time: u64, key: &'static str) -> AuditEntry {
+    AuditEntry {
+        tool: "send_key",
+        level: Some(3),
+        key: Some(key),
+        ..done(time)
+    }
+}
+
+#[test]
+fn a_key_is_written_with_its_name_beside_the_tool_and_the_pane_and_read_back() {
+    let setup = setup();
+
+    setup.log.record(&key_sent(START, "page_down")).unwrap();
+    setup.log.record(&done(START + 1)).unwrap();
+
+    // A key is no secret and no content: its name from the closed list.
+    let written = text(&setup.root.join(CURRENT));
+    assert!(
+        written.starts_with(&format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\
+             \"tool\":\"send_key\",\"level\":3,\"pane\":3,\"key\":\"page_down\",\
+             \"outcome\":\"done\"}}\n"
+        )),
+        "{written}"
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(recent.entries[0].tool, "send_key");
+    assert_eq!(recent.entries[0].pane, Some(3));
+    assert_eq!(recent.entries[0].key.as_deref(), Some("page_down"));
+    // An entry that names no key has none when it is read.
+    assert_eq!(recent.entries[1].key, None);
+}
+
+#[test]
+fn every_key_of_the_list_is_taken_and_nothing_else_is_written_as_a_key() {
+    for name in mimir_proto::control::NamedKey::NAMES {
+        let setup = setup();
+        setup.log.record(&key_sent(START, name)).unwrap();
+        let recent = setup.log.recent(10).unwrap();
+        assert_eq!(recent.damaged, 0, "{name}");
+        assert_eq!(recent.entries[0].key.as_deref(), Some(name));
+    }
+    // The field is no way for other text into the log.
+    for no_key in [
+        "",
+        "enter",
+        "f5",
+        "Up",
+        "pageup",
+        "up\",\"text\":\"ls",
+        "../x",
+    ] {
+        let setup = setup();
+        assert!(
+            setup.log.record(&key_sent(START, no_key)).is_err(),
+            "{no_key:?}"
+        );
+        let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
+        assert_eq!(written, "", "{no_key:?}");
+    }
+}
+
+#[test]
+fn a_line_whose_key_is_none_of_the_list_is_damaged() {
+    let setup = setup();
+    setup.log.record(&key_sent(START, "left")).unwrap();
+    let file = setup.root.join(CURRENT);
+    let good = text(&file);
+    for bad_key in ["enter", "rm -rf /", "", "LEFT"] {
+        let bad = good.replace("\"left\"", &format!("\"{bad_key}\""));
+        assert_ne!(bad, good);
+        std::fs::write(&file, format!("{good}{bad}")).unwrap();
+
+        let recent = setup.log.recent(10).unwrap();
+        assert_eq!(recent.entries.len(), 1, "{bad_key:?}");
+        assert_eq!(recent.damaged, 1, "{bad_key:?}");
+    }
+    // A key that is not a text is damaged as well.
+    let bad = good.replace("\"key\":\"left\"", "\"key\":7");
+    std::fs::write(&file, format!("{good}{bad}")).unwrap();
+    assert_eq!(setup.log.recent(10).unwrap().damaged, 1);
 }

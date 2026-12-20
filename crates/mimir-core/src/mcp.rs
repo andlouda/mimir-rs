@@ -75,7 +75,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Level, ReadWhat, RefusalCode, ServerMessage, Tool, MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Level, NamedKey, ReadWhat, RefusalCode, ServerMessage, Tool,
+    MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde_json::{json, Map, Value};
@@ -1140,7 +1141,7 @@ fn with_message(sentence: &str, message: &str) -> String {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 16] {
+fn samples() -> [Tool; 17] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1177,6 +1178,11 @@ fn samples() -> [Tool; 16] {
             session: String::new(),
         },
         Tool::ReadAgent { pane: 0 },
+        // The level of a call follows from its key; this one is the lower.
+        Tool::SendKey {
+            pane: 0,
+            key: NamedKey::Up,
+        },
     ]
 }
 
@@ -1232,6 +1238,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::OpenHostSession { .. } => "Open a pane for a session on a host",
         Tool::EndHostSession { .. } => "End a session on a host",
         Tool::ReadAgent { .. } => "Tell which agent runs in a pane",
+        Tool::SendKey { .. } => "Send a named key to a pane",
     }
 }
 
@@ -1278,6 +1285,12 @@ fn description(tool: &Tool) -> String {
         Tool::SendEnter { .. } => {
             "Sends Enter to the program in a pane, which runs what stands in its input"
         }
+        Tool::SendKey { .. } => {
+            "Sends one named key to the program in a pane, encoded for the mode its terminal is \
+             in, for dialogs that are chosen with arrow keys; the keys are up, down, left, \
+             right, home, end, page_up, page_down, tab, shift_tab, backspace, delete, escape, \
+             ctrl_c and ctrl_d; letters and the space are text (write_text), Enter is send_enter"
+        }
         Tool::ClosePane { .. } => "Closes a pane and ends the program in it",
         Tool::ListProfiles {} => {
             "Lists the SSH profiles the user has set up, each with its id and what the user \
@@ -1322,6 +1335,11 @@ fn description(tool: &Tool) -> String {
             level_words(Level::Run)
         ),
         Tool::SendEnter { .. } => format!("{confirmed}{beyond}"),
+        Tool::SendKey { .. } => format!(
+            " The keys escape, ctrl_c and ctrl_d need {} instead, because they trigger, abort \
+             or end something.{confirmed}{beyond}",
+            level_words(Level::Run)
+        ),
         Tool::ClosePane { .. }
         | Tool::ConnectProfile { .. }
         | Tool::OpenHostSession { .. }
@@ -1356,7 +1374,7 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::OpenPane { .. } | Tool::ZoomPane { .. } | Tool::WriteText { .. } => {
             (false, false, false)
         }
-        Tool::SendEnter { .. } => (false, true, false),
+        Tool::SendEnter { .. } | Tool::SendKey { .. } => (false, true, false),
         // A pane that is closed stays closed; its number is not used again.
         Tool::ClosePane { .. } => (false, true, true),
     }
@@ -1419,6 +1437,18 @@ fn input_schema(tool: &Tool) -> Value {
                 },
             }),
             &["pane", "text"],
+        ),
+        Tool::SendKey { .. } => object_schema(
+            json!({
+                "pane": pane,
+                "key": {
+                    "type": "string",
+                    "enum": NamedKey::NAMES,
+                    "description": "The key. escape, ctrl_c and ctrl_d need level 4 and are \
+                        confirmed by the user each time; the others need level 3.",
+                },
+            }),
+            &["pane", "key"],
         ),
         Tool::FocusPane { .. }
         | Tool::MinimizePane { .. }
@@ -1511,6 +1541,7 @@ fn output_schema(tool: &Tool) -> Value {
         | Tool::ZoomPane { .. }
         | Tool::WriteText { .. }
         | Tool::SendEnter { .. }
+        | Tool::SendKey { .. }
         | Tool::ClosePane { .. }
         | Tool::ConnectProfile { .. }
         | Tool::OpenHostSession { .. } => object_schema(
@@ -1710,6 +1741,7 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             | Tool::ZoomPane { pane }
             | Tool::WriteText { pane, .. }
             | Tool::SendEnter { pane }
+            | Tool::SendKey { pane, .. }
             | Tool::ClosePane { pane },
             ServerMessage::Done { .. },
         ) => done(*pane),
@@ -1727,6 +1759,9 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
             let what = match tool {
                 Tool::WriteText { .. } if level == Level::Run => {
                     "write_text with a line break or another control character"
+                }
+                Tool::SendKey { .. } if level == Level::Run => {
+                    "send_key with the key escape, ctrl_c or ctrl_d"
                 }
                 other => other.name(),
             };

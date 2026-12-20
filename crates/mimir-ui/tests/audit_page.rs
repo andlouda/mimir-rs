@@ -61,6 +61,7 @@ fn entry(
         level,
         pane,
         profile: None,
+        key: None,
         outcome,
     }
 }
@@ -2925,6 +2926,7 @@ fn an_entry_about_a_profile_says_which_and_is_found_by_it() {
     // place where other rows name their pane.
     let connected = LogRow {
         profile: Some("Build box".to_owned()),
+        key: None,
         ..entry(
             1_766_160_000_000,
             "claude-code",
@@ -2960,4 +2962,46 @@ fn an_entry_about_a_profile_says_which_and_is_found_by_it() {
     // The search finds the row by the name of the profile.
     assert!(passes(&connected, AuditFilter::All, "build"));
     assert!(!passes(&read, AuditFilter::All, "build"));
+}
+
+#[test]
+fn a_row_of_a_key_says_which_key_beside_the_tool_and_the_pane() {
+    let sent = LogRow {
+        key: Some("ctrl_c".to_owned()),
+        ..entry(
+            1_766_160_001_000,
+            "claude-code",
+            "send_key",
+            Some(3),
+            Some(4),
+            LogOutcome::Done,
+        )
+    };
+
+    let row = mimir_ui::audit_page::line_of(&sent, None);
+
+    assert_eq!(row.tool, "send_key ctrl_c");
+    assert_eq!(row.pane.as_deref(), Some("pane 3"));
+    assert_eq!(row.level.as_deref(), Some("level 4"));
+    // A row without a key says the tool alone.
+    let plain = entry(
+        1_766_160_001_000,
+        "claude-code",
+        "send_enter",
+        Some(3),
+        Some(4),
+        LogOutcome::Done,
+    );
+    assert_eq!(
+        mimir_ui::audit_page::line_of(&plain, None).tool,
+        "send_enter"
+    );
+    // What the log holds is data: a key that is none of the list, as it
+    // could stand in a damaged file, is shown cleaned.
+    let odd = LogRow {
+        key: Some("a\u{1b}[31mb".to_owned()),
+        ..sent
+    };
+    let shown = mimir_ui::audit_page::line_of(&odd, None).tool;
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
 }

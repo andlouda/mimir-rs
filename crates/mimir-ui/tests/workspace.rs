@@ -19,8 +19,8 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::mcp::{serve, Connection};
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
-    MAX_AGENT_DIRECTORY,
+    AgentInfo, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode, ServerMessage,
+    Side, Tool, MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
@@ -5875,6 +5875,127 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
     );
 }
 
+/// The bytes the window sends for a key of a client, as a request to the
+/// core; the keys the user types in the active pane are the measure.
+fn bytes_of_key(setup: &mut Setup, pane: PaneId, key: NamedKey) -> Vec<u8> {
+    setup.core.take();
+    let carried = carry(setup, Tool::SendKey { pane: pane.0, key });
+    assert_eq!(carried, Ok(Carried::Done), "{key:?}");
+    match setup.core.take().as_slice() {
+        [Request::Input { pane: to, bytes }] => {
+            assert_eq!(*to, pane, "{key:?}");
+            bytes.clone()
+        }
+        other => panic!("{key:?}: not one input: {other:?}"),
+    }
+}
+
+/// The bytes the window sends for a key the user types.
+fn bytes_of_typed(setup: &mut Setup, pane: PaneId, typed: &str) -> Vec<u8> {
+    setup.core.take();
+    setup.cx.simulate_keystrokes(typed);
+    match setup.core.take().as_slice() {
+        [Request::Input { pane: to, bytes }] => {
+            assert_eq!(*to, pane, "{typed}");
+            bytes.clone()
+        }
+        other => panic!("{typed}: not one input: {other:?}"),
+    }
+}
+
+#[gpui::test]
+fn a_key_of_a_client_sends_what_the_same_key_typed_sends(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let pane = setup.active().expect("a pane has the keyboard");
+
+    for (key, typed) in [
+        (NamedKey::Up, "up"),
+        (NamedKey::Down, "down"),
+        (NamedKey::Left, "left"),
+        (NamedKey::Right, "right"),
+        (NamedKey::Home, "home"),
+        (NamedKey::End, "end"),
+        (NamedKey::PageUp, "pageup"),
+        (NamedKey::PageDown, "pagedown"),
+        (NamedKey::Tab, "tab"),
+        (NamedKey::ShiftTab, "shift-tab"),
+        (NamedKey::Backspace, "backspace"),
+        (NamedKey::Delete, "delete"),
+        (NamedKey::Escape, "escape"),
+        (NamedKey::CtrlC, "ctrl-c"),
+        (NamedKey::CtrlD, "ctrl-d"),
+    ] {
+        let sent = bytes_of_key(&mut setup, pane, key);
+        let typed = bytes_of_typed(&mut setup, pane, typed);
+        assert_eq!(sent, typed, "{key:?}");
+    }
+
+    // The bytes themselves, for the keys the dialogs of a program need.
+    assert_eq!(bytes_of_key(&mut setup, pane, NamedKey::Down), b"\x1b[B");
+    assert_eq!(
+        bytes_of_key(&mut setup, pane, NamedKey::ShiftTab),
+        b"\x1b[Z"
+    );
+    assert_eq!(bytes_of_key(&mut setup, pane, NamedKey::CtrlC), b"\x03");
+    assert_eq!(bytes_of_key(&mut setup, pane, NamedKey::Backspace), b"\x7f");
+}
+
+#[gpui::test]
+fn a_key_of_a_client_follows_the_mode_the_terminal_is_in(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let pane = setup.active().expect("a pane has the keyboard");
+
+    assert_eq!(bytes_of_key(&mut setup, pane, NamedKey::Down), b"\x1b[B");
+
+    // The program asks for the other form of the cursor keys.
+    setup.event(Event::Output {
+        pane,
+        bytes: b"\x1b[?1h".to_vec(),
+    });
+    assert_eq!(bytes_of_key(&mut setup, pane, NamedKey::Down), b"\x1bOB");
+    let typed = bytes_of_typed(&mut setup, pane, "down");
+    assert_eq!(typed, b"\x1bOB");
+    // Keys that the mode does not change stay as they are.
+    assert_eq!(
+        bytes_of_key(&mut setup, pane, NamedKey::ShiftTab),
+        b"\x1b[Z"
+    );
+    assert_eq!(
+        bytes_of_key(&mut setup, pane, NamedKey::PageDown),
+        b"\x1b[6~"
+    );
+
+    // And back.
+    setup.event(Event::Output {
+        pane,
+        bytes: b"\x1b[?1l".to_vec(),
+    });
+    assert_eq!(bytes_of_key(&mut setup, pane, NamedKey::Down), b"\x1b[B");
+}
+
+#[gpui::test]
+fn the_window_says_that_a_client_sent_a_key_and_which(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    carry(
+        &mut setup,
+        Tool::SendKey {
+            pane: 1,
+            key: NamedKey::PageUp,
+        },
+    )
+    .expect("carried out");
+
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    let notice = notice.expect("the user sees it");
+    assert!(
+        notice.contains('1') && notice.contains("page_up"),
+        "{notice}"
+    );
+}
+
 #[gpui::test]
 fn a_pane_is_closed_for_a_client_by_the_core(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -5910,6 +6031,14 @@ fn a_pane_that_is_isolated_or_not_there_is_refused_alike_and_nothing_happens(
                 text: "x".into(),
             },
             Tool::SendEnter { pane },
+            Tool::SendKey {
+                pane,
+                key: NamedKey::Down,
+            },
+            Tool::SendKey {
+                pane,
+                key: NamedKey::CtrlC,
+            },
             Tool::ClosePane { pane },
             Tool::OpenPane {
                 beside: Some(pane),
@@ -6008,6 +6137,28 @@ fn a_call_of_the_highest_level_is_asked_in_the_window_and_waits_for_the_user(
     assert!(setup.cx.debug_bounds("ai-question").is_none());
     // The window only answers; carrying out is the gate's next step.
     assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_question_for_a_key_names_the_key_and_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    let verdict = ask_the_user(
+        &mut setup,
+        1,
+        Tool::SendKey {
+            pane: 1,
+            key: NamedKey::CtrlD,
+        },
+    );
+
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("claude-code"), "{asked}");
+    assert!(asked.contains("ctrl_d"), "{asked}");
+    assert!(asked.contains('1'), "{asked}");
+    assert!(!asked.contains("send_key"), "{asked}");
+    drop(verdict);
+    assert_eq!(setup.core.take(), [], "nothing was sent to a program");
 }
 
 #[gpui::test]
@@ -6460,6 +6611,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             level: Some(1),
             pane: Some(3),
             profile: None,
+            key: None,
             outcome: mimir_ui::ai_page::LogOutcome::Done,
         }],
         ..Default::default()
@@ -6478,6 +6630,7 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
         level: Some(4),
         pane: None,
         profile: Some(profile.to_owned()),
+        key: None,
         outcome: LogOutcome::Done,
     };
     // The log holds ids: one of a profile that is there, one of a profile

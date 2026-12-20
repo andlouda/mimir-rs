@@ -912,6 +912,20 @@ async fn a_line_that_is_no_message_is_refused_and_the_connection_closed() {
         ),
         // The tool as a list with its fields in order.
         (r#"{"type":"call","id":4,"tool":["focus_pane",1]}"#, Some(4)),
+        // A key that is none of the closed list is a message that is not
+        // understood, like an unknown tool.
+        (
+            r#"{"type":"call","id":5,"tool":{"type":"send_key","pane":1,"key":"enter"}}"#,
+            Some(5),
+        ),
+        (
+            r#"{"type":"call","id":6,"tool":{"type":"send_key","pane":1,"key":"Up"}}"#,
+            Some(6),
+        ),
+        (
+            r#"{"type":"call","id":7,"tool":{"type":"send_key","pane":1}}"#,
+            Some(7),
+        ),
     ];
 
     for &(line, id) in cases {

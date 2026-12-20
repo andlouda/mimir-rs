@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
-    MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode, ServerMessage,
+    Side, Tool, MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde_json::{json, Map, Value};
@@ -603,6 +603,14 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             json!({"pane": 3}),
             Tool::ReadAgent { pane: 3 },
         ),
+        (
+            "send_key",
+            json!({"pane": 3, "key": "page_down"}),
+            Tool::SendKey {
+                pane: 3,
+                key: NamedKey::PageDown,
+            },
+        ),
     ]
 }
 
@@ -1057,7 +1065,10 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
             *name,
             "list_panes" | "read_pane" | "list_profiles" | "list_host_sessions" | "read_agent"
         );
-        let destroys = matches!(*name, "send_enter" | "close_pane" | "end_host_session");
+        let destroys = matches!(
+            *name,
+            "send_enter" | "send_key" | "close_pane" | "end_host_session"
+        );
         assert_eq!(hints["readOnlyHint"], reads_only, "{name}");
         assert_eq!(hints["destructiveHint"], destroys, "{name}");
         // Only what asks a host reaches beyond this machine by itself: a
@@ -1098,7 +1109,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
         json!(["pane"])
     );
     // What the hints cannot say about a program in a pane is said in words.
-    for name in ["write_text", "send_enter"] {
+    for name in ["write_text", "send_enter", "send_key"] {
         let description = tools[name]["description"].as_str().unwrap();
         assert!(
             description.contains("on this machine or on another"),
@@ -1129,6 +1140,9 @@ fn the_values_of_the_schemas_are_those_of_the_control_interface() {
     let sides = options("open_pane", "side");
     assert_eq!(whats, ["screen", "scrollback", "last_output"]);
     assert_eq!(sides, ["right", "below"]);
+    // The keys are those of the closed list, and each is heard as itself.
+    let keys = options("send_key", "key");
+    assert_eq!(keys, NamedKey::NAMES);
 
     let mut lines = Vec::new();
     for what in &whats {
@@ -1142,6 +1156,9 @@ fn the_values_of_the_schemas_are_those_of_the_control_interface() {
         ));
     }
     lines.push(tool_call(1, "open_pane", json!({})));
+    for key in &keys {
+        lines.push(tool_call(1, "send_key", json!({"pane": 2, "key": key})));
+    }
     let served = run(&lines);
 
     assert_eq!(
@@ -1172,7 +1189,52 @@ fn the_values_of_the_schemas_are_those_of_the_control_interface() {
                 side: None,
             },
         ]
+        .into_iter()
+        .chain(NamedKey::ALL.map(|key| Tool::SendKey { pane: 2, key }))
+        .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_key_below_its_level_is_refused_in_words_that_name_the_level_of_that_key() {
+    for (key, level) in [("down", "level 3 (write)"), ("ctrl_c", "level 4 (run)")] {
+        let served = run_with(
+            input(&[tool_call(1, "send_key", json!({"pane": 3, "key": key}))]),
+            welcome,
+            refusing(RefusalCode::Level),
+        );
+        let result = result_of(served.only());
+        assert_eq!(result["isError"], true, "{key}");
+        let text = text_of(result);
+        assert!(text.contains(level), "{key}: {text}");
+        assert!(text.contains("send_key"), "{key}: {text}");
+    }
+}
+
+#[test]
+fn a_key_that_is_none_is_a_message_that_is_not_understood() {
+    for arguments in [
+        json!({"pane": 3, "key": "enter"}),
+        json!({"pane": 3, "key": "f5"}),
+        json!({"pane": 3, "key": "Up"}),
+        json!({"pane": 3, "key": "a"}),
+        json!({"pane": 3, "key": ""}),
+        json!({"pane": 3, "key": 7}),
+        json!({"pane": 3}),
+        json!({"key": "up"}),
+        json!({"pane": 3, "key": "up", "text": "x"}),
+    ] {
+        let line = tool_call(1, "send_key", arguments.clone());
+        let served = run(&[line]);
+        assert_eq!(
+            error_of(served.only()).0,
+            INVALID_PARAMS,
+            "{arguments}: {}",
+            served.only()
+        );
+        // It never reached Mimir.
+        assert_eq!(served.calls(), Vec::<Tool>::new(), "{arguments}");
+    }
 }
 
 #[test]

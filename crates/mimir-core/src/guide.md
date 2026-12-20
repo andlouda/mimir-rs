@@ -14,10 +14,10 @@ each on its own: a higher level does not include a lower one.
    `list_host_sessions`. On by default.
 2. Navigate: `open_pane`, `focus_pane`, `minimize_pane`, `restore_pane`,
    `zoom_pane`. On by default.
-3. Write: `write_text`. Off by default.
+3. Write: `write_text`; `send_key` for arrow-key dialogs. Off by default.
 4. Run: `send_enter`, `close_pane`, `connect_profile`, `open_host_session`,
-   `end_host_session`, and `write_text` if the text holds a line break or
-   another control character. Off by default.
+   `end_host_session`, `send_key` with escape, ctrl_c or ctrl_d, and `write_text`
+   if the text holds a line break or a control character. Off by default.
 
 ## Rules that are not yours to weigh
 

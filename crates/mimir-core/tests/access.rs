@@ -12,8 +12,8 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
-    AgentInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, ServerMessage, Side,
-    Tool, MAX_AGENT_DIRECTORY, PROTOCOL,
+    AgentInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode,
+    ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use tokio::sync::{mpsc, oneshot};
@@ -491,6 +491,16 @@ fn tools_on(pane: u64) -> Vec<Tool> {
         write(pane, "make test"),
         write(pane, "make test\n"),
         Tool::SendEnter { pane },
+        // One key of each level: the one that only moves, the ones that
+        // trigger something.
+        Tool::SendKey {
+            pane,
+            key: NamedKey::Down,
+        },
+        Tool::SendKey {
+            pane,
+            key: NamedKey::Escape,
+        },
         Tool::ClosePane { pane },
     ]
 }
@@ -610,6 +620,7 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             level: None,
             pane: None,
             profile: None,
+            key: None,
             outcome: AuditOutcome::Refused(RefusalCode::Disabled),
         }]
     );
@@ -790,6 +801,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 level: None,
                 pane: None,
                 profile: None,
+                key: None,
                 outcome: AuditOutcome::Allowed,
             },
             AuditEntry {
@@ -800,6 +812,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 level: None,
                 pane: None,
                 profile: None,
+                key: None,
                 outcome: AuditOutcome::Refused(RefusalCode::Protocol),
             },
         ]
@@ -1108,13 +1121,127 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
         );
     }
 
-    // Enter, closing a pane, text with a line break, a connection to a
-    // host, and opening or ending a session there.
-    assert_eq!(expected.len(), 6);
+    // Enter, Escape (a key that triggers something), closing a pane, text
+    // with a line break, a connection to a host, and opening or ending a
+    // session there. The key Down is not asked about.
+    assert_eq!(expected.len(), 7);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
     assert_eq!(setup.window.questions().len(), expected.len() + 1);
+}
+
+/// A call of `send_key`.
+fn key_on(pane: u64, key: NamedKey) -> Tool {
+    Tool::SendKey { pane, key }
+}
+
+#[tokio::test]
+async fn a_key_needs_the_level_of_that_key_and_only_the_keys_that_trigger_ask_the_user() {
+    for key in NamedKey::ALL {
+        let tool = key_on(2, key);
+        let needs = key.level();
+        assert!(matches!(needs, Level::Write | Level::Run), "{key:?}");
+
+        // With its own level on, and no other: carried out.
+        let alone = setup(only(needs));
+        let answer = call(&alone, tool.clone()).await;
+        assert_eq!(answer, ServerMessage::Done { id: ID }, "{key:?}");
+        assert_eq!(
+            alone.window.carried(),
+            std::slice::from_ref(&tool),
+            "{key:?}"
+        );
+        // `escape`, `ctrl_c` and `ctrl_d` ask, the others never do.
+        let asked = alone.window.questions();
+        if needs == Level::Run {
+            assert_eq!(asked, [question(tool.clone())], "{key:?}");
+        } else {
+            assert_eq!(asked, Vec::<Confirmation>::new(), "{key:?}");
+        }
+
+        // With any other level alone it is refused below its level, and
+        // neither the user is asked nor the window reached.
+        for level in Level::ALL.into_iter().filter(|level| *level != needs) {
+            let other = setup(only(level));
+            let answer = call(&other, tool.clone()).await;
+            assert_eq!(refused(&answer).0, RefusalCode::Level, "{key:?} {level:?}");
+            assert_eq!(other.window.acted(), Vec::<Asked>::new(), "{key:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_triggers_something_is_sent_only_on_the_users_yes() {
+    for key in [NamedKey::Escape, NamedKey::CtrlC, NamedKey::CtrlD] {
+        let setup = setup(ALL);
+        setup.window.user_says(false);
+
+        let answer = call(&setup, key_on(2, key)).await;
+
+        assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed, "{key:?}");
+        assert_eq!(setup.window.carried(), Vec::<Tool>::new(), "{key:?}");
+        // The question named the key.
+        assert_eq!(
+            setup.window.questions(),
+            [question(key_on(2, key))],
+            "{key:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_key_in_an_isolated_pane_and_in_a_missing_pane_is_refused_in_the_same_words() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+
+    for key in NamedKey::ALL {
+        let isolated = call(&setup, key_on(2, key)).await;
+        let missing = call(&setup, key_on(404, key)).await;
+
+        assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane, "{key:?}");
+        assert_eq!(isolated, missing, "{key:?}");
+    }
+    // No key reached a program and the user was not asked.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
+    let setup = setup(ALL);
+    let entry = |level, key, outcome| AuditEntry {
+        time: 1_000,
+        role: "test",
+        client: "a test".to_owned(),
+        tool: "send_key",
+        level: Some(level),
+        pane: Some(3),
+        profile: None,
+        key: Some(key),
+        outcome,
+    };
+
+    call(&setup, key_on(3, NamedKey::ShiftTab)).await;
+    call(&setup, key_on(3, NamedKey::CtrlC)).await;
+    setup.gate.set_settings(on(Levels { run: false, ..ALL }));
+    call(&setup, key_on(3, NamedKey::CtrlD)).await;
+    // A call that names no key has none in its entry.
+    call(&setup, Tool::SendEnter { pane: 3 }).await;
+
+    let allowed = AuditOutcome::Allowed;
+    let done = AuditOutcome::Done;
+    let entries = setup.log.entries();
+    assert_eq!(
+        entries[..5],
+        [
+            entry(3, "shift_tab", allowed),
+            entry(3, "shift_tab", done),
+            entry(4, "ctrl_c", allowed),
+            entry(4, "ctrl_c", done),
+            entry(4, "ctrl_d", AuditOutcome::Refused(RefusalCode::Level)),
+        ]
+    );
+    assert_eq!(entries[5].key, None);
 }
 
 #[tokio::test]
@@ -1338,6 +1465,7 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         level: Some(level),
         pane,
         profile: None,
+        key: None,
         outcome,
     };
 
@@ -2322,6 +2450,7 @@ async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
         level: Some(1),
         pane: Some(pane),
         profile: None,
+        key: None,
         outcome,
     };
     let entries = setup.log.entries();
