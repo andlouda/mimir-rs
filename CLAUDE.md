@@ -118,6 +118,8 @@ Am 18. Dezember 2026 ist der Pi eingefroren; nur ein harter Neustart half. Es li
 - Vor schweren Schritten `uptime` und `free -m` prüfen; bei Last über 4 oder weniger als 4 GB verfügbarem Speicher nichts dazustarten.
 - Tests laufen nur über `cargo`: `.cargo/config.toml` gibt jedem so gestarteten Programm höchstens 4 GB Adressraum. Ein Testprogramm direkt zu starten braucht dieselbe Grenze davor (`ulimit -v 4194304`).
 - Fremden oder wiederhergestellten Code erst lesen, dann mit Speichergrenze starten.
+- Der Build-Ordner bleibt klein (Vorgabe des Nutzers vom 20. Dezember 2026, nachdem `target/debug` in zwei Tagen auf 122 GB gewachsen war): `ci/check.sh` räumt vor jedem Lauf auf (`ci/tidy-target.sh`), Debug-Builds tragen nur Zeileninformationen (`[profile.dev]` in `Cargo.toml`). Neben `target/debug` liegen unter `target/` auch Notizen und das Programm, das der Nutzer startet (`target/preview`): vor dem Löschen hinsehen.
+- `ci/check.sh` nimmt die Zahl der Jobs als Argument oder als Variable `JOBS`; ohne Angabe zwei.
 
 ### Systempakete zum Bauen
 

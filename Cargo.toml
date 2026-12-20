@@ -50,5 +50,20 @@ ctap-hid-fido2 = "=3.6.1"
 # Texts of the user interface in German and English.
 rust-i18n = "=4.2.4"
 
+# Debug builds are what the tests run, and there are many of them: every
+# file under a crate's `tests/` is a program of its own that is linked
+# against all of GPUI. With full debug information each was about 300 MB,
+# and linking them was most of what a check cost the development machine
+# (docs/PROBE-RESULTS.md, "Linken der Testprogramme"). Nobody steps through
+# these programs with a debugger; the tests run without a screen. So they
+# carry what a backtrace needs and no more: file and line for the code of
+# this workspace, nothing for the crates it depends on. A release build is
+# not touched by this.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"

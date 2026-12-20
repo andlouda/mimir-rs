@@ -3809,6 +3809,13 @@ fn the_field_of_a_pin_says_that_the_pin_is_kept_nowhere(cx: &mut TestAppContext)
         bounds(cx, "vault-pin-kept-nowhere"),
     );
     assert!(above(field, note) && near(note.left(), field.left()));
+    // It is a sentence of the form like the others: no wider than can be
+    // read, however wide the window is.
+    let sentence = bounds(cx, "vault-two-touches");
+    assert!(
+        note.size.width <= sentence.size.width + px(1.),
+        "{note:?} beside {sentence:?}"
+    );
     // What is wrong with the field takes that place, as under any field.
     type_into(cx, "vault-key-name", "Desk key");
     type_into(cx, "vault-proof-master", MASTER);

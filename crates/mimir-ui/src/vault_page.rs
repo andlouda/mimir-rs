@@ -4357,10 +4357,11 @@ fn touch_row(touch: u8, of: u8) -> Div {
 /// Under a field for the PIN of a key: what becomes of what is typed
 /// there. It says what Mimir does and no more.
 fn pin_kept_nowhere(selector: &'static str) -> Div {
-    div()
+    // A sentence of the form like its others: in the typeface of prose,
+    // and no wider than can be read.
+    said(t!("vault.pin_kept_nowhere").into_owned())
         .debug_selector(move || selector.into())
         .py(px(ROW_INSET))
-        .child(t!("vault.pin_kept_nowhere").into_owned())
 }
 
 /// The names of the columns, above the list. They stand in cells like

@@ -3,13 +3,29 @@
 # machine: format, clippy and all tests. Stops at the first step that fails.
 # One build at a time: do not run this next to another cargo.
 #
-# Usage: ci/check.sh [jobs, default 3]
+# Usage: ci/check.sh [jobs]
+#
+# How many jobs: the first argument, else the variable JOBS, else 2. Two is
+# what the development machine takes while somebody works on it (CLAUDE.md,
+# "Last auf dem Pi"). Both ways of saying it count, so that a caller who
+# sets the variable does not get another number than the one they asked
+# for: for a day `JOBS=2 ci/check.sh` ran with three.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-JOBS="${1:-3}"
+JOBS="${1:-${JOBS:-2}}"
+case "$JOBS" in
+  '' | *[!0-9]* | 0)
+    echo "ci/check.sh: the number of jobs must be a whole number above 0, got '$JOBS'" >&2
+    exit 2
+    ;;
+esac
 # shellcheck disable=SC1091
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+
+# Before anything is built: what no build has used for days goes, and a
+# debug directory above its limit is built anew (ci/tidy-target.sh).
+ci/tidy-target.sh
 
 cargo fmt --all --check
 nice -n 10 cargo clippy --workspace --all-targets --jobs "$JOBS" -- -D warnings

@@ -891,6 +891,35 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 
 **Nicht geprüft:** tmux 3.4 bis 3.6, ein echter Host, eine Login-Shell, die nicht bash ist, ein Host ohne bash (das Pane endet dann mit der Meldung der Shell).
 
+## Probe 13: Linken der Testprogramme und Größe des Build-Ordners (20. Dezember 2026)
+
+**Anlass:** Der Nutzer sah `/usr/bin/ld` mit 60 % CPU in seiner Prozessliste, während er am selben Rechner arbeitete, und legte fest: "der buildordner darf nicht so gross werden, immer schon aufraeumen ab und zu".
+
+**Beobachtung vorher** (`[profile.dev]` unverändert, also volle Debug-Informationen):
+- `du -sh target/debug`: 122 GB nach zwei Tagen. Allein `target/debug/build/mimir-ui`: 78 GB in 558 Verzeichnissen.
+- Jede Datei unter `tests/` eines Crates ist ein eigenes Programm, das gegen ganz GPUI gelinkt wird: 66 Testprogramme, davon 25 in `mimir-ui`. Ein Testprogramm von `mimir-ui` war 290 bis 390 MB groß, das Programm `mimir` 721 MB.
+- `touch crates/mimir-ui/tests/locales.rs` (94 Zeilen), dann `cargo test -p mimir-ui --jobs 2 --no-run --test locales`: 29,7 Sekunden, fast alles davon im Linker.
+- Cargo entfernt nichts von selbst: Mit jeder Änderung an den Abhängigkeiten bekommen alle Einheiten der eigenen Crates neue Verzeichnisse, die alten bleiben liegen.
+- Nebenbefund: `ci/check.sh` nahm die Zahl der Jobs nur als Argument. `JOBS=2 ci/check.sh`, wie es einen Tag lang aufgerufen wurde, lief mit drei.
+
+**Geändert:**
+- `Cargo.toml`: `[profile.dev] debug = "line-tables-only"` und `[profile.dev.package."*"] debug = false`. Rückverfolgungen nennen weiter Datei und Zeile des eigenen Codes; einen Debugger benutzt hier niemand, die Tests laufen ohne Bildschirm. Release-Builds sind nicht berührt.
+- `ci/tidy-target.sh` (von `ci/check.sh` vor jedem Lauf aufgerufen): entfernt Einheiten der eigenen Crates und Zwischenstände, die seit zwei Tagen kein Build angefasst hat; liegt `target/debug` danach noch über 40 GB, wird es ganz entfernt und neu gebaut. Es fasst nichts neben `target/debug` an, folgt keinem Link und tut nichts, solange in diesem Repository ein Build läuft. Test dazu auf einem nachgestellten Repository: `ci/tidy-target.test.sh`, 22 Prüfungen.
+- `ci/check.sh`: Jobs als Argument oder als Variable `JOBS`, sonst zwei.
+
+**Beobachtung nachher** (Build-Ordner vorher geleert):
+- Voller Prüflauf aus leerem Ordner mit zwei Jobs: 22 Minuten 17 Sekunden, 2171 Tests bestanden. (Der letzte Lauf davor, mit vorhandenem Ordner und drei Jobs, brauchte 21 Minuten, bei hoher Last durch andere Arbeit am Rechner.)
+- `du -sh target/debug`: 5,7 GB.
+- Testprogramme: `workspace` 85 MB statt 390 MB, `locales` 21 MB statt 314 MB.
+- Derselbe Versuch mit `locales.rs`: 5,5 Sekunden statt 29,7.
+- Voller Prüflauf, wenn alles schon gebaut ist (zwei Jobs): 4 Minuten 11 Sekunden. Davor brauchte ein solcher Lauf 13 Minuten und mehr.
+
+**Geprüft und verworfen:** die Vermutung, dass `-p mimir-ui` andere Kopien anlegt als `--workspace`. Ein Lauf mit `-p mimir-ui` nach dem vollen Lauf fand alle 535 Einheiten frisch und legte kein neues Verzeichnis an.
+
+**Nicht geprüft:** ein schnellerer Linker (das Toolchain bringt `rust-lld` mit, auf dem System liegt `ld.gold`); die Testdateien eines Crates zu einem Programm zusammenzulegen, was aus 25 Link-Vorgängen einen machte, dafür aber bei jeder Änderung an einer Testdatei alle neu übersetzt. Beides ist erst nötig, wenn das Linken wieder auffällt.
+
+**Entscheidung:** so bleiben. Volle Debug-Informationen nur vorübergehend und mit Grund wieder einschalten.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |
