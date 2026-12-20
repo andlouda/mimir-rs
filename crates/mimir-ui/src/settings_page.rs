@@ -175,6 +175,9 @@ pub enum PlaceKind {
     /// The sessions on SSH hosts that the next start opens again, one
     /// entry each.
     HostSessions,
+    /// The names the user gave panes, one entry for each session that has
+    /// one.
+    PaneNames,
     /// The SSH profiles of the Go version of Mimir: read when the user
     /// asks for the import, never written.
     OldProfiles,
@@ -192,6 +195,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::ControlSocket => "settings.place_control",
         PlaceKind::AuditLog => "settings.place_audit",
         PlaceKind::HostSessions => "settings.place_host_sessions",
+        PlaceKind::PaneNames => "settings.place_pane_names",
         PlaceKind::OldProfiles => "settings.place_old_profiles",
         PlaceKind::Vault => "settings.place_vault",
     }

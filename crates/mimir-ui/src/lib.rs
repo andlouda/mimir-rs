@@ -10,6 +10,7 @@ pub mod inbox;
 pub mod layout;
 pub mod markdown;
 pub mod page;
+pub mod pane_names;
 pub mod settings_page;
 pub mod shortcuts;
 pub mod sidebar;

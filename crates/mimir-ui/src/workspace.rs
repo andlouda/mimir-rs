@@ -34,6 +34,7 @@ use crate::client::CoreClient;
 use crate::desktop_notice::{DesktopNotifier, SilentNotifier};
 use crate::inbox::{self, Inbox};
 use crate::layout::{self, Layout};
+use crate::pane_names::{self, PaneNames, SessionKey};
 use crate::settings_page::{self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{
     self, AgentRow, DirectoryGroup, HostGroup, Overview, PageKind, ProfileRow, SessionRow, Sidebar,
@@ -43,6 +44,7 @@ use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
 use crate::startup::Persistence;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
 use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView};
 
@@ -76,6 +78,9 @@ actions!(
         RestorePane,
         /// Gives the active pane the room of all panes, or takes it back.
         ZoomPane,
+        /// Opens the field in the header of the active pane in which the
+        /// user names it.
+        RenamePane,
         /// Shows the page with the settings in the place of the panes.
         OpenSettings,
         /// Shows the page with the SSH profiles in the place of the panes.
@@ -198,6 +203,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-m", MinimizePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-o", RestorePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-z", ZoomPane, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-r", RenamePane, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-d", SplitRight, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-e", SplitDown, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ClosePane, Some(KEY_CONTEXT)),
@@ -243,6 +249,14 @@ struct Pane {
     view: Entity<TerminalView>,
     /// The title the program set.
     title: Option<String>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// The field in the header of a pane in which the user names it.
+struct Naming {
+    pane: PaneId,
+    field: Entity<TextField>,
+    /// What the field says, and that it lost the keyboard.
     _subscriptions: [Subscription; 2],
 }
 
@@ -593,6 +607,18 @@ pub struct Workspace {
     /// profile of a pane asks for one, the oldest first. Nothing of it is
     /// kept beyond the run.
     tmux_offers: Vec<tmux_offer::ShownOffer>,
+    /// The names the user gave panes. The user's text, never an
+    /// instruction, and never told to AI clients.
+    names: HashMap<PaneId, String>,
+    /// Where the names of panes with a kept session are kept; `None`
+    /// without a place for Mimir's data, and then a name lasts for the run.
+    pane_names: Option<PaneNames>,
+    /// The sessions this run made new. A name kept for such a session is
+    /// left from a session of the same name that is gone: it is removed,
+    /// not taken over.
+    new_sessions: HashSet<String>,
+    /// The field in which the user names a pane, while it is open.
+    naming: Option<Naming>,
     focus_handle: FocusHandle,
 }
 
@@ -695,6 +721,10 @@ impl Workspace {
             questions: VecDeque::new(),
             question_words: None,
             tmux_offers: Vec::new(),
+            names: HashMap::new(),
+            pane_names: None,
+            new_sessions: HashSet::new(),
+            naming: None,
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -910,16 +940,53 @@ impl Workspace {
         self.panes.get(&pane).map(|pane| &pane.view)
     }
 
-    /// What the header of the pane says: the title its program set, or what
-    /// the pane is if the program set none.
+    /// What a pane is called without the name the user gave it: the title
+    /// its program set, or what the pane is if the program set none. This
+    /// is what AI clients are told; the name is not.
     pub fn pane_label(&self, pane: PaneId) -> Option<String> {
         let title = self.panes.get(&pane)?.title.as_deref().map(str::trim);
         let label = match title {
             Some(title) if !title.is_empty() => title.to_owned(),
             _ => t!("pane.shell").into_owned(),
         };
+        Some(self.described(pane, label))
+    }
+
+    /// What the header of a pane and its row in the sidebar say: the name
+    /// the user gave it, or else what [`Workspace::pane_label`] says.
+    pub fn pane_heading(&self, pane: PaneId) -> Option<String> {
+        match self.names.get(&pane) {
+            Some(name) if self.panes.contains_key(&pane) => {
+                Some(self.described(pane, name.clone()))
+            }
+            _ => self.pane_label(pane),
+        }
+    }
+
+    /// The name the user gave a pane, if they gave it one.
+    pub fn pane_name(&self, pane: PaneId) -> Option<&str> {
+        self.names.get(&pane).map(String::as_str)
+    }
+
+    /// The pane whose name is being edited in its header, and what the
+    /// field holds right now.
+    pub fn naming(&self, cx: &App) -> Option<(PaneId, String)> {
+        self.naming
+            .as_ref()
+            .map(|naming| (naming.pane, naming.field.read(cx).text().to_owned()))
+    }
+
+    /// From now on the names of panes with a kept session are kept in this
+    /// store, and come back with their sessions. To be called right after
+    /// [`Workspace::new`], before the core has answered for a pane.
+    pub fn keep_pane_names(&mut self, names: PaneNames) {
+        self.pane_names = Some(names);
+    }
+
+    /// What a pane is called, with what is to be said about its state.
+    fn described(&self, pane: PaneId, label: String) -> String {
         // A pane that stays although its program has ended says so.
-        Some(match self.ended.get(&pane) {
+        let label = match self.ended.get(&pane) {
             Some(Exit::Code(code)) => {
                 t!("pane.ended_code", title = label, code = code).into_owned()
             }
@@ -937,23 +1004,190 @@ impl Workspace {
                 t!("pane.no_session", title = label).into_owned()
             }
             None => label,
-        })
-        .map(|label| {
-            // An isolated pane says so wherever it is named.
-            if self.isolated.contains(&pane) {
-                t!("pane.isolated", title = label).into_owned()
-            } else {
-                label
+        };
+        // An isolated pane says so wherever it is named.
+        let label = if self.isolated.contains(&pane) {
+            t!("pane.isolated", title = label).into_owned()
+        } else {
+            label
+        };
+        // So does a pane that something is being put on the host of.
+        if self.uploads.contains_key(&pane) {
+            t!("pane.uploading", title = label).into_owned()
+        } else {
+            label
+        }
+    }
+
+    /// The session the name of a pane belongs to: the pane's kept session,
+    /// with the profile of its host. `None` for a pane without a kept
+    /// session, and for a pane on a host while its profile is not known
+    /// yet: the host may name the session before the core's answer says
+    /// whose pane it is.
+    fn name_key(&self, pane: PaneId) -> Option<SessionKey> {
+        let session = self.sessions.get(&pane)?;
+        match self.pane_profiles.get(&pane) {
+            Some(profile) => Some(SessionKey::host(profile.clone(), session.clone())),
+            None if !self.pane_hosts.contains_key(&pane) && session_number(session).is_some() => {
+                Some(SessionKey::local(session.clone()))
             }
-        })
-        .map(|label| {
-            // So does a pane that something is being put on the host of.
-            if self.uploads.contains_key(&pane) {
-                t!("pane.uploading", title = label).into_owned()
-            } else {
-                label
+            None => None,
+        }
+    }
+
+    /// The session of a pane has become known. A name the pane has already
+    /// is kept for the session; otherwise the name kept for the session, if
+    /// one is, is the pane's. A session this run made new takes over no
+    /// name: one kept for its name is left from a session that is gone.
+    fn session_known(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(key) = self.name_key(pane) else {
+            return;
+        };
+        let new = key.profile.is_none() && self.new_sessions.remove(&key.session);
+        let Some(store) = &self.pane_names else {
+            return;
+        };
+        let kept = match self.names.get(&pane) {
+            Some(name) => store.put(&key, name).is_ok(),
+            None if new => store.remove(&key).is_ok(),
+            None => {
+                if let Some(name) = store.name(&key) {
+                    self.names.insert(pane, name);
+                    self.update_sidebar(cx);
+                    cx.notify();
+                }
+                true
             }
-        })
+        };
+        if !kept {
+            self.notice = Some(t!("notice.pane_name_not_kept").into_owned());
+        }
+    }
+
+    /// Removes the name kept for a session from the disk.
+    fn forget_name(&mut self, key: &SessionKey) {
+        let Some(store) = &self.pane_names else {
+            return;
+        };
+        if store.remove(key).is_err() {
+            self.notice = Some(t!("notice.pane_name_not_removed").into_owned());
+        }
+    }
+
+    /// Gives a pane a name, or takes its name away, and keeps that with
+    /// its session if it has one.
+    fn set_pane_name(&mut self, pane: PaneId, name: Option<String>, cx: &mut Context<Self>) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        match &name {
+            Some(name) => self.names.insert(pane, name.clone()),
+            None => self.names.remove(&pane),
+        };
+        if let (Some(key), Some(store)) = (self.name_key(pane), &self.pane_names) {
+            let kept = match &name {
+                Some(name) => store.put(&key, name).is_ok(),
+                None => store.remove(&key).is_ok(),
+            };
+            if !kept {
+                self.notice = Some(t!("notice.pane_name_not_kept").into_owned());
+            }
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+    }
+
+    /// Opens the field in the header of a pane, with the name the pane has,
+    /// and gives it the keyboard. Only a pane that is shown can be named.
+    fn start_naming(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes.contains_key(&pane) || !self.tree.contains(pane) {
+            return;
+        }
+        // The pane is to be seen: a page in its place goes, and so does a
+        // field open in another header.
+        self.activate(pane, window, cx);
+        let old = self.names.get(&pane).cloned().unwrap_or_default();
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.set_text(old, cx);
+            // What is typed takes the place of the old name.
+            field.select_all(cx);
+            field.set_placeholder(t!("pane.name_placeholder").into_owned(), cx);
+            field
+        });
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            move |this, field, event: &TextFieldEvent, window, cx| {
+                this.name_field_event(pane, field, event, window, cx)
+            },
+        );
+        let field_id = field.entity_id();
+        let handle = field.focus_handle(cx);
+        let blurred = cx.on_blur(&handle, window, move |this, _, cx| {
+            // The keyboard went elsewhere: what was typed is dropped.
+            let open = this.naming.as_ref();
+            if open.is_some_and(|naming| naming.field.entity_id() == field_id) {
+                this.naming = None;
+                cx.notify();
+            }
+        });
+        handle.focus(window, cx);
+        self.naming = Some(Naming {
+            pane,
+            field,
+            _subscriptions: [events, blurred],
+        });
+        cx.notify();
+    }
+
+    fn rename_active(&mut self, _: &RenamePane, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active {
+            self.start_naming(pane, window, cx);
+        }
+    }
+
+    /// What the field in a header says: an edit, Enter or Escape.
+    fn name_field_event(
+        &mut self,
+        pane: PaneId,
+        field: &Entity<TextField>,
+        event: &TextFieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.naming.as_ref();
+        if !open.is_some_and(|naming| naming.pane == pane && naming.field == *field) {
+            return;
+        }
+        match event {
+            // The field takes no character a name may not have, and no
+            // more of them than a name may have.
+            TextFieldEvent::Changed => {
+                let typed = field.read(cx).text().to_owned();
+                let accepted = pane_names::accepted(&typed);
+                if accepted != typed {
+                    field.update(cx, |field, cx| field.set_text(accepted, cx));
+                }
+            }
+            TextFieldEvent::Submitted => {
+                let typed = field.read(cx).text().to_owned();
+                self.naming = None;
+                match pane_names::normalized(&typed) {
+                    Ok(name) => self.set_pane_name(pane, name, cx),
+                    // The field lets no such name through; if one comes,
+                    // the old name stays.
+                    Err(_) => {
+                        self.notice = Some(t!("notice.pane_name_refused").into_owned());
+                    }
+                }
+                self.activate(pane, window, cx);
+            }
+            TextFieldEvent::Cancelled => {
+                self.naming = None;
+                self.activate(pane, window, cx);
+            }
+        }
     }
 
     /// The panes no AI client is told about, in the order they were
@@ -1185,6 +1419,7 @@ impl Workspace {
                 // The layout names a pane by its session: with the name the
                 // next run finds the place of this one.
                 self.sessions.insert(pane, name);
+                self.session_known(pane, cx);
                 // The connection stands now: the host can say which other
                 // sessions of the profile it has.
                 if let Some(profile) = self.pane_profiles.get(&pane).cloned() {
@@ -1316,6 +1551,9 @@ impl Workspace {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, profile);
+                        // The host may have named the session before this
+                        // answer came.
+                        this.session_known(pane, cx);
                         let not_kept = this.not_kept.remove(&pane);
                         if wants_session {
                             this.wants_session.insert(pane);
@@ -1352,6 +1590,9 @@ impl Workspace {
         let session = (self.persistence == Persistence::Tmux).then(|| {
             let name = session_name(self.next_session);
             self.next_session = self.next_session.saturating_add(1);
+            // Nothing that is kept for a session of this name is this
+            // session's.
+            self.new_sessions.insert(name.clone());
             name
         });
         self.request_pane(placement, session, opened, window, cx);
@@ -1393,6 +1634,7 @@ impl Workspace {
                             if was_isolated {
                                 this.set_isolated(pane, true, cx);
                             }
+                            this.session_known(pane, cx);
                         }
                         this.place(pane, placement, cx);
                         if let Some(opened) = opened {
@@ -1538,6 +1780,22 @@ impl Workspace {
             self.note =
                 Some(t!("notice.session_runs_on", session = session, host = host).into_owned());
         }
+        // The name goes with the pane, also from the disk: a later session
+        // of the same name is not to inherit it. A session that went over
+        // to another pane took its name along.
+        if let Some(key) = self.name_key(id) {
+            let shown_elsewhere = self
+                .panes
+                .keys()
+                .any(|other| self.name_key(*other).as_ref() == Some(&key));
+            if !shown_elsewhere {
+                self.forget_name(&key);
+            }
+        }
+        self.names.remove(&id);
+        if self.naming.as_ref().is_some_and(|naming| naming.pane == id) {
+            self.naming = None;
+        }
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
         self.wants_session.remove(&id);
@@ -1605,6 +1863,9 @@ impl Workspace {
     /// Gives a pane the keyboard.
     fn activate(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.get(&id) {
+            // A field in which a pane was being named loses the keyboard:
+            // what was typed into it is dropped.
+            self.naming = None;
             // A pane that gets the keyboard is to be seen: a page in the
             // place of the panes goes.
             self.settings = None;
@@ -2317,6 +2578,9 @@ impl Workspace {
                         }
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, id.clone());
+                        // The host may have named the session before this
+                        // answer came.
+                        this.session_known(pane, cx);
                         let not_kept = this.not_kept.remove(&pane);
                         if !wants_session {
                             // Known from the profile, before the host
@@ -2454,6 +2718,7 @@ impl Workspace {
                         if was_isolated {
                             this.set_isolated(pane, true, cx);
                         }
+                        this.session_known(pane, cx);
                         // After the isolation is set: the gate does not
                         // pass on the number of a pane that is isolated.
                         if let Some(asked) = asked {
@@ -2539,9 +2804,14 @@ impl Workspace {
                             this.pane_profiles.insert(pane, profile);
                             this.wants_session.insert(pane);
                         }
-                        // The session has one pane: the new one.
+                        // The session has one pane: the new one. Its name
+                        // goes along.
                         this.sessions.remove(&lost);
                         this.sessions.insert(pane, name);
+                        if let Some(name) = this.names.get(&lost).cloned() {
+                            this.names.insert(pane, name);
+                        }
+                        this.session_known(pane, cx);
                         this.place(pane, Some((lost, Edge::Right)), cx);
                         drop(this.client.send(Request::ClosePane { pane: lost }));
                         this.update_sidebar(cx);
@@ -2905,7 +3175,7 @@ impl Workspace {
                         let (agent, state) = self.agent_in_sidebar(pane);
                         AgentRow {
                             pane,
-                            label: self.pane_label(pane).unwrap_or_default(),
+                            label: self.pane_heading(pane).unwrap_or_default(),
                             agent,
                             state,
                             tool: None,
@@ -3075,6 +3345,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = SessionKey::host(profile.clone(), session.clone());
         let response = self.client.send(Request::EndHostSession {
             profile: profile.clone(),
             session,
@@ -3082,9 +3353,13 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Response::Error { message, .. } = response {
-                    this.notice =
-                        Some(t!("notice.session_not_ended", reason = message).into_owned());
+                match response {
+                    Response::Error { message, .. } => {
+                        this.notice =
+                            Some(t!("notice.session_not_ended", reason = message).into_owned());
+                    }
+                    // A session that has ended keeps no name.
+                    _ => this.forget_name(&key),
                 }
                 // Whatever came of it, the host says what is there now.
                 this.look_at_host(profile, window, cx);
@@ -3303,6 +3578,7 @@ impl Workspace {
             // the user clicked on. The system opens it with the program
             // the user set for the web; Mimir connects to nothing itself.
             TerminalViewEvent::LinkChosen(url) => cx.open_url(url),
+            TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
             TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
             TerminalViewEvent::PasteImage { bytes, format } => {
                 self.take_picture(pane, bytes, *format, cx)
@@ -3832,12 +4108,7 @@ impl Workspace {
                     // The buttons are painted over the right end of the
                     // header; the title ends before them.
                     .pr(px(buttons))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.pane_label(id).unwrap_or_default()),
-                    )
+                    .children(self.render_heading(id, pane))
                     // While the program took the mouse a click does not
                     // select; the header says so, and how to select anyway
                     // (docs/SPEC.md, "Maus beim Agenten"). It is a note,
@@ -3858,6 +4129,50 @@ impl Workspace {
             )
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
+    }
+}
+
+impl Workspace {
+    /// What stands in the header of a pane left of its buttons: the field
+    /// in which the pane is being named, or what the pane is called. A pane
+    /// with a name has the title of its program behind the name, quieter,
+    /// as far as there is room; the name gives way last.
+    fn render_heading(&self, id: PaneId, pane: &Pane) -> Vec<AnyElement> {
+        if let Some(naming) = self.naming.as_ref().filter(|naming| naming.pane == id) {
+            return vec![div()
+                .debug_selector(|| "pane-name-field".into())
+                .flex_1()
+                .min_w_0()
+                .child(naming.field.clone())
+                .into_any_element()];
+        }
+        let heading = div()
+            .min_w_0()
+            .flex_shrink(1.)
+            .truncate()
+            .child(self.pane_heading(id).unwrap_or_default())
+            .into_any_element();
+        let title = pane
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty() && self.names.contains_key(&id));
+        let mut shown = vec![heading];
+        if let Some(title) = title {
+            shown.push(
+                div()
+                    .debug_selector(|| "pane-title-behind-name".into())
+                    .min_w_0()
+                    // Gives up its room long before the name does.
+                    .flex_shrink(1000.)
+                    .truncate()
+                    .ml(px(theme::PAD))
+                    .text_color(rgb(theme::TEXT_FAINT))
+                    .child(title.to_owned())
+                    .into_any_element(),
+            );
+        }
+        shown
     }
 }
 
@@ -4199,6 +4514,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::minimize_active))
             .on_action(cx.listener(Self::restore_last))
             .on_action(cx.listener(Self::zoom_active))
+            .on_action(cx.listener(Self::rename_active))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::open_ssh))
             .on_action(cx.listener(Self::open_audit))
@@ -4338,19 +4654,24 @@ impl Element for Arranger {
     ) -> Self::PrepaintState {
         // Hands the room to the workspace without `cx.notify()`: this
         // records where the panes are, it does not change what is shown.
-        let (headers, borders, sidebar) = self.view.update(cx, |workspace, _| {
+        let (headers, borders, sidebar, naming) = self.view.update(cx, |workspace, _| {
             workspace.room = Some(bounds);
             (
                 workspace.headers(),
                 workspace.borders(),
                 workspace.sidebar_shown,
+                workspace.naming.as_ref().map(|naming| naming.pane),
             )
         });
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
         let mut buttons = Vec::new();
         for (pane, header) in headers {
-            let hitbox = window.insert_hitbox(header, HitboxBehavior::Normal);
-            grips.push((Grip::Pane(pane), hitbox));
+            // The header in which a pane is being named is the field's:
+            // a press there places the cursor and moves no pane.
+            if naming != Some(pane) {
+                let hitbox = window.insert_hitbox(header, HitboxBehavior::Normal);
+                grips.push((Grip::Pane(pane), hitbox));
+            }
             // The buttons lie over the header and keep a press from it.
             for (button, place) in header_buttons(to_rect(header)) {
                 let hitbox =

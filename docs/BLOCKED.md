@@ -302,6 +302,8 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` festg
 4. **Pane-Namen schreibt das Fenster selbst** als Einträge (Art `pane_name`) in denselben Speicher wie Profile und Regeln, wie es das Fenster schon für die Regeln der KI tut; der Kern bekommt dafür keine neue Nachricht. Schlüssel ist die Sitzung. Beim Start werden Einträge gelöscht (mit Löschvermerk), deren Sitzung es nicht mehr gibt.
 5. **Noch kein Werkzeug der Steuerschnittstelle** für Schriftgröße und Pane-Namen, und `list_panes` nennt den Namen noch nicht: Die Werkzeuge baut gerade ein anderer Agent um. Nachzuholen: `list_panes` gibt den Namen mit (als Text des Nutzers, nicht als Anweisung; für isolierte Panes nicht), dazu ein Werkzeug zum Benennen (Stufe "navigieren") und eines für die Schriftgröße.
 
+**Frage an den Nutzer:** Soll eine KI die Namen der Panes lesen (als Daten gekennzeichnet) und auf der Stufe "navigieren" setzen dürfen? Ein Name kann wie eine Anweisung gelesen werden, und eine KI könnte ein Pane so benennen, dass der Nutzer es für ein anderes hält; bis zur Antwort tut sie keines von beiden.
+
 ## tmux fehlt: Entscheidungen beim Bau
 
 **Datum:** 20. Dezember 2026

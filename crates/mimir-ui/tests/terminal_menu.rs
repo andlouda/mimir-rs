@@ -362,3 +362,15 @@ fn lines_that_only_look_like_a_frame_on_one_side_stay_as_they_are(cx: &mut TestA
         Some("\u{251c}\u{2500}\u{2500} src\n\u{2502}   \u{2514}\u{2500}\u{2500} main.rs")
     );
 }
+
+#[gpui::test]
+fn the_menu_asks_the_owner_to_name_the_pane(cx: &mut TestAppContext) {
+    let (_view, cx, events, geometry) = open(cx);
+    right_click(cx, geometry.cell_center(5, 10));
+
+    click_entry(cx, "menu-rename-pane");
+
+    assert!(cx.debug_bounds("context-menu").is_none());
+    // The pane opens no field itself: its owner has the header.
+    assert_eq!(*events.borrow(), [TerminalViewEvent::RenameRequested]);
+}

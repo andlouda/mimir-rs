@@ -9626,3 +9626,336 @@ fn the_lamp_brings_out_the_inbox_in_the_place_of_the_agent_panel(cx: &mut TestAp
     assert!(setup.cx.debug_bounds("inbox").is_some());
     assert!(setup.cx.debug_bounds("agent-panel").is_none());
 }
+
+// Names of panes. The user names a pane in its header; the name belongs to
+// the session of the pane and is kept with it in Mimir's store.
+
+/// The names in the store in `directory`.
+fn pane_names_in(directory: &std::path::Path) -> mimir_ui::pane_names::PaneNames {
+    mimir_ui::pane_names::PaneNames::new(
+        mimir_core::store::Store::open(directory).expect("the store opens"),
+    )
+}
+
+/// What the store in `directory` keeps as the name of a session.
+fn kept_name(
+    directory: &std::path::Path,
+    key: &mimir_ui::pane_names::SessionKey,
+) -> Option<String> {
+    pane_names_in(directory).name(key)
+}
+
+/// Every entry of a name in the store, deleted ones included.
+fn name_entries(directory: &std::path::Path) -> Vec<mimir_core::store::Entry<serde_json::Value>> {
+    mimir_core::store::Store::open(directory)
+        .expect("the store opens")
+        .list::<serde_json::Value>(mimir_ui::pane_names::KIND)
+        .expect("the names can be listed")
+        .entries
+}
+
+/// A workspace that keeps the names of its panes in the store in
+/// `directory`.
+fn open_with_names<'a>(
+    cx: &'a mut TestAppContext,
+    first: FirstPanes,
+    directory: &std::path::Path,
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    let client: Rc<dyn CoreClient> = core.clone();
+    let names = pane_names_in(directory);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(client, first, window, cx);
+        workspace.keep_pane_names(names);
+        workspace
+    });
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+/// The pane being named, and what its field holds.
+fn naming_of(setup: &mut Setup) -> Option<(PaneId, String)> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, cx| workspace.naming(cx))
+}
+
+/// What the header of a pane says.
+fn heading_of(setup: &mut Setup, pane: u64) -> Option<String> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_heading(PaneId(pane))
+    })
+}
+
+/// Names the active pane the way a user does: the key, the name, Enter.
+fn name_active_pane(setup: &mut Setup, name: &str) {
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+    setup.cx.simulate_input(name);
+    setup.cx.simulate_keystrokes("enter");
+}
+
+fn local(session: &str) -> mimir_ui::pane_names::SessionKey {
+    mimir_ui::pane_names::SessionKey::local(session)
+}
+
+#[gpui::test]
+fn the_rename_key_opens_a_field_in_the_header_and_enter_keeps_the_name(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("vim notes.txt".into()),
+    });
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+
+    // The field stands in the header, where the title stood, and is empty:
+    // the pane has no name yet.
+    assert_eq!(naming_of(&mut setup), Some((PaneId(1), String::new())));
+    let field = setup
+        .cx
+        .debug_bounds("pane-name-field")
+        .expect("the field is shown");
+    let header = setup.header_bounds(1);
+    assert!(header.contains(&field.center()), "{field:?} in {header:?}");
+
+    setup.cx.simulate_input("build");
+    setup.cx.simulate_keystrokes("enter");
+
+    assert_eq!(naming_of(&mut setup), None, "Enter closes the field");
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("build"));
+    assert_eq!(sidebar_of(&mut setup).0, [(1, "build".to_owned())]);
+    // The title of the program follows the name, quieter.
+    assert!(setup.cx.debug_bounds("pane-title-behind-name").is_some());
+    // What is said to AI clients is still the title: the name is the
+    // user's.
+    let label = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_label(PaneId(1)));
+    assert_eq!(label.as_deref(), Some("vim notes.txt"));
+    // Nothing typed into the field reached the program.
+    assert!(
+        !setup
+            .core
+            .take()
+            .iter()
+            .any(|request| matches!(request, Request::Input { .. })),
+        "the name is no input"
+    );
+    // The pane has the keyboard again.
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+    // The name is kept with the session.
+    assert_eq!(
+        kept_name(directory.path(), &local("pane-1")).as_deref(),
+        Some("build")
+    );
+
+    // The field opens again with the name the pane has.
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+    assert_eq!(naming_of(&mut setup), Some((PaneId(1), "build".to_owned())));
+}
+
+#[gpui::test]
+fn escape_in_the_field_keeps_the_old_name(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    name_active_pane(&mut setup, "build");
+
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+    setup.cx.simulate_input("other");
+    setup.cx.simulate_keystrokes("escape");
+
+    assert_eq!(naming_of(&mut setup), None);
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("build"));
+    assert_eq!(
+        kept_name(directory.path(), &local("pane-1")).as_deref(),
+        Some("build")
+    );
+}
+
+#[gpui::test]
+fn an_empty_name_removes_the_name(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    name_active_pane(&mut setup, "build");
+
+    // The old name is selected: one key takes it away.
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+    setup.cx.simulate_keystrokes("backspace");
+    setup.cx.simulate_keystrokes("enter");
+
+    let name = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_name(PaneId(1)).map(str::to_owned)
+    });
+    assert_eq!(name, None);
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("Shell"));
+    assert_eq!(sidebar_of(&mut setup).0, [(1, "Shell".to_owned())]);
+    assert_eq!(kept_name(directory.path(), &local("pane-1")), None);
+    // Removed with a mark, not without a trace.
+    let entries = name_entries(directory.path());
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].deleted.is_some());
+}
+
+#[gpui::test]
+fn the_field_takes_no_character_a_name_may_not_have(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.cx.write_to_clipboard(ClipboardItem::new_string(
+        "  db\u{202e}-prod\u{200b}  ".into(),
+    ));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+    setup.cx.simulate_keystrokes("ctrl-v");
+    assert_eq!(
+        naming_of(&mut setup),
+        Some((PaneId(1), "  db-prod  ".to_owned()))
+    );
+    setup.cx.simulate_keystrokes("enter");
+
+    // Space at the edges falls away.
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("db-prod"));
+}
+
+#[gpui::test]
+fn a_name_comes_back_with_its_session_after_a_restart(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    {
+        let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+        setup.announce(1);
+        name_active_pane(&mut setup, "build");
+    }
+
+    // The next run finds the session and the name kept for it.
+    let mut setup = open_with_names(
+        cx,
+        FirstPanes::Sessions(vec!["pane-1".to_owned()]),
+        directory.path(),
+    );
+    setup.announce(1);
+
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("build"));
+    assert_eq!(sidebar_of(&mut setup).0, [(1, "build".to_owned())]);
+}
+
+#[gpui::test]
+fn a_new_session_does_not_inherit_a_name_left_from_one_that_is_gone(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    // A name left from a session of the same name that is gone: the
+    // listing of the sessions at the start may not have been complete.
+    pane_names_in(directory.path())
+        .put(&local("pane-1"), "old")
+        .expect("kept");
+
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("Shell"));
+    assert_eq!(kept_name(directory.path(), &local("pane-1")), None);
+}
+
+#[gpui::test]
+fn closing_a_pane_removes_its_name_from_the_disk(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    name_active_pane(&mut setup, "build");
+    setup.split_right(2);
+    name_active_pane(&mut setup, "logs");
+
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    assert_eq!(kept_name(directory.path(), &local("pane-1")), None);
+    assert_eq!(
+        kept_name(directory.path(), &local("pane-2")).as_deref(),
+        Some("logs")
+    );
+    let marks = name_entries(directory.path())
+        .iter()
+        .filter(|entry| entry.deleted.is_some())
+        .count();
+    assert_eq!(marks, 1, "the name of the closed pane leaves a mark");
+    assert_eq!(sidebar_of(&mut setup).0, [(2, "logs".to_owned())]);
+}
+
+#[gpui::test]
+fn a_pane_without_a_kept_session_keeps_its_name_only_for_the_run(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Plain, directory.path());
+    setup.announce(1);
+
+    name_active_pane(&mut setup, "build");
+
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("build"));
+    assert!(
+        name_entries(directory.path()).is_empty(),
+        "nothing is written for a pane whose program ends with Mimir"
+    );
+}
+
+#[gpui::test]
+fn the_context_menu_of_a_pane_opens_the_field_too(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    let pane = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .pane_view(PaneId(1))
+            .expect("the pane exists")
+            .clone()
+    });
+
+    pane.update(setup.cx, |_, cx| {
+        cx.emit(mimir_ui::terminal::TerminalViewEvent::RenameRequested)
+    });
+    setup.cx.run_until_parked();
+
+    // The field opens in the header of the pane whose menu it was, and
+    // that pane is the active one.
+    assert_eq!(naming_of(&mut setup), Some((PaneId(1), String::new())));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_input("left");
+    setup.cx.simulate_keystrokes("enter");
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("left"));
+    assert_eq!(heading_of(&mut setup, 2).as_deref(), Some("Shell"));
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_named_before_its_session_is_known_keeps_the_name_with_it(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Plain, directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    connect_to_build_box(&mut setup);
+    let key = mimir_ui::pane_names::SessionKey::host(build_box().id, SESSION_ON_HOST);
+
+    // Named before the host has said which session keeps the pane: only
+    // for the run so far.
+    name_active_pane(&mut setup, "deploy");
+    assert_eq!(heading_of(&mut setup, 3).as_deref(), Some("deploy"));
+    assert!(name_entries(directory.path()).is_empty());
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+    assert_eq!(kept_name(directory.path(), &key).as_deref(), Some("deploy"));
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    assert_eq!(kept_name(directory.path(), &key), None);
+}

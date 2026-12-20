@@ -817,6 +817,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::ControlSocket,
         PlaceKind::AuditLog,
         PlaceKind::HostSessions,
+        PlaceKind::PaneNames,
         PlaceKind::OldProfiles,
         PlaceKind::Vault,
     ];

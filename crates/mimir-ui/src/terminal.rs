@@ -103,6 +103,9 @@ pub enum TerminalViewEvent {
     /// (`mimir_term::links::is_web_link`). The pane opens nothing itself:
     /// its owner does, and only this event leads to it.
     LinkChosen(String),
+    /// The user chose "Name pane" in the context menu. The owner opens the
+    /// field for the name.
+    RenameRequested,
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -1401,7 +1404,7 @@ impl TerminalView {
         let position = self.menu?;
         let pane = self.geometry?.bounds;
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
-        let mut entries = Vec::with_capacity(5);
+        let mut entries = Vec::with_capacity(6);
         // Only where the menu was opened over an address: the first entry
         // is about what is under the pointer.
         if self.menu_address.is_some() {
@@ -1436,6 +1439,12 @@ impl TerminalView {
                 label: t!("menu.copy_output").into_owned(),
                 enabled: self.terminal.last_command_output().is_some(),
                 action: Self::copy_last_output,
+            },
+            MenuEntry {
+                selector: "menu-rename-pane",
+                label: t!("menu.rename_pane").into_owned(),
+                enabled: true,
+                action: |_, cx| cx.emit(TerminalViewEvent::RenameRequested),
             },
         ]);
         // Opens at the pointer, moved as far as needed to stay in the pane.

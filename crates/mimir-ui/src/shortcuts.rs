@@ -53,6 +53,7 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-m", "keys.minimize_pane", Scope::Window),
     shortcut("ctrl-shift-o", "keys.restore_pane", Scope::Window),
     shortcut("ctrl-shift-z", "keys.zoom_pane", Scope::Window),
+    shortcut("ctrl-shift-r", "keys.rename_pane", Scope::Window),
     shortcut("ctrl-shift-left", "keys.focus_left", Scope::Window),
     shortcut("ctrl-shift-right", "keys.focus_right", Scope::Window),
     shortcut("ctrl-shift-up", "keys.focus_up", Scope::Window),

@@ -26,6 +26,7 @@ use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
+use mimir_ui::pane_names::{self, PaneNames, SessionKey};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -229,6 +230,13 @@ fn main() -> ExitCode {
 
     let access_at_the_end = access.clone();
 
+    // The names the user gives panes are entries in the same store. If it
+    // cannot be opened, a name lasts for the run.
+    let pane_names = data_directory
+        .as_deref()
+        .and_then(|directory| mimir_core::store::Store::open(directory).ok())
+        .map(PaneNames::new);
+
     // Test mode: a socket on which a test drives the program.
     let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
     let control = match &options.test_socket {
@@ -264,6 +272,7 @@ fn main() -> ExitCode {
     // The store keeps each kind of entry in a directory of its own.
     let kept = |kind: &str| data_directory.as_ref().map(|data| data.join(kind));
     place(PlaceKind::HostSessions, kept("host_session"));
+    place(PlaceKind::PaneNames, kept(pane_names::KIND));
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);
@@ -315,6 +324,7 @@ fn main() -> ExitCode {
         // would not write: it is written anew at the first look.
         written: refused.is_none().then(|| kept.clone()),
         kept,
+        pane_names,
     };
 
     application().run(move |cx: &mut App| {
@@ -370,6 +380,8 @@ struct Start {
     kept: Kept,
     /// What the file holds, as far as this run knows.
     written: Option<Kept>,
+    /// Where the names of panes are kept, if anywhere.
+    pane_names: Option<PaneNames>,
 }
 
 /// What this run keeps in the layout file, and what it knows of the file.
@@ -553,6 +565,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         layout_file,
         kept,
         written,
+        pane_names,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -614,11 +627,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     });
     // Asked here and not by the workspace: the core answers at once, while
     // the window is busy with its first frame for a while.
-    let first = match persistence {
-        Persistence::None => FirstPanes::Plain,
+    // Which sessions there are on this machine, if that is known. The core
+    // says "none" also when tmux did not answer: only a list with
+    // something in it is taken for the whole truth.
+    let (first, local_sessions) = match persistence {
+        Persistence::None => (FirstPanes::Plain, None),
         Persistence::Tmux => match core.send(Request::ListSessions {}).await {
-            Response::Sessions { sessions } => FirstPanes::Sessions(sessions),
-            _ => FirstPanes::Sessions(Vec::new()),
+            Response::Sessions { sessions } => {
+                let known = (!sessions.is_empty()).then(|| sessions.clone());
+                (FirstPanes::Sessions(sessions), known)
+            }
+            _ => (FirstPanes::Sessions(Vec::new()), None),
         },
     };
     // What the machine is called is the core's to say, like everything
@@ -634,6 +653,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         Response::HostSessions { sessions } => sessions,
         _ => Vec::new(),
     };
+    // A name kept for a session that is gone is removed, so that a later
+    // session of the same name does not inherit it. Like the list of this
+    // machine, an empty list of hosts may be one that could not be read:
+    // then nothing of that side is removed.
+    if let Some(names) = &pane_names {
+        let host_sessions: Option<Vec<SessionKey>> = (!left.is_empty()).then(|| {
+            left.iter()
+                .map(|kept| SessionKey::host(kept.profile.clone(), kept.session.clone()))
+                .collect()
+        });
+        let _ = names.forget_gone(local_sessions.as_deref(), host_sessions.as_deref());
+    }
     let profiles = match core.send(Request::ListProfiles {}).await {
         Response::Profiles { profiles, .. } => profiles,
         _ => Vec::new(),
@@ -661,7 +692,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
-            let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
+            let workspace = cx.new(|cx| {
+                let mut workspace = Workspace::new(client, first, window, cx);
+                if let Some(names) = pane_names {
+                    workspace.keep_pane_names(names);
+                }
+                workspace
+            });
             workspace.update(cx, |workspace, cx| {
                 // Notices on the desktop are for the user. A run that a
                 // test drives keeps the silent one: no test may put a
