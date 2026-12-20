@@ -5,6 +5,7 @@ pub mod access_server;
 pub mod audit;
 pub mod control;
 mod core;
+pub mod hardware_key;
 pub mod host;
 mod host_sessions;
 pub mod mcp;
