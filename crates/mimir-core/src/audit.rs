@@ -104,6 +104,10 @@ pub struct AuditEntry {
     /// The level the call needs, 1 to 4; none for "hello".
     pub level: Option<u8>,
     pub pane: Option<u64>,
+    /// The id of the SSH profile the call names. An id has a fixed form
+    /// (32 characters of 0-9 and a-f), so this is no place for other
+    /// text either: an entry with anything else here is not written.
+    pub profile: Option<String>,
     pub outcome: AuditOutcome,
 }
 
@@ -170,6 +174,8 @@ pub struct ReadEntry {
     pub tool: String,
     pub level: Option<u8>,
     pub pane: Option<u64>,
+    /// The id of an SSH profile, in the form of one.
+    pub profile: Option<String>,
     pub outcome: ReadOutcome,
 }
 
@@ -557,6 +563,12 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         .pane
         .map(|pane| format!(r#","pane":{pane}"#))
         .unwrap_or_default();
+    let profile = match &entry.profile {
+        Some(id) if is_profile_id(id) => format!(r#","profile":"{id}""#),
+        // Not an id: not a thing this log holds.
+        Some(_) => return None,
+        None => String::new(),
+    };
     let (outcome, code) = match entry.outcome {
         AuditOutcome::Allowed => ("allowed", String::new()),
         AuditOutcome::Done => ("done", String::new()),
@@ -566,7 +578,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -610,6 +622,11 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         Some(pane) => Some(pane.as_u64()?),
         None => None,
     };
+    let profile = match fields.remove("profile") {
+        Some(Value::String(id)) if is_profile_id(&id) => Some(id),
+        Some(_) => return None,
+        None => None,
+    };
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -628,8 +645,18 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         tool,
         level,
         pane,
+        profile,
         outcome,
     })
+}
+
+/// Whether this has the form of the id of an SSH profile: 32 characters
+/// of 0-9 and a-f. Nothing else is taken for one, here or at the gate.
+pub(crate) fn is_profile_id(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// The text of a JSON value if it has the form of a fixed word.

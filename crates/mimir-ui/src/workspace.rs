@@ -622,7 +622,8 @@ impl Workspace {
     /// Tells the workspace what the log holds, as its owner just read it.
     /// `now` is the time of that reading, in milliseconds since the Unix
     /// epoch.
-    pub fn set_audit_state(&mut self, state: AuditState, now: u64, cx: &mut Context<Self>) {
+    pub fn set_audit_state(&mut self, mut state: AuditState, now: u64, cx: &mut Context<Self>) {
+        self.name_profiles(&mut state.entries);
         self.audit_state = state.clone();
         self.audit_now = Some(now);
         if let Some((page, _)) = &self.audit {
@@ -630,6 +631,21 @@ impl Workspace {
                 page.set_state(state, cx);
                 page.set_now(now, cx);
             });
+        }
+    }
+
+    /// Puts what the user calls a profile in the place of its id in the
+    /// rows of the log. The id of a profile that is not there stays: the
+    /// log does not pretend to know more than it holds.
+    fn name_profiles(&self, rows: &mut [crate::ai_page::LogRow]) {
+        for row in rows {
+            let name = row.profile.as_ref().and_then(|id| {
+                let profile = self.profiles.iter().find(|profile| profile.id == *id)?;
+                Some(profile.label())
+            });
+            if name.is_some() {
+                row.profile = name;
+            }
         }
     }
 
@@ -647,7 +663,8 @@ impl Workspace {
     /// about AI shows it, and the sidebar says whether clients are
     /// connected. `now` is the time this state is of, in milliseconds
     /// since the Unix epoch.
-    pub fn set_ai_state(&mut self, state: AiState, now: u64, cx: &mut Context<Self>) {
+    pub fn set_ai_state(&mut self, mut state: AiState, now: u64, cx: &mut Context<Self>) {
+        self.name_profiles(&mut state.log);
         let clients = state.clients.len();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_ai_clients(clients, cx));

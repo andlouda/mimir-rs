@@ -58,6 +58,7 @@ fn done(time: u64) -> AuditEntry {
         tool: "read_pane",
         level: Some(1),
         pane: Some(3),
+        profile: None,
         outcome: AuditOutcome::Done,
     }
 }
@@ -92,6 +93,7 @@ fn read_done(time: u64) -> ReadEntry {
         tool: "read_pane".to_owned(),
         level: Some(1),
         pane: Some(3),
+        profile: None,
         outcome: ReadOutcome::Done,
     }
 }
@@ -213,6 +215,7 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         tool: HELLO,
         level: None,
         pane: None,
+        profile: None,
         outcome: AuditOutcome::Refused(RefusalCode::Disabled),
     };
 
@@ -237,6 +240,7 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         tool: "list_panes",
         level: Some(1),
         pane: None,
+        profile: None,
         outcome: AuditOutcome::Allowed,
     };
     let without_both = AuditEntry {
@@ -365,6 +369,7 @@ fn what_is_read_back_is_what_was_written() {
         tool: "close_pane",
         level: Some(4),
         pane: Some(12),
+        profile: None,
         outcome: AuditOutcome::Allowed,
     };
     let refused = AuditEntry {
@@ -374,6 +379,7 @@ fn what_is_read_back_is_what_was_written() {
         tool: "write_text",
         level: Some(3),
         pane: Some(u64::MAX),
+        profile: None,
         outcome: AuditOutcome::Refused(RefusalCode::Isolated),
     };
     let hello = AuditEntry {
@@ -383,6 +389,7 @@ fn what_is_read_back_is_what_was_written() {
         tool: HELLO,
         level: None,
         pane: None,
+        profile: None,
         outcome: AuditOutcome::Done,
     };
 
@@ -401,6 +408,7 @@ fn what_is_read_back_is_what_was_written() {
                     tool: "close_pane".to_owned(),
                     level: Some(4),
                     pane: Some(12),
+                    profile: None,
                     outcome: ReadOutcome::Allowed,
                 },
                 ReadEntry {
@@ -410,6 +418,7 @@ fn what_is_read_back_is_what_was_written() {
                     tool: "write_text".to_owned(),
                     level: Some(3),
                     pane: Some(u64::MAX),
+                    profile: None,
                     outcome: ReadOutcome::Refused("isolated".to_owned()),
                 },
                 ReadEntry {
@@ -419,6 +428,7 @@ fn what_is_read_back_is_what_was_written() {
                     tool: "hello".to_owned(),
                     level: None,
                     pane: None,
+                    profile: None,
                     outcome: ReadOutcome::Done,
                 },
             ],
@@ -928,6 +938,88 @@ fn two_logs_on_one_directory_and_several_threads_lose_nothing() {
     assert_eq!(times(&recent.entries), written);
     assert_eq!(recent.damaged, 0);
     assert_eq!(other.recent(MAX_READ).unwrap(), recent);
+}
+
+/// The id of an SSH profile, in the form of one.
+const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+
+/// A connection to the host of a profile that a client asked for.
+fn connected(time: u64) -> AuditEntry {
+    AuditEntry {
+        tool: "connect_profile",
+        level: Some(4),
+        pane: None,
+        profile: Some(PROFILE.to_owned()),
+        ..done(time)
+    }
+}
+
+#[test]
+fn a_connection_to_a_host_is_written_with_the_id_of_its_profile_and_read_back() {
+    let setup = setup();
+
+    setup.log.record(&connected(START)).unwrap();
+
+    // Which profile: the log says what a client reached out to.
+    assert_eq!(
+        text(&setup.root.join(CURRENT)),
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\
+             \"tool\":\"connect_profile\",\"level\":4,\"profile\":\"{PROFILE}\",\
+             \"outcome\":\"done\"}}\n"
+        )
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(recent.entries.len(), 1);
+    assert_eq!(recent.entries[0].profile.as_deref(), Some(PROFILE));
+    assert_eq!(recent.entries[0].tool, "connect_profile");
+    // An entry without a profile has none when it is read.
+    setup.log.record(&done(START + 1)).unwrap();
+    assert_eq!(setup.log.recent(10).unwrap().entries[1].profile, None);
+}
+
+#[test]
+fn what_has_not_the_form_of_an_id_is_not_written_as_a_profile() {
+    // The field is no way for other text into the log: not a name, not a
+    // path, not what a program printed.
+    for no_id in [
+        "",
+        "Build box",
+        "../../etc/passwd",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789abcdef\",\"text\":\"ls",
+    ] {
+        let setup = setup();
+        let entry = AuditEntry {
+            profile: Some(no_id.to_owned()),
+            ..connected(START)
+        };
+        assert!(setup.log.record(&entry).is_err(), "{no_id:?}");
+        // Nothing of it is on disk: no line, not even a file for one.
+        let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
+        assert_eq!(written, "", "{no_id:?}");
+    }
+}
+
+#[test]
+fn a_line_whose_profile_has_not_the_form_of_an_id_is_damaged() {
+    let setup = setup();
+    setup.log.record(&connected(START)).unwrap();
+    let file = setup.root.join(CURRENT);
+    let good = text(&file);
+    // The same line with something else in the place of the id, as if
+    // somebody had written into the file.
+    let bad = good.replace(PROFILE, "rm -rf / # 0123456789abcdef01234");
+    assert_ne!(bad, good);
+    std::fs::write(&file, format!("{good}{bad}")).unwrap();
+
+    let recent = setup.log.recent(10).unwrap();
+
+    assert_eq!(recent.entries.len(), 1);
+    assert_eq!(recent.damaged, 1);
 }
 
 #[test]

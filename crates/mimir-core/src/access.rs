@@ -55,7 +55,7 @@ use mimir_proto::control::{
 };
 use tokio::time::timeout;
 
-use crate::audit::{AuditEntry, AuditOutcome, AuditSink};
+use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -395,6 +395,7 @@ impl Gate {
             tool: record.tool,
             level: Some(record.level),
             pane: record.pane,
+            profile: record.profile.clone(),
             outcome,
         }
     }
@@ -590,6 +591,7 @@ impl Service for Gate {
             tool: HELLO,
             level: None,
             pane: None,
+            profile: None,
             outcome,
         };
         match admitted {
@@ -637,6 +639,9 @@ struct Record {
     tool: &'static str,
     level: u8,
     pane: Option<u64>,
+    /// The profile the call names, if it names one by an id. What has
+    /// not the form of an id is not taken into the log.
+    profile: Option<String>,
 }
 
 impl Record {
@@ -649,6 +654,10 @@ impl Record {
             tool: tool.name(),
             level: tool.level().number(),
             pane: tool.pane(),
+            profile: match tool {
+                Tool::ConnectProfile { profile } if is_profile_id(profile) => Some(profile.clone()),
+                _ => None,
+            },
         }
     }
 }
@@ -695,15 +704,6 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
 /// What `Tool::ConnectProfile` is told when it names no id.
 const NO_PROFILE_ID: &str =
     "A profile is named by its id, as list_profiles gives it: 32 characters of 0-9 and a-f.";
-
-/// Whether this can be the id of a profile. Nothing else goes on to the
-/// window: not a name, not a host, not a path.
-fn is_profile_id(text: &str) -> bool {
-    text.len() == 32
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
 
 /// Step 4: what is wrong with a call in itself.
 fn valid(tool: &Tool) -> Result<(), Refusal> {

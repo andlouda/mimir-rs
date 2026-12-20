@@ -5713,10 +5713,55 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             tool: "read_pane".into(),
             level: Some(1),
             pane: Some(3),
+            profile: None,
             outcome: mimir_ui::ai_page::LogOutcome::Done,
         }],
         ..Default::default()
     }
+}
+
+#[gpui::test]
+fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::{LogOutcome, LogRow};
+    let mut setup = with_two_profiles(cx);
+    let row = |profile: &str| LogRow {
+        time: 1_766_160_000_000,
+        role: "mcp".into(),
+        client: "claude-code".into(),
+        tool: "connect_profile".into(),
+        level: Some(4),
+        pane: None,
+        profile: Some(profile.to_owned()),
+        outcome: LogOutcome::Done,
+    };
+    // The log holds ids: one of a profile that is there, one of a profile
+    // that was deleted since.
+    let state = mimir_ui::audit_page::AuditState {
+        entries: vec![
+            row(&build_box().id),
+            row("000000000000000000000000000000ff"),
+        ],
+        ..Default::default()
+    };
+
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_audit_state(state, 1_766_160_005_000, cx)
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::AuditRequested);
+
+    let shown: Vec<Option<String>> = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.audit_page().expect("the page is open").read(cx);
+        page.lines().into_iter().map(|line| line.pane).collect()
+    });
+    // The newest first. A profile that is gone keeps its id: the log
+    // does not pretend to know more than it holds.
+    assert_eq!(
+        shown,
+        [
+            Some("profile 000000000000000000000000000000ff".to_owned()),
+            Some("profile Build box".to_owned()),
+        ]
+    );
 }
 
 #[gpui::test]

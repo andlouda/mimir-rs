@@ -94,6 +94,7 @@ fn entry(
         tool: tool.to_owned(),
         level,
         pane,
+        profile: None,
         outcome,
     }
 }

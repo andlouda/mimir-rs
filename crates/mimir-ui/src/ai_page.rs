@@ -212,6 +212,10 @@ pub struct LogRow {
     pub level: Option<u8>,
     /// The pane the call was about, if it was about one.
     pub pane: Option<u64>,
+    /// The SSH profile the call named, if it named one: its id as the log
+    /// holds it, or what the user calls the profile where the owner of
+    /// the row knows that.
+    pub profile: Option<String>,
     pub outcome: LogOutcome,
 }
 
@@ -767,7 +771,11 @@ impl AiPage {
                 tool: as_data(&entry.tool),
                 pane: entry
                     .pane
-                    .map(|pane| t!("ai.log_pane", pane = pane).into_owned()),
+                    .map(|pane| t!("ai.log_pane", pane = pane).into_owned())
+                    .or_else(|| {
+                        let profile = as_data(entry.profile.as_deref()?);
+                        Some(t!("ai.log_profile", profile = profile).into_owned())
+                    }),
                 level: entry
                     .level
                     .map(|level| t!("ai.log_level", level = level).into_owned()),

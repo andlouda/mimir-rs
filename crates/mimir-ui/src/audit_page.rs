@@ -373,6 +373,10 @@ fn holds(entry: &LogRow, needle: &str) -> bool {
         || entry
             .pane
             .is_some_and(|pane| pane.to_string().contains(needle))
+        || entry
+            .profile
+            .as_deref()
+            .is_some_and(|profile| as_data(profile).to_lowercase().contains(needle))
 }
 
 /// How many entries the list shows of how many there are, and how many of
@@ -428,6 +432,12 @@ fn none_text(filter: AuditFilter, with_text: bool) -> String {
     }
 }
 
+/// An entry as its row shows it, for whoever wants to know that without a
+/// window.
+pub fn line_of(entry: &LogRow, now: Option<u64>) -> LogLine {
+    line(entry, now)
+}
+
 /// An entry as its row shows it. `now` is the moment "how long ago" counts
 /// up to; without it that is left out.
 fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
@@ -440,9 +450,15 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
         role: role_text(&entry.role),
         client: as_data(&entry.client),
         tool: as_data(&entry.tool),
+        // A call is about a pane or about a profile: the one it names
+        // stands here. The name of a profile is the user's word: data.
         pane: entry
             .pane
-            .map(|pane| t!("audit.pane", pane = pane).into_owned()),
+            .map(|pane| t!("audit.pane", pane = pane).into_owned())
+            .or_else(|| {
+                let profile = as_data(entry.profile.as_deref()?);
+                Some(t!("audit.profile", profile = profile).into_owned())
+            }),
         level: entry
             .level
             .map(|level| t!("audit.level", level = level).into_owned()),

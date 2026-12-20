@@ -553,6 +553,7 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             tool: "hello",
             level: None,
             pane: None,
+            profile: None,
             outcome: AuditOutcome::Refused(RefusalCode::Disabled),
         }]
     );
@@ -732,6 +733,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 tool: "hello",
                 level: None,
                 pane: None,
+                profile: None,
                 outcome: AuditOutcome::Allowed,
             },
             AuditEntry {
@@ -741,6 +743,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 tool: "hello",
                 level: None,
                 pane: None,
+                profile: None,
                 outcome: AuditOutcome::Refused(RefusalCode::Protocol),
             },
         ]
@@ -1278,6 +1281,7 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         tool,
         level: Some(level),
         pane,
+        profile: None,
         outcome,
     };
 
@@ -1816,4 +1820,44 @@ async fn an_answer_that_is_no_list_of_profiles_is_not_passed_on_as_one() {
 
     assert_eq!(refused(&answer).0, RefusalCode::Busy);
     assert!(!format!("{answer:?}").contains(SHOWN));
+}
+
+#[tokio::test]
+async fn the_log_says_to_which_profile_a_client_connected() {
+    let setup = setup(ALL);
+    setup.window.user_says(true);
+
+    call(
+        &setup,
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
+        },
+    )
+    .await;
+    // A call that names no id leaves nothing of what it named.
+    call(
+        &setup,
+        Tool::ConnectProfile {
+            profile: "../../etc/passwd".to_owned(),
+        },
+    )
+    .await;
+    call(&setup, Tool::ListProfiles {}).await;
+
+    let entries = setup.log.entries();
+    let of = |tool: &str| -> Vec<Option<String>> {
+        entries
+            .iter()
+            .filter(|entry| entry.tool == tool)
+            .map(|entry| entry.profile.clone())
+            .collect()
+    };
+    let connects = of("connect_profile");
+    // Allowed and done for the first, refused for the second.
+    assert_eq!(
+        connects,
+        [Some(PROFILE.to_owned()), Some(PROFILE.to_owned()), None]
+    );
+    assert!(of("list_profiles").iter().all(Option::is_none));
+    assert!(!format!("{entries:?}").contains("etc/passwd"));
 }

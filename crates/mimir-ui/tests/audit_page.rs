@@ -60,6 +60,7 @@ fn entry(
         tool: tool.to_owned(),
         level,
         pane,
+        profile: None,
         outcome,
     }
 }
@@ -2916,4 +2917,47 @@ fn the_way_back_asks_for_the_panes_and_does_not_take_the_keyboard(cx: &mut TestA
     cx.focus(&page);
     cx.simulate_keystrokes("space");
     assert_eq!(*events.borrow(), [AuditPageEvent::Closed; 2]);
+}
+
+#[test]
+fn an_entry_about_a_profile_says_which_and_is_found_by_it() {
+    // A connection a client made: the row says to which profile, in the
+    // place where other rows name their pane.
+    let connected = LogRow {
+        profile: Some("Build box".to_owned()),
+        ..entry(
+            1_766_160_000_000,
+            "claude-code",
+            "connect_profile",
+            None,
+            Some(4),
+            LogOutcome::Done,
+        )
+    };
+    let read = entry(
+        1_766_160_001_000,
+        "claude-code",
+        "read_pane",
+        Some(3),
+        Some(1),
+        LogOutcome::Done,
+    );
+
+    let page_text = |row: &LogRow| mimir_ui::audit_page::line_of(row, None).pane;
+    assert_eq!(page_text(&connected).as_deref(), Some("profile Build box"));
+    assert_eq!(page_text(&read).as_deref(), Some("pane 3"));
+    // What the user calls a profile is data and shown as such.
+    let odd = LogRow {
+        profile: Some("a\u{1b}[31mb\nc".to_owned()),
+        ..connected.clone()
+    };
+    let shown = page_text(&odd).unwrap();
+    assert!(
+        !shown.contains('\u{1b}') && !shown.contains('\n'),
+        "{shown:?}"
+    );
+
+    // The search finds the row by the name of the profile.
+    assert!(passes(&connected, AuditFilter::All, "build"));
+    assert!(!passes(&read, AuditFilter::All, "build"));
 }
