@@ -467,7 +467,14 @@ fn control_handler(
             }
             let request = match request {
                 ControlRequest::Core(request) => {
-                    return ControlResponse::Core(core.request(request).await)
+                    let mut response = core.request(request).await;
+                    // The answer about all panes names panes too: what the
+                    // agent of an isolated pane does is not told through
+                    // this socket either.
+                    if let (Response::Agents { agents }, Some(access)) = (&mut response, &access) {
+                        agents.retain(|agent| !access.gate.is_isolated(agent.pane.0));
+                    }
+                    return ControlResponse::Core(response);
                 }
                 // What the user does with the switches of the page about
                 // AI: the gate is told, and a client that is connected when

@@ -294,6 +294,7 @@ ai.level_write_means: "Mimir fügt keine Eingabetaste an; eine Shell führt also
 ai.level_run_means: "Jede einzelne Aktion dieser Stufe wartet, bis du sie in Mimirs Fenster bestätigst. Kein Client kann diese Antwort geben, und ohne sie geschieht nichts."
 ai.tool_list_panes: "listet die Panes auf, die nicht isoliert sind: Nummer, Titel und Host"
 ai.tool_read_pane: "liest, was ein Pane zeigt: den Bildschirm, den Verlauf oder die Ausgabe des letzten Befehls"
+ai.tool_read_agent: "sagt, ob in einem Pane ein Coding-Agent läuft, welcher und in welchem Verzeichnis; was der Agent gesagt hat oder tut, erfährt ein Client nicht, das siehst du im Agent-Panel"
 ai.tool_focus_pane: "holt ein Pane nach vorn und gibt ihm die Tastatur"
 ai.tool_open_pane: "öffnet ein neues Pane mit deiner Shell, für sich oder neben einem anderen Pane"
 ai.tool_minimize_pane: "nimmt ein Pane aus der Anordnung; sein Programm läuft weiter"

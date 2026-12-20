@@ -634,9 +634,106 @@ fn a_request_says_which_pane_it_touches() {
         Request::ListSessions {},
         Request::Host {},
         Request::ListProfiles {},
+        // It asks about every pane and names none.
+        Request::Agents {},
     ] {
         assert_eq!(request.pane(), None, "{request:?}");
     }
+}
+
+#[test]
+fn the_question_about_the_agents_of_all_panes_and_its_answer() {
+    use mimir_proto::{AgentKind, AgentState, PaneAgent};
+
+    let asked = Request::Agents {};
+    assert_eq!(as_json(&asked), json!({"type": "agents"}));
+    assert_eq!(request(json!({"type": "agents"})), asked);
+    // Nothing can be asked along with it: not one pane, not what was said.
+    for more in ["pane", "known", "turns"] {
+        let mut with_more = json!({"type": "agents"});
+        with_more[more] = json!(1);
+        assert!(
+            serde_json::from_value::<Request>(with_more).is_err(),
+            "{more}"
+        );
+    }
+
+    let answer = Response::Agents {
+        agents: vec![
+            PaneAgent {
+                pane: PaneId(2),
+                kind: AgentKind::ClaudeCode,
+                directory: Some("/home/u/proj".to_owned()),
+                state: AgentState::Waiting,
+            },
+            // The host did not tell where it works, and no session was read.
+            PaneAgent {
+                pane: PaneId(5),
+                kind: AgentKind::OpenCode,
+                directory: None,
+                state: AgentState::Unknown,
+            },
+        ],
+    };
+    let sent = json!({
+        "type": "agents",
+        "agents": [
+            {"pane": 2, "kind": "claude_code", "directory": "/home/u/proj", "state": "waiting"},
+            {"pane": 5, "kind": "open_code", "state": "unknown"},
+        ],
+    });
+    assert_eq!(as_json(&answer), sent);
+    assert_eq!(serde_json::from_value::<Response>(sent).unwrap(), answer);
+    // No pane has an agent: an empty list, not a missing one.
+    assert_eq!(
+        as_json(&Response::Agents { agents: vec![] }),
+        json!({"type": "agents", "agents": []})
+    );
+    for (state, name) in [
+        (AgentState::Working, "working"),
+        (AgentState::Waiting, "waiting"),
+        (AgentState::Done, "done"),
+        (AgentState::Unknown, "unknown"),
+    ] {
+        assert_eq!(as_json(&state), json!(name));
+    }
+}
+
+#[test]
+fn the_agent_of_a_pane_has_no_place_for_what_its_session_says() {
+    use mimir_proto::{AgentKind, AgentState, PaneAgent};
+
+    let agent = PaneAgent {
+        pane: PaneId(1),
+        kind: AgentKind::ClaudeCode,
+        directory: Some("/srv/work".to_owned()),
+        state: AgentState::Working,
+    };
+    // The pane, the kind, where it works, what it does: that is all of it.
+    let sent = as_json(&agent);
+    let mut fields: Vec<&str> = sent
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["directory", "kind", "pane", "state"]);
+    // Whoever sends more than that is refused: a turn, a text or a session
+    // file does not come along unseen.
+    for more in ["session", "turns", "text", "stamp", "said"] {
+        let mut with_more = sent.clone();
+        with_more[more] = json!("what an agent said");
+        assert!(
+            serde_json::from_value::<PaneAgent>(with_more).is_err(),
+            "{more}"
+        );
+    }
+    // The state is one of four words, never a text.
+    let mut with_text = sent.clone();
+    with_text["state"] = json!("what an agent said");
+    assert!(serde_json::from_value::<PaneAgent>(with_text).is_err());
+    assert_eq!(serde_json::from_value::<PaneAgent>(sent).unwrap(), agent);
 }
 
 #[test]

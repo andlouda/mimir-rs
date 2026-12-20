@@ -294,6 +294,7 @@ ai.level_write_means: "Mimir adds no Enter, so a shell runs nothing yet. A progr
 ai.level_run_means: "Every single action of this level waits until you confirm it in Mimir's window. No client can give that answer, and without it nothing happens."
 ai.tool_list_panes: "lists the panes that are not isolated: number, title and host"
 ai.tool_read_pane: "reads what a pane shows: the screen, the scrollback or the output of the last command"
+ai.tool_read_agent: "says whether a coding agent runs in a pane, which one and in which directory; what the agent said or does is not told to a client, you see that in the agent panel"
 ai.tool_focus_pane: "brings a pane to the front and gives it the keyboard"
 ai.tool_open_pane: "opens a new pane with your shell, on its own or beside another pane"
 ai.tool_minimize_pane: "takes a pane out of the arrangement; its program runs on"

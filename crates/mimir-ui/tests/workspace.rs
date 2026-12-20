@@ -6,21 +6,30 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
 };
-use mimir_core::access::{Carried, ClientInfo, Confirmation, Refusal, Role};
-use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
+use mimir_core::access::{
+    AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply, Role,
+    Service,
+};
+use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_core::mcp::{serve, Connection};
+use mimir_proto::control::{
+    AgentInfo, ClientMessage, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
+    MAX_AGENT_DIRECTORY,
+};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
-    Event, Exit, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneId,
-    ReadScope, Request, Response, Said, SecretSlot, SecretText, UploadSource, VaultProof,
+    Event, Exit, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneAgent,
+    PaneId, ReadScope, Request, Response, Said, SecretSlot, SecretText, UploadSource, VaultProof,
     VaultStatus, VaultWay, VaultWayKind,
 };
-use mimir_ui::agent_panel::{AgentPanelEvent, PanelContent, PanelPart, PanelState};
+use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
@@ -90,6 +99,10 @@ struct FakeCore {
     agents: RefCell<std::collections::HashMap<u64, AgentReport>>,
     /// Whether the core cannot tell what runs in a pane.
     agents_unknown: Cell<bool>,
+    /// What the core says the agents of all panes do.
+    states: RefCell<Vec<PaneAgent>>,
+    /// How often the core was asked what the agents of all panes do.
+    states_asked: Cell<usize>,
 }
 
 impl FakeCore {
@@ -130,12 +143,16 @@ impl FakeCore {
                 // every change to its panes may add.
                 // Nor the questions about the vault and the ways into it
                 // that come with every list of profiles.
+                // Nor the question about what the agents do, which is
+                // asked again and again for as long as the window is
+                // there.
                 !matches!(
                     request,
                     Request::Resize { .. }
                         | Request::ListSessionsOnHost { .. }
                         | Request::Vault {}
                         | Request::VaultWays {}
+                        | Request::Agents {}
                 )
             })
             .collect()
@@ -346,6 +363,19 @@ impl CoreClient for FakeCore {
                 columns: 80,
                 rows: 24,
             },
+            Request::Agents {} => {
+                self.states_asked.set(self.states_asked.get() + 1);
+                if self.agents_unknown.get() {
+                    Response::Error {
+                        code: ErrorCode::Unavailable,
+                        message: "the look at the agents did not come to an end".into(),
+                    }
+                } else {
+                    Response::Agents {
+                        agents: self.states.borrow().clone(),
+                    }
+                }
+            }
             Request::Agent { .. } if self.agents_unknown.get() => Response::Error {
                 code: ErrorCode::Unavailable,
                 message: "what runs in this pane cannot be told".into(),
@@ -5700,6 +5730,7 @@ fn a_pane_that_is_isolated_or_not_there_is_refused_alike_and_nothing_happens(
                 pane,
                 what: ReadWhat::Screen,
             },
+            Tool::ReadAgent { pane },
             Tool::FocusPane { pane },
             Tool::MinimizePane { pane },
             Tool::RestorePane { pane },
@@ -7107,4 +7138,655 @@ fn the_panel_is_as_wide_as_the_window_has_room_for() {
     assert_eq!(workspace::agent_width(1700.), workspace::AGENT_WIDTH);
     assert_eq!(workspace::agent_width(700.), 350.);
     assert_eq!(workspace::agent_width(500.), workspace::AGENT_LEAST);
+}
+
+/// What the core says of the agent of a pane.
+fn pane_agent(pane: u64, kind: AgentKind, state: AgentState) -> PaneAgent {
+    PaneAgent {
+        pane: PaneId(pane),
+        kind,
+        directory: Some("/home/u/proj".to_owned()),
+        state,
+    }
+}
+
+/// A row of the sidebar: the pane, and the agent and the state it shows
+/// there.
+type RowWithAgent = (
+    u64,
+    Option<mimir_ui::theme::AgentKind>,
+    Option<mimir_ui::theme::AgentState>,
+);
+
+fn rows_with_agents(setup: &mut Setup) -> Vec<RowWithAgent> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .map(|row| (row.pane.0, row.agent, row.state))
+            .collect()
+    })
+}
+
+/// How many agents the lamp of the sidebar says wait.
+fn waiting_in_sidebar(setup: &mut Setup) -> usize {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        mimir_ui::sidebar::waiting_count(workspace.sidebar().read(cx).overview())
+    })
+}
+
+/// Lets as much time pass as lies between two questions about all agents.
+fn a_round(setup: &mut Setup) {
+    setup
+        .cx
+        .executor()
+        .advance_clock(workspace::AGENTS_EVERY + std::time::Duration::from_millis(50));
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_sidebar_says_which_agent_runs_in_a_pane_and_what_it_does_and_its_lamp_counts_who_waits(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::theme::{AgentKind as Kind, AgentState as State};
+    let mut setup = open_three(cx);
+    // No agent anywhere: the rows are bare and nobody waits.
+    assert_eq!(
+        rows_with_agents(&mut setup),
+        [(1, None, None), (2, None, None), (3, None, None)]
+    );
+    assert_eq!(waiting_in_sidebar(&mut setup), 0);
+
+    *setup.core.states.borrow_mut() = vec![
+        pane_agent(1, AgentKind::ClaudeCode, AgentState::Waiting),
+        pane_agent(3, AgentKind::OpenCode, AgentState::Working),
+    ];
+    a_round(&mut setup);
+    assert_eq!(
+        rows_with_agents(&mut setup),
+        [
+            (1, Some(Kind::ClaudeCode), Some(State::Waiting)),
+            (2, None, None),
+            (3, Some(Kind::OpenCode), Some(State::Working)),
+        ]
+    );
+    assert_eq!(waiting_in_sidebar(&mut setup), 1);
+
+    // What the agents do changes: the rows follow at the next round.
+    *setup.core.states.borrow_mut() = vec![
+        pane_agent(1, AgentKind::ClaudeCode, AgentState::Done),
+        pane_agent(2, AgentKind::ClaudeCode, AgentState::Waiting),
+        pane_agent(3, AgentKind::OpenCode, AgentState::Waiting),
+    ];
+    a_round(&mut setup);
+    assert_eq!(
+        rows_with_agents(&mut setup),
+        [
+            (1, Some(Kind::ClaudeCode), Some(State::Done)),
+            (2, Some(Kind::ClaudeCode), Some(State::Waiting)),
+            (3, Some(Kind::OpenCode), Some(State::Waiting)),
+        ]
+    );
+    assert_eq!(waiting_in_sidebar(&mut setup), 2);
+
+    // An agent whose state is not known is named without a state: no mark
+    // says more than Mimir knows.
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(2, AgentKind::ClaudeCode, AgentState::Unknown)];
+    a_round(&mut setup);
+    assert_eq!(
+        rows_with_agents(&mut setup),
+        [
+            (1, None, None),
+            (2, Some(Kind::ClaudeCode), None),
+            (3, None, None)
+        ]
+    );
+    assert_eq!(waiting_in_sidebar(&mut setup), 0);
+}
+
+#[gpui::test]
+fn a_core_that_cannot_say_what_the_agents_do_leaves_no_state_standing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(1, AgentKind::ClaudeCode, AgentState::Waiting)];
+    a_round(&mut setup);
+    assert_eq!(waiting_in_sidebar(&mut setup), 1);
+
+    // The lamp says who waits now. An answer that is none says nothing
+    // about any pane, and what stood there is not left standing as if it
+    // were still true.
+    setup.core.agents_unknown.set(true);
+    a_round(&mut setup);
+    assert_eq!(
+        rows_with_agents(&mut setup),
+        [(1, None, None), (2, None, None)]
+    );
+    assert_eq!(waiting_in_sidebar(&mut setup), 0);
+
+    // And once the core can say again, the rows are back.
+    setup.core.agents_unknown.set(false);
+    a_round(&mut setup);
+    assert_eq!(waiting_in_sidebar(&mut setup), 1);
+}
+
+#[gpui::test]
+fn the_core_is_asked_what_the_agents_do_all_the_time_and_once_in_a_round(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    // From the start, without the agent panel and without anything the
+    // user does: who waits is what Mimir is there to say.
+    assert!(!panel_shown(&mut setup));
+    let asked = setup.core.states_asked.get();
+    assert!(asked >= 1);
+    a_round(&mut setup);
+    assert_eq!(setup.core.states_asked.get(), asked + 1);
+    a_round(&mut setup);
+    a_round(&mut setup);
+    assert_eq!(setup.core.states_asked.get(), asked + 3);
+
+    // The agent panel asks its own question beside it and changes nothing
+    // about this one.
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    a_round(&mut setup);
+    assert_eq!(setup.core.states_asked.get(), asked + 4);
+}
+
+// ---------------------------------------------------------------------------
+// The agent of a pane, as the window tells a client of the control
+// interface about it. The gate has decided already; the window asks the
+// core and hands on which agent it is and where it works. What the core
+// reports of the agent's session stays in the window.
+
+/// The agent the window tells a client of for a pane.
+fn told_agent(setup: &mut Setup, pane: u64) -> AgentInfo {
+    match carry(setup, Tool::ReadAgent { pane }) {
+        Ok(Carried::Agent {
+            known: true,
+            agent: Some(agent),
+            ..
+        }) => agent,
+        other => panic!("no agent was told: {other:?}"),
+    }
+}
+
+#[gpui::test]
+fn a_client_is_told_which_agent_runs_in_a_pane_and_where_it_works(cx: &mut TestAppContext) {
+    // Panes 1 and 2; the agent runs in pane 1, the keyboard is in pane 2.
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+
+    let carried = carry(&mut setup, Tool::ReadAgent { pane: 1 });
+
+    assert_eq!(
+        carried,
+        Ok(Carried::Agent {
+            pane: 1,
+            known: true,
+            agent: Some(AgentInfo {
+                kind: AgentKind::ClaudeCode,
+                directory: Some("/home/u/proj".to_owned()),
+            }),
+        })
+    );
+    // The core was asked about that pane and no other.
+    assert_eq!(
+        setup.core.take(),
+        [Request::Agent {
+            pane: PaneId(1),
+            known: None,
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_question_of_a_client_about_an_agent_leaves_the_agent_panel_as_it_is(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    // The panel shows the session, and from now on it asks only for what
+    // is new.
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    let shown = panel_content(&mut setup).expect("the panel shows the agent");
+    setup.core.take();
+
+    let agent = told_agent(&mut setup, 1);
+
+    // The client's question is one of its own, beside the panel's.
+    assert_eq!(agent.kind, AgentKind::ClaudeCode);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    // The panel shows what it showed and asks on as before: a client
+    // reads beside it, not through it.
+    assert_eq!(panel_content(&mut setup), Some(shown));
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(100))]);
+}
+
+#[gpui::test]
+fn a_pane_without_an_agent_is_said_to_have_none_and_nothing_else(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+
+    // The agent runs in pane 1. Pane 2 has none.
+    let carried = carry(&mut setup, Tool::ReadAgent { pane: 2 });
+
+    assert_eq!(
+        carried,
+        Ok(Carried::Agent {
+            pane: 2,
+            known: true,
+            agent: None,
+        })
+    );
+}
+
+#[gpui::test]
+fn an_agent_on_a_host_that_does_not_tell_where_it_works_is_named_without_a_directory(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup.core.agents.borrow_mut().insert(
+        1,
+        AgentReport {
+            kind: AgentKind::OpenCode,
+            directory: None,
+            session: None,
+        },
+    );
+
+    let carried = carry(&mut setup, Tool::ReadAgent { pane: 1 });
+
+    assert_eq!(
+        carried,
+        Ok(Carried::Agent {
+            pane: 1,
+            known: true,
+            agent: Some(AgentInfo {
+                kind: AgentKind::OpenCode,
+                directory: None,
+            }),
+        })
+    );
+}
+
+#[gpui::test]
+fn a_core_that_cannot_tell_what_runs_in_a_pane_is_an_answer_that_says_so(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.core.agents_unknown.set(true);
+
+    let carried = carry(&mut setup, Tool::ReadAgent { pane: 1 });
+
+    // Not a refusal: the tool was carried out, and nothing is known.
+    assert_eq!(
+        carried,
+        Ok(Carried::Agent {
+            pane: 1,
+            known: false,
+            agent: None,
+        })
+    );
+}
+
+#[gpui::test]
+fn the_directory_of_an_agent_is_cleaned_before_it_leaves_the_window(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    // A directory may hold characters that are no control characters and
+    // still hide or turn the writing around; the core lets those through.
+    let directory = "/home/u/\u{202e}desrever\u{200b}/proj";
+    setup.core.agents.borrow_mut().insert(
+        1,
+        AgentReport {
+            directory: Some(directory.to_owned()),
+            ..agent_report(100, "The fix is in.")
+        },
+    );
+
+    let agent = told_agent(&mut setup, 1);
+
+    // As the agent panel cleans what it shows: each such character is
+    // replaced by the sign for it.
+    assert_eq!(agent.directory, Some(cleaned(directory)));
+    assert_eq!(
+        agent.directory.as_deref(),
+        Some("/home/u/\u{fffd}desrever\u{fffd}/proj")
+    );
+}
+
+#[gpui::test]
+fn a_directory_that_is_no_line_of_the_length_of_a_path_is_not_told_at_all(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    let too_long = format!("/{}", "x".repeat(MAX_AGENT_DIRECTORY));
+
+    for directory in ["/home/u/a\nb", "/home/u/a\tb", too_long.as_str(), ""] {
+        setup.core.agents.borrow_mut().insert(
+            1,
+            AgentReport {
+                directory: Some(directory.to_owned()),
+                ..agent_report(100, "The fix is in.")
+            },
+        );
+
+        let agent = told_agent(&mut setup, 1);
+
+        // Not passed on changed, but not at all; which agent it is, is
+        // told all the same.
+        assert_eq!(agent.directory, None, "{directory:?}");
+        assert_eq!(agent.kind, AgentKind::ClaudeCode, "{directory:?}");
+    }
+
+    // The longest path there is, is told.
+    let longest = format!("/{}", "x".repeat(MAX_AGENT_DIRECTORY - 1));
+    setup.core.agents.borrow_mut().insert(
+        1,
+        AgentReport {
+            directory: Some(longest.clone()),
+            ..agent_report(100, "The fix is in.")
+        },
+    );
+    assert_eq!(told_agent(&mut setup, 1).directory, Some(longest));
+}
+
+#[gpui::test]
+fn which_agent_runs_in_a_pane_stays_in_the_window_if_the_pane_is_isolated_before_the_core_answers(
+    cx: &mut TestAppContext,
+) {
+    // Pane 2 has the keyboard, and an agent runs in it.
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(2, agent_report(100, "The fix is in."));
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::ReadAgent { pane: 2 };
+
+    // The window asks the core, and the user isolates the pane before the
+    // window has taken up what the core answered.
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+
+    // Refused as a pane that is not there, with nothing of the agent.
+    let carried = answer.try_recv().expect("the window answered");
+    assert!(refused_as_unknown(&carried), "{carried:?}");
+    assert_eq!(carried, carry(&mut setup, Tool::ReadAgent { pane: 9 }));
+    // Asked again, the core does not even hear of it.
+    setup.core.take();
+    assert_eq!(carried, carry(&mut setup, Tool::ReadAgent { pane: 2 }));
+    assert_eq!(setup.core.take(), []);
+}
+
+// Nothing out of the session of an agent reaches a client. Which session
+// belongs to a pane cannot be told for certain: the core takes the file
+// that was changed last in the agent's directory, and an agent in another
+// pane, an isolated one included, may have written it. So the one test
+// below follows a report of the core all the way out: through the window,
+// the gate with its audit log, the line on the socket and `mimir mcp`.
+
+/// What the session of the agent holds in that test. Nobody said any of
+/// it; the words are made up so that they can be looked for.
+const TYPED_TO_THE_AGENT: &str = "made-up-words-the-user-typed-to-the-agent";
+const ANSWERED_BY_THE_AGENT: &str = "made-up-answer-of-the-agent";
+const TOOL_OF_THE_AGENT: &str = "MadeUpTool";
+const TARGET_OF_THE_TOOL: &str = "made-up-target-of-a-tool-call";
+const SESSION_FILE: &str = "made-up-session-file.jsonl";
+
+/// What must not be found where a client can see it: the made-up words of
+/// the session, and what the agent does according to it (it waits).
+fn nothing_of_the_session(what: &str, shown: &str) {
+    for text in [
+        TYPED_TO_THE_AGENT,
+        ANSWERED_BY_THE_AGENT,
+        TOOL_OF_THE_AGENT,
+        TARGET_OF_THE_TOOL,
+        SESSION_FILE,
+    ] {
+        assert!(!shown.contains(text), "{text} in {what}: {shown}");
+    }
+    let lower = shown.to_lowercase();
+    for word in ["waiting", "state", "session", "turns", "damaged"] {
+        assert!(!lower.contains(word), "{word} in {what}: {shown}");
+    }
+}
+
+/// The window as the gate of that test sees it: the panes the real window
+/// named and the answer the real window gave, and a user who is not there.
+struct WindowSaid {
+    panes: Vec<PaneInfo>,
+    carried: Result<Carried, Refusal>,
+}
+
+impl Executor for WindowSaid {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        let panes = self.panes.clone();
+        Box::pin(async move { Ok(panes) })
+    }
+
+    fn carry_out(&self, _: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        let carried = self.carried.clone();
+        Box::pin(async move { carried })
+    }
+
+    fn confirm(&self, _: Confirmation) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// An audit log that keeps its entries in memory.
+#[derive(Default)]
+struct Entries(Mutex<Vec<AuditEntry>>);
+
+impl AuditSink for Entries {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+}
+
+/// The connection of `mimir mcp` without its socket: what the adapter
+/// sends goes to the gate, and what the gate answers to a call is kept as
+/// the line it would be on the wire.
+struct ToTheGate {
+    gate: Arc<Gate>,
+    runtime: Rc<tokio::runtime::Runtime>,
+    client: Option<ClientInfo>,
+    lines: Rc<RefCell<Vec<String>>>,
+}
+
+impl Connection for ToTheGate {
+    fn send(&mut self, message: &ClientMessage) -> std::io::Result<ServerMessage> {
+        Ok(match message {
+            ClientMessage::Hello {
+                protocol,
+                role,
+                name,
+            } => match self.gate.hello(*protocol, role, name) {
+                Ok((client, welcome)) => {
+                    self.client = Some(client);
+                    welcome
+                }
+                Err(refused) => refused,
+            },
+            ClientMessage::Call { id, tool } => {
+                let client = self.client.clone().expect("the hello came first");
+                let call = self.gate.call(&client, *id, tool.clone());
+                let answer = self.runtime.block_on(call);
+                let line = serde_json::to_string(&answer).expect("a message is a line");
+                self.lines.borrow_mut().push(line);
+                answer
+            }
+        })
+    }
+}
+
+#[gpui::test]
+fn nothing_out_of_the_session_of_an_agent_reaches_a_client(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    // What the core reports for the agent panel: Claude Code in a
+    // directory, with a session in which the user typed, the agent called
+    // a tool and answered, and now waits for the user.
+    setup.core.agents.borrow_mut().insert(
+        1,
+        AgentReport {
+            kind: AgentKind::ClaudeCode,
+            directory: Some("/home/u/proj".to_owned()),
+            session: Some(AgentSession {
+                stamp: AgentStamp {
+                    file: SESSION_FILE.to_owned(),
+                    size: 4711,
+                    modified_ms: 4712,
+                },
+                state: AgentState::Waiting,
+                turns: vec![
+                    AgentTurn {
+                        from_user: true,
+                        time_ms: Some(4713),
+                        parts: vec![AgentPart::Text {
+                            text: Said::new(TYPED_TO_THE_AGENT.to_owned()),
+                        }],
+                    },
+                    AgentTurn {
+                        from_user: false,
+                        time_ms: Some(4714),
+                        parts: vec![
+                            AgentPart::Tool {
+                                name: TOOL_OF_THE_AGENT.to_owned(),
+                                on: Said::new(TARGET_OF_THE_TOOL.to_owned()),
+                            },
+                            AgentPart::Text {
+                                text: Said::new(ANSWERED_BY_THE_AGENT.to_owned()),
+                            },
+                        ],
+                    },
+                ],
+                damaged: 4715,
+            }),
+        },
+    );
+
+    // 1. The answer of the tool, as the window gives it to the gate: which
+    // agent it is and where it works, and no third thing.
+    let carried = carry(&mut setup, Tool::ReadAgent { pane: 1 });
+    assert_eq!(
+        carried,
+        Ok(Carried::Agent {
+            pane: 1,
+            known: true,
+            agent: Some(AgentInfo {
+                kind: AgentKind::ClaudeCode,
+                directory: Some("/home/u/proj".to_owned()),
+            }),
+        })
+    );
+    nothing_of_the_session("the answer of the tool", &format!("{carried:?}"));
+
+    // The rest of the way: the gate with its log, in front of what the
+    // window said, and `mimir mcp` in front of the gate.
+    let log = Arc::new(Entries::default());
+    let window = Arc::new(WindowSaid {
+        panes: panes_for_the_gate(&mut setup),
+        carried,
+    });
+    let gate = Arc::new(Gate::with_clock(window, log.clone(), || 1_000));
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels::default(),
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime for the gate");
+    let runtime = Rc::new(runtime);
+    let lines = Rc::new(RefCell::new(Vec::new()));
+    let call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "read_agent",
+            "arguments": {"pane": 1},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    });
+    let mut input = call.to_string().into_bytes();
+    input.push(b'\n');
+    let mut output = Vec::new();
+    serve(std::io::Cursor::new(input), &mut output, || {
+        Ok(ToTheGate {
+            gate: gate.clone(),
+            runtime: runtime.clone(),
+            client: None,
+            lines: lines.clone(),
+        })
+    })
+    .expect("the adapter ends when its input ends");
+
+    // 2. The message on the wire: exactly this line.
+    assert_eq!(
+        *lines.borrow(),
+        [concat!(
+            r#"{"type":"agent","id":1,"pane":1,"known":true,"#,
+            r#""agent":{"kind":"claude_code","directory":"/home/u/proj"}}"#
+        )]
+    );
+    nothing_of_the_session("the message on the wire", &lines.borrow().join("\n"));
+
+    // 3. What `mimir mcp` hands to the agent that called: the same two
+    // things, as structure and as text.
+    let result = String::from_utf8(output).expect("the output is text");
+    let answer: serde_json::Value = serde_json::from_str(&result).expect("one answer");
+    assert_eq!(answer["result"]["isError"], false, "{result}");
+    assert_eq!(
+        answer["result"]["structuredContent"]["agent"],
+        serde_json::json!({"kind": "claude_code", "directory": "/home/u/proj"})
+    );
+    nothing_of_the_session("the result of mimir mcp", &result);
+
+    // 4. The audit log: the tool, the pane and what became of the call.
+    let entries = log.0.lock().unwrap().clone();
+    let recorded: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.tool == "read_agent")
+        .map(|entry| {
+            (
+                entry.level,
+                entry.pane,
+                entry.profile.clone(),
+                entry.outcome,
+            )
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (Some(1), Some(1), None, AuditOutcome::Allowed),
+            (Some(1), Some(1), None, AuditOutcome::Done),
+        ]
+    );
+    nothing_of_the_session("the audit log", &format!("{entries:?}"));
 }

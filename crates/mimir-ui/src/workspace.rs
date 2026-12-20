@@ -21,8 +21,8 @@ use gpui::{
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
 use mimir_proto::{
-    AgentStamp, ErrorCode, Event, Exit, PaneId, Request, Response, SecretSlot, SecretText,
-    UploadSource, VaultStatus,
+    AgentStamp, ErrorCode, Event, Exit, PaneAgent, PaneId, Request, Response, SecretSlot,
+    SecretText, UploadSource, VaultStatus,
 };
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
@@ -47,7 +47,7 @@ use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, 
 mod access;
 mod agent;
 
-pub use agent::{agent_width, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH};
+pub use agent::{agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH};
 
 pub use access::Ask;
 
@@ -392,6 +392,12 @@ pub struct Workspace {
     agent_asking: bool,
     /// Asks the core again and again while the panel is shown.
     agent_watch: Option<Task<()>>,
+    /// The agent of every pane that has one, and what it does, as the core
+    /// said last. The sidebar shows it.
+    agents: HashMap<PaneId, PaneAgent>,
+    /// Asks the core what the agents do, for as long as the window is
+    /// there.
+    _agents_watch: Option<Task<()>>,
     /// The page with the settings, while it is shown in the place of the
     /// panes, and what tells the workspace that the user wants back.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -529,6 +535,8 @@ impl Workspace {
             agent_shows: None,
             agent_asking: false,
             agent_watch: None,
+            agents: HashMap::new(),
+            _agents_watch: None,
             settings: None,
             settings_info: SettingsInfo::default(),
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
@@ -568,6 +576,7 @@ impl Workspace {
             FirstPanes::Plain => workspace.open_pane(None, window, cx),
             FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, window, cx),
         }
+        workspace.watch_agents(cx);
         workspace
     }
 
@@ -2691,8 +2700,9 @@ impl Workspace {
     }
 
     /// Tells the sidebar which panes there are, in the order they were
-    /// opened, and which one has the keyboard. Which agents run in them
-    /// and in which directories is not known yet.
+    /// opened, which one has the keyboard, and which agent runs in each
+    /// and what it does, as far as the core said. In which directories
+    /// they run is not shown yet.
     fn update_sidebar(&mut self, cx: &mut Context<Self>) {
         let mut index = 0;
         let hosts = self
@@ -2703,11 +2713,12 @@ impl Workspace {
                     .into_iter()
                     .map(|pane| {
                         index += 1;
+                        let (agent, state) = self.agent_in_sidebar(pane);
                         AgentRow {
                             pane,
                             label: self.pane_label(pane).unwrap_or_default(),
-                            agent: None,
-                            state: None,
+                            agent,
+                            state,
                             tool: None,
                             minimized: self.is_minimized(pane),
                             // The first nine can be reached with

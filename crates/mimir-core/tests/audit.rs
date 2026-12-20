@@ -206,6 +206,37 @@ fn a_call_that_was_done_is_one_line_with_exactly_this_text() {
 }
 
 #[test]
+fn a_call_for_the_agent_of_a_pane_is_a_line_with_the_tool_the_pane_and_the_outcome() {
+    let setup = setup();
+    let entry = AuditEntry {
+        tool: "read_agent",
+        ..done(START)
+    };
+
+    setup.log.record(&entry).unwrap();
+
+    // The keys of every line and no other: an entry has no place for
+    // which agent it is or for where it works.
+    assert_eq!(
+        text(&setup.root.join(CURRENT)),
+        concat!(
+            r#"{"time":1766160000000,"role":"mcp","client":"claude-code","tool":"read_agent","level":1,"pane":3,"outcome":"done"}"#,
+            "\n"
+        )
+    );
+    // It is read back as the entry it is.
+    let recent = setup.log.recent(MAX_READ).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(
+        recent.entries,
+        [ReadEntry {
+            tool: "read_agent".to_owned(),
+            ..read_done(START)
+        }]
+    );
+}
+
+#[test]
 fn a_refused_hello_is_one_line_with_exactly_this_text() {
     let setup = setup();
     let hello = AuditEntry {

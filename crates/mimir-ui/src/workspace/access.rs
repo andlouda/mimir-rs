@@ -6,16 +6,28 @@
 //! carries out and never widens: a pane that is isolated or not there is
 //! refused here once more, by the same words, whatever let the call
 //! through.
+//!
+//! What a client is told of the agent in a pane is made here from what
+//! the core reports: which agent it is and where it works, as the process
+//! of the pane says. What the core reports of the agent's session stays
+//! here, all of it. A session is found by its directory, and the newest
+//! file there may have been written by an agent in another pane, an
+//! isolated one included: until a session can be tied to its pane for
+//! certain, what an agent said and does is for the user's own eyes, in
+//! the agent panel.
 
 use mimir_core::access::{Carried, Confirmation, Refusal, Role};
-use mimir_proto::control::{PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool};
-use mimir_proto::{PaneId, ReadScope, Request, Response};
+use mimir_proto::control::{
+    AgentInfo, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool, MAX_AGENT_DIRECTORY,
+};
+use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
 use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Window};
 
 use super::{AllowAi, RefuseAi, Workspace};
+use crate::agent_panel::cleaned;
 use crate::split::Edge;
 use crate::theme;
 
@@ -90,6 +102,34 @@ fn refusal(code: RefusalCode, message: &str) -> Refusal {
 fn has_keys(text: &str) -> bool {
     text.chars()
         .any(|character| character != '\t' && character.is_control())
+}
+
+/// What the core reports of an agent, as a client is told it: which agent
+/// it is and where it works. The session in the report is dropped here and
+/// nothing of it goes on: not what the agent said, not what was typed to
+/// it, not what it does, not how much there is, not the name of the file.
+fn agent_info(report: AgentReport) -> AgentInfo {
+    let AgentReport {
+        kind,
+        directory,
+        // Whose session this is cannot be told for certain. It ends here.
+        session: _,
+    } = report;
+    AgentInfo {
+        kind,
+        directory: directory.as_deref().and_then(told_directory),
+    }
+}
+
+/// The directory of an agent as a client is told it: cleaned like every
+/// text from a host, and only if it is one line of no more than a path
+/// has. The core hands on no other; here it holds whatever handed it on.
+/// A directory that does not fit is not told changed, but not at all.
+fn told_directory(directory: &str) -> Option<String> {
+    let clean = cleaned(directory);
+    let fits =
+        !clean.is_empty() && clean.len() <= MAX_AGENT_DIRECTORY && !clean.contains(['\n', '\t']);
+    fits.then_some(clean)
 }
 
 impl Workspace {
@@ -375,6 +415,7 @@ impl Workspace {
                 self.send_for(Request::ClosePane { pane: PaneId(pane) }, reply, window, cx);
             }
             Tool::ReadPane { pane, what } => self.read_for(pane, what, reply, window, cx),
+            Tool::ReadAgent { pane } => self.agent_for(pane, reply, window, cx),
             Tool::WriteText { pane, text } => {
                 // The user sees that a client wrote, and where: never what.
                 self.note = Some(t!("notice.ai_wrote", pane = pane).into_owned());
@@ -484,5 +525,64 @@ impl Workspace {
             let _ = reply.send(answer);
         })
         .detach();
+    }
+
+    /// `Tool::ReadAgent`: asks the core which agent runs in the pane and
+    /// answers the gate with what a client may know of it.
+    fn agent_for(&mut self, pane: u64, reply: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        // The one question the core has for this. Its answer holds the
+        // session of the agent as well, for the agent panel; none of that
+        // is passed on (`agent_info`).
+        let response = self.client.send(Request::Agent {
+            pane: PaneId(pane),
+            known: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, _| {
+                let _ = reply.send(this.told_of_agent(pane, response));
+            });
+        })
+        .detach();
+    }
+
+    /// What the gate is answered about the agent of a pane, from what the
+    /// core said.
+    fn told_of_agent(&self, pane: u64, response: Response) -> Result<Carried, Refusal> {
+        // A host may have been asked, and that takes a while: the user may
+        // have isolated or closed the pane since. Then what was learned
+        // stays here, and the answer is the one for a pane that is not
+        // there.
+        let id = PaneId(pane);
+        if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
+            return Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE));
+        }
+        match response {
+            Response::Agent { agent } => Ok(Carried::Agent {
+                pane,
+                known: true,
+                agent: agent.map(agent_info),
+            }),
+            // The core cannot tell what runs in this pane. That is an
+            // answer, not a failure: the client hears that nothing is
+            // known.
+            Response::Error {
+                code: ErrorCode::Unavailable,
+                ..
+            } => Ok(Carried::Agent {
+                pane,
+                known: false,
+                agent: None,
+            }),
+            // The core has closed the pane already.
+            Response::Error {
+                code: ErrorCode::UnknownPane,
+                ..
+            } => Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)),
+            _ => Err(refusal(
+                RefusalCode::Busy,
+                "The core did not say what runs in the pane.",
+            )),
+        }
     }
 }

@@ -345,11 +345,14 @@ fn each_level_names_the_tools_it_covers() {
     let names = |level: Level| -> Vec<&'static str> {
         level_tools(level).iter().map(|tool| tool.name).collect()
     };
+    // Which agent runs in a pane stands beside what the pane shows: it is
+    // read on the same level.
     assert_eq!(
         names(Level::Read),
         [
             "list_panes",
             "read_pane",
+            "read_agent",
             "list_profiles",
             "list_host_sessions"
         ]
@@ -397,6 +400,38 @@ fn each_level_names_the_tools_it_covers() {
     );
     assert_ne!(plain.words, with_keys.words);
     assert!(with_keys.words.contains("line break"), "{with_keys:?}");
+
+    // The words for it say what a client learns (whether an agent runs
+    // there, which one and where), what it does not learn, and where the
+    // user sees that.
+    let reading = level_tools(Level::Read);
+    let agent = &reading[2];
+    assert_eq!(agent.name, "read_agent");
+    assert_eq!(agent.words, mimir_ui::text("ai.tool_read_agent", "en"));
+    for part in [
+        "whether a coding agent runs in a pane",
+        "which one and in which directory",
+        "what the agent said or does is not told",
+        "agent panel",
+    ] {
+        assert!(agent.words.contains(part), "{agent:?}");
+    }
+    let german = mimir_ui::text("ai.tool_read_agent", "de");
+    assert_ne!(german, agent.words);
+    for part in [
+        "ob in einem Pane ein Coding-Agent läuft",
+        "welcher und in welchem Verzeichnis",
+        "was der Agent gesagt hat oder tut, erfährt ein Client nicht",
+        "Agent-Panel",
+    ] {
+        assert!(german.contains(part), "{german}");
+    }
+    // Neither language promises what is not returned.
+    for words in [agent.words.as_str(), german.as_str()] {
+        for gone in ["typed", "getippt", "answered last", "zuletzt geantwortet"] {
+            assert!(!words.contains(gone), "{words}");
+        }
+    }
 
     // No tool of the protocol is left out, and each is said in words.
     let mut listed = BTreeSet::new();

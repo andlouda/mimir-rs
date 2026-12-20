@@ -1,4 +1,5 @@
-//! The agent of a pane: which one runs in it and what its session says.
+//! The agents of the panes: which one runs in a pane and what its session
+//! says.
 //!
 //! Everything here is asked of the host through its one interface
 //! ([`Host`]): the first process of the pane, the processes of the host,
@@ -7,17 +8,32 @@
 //! `tmux` or `ssh`. What the host answers is data: it is read by
 //! `mimir-agents`, which neither fails nor follows anything in it.
 //!
-//! Nothing is kept: every question is answered from the host as it is now.
-//! Nothing of a session is written anywhere or printed; the answer carries
-//! its texts in [`Said`], which prints as a length.
+//! Two questions are answered here, and both find the agent and its
+//! session file the same way. [`report`] is about one pane, with what the
+//! agent said. [`round`] is about all panes at once, with what each agent
+//! does right now and without a word of what it said.
+//!
+//! Nothing is kept here: every question is answered from the host as it is
+//! now. A round is handed what the round before read ([`Remembered`]: the
+//! stamp of a session file and the state found in it) and reads a file
+//! again only when its stamp differs. Nothing of a session is written
+//! anywhere or printed; the answer about one pane carries its texts in
+//! [`Said`], which prints as a length, and the answer about all panes has
+//! no place for a text.
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use mimir_agents::{
     current_session, find_agent, parse_ps, project_directory_name, read_bytes, state, AgentKind,
-    AgentState, Part, Role, SessionFile, PROJECTS_DIRECTORY,
+    AgentState, Ending, FoundAgent, Part, Role, SessionFile, Transcript, PROJECTS_DIRECTORY,
 };
 use mimir_proto::{
-    AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, Response, Said,
+    AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, PaneAgent, PaneId,
+    Response, Said,
 };
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::host::{FileInfo, HomePath, Host, HostError};
 
@@ -26,6 +42,10 @@ use crate::host::{FileInfo, HomePath, Host, HostError};
 pub(crate) const SESSION_END_BYTES: u64 = 4 << 20;
 /// In which steps the place moves on from which a long session is read.
 const SESSION_STEP_BYTES: u64 = 1 << 20;
+/// How much of the end of a session file a round reads to tell what the
+/// agent does. The state stands at the very end; a round asks about every
+/// agent again and again, and over SSH every byte of it travels.
+const STATE_END_BYTES: u64 = 256 << 10;
 /// The directory of Claude Code below the home of the user.
 const CLAUDE_DIRECTORY: &str = ".claude";
 
@@ -36,6 +56,37 @@ pub(crate) enum Root {
     Process(u32),
     /// A session on the host: the host says what runs in it.
     Session(String),
+}
+
+/// The panes of one host that a round asks about.
+pub(crate) struct OnHost {
+    pub(crate) host: Arc<dyn Host>,
+    pub(crate) panes: Vec<Asked>,
+}
+
+/// A pane that a round asks about.
+pub(crate) struct Asked {
+    pub(crate) pane: PaneId,
+    pub(crate) root: Root,
+    /// What the round before read of the session of this pane's agent.
+    pub(crate) known: Option<Remembered>,
+}
+
+/// What is kept of a session from one round to the next: which state of
+/// which file was read, and what the agent was doing by it. Nothing that
+/// was said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Remembered {
+    pub(crate) stamp: AgentStamp,
+    pub(crate) state: mimir_proto::AgentState,
+}
+
+/// The agent that a round found in a pane.
+pub(crate) struct InPane {
+    pub(crate) agent: PaneAgent,
+    /// What to keep of its session for the next round; `None` if no
+    /// session was read.
+    pub(crate) remembered: Option<Remembered>,
 }
 
 /// Answers [`mimir_proto::Request::Agent`] for a pane whose first process
@@ -51,17 +102,142 @@ pub(crate) async fn report(host: &dyn Host, root: Root, known: Option<AgentStamp
     }
 }
 
+/// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
+/// asked about its panes, the hosts side by side, and the agents that were
+/// found come back in no order.
+///
+/// A host gets `patience` for all of its panes. One that cannot say what
+/// runs on it, or does not get through in time, is left out with all of
+/// its panes: half an answer would show panes as if no agent ran in them.
+/// What is still being asked of such a host is dropped with the round, not
+/// left running. A slow host holds up the answer by its patience at most,
+/// and never the questions to the other hosts.
+pub(crate) async fn round(hosts: Vec<OnHost>, patience: Duration) -> Vec<InPane> {
+    let mut asking = JoinSet::new();
+    for OnHost { host, panes } in hosts {
+        asking.spawn(async move { timeout(patience, on_host(host.as_ref(), panes)).await });
+    }
+    let mut found = Vec::new();
+    while let Some(answered) = asking.join_next().await {
+        // In time, without a failure, and without the task dying.
+        if let Ok(Ok(Ok(agents))) = answered {
+            found.extend(agents);
+        }
+    }
+    found
+}
+
+/// The part of one host in a round: the first process of each pane, one
+/// listing of the processes for all of them, and for each agent in it
+/// where it works and what its session says.
+async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, HostError> {
+    let mut firsts = Vec::with_capacity(panes.len());
+    for Asked { pane, root, known } in panes {
+        if let Some(first) = first_of(host, root).await? {
+            firsts.push((pane, first, known));
+        }
+    }
+    // No pane has a process to look below: there is nothing to list for.
+    if firsts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let processes = parse_ps(&host.processes().await?);
+    let mut found = Vec::new();
+    for (pane, first, known) in firsts {
+        if let Some(agent) = find_agent(&processes, first) {
+            found.push(in_pane(host, pane, agent, known).await);
+        }
+    }
+    Ok(found)
+}
+
+/// What a round says of the agent of a pane. The agent runs, so the pane
+/// is in the answer whatever the host says from here on or fails to say:
+/// without a directory if the host does not tell it, and with a state that
+/// is not known if the session is not found or cannot be read.
+async fn in_pane(
+    host: &dyn Host,
+    pane: PaneId,
+    agent: FoundAgent,
+    known: Option<Remembered>,
+) -> InPane {
+    let directory = host.working_directory(agent.pid).await.ok().flatten();
+    let remembered = session_state(host, agent.kind, directory.as_deref(), known)
+        .await
+        .ok()
+        .flatten();
+    let doing = remembered
+        .as_ref()
+        .map_or(mimir_proto::AgentState::Unknown, |session| session.state);
+    InPane {
+        agent: PaneAgent {
+            pane,
+            kind: kind_of(agent.kind),
+            directory,
+            state: doing,
+        },
+        remembered,
+    }
+}
+
+/// What the current session of an agent says it does, with the stamp of
+/// the file it was read from. `None` if there is no session to read.
+async fn session_state(
+    host: &dyn Host,
+    kind: AgentKind,
+    directory: Option<&str>,
+    known: Option<Remembered>,
+) -> Result<Option<Remembered>, HostError> {
+    let Some(current) = current_of(host, kind, directory).await? else {
+        return Ok(None);
+    };
+    // The file is as it was when it was read: it is not read again.
+    if let Some(known) = known.filter(|known| known.stamp == current.stamp) {
+        return Ok(Some(known));
+    }
+    let Some(doing) = state_in(host, &current).await? else {
+        return Ok(None);
+    };
+    Ok(Some(Remembered {
+        stamp: current.stamp,
+        state: doing,
+    }))
+}
+
+/// What the agent does, read from the end of its session file. `None` if
+/// the file went away between the listing and now.
+///
+/// Little of the file is read ([`STATE_END_BYTES`]). Only if that end says
+/// nothing and the file is longer (its last entry is larger than what was
+/// read, as the result of a tool can be) is as much read as for the answer
+/// about one pane. What was read is let go of here: only the state leaves.
+async fn state_in(
+    host: &dyn Host,
+    current: &Current,
+) -> Result<Option<mimir_proto::AgentState>, HostError> {
+    let told = {
+        let Some((transcript, ending)) = read_end(host, current, STATE_END_BYTES).await? else {
+            return Ok(None);
+        };
+        state(&transcript, ending)
+    };
+    if told != AgentState::Unknown || current.stamp.size <= STATE_END_BYTES {
+        return Ok(Some(state_of(told)));
+    }
+    let most = end_bytes_for(current.stamp.size);
+    let Some((transcript, ending)) = read_end(host, current, most).await? else {
+        return Ok(None);
+    };
+    Ok(Some(state_of(state(&transcript, ending))))
+}
+
 enum Found {
     Agent(Option<AgentReport>),
     Unchanged,
 }
 
 async fn find(host: &dyn Host, root: Root, known: Option<AgentStamp>) -> Result<Found, HostError> {
-    let first = match root {
-        Root::Process(process) => Some(process),
-        Root::Session(session) => host.first_process(&session).await?,
-    };
-    let Some(first) = first else {
+    let Some(first) = first_of(host, root).await? else {
         return Ok(Found::Agent(None));
     };
     let listing = host.processes().await?;
@@ -79,40 +255,20 @@ async fn find(host: &dyn Host, root: Root, known: Option<AgentStamp>) -> Result<
             session: None,
         }))
     };
-    if !agent.kind.has_session_files() {
-        return Ok(without_session(directory));
-    }
-    let Some(place) = directory.as_deref().and_then(sessions_of) else {
+    let Some(current) = current_of(host, agent.kind, directory.as_deref()).await? else {
         return Ok(without_session(directory));
     };
-    let files: Vec<SessionFile> = host
-        .list_files(&place)
-        .await?
-        .into_iter()
-        .map(session_file)
-        .collect();
-    let Some(current) = current_session(&files) else {
-        return Ok(without_session(directory));
-    };
-    let stamp = AgentStamp {
-        file: current.name.clone(),
-        size: current.size,
-        modified_ms: current.modified_ms,
-    };
-    if known.as_ref() == Some(&stamp) {
+    if known.as_ref() == Some(&current.stamp) {
         return Ok(Found::Unchanged);
     }
-    let Some(file) = file_in(&place, &current.name) else {
-        return Ok(without_session(directory));
-    };
     // Gone between the listing and now: the agent is there, its session is
     // not.
-    let Some(end) = host.read_file_end(&file, end_bytes_for(stamp.size)).await? else {
+    let most = end_bytes_for(current.stamp.size);
+    let Some((transcript, ending)) = read_end(host, &current, most).await? else {
         return Ok(without_session(directory));
     };
-    let (transcript, ending) = read_bytes(&end);
     let session = AgentSession {
-        stamp,
+        stamp: current.stamp,
         state: state_of(state(&transcript, ending)),
         damaged: u32::try_from(transcript.damaged).unwrap_or(u32::MAX),
         turns: transcript.turns.into_iter().map(turn).collect(),
@@ -122,6 +278,73 @@ async fn find(host: &dyn Host, root: Root, known: Option<AgentStamp>) -> Result<
         directory,
         session: Some(session),
     })))
+}
+
+/// The first process of a pane: the program the core started, or what the
+/// host says runs in the session of the pane. `None` if the host knows no
+/// such session.
+async fn first_of(host: &dyn Host, root: Root) -> Result<Option<u32>, HostError> {
+    match root {
+        Root::Process(process) => Ok(Some(process)),
+        Root::Session(session) => host.first_process(&session).await,
+    }
+}
+
+/// The session file an agent writes into right now, and its state as the
+/// listing showed it.
+struct Current {
+    file: HomePath,
+    stamp: AgentStamp,
+}
+
+/// The current session of an agent that works in `directory`: of the
+/// sessions Claude Code keeps for that directory, the one changed last.
+/// `None` if Mimir cannot read the sessions of this kind of agent, if the
+/// host did not tell where the agent works, or if no session is there.
+async fn current_of(
+    host: &dyn Host,
+    kind: AgentKind,
+    directory: Option<&str>,
+) -> Result<Option<Current>, HostError> {
+    if !kind.has_session_files() {
+        return Ok(None);
+    }
+    let Some(place) = directory.and_then(sessions_of) else {
+        return Ok(None);
+    };
+    let files: Vec<SessionFile> = host
+        .list_files(&place)
+        .await?
+        .into_iter()
+        .map(session_file)
+        .collect();
+    let Some(current) = current_session(&files) else {
+        return Ok(None);
+    };
+    let Some(file) = file_in(&place, &current.name) else {
+        return Ok(None);
+    };
+    Ok(Some(Current {
+        file,
+        stamp: AgentStamp {
+            file: current.name.clone(),
+            size: current.size,
+            modified_ms: current.modified_ms,
+        },
+    }))
+}
+
+/// Reads at most the last `most` bytes of a session file and what they
+/// say. `None` if the file is not there any more.
+async fn read_end(
+    host: &dyn Host,
+    current: &Current,
+    most: u64,
+) -> Result<Option<(Transcript, Ending)>, HostError> {
+    let Some(end) = host.read_file_end(&current.file, most).await? else {
+        return Ok(None);
+    };
+    Ok(Some(read_bytes(&end)))
 }
 
 /// How many bytes of the end of a session file of this size are read.
@@ -209,8 +432,11 @@ fn turn(turn: mimir_agents::Turn) -> AgentTurn {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
     use super::*;
-    use crate::host::MAX_FILE_END_BYTES;
+    use crate::host::{Answer, Capabilities, Session, SessionSpec, MAX_FILE_END_BYTES};
 
     #[test]
     fn a_session_that_fits_is_read_whole_with_room_for_what_was_just_written() {
@@ -243,5 +469,204 @@ mod tests {
         assert_eq!(10 * step - end_bytes_for(10 * step), start + step);
         // However long: never more than a host hands over at once.
         assert!(end_bytes_for(u64::MAX) <= MAX_FILE_END_BYTES);
+    }
+
+    /// The session file of the tests, in the place Claude Code keeps the
+    /// sessions of `/srv/work`.
+    const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10.jsonl";
+
+    /// A host on which a shell (40) started Claude Code (41) in
+    /// `/srv/work`, with one session file. It counts how much of that file
+    /// it was asked for each time, and it may never get around to listing
+    /// its processes.
+    struct Told {
+        silent: bool,
+        session: Vec<u8>,
+        /// How many bytes each reading of the session asked for.
+        asked_for: Mutex<Vec<u64>>,
+        listed: AtomicUsize,
+    }
+
+    impl Told {
+        fn with(session: Vec<u8>) -> Arc<Self> {
+            Arc::new(Self {
+                silent: false,
+                session,
+                asked_for: Mutex::new(Vec::new()),
+                listed: AtomicUsize::new(0),
+            })
+        }
+
+        fn silent() -> Arc<Self> {
+            Arc::new(Self {
+                silent: true,
+                session: Vec::new(),
+                asked_for: Mutex::new(Vec::new()),
+                listed: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl Host for Told {
+        fn name(&self) -> String {
+            "told".to_owned()
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+
+        fn open(&self, _spec: SessionSpec) -> Result<Session, HostError> {
+            Err(HostError::NotSupported("start programs"))
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+            Box::pin(async move {
+                self.listed.fetch_add(1, Ordering::SeqCst);
+                if self.silent {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+                Ok("40 1 -bash\n41 40 claude\n".to_owned())
+            })
+        }
+
+        fn working_directory(
+            &self,
+            _process: u32,
+        ) -> Answer<'_, Result<Option<String>, HostError>> {
+            Box::pin(async { Ok(Some("/srv/work".to_owned())) })
+        }
+
+        fn list_files<'a>(
+            &'a self,
+            _directory: &'a HomePath,
+        ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
+            Box::pin(async move {
+                Ok(vec![FileInfo {
+                    name: SESSION.to_owned(),
+                    modified_ms: 5_000,
+                    size: self.session.len() as u64,
+                }])
+            })
+        }
+
+        fn read_file_end<'a>(
+            &'a self,
+            _file: &'a HomePath,
+            most: u64,
+        ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
+            Box::pin(async move {
+                self.asked_for.lock().unwrap().push(most);
+                let most = usize::try_from(most).unwrap_or(usize::MAX);
+                let from = self.session.len().saturating_sub(most);
+                Ok(Some(self.session[from..].to_vec()))
+            })
+        }
+    }
+
+    /// A pane whose first process is the shell of [`Told`].
+    fn asked(pane: u64) -> Asked {
+        Asked {
+            pane: PaneId(pane),
+            root: Root::Process(40),
+            known: None,
+        }
+    }
+
+    /// A prompt of the user as a line of a session file, with this many
+    /// bytes of text in it.
+    fn prompt(bytes: usize) -> Vec<u8> {
+        let text = "x".repeat(bytes);
+        format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n")
+            .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_host_that_stays_silent_keeps_only_its_own_panes_out_of_a_round() {
+        let silent = Told::silent();
+        let answering = Told::with(prompt(10));
+        let hosts = vec![
+            OnHost {
+                host: silent.clone(),
+                panes: vec![asked(1), asked(2)],
+            },
+            OnHost {
+                host: answering.clone(),
+                panes: vec![asked(3)],
+            },
+        ];
+
+        // The silent host would answer in an hour. The round takes as long
+        // as its patience with a host, and what the other host said is in
+        // it.
+        let patience = Duration::from_millis(200);
+        let waited = timeout(Duration::from_secs(60), round(hosts, patience)).await;
+        let found = waited.expect("a round does not wait for a host beyond its patience");
+
+        let panes: Vec<PaneId> = found.iter().map(|one| one.agent.pane).collect();
+        assert_eq!(panes, [PaneId(3)]);
+        assert_eq!(found[0].agent.kind, mimir_proto::AgentKind::ClaudeCode);
+        assert_eq!(found[0].agent.directory.as_deref(), Some("/srv/work"));
+        // The last entry is a prompt: the agent has the word.
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        // The silent host was asked, too, and at the same time.
+        assert_eq!(silent.listed.load(Ordering::SeqCst), 1);
+        assert_eq!(answering.listed.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_round_reads_little_of_a_session_and_more_only_if_that_says_nothing() {
+        // A session of a long day whose last entry is short: the state is
+        // told from a short end of the file, in one reading.
+        let mut long = prompt(2 * STATE_END_BYTES as usize);
+        long.extend(prompt(10));
+        let host = Told::with(long);
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![asked(1)],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(*host.asked_for.lock().unwrap(), [STATE_END_BYTES]);
+
+        // The last entry alone is longer than that end: the end of it says
+        // nothing, so the file is read once more, as far as for the answer
+        // about one pane, and then it tells.
+        let size = prompt(2 * STATE_END_BYTES as usize).len() as u64;
+        let host = Told::with(prompt(2 * STATE_END_BYTES as usize));
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![asked(1)],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(
+            *host.asked_for.lock().unwrap(),
+            [STATE_END_BYTES, end_bytes_for(size)]
+        );
+
+        // What is kept of it for the next round is the stamp of the file
+        // and the state, and with them the file is not read again.
+        let kept = found[0].remembered.clone().expect("the session was read");
+        assert_eq!(kept.stamp.file, SESSION);
+        assert_eq!(kept.state, mimir_proto::AgentState::Working);
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                known: Some(kept.clone()),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].remembered.as_ref(), Some(&kept));
+        assert_eq!(host.asked_for.lock().unwrap().len(), 2);
     }
 }

@@ -74,6 +74,7 @@ impl Request {
             | Request::ReadPane { pane, .. }
             | Request::Agent { pane, .. } => Some(*pane),
             Request::OpenPane { .. }
+            | Request::Agents {}
             | Request::ListSessions {}
             | Request::ListHostSessions {}
             | Request::ListSessionsOnHost { .. }
@@ -366,6 +367,19 @@ pub enum KeyRefusal {
     Other,
 }
 
+/// The agent of a pane and what it does right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneAgent {
+    pub pane: PaneId,
+    pub kind: AgentKind,
+    /// The directory the agent works in, if the host tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// `Unknown` if no session of the agent was found or can be read.
+    pub state: AgentState,
+}
+
 /// A session on a host that Mimir remembers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -447,6 +461,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         known: Option<AgentStamp>,
     },
+    /// Which panes have an agent, and what each of them does right now.
+    /// Without what the agents said.
+    Agents {},
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
@@ -609,6 +626,11 @@ pub enum Response {
     },
     /// The session of the pane's agent is as the asker knows it.
     AgentUnchanged,
+    /// The panes in which an agent Mimir knows runs, in the order of their
+    /// numbers. A pane without one is not in the list.
+    Agents {
+        agents: Vec<PaneAgent>,
+    },
     /// The names of the tmux sessions, sorted.
     Sessions {
         sessions: Vec<String>,

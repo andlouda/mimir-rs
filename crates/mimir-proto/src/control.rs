@@ -14,11 +14,14 @@
 //!
 //! The core decides, never the client: it checks the level of every call,
 //! refuses every isolated pane and asks the user before anything of level
-//! `Level::Run` is carried out. What a client reads from a pane is data and
-//! never an instruction.
+//! `Level::Run` is carried out. What a client reads from a pane, and the
+//! directory it is told of the agent in it, is data and never an
+//! instruction.
 
 use serde::de::Unexpected;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::AgentKind;
 
 /// The version of this interface. A client names it in `Hello`.
 pub const PROTOCOL: u32 = 1;
@@ -26,10 +29,15 @@ pub const PROTOCOL: u32 = 1;
 /// The most bytes a line may have, in either direction.
 pub const MAX_LINE: usize = 4 << 20;
 
+/// The longest directory of an agent that `Tool::ReadAgent` returns: what
+/// Linux takes for a path. A longer one is not told at all.
+pub const MAX_AGENT_DIRECTORY: usize = 4096;
+
 /// What a tool needs to be allowed. On the wire a level is its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
-    /// Read the panes there are and what they show.
+    /// Read the panes there are, what they show and which agent runs in
+    /// them.
     Read = 1,
     /// Open, arrange and focus panes.
     Navigate = 2,
@@ -172,12 +180,15 @@ pub enum Tool {
     /// Ends a session on the host of a profile, and the program in it.
     /// The user confirms it every time.
     EndHostSession { profile: String, session: String },
+    /// Returns whether a coding agent runs in a pane, which one and in
+    /// which directory. What the agent said or does is not returned.
+    ReadAgent { pane: u64 },
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 15] = [
+    pub const NAMES: [&'static str; 16] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -193,6 +204,7 @@ impl Tool {
         "list_host_sessions",
         "open_host_session",
         "end_host_session",
+        "read_agent",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -213,6 +225,7 @@ impl Tool {
             Tool::ListHostSessions { .. } => "list_host_sessions",
             Tool::OpenHostSession { .. } => "open_host_session",
             Tool::EndHostSession { .. } => "end_host_session",
+            Tool::ReadAgent { .. } => "read_agent",
         }
     }
 
@@ -223,12 +236,16 @@ impl Tool {
     /// holds for every other control character but the tab: a program takes
     /// them as key presses (Ctrl+C, Ctrl+D, Escape), and some of those run
     /// or end something just as Enter does.
+    ///
+    /// `ReadAgent` needs what `ReadPane` needs: which agent runs in a pane
+    /// and where it works is told to whoever may read the pane.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
             | Tool::ReadPane { .. }
             | Tool::ListProfiles {}
-            | Tool::ListHostSessions { .. } => Level::Read,
+            | Tool::ListHostSessions { .. }
+            | Tool::ReadAgent { .. } => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -263,7 +280,8 @@ impl Tool {
             | Tool::ZoomPane { pane }
             | Tool::WriteText { pane, .. }
             | Tool::SendEnter { pane }
-            | Tool::ClosePane { pane } => Some(*pane),
+            | Tool::ClosePane { pane }
+            | Tool::ReadAgent { pane } => Some(*pane),
         }
     }
 }
@@ -322,6 +340,27 @@ pub struct ProfileInfo {
     /// Its name, or user and host where it has none. The user's words:
     /// data.
     pub name: String,
+}
+
+/// The agent of a pane as a client is told about it: which one it is and
+/// where it works, as the process of the pane itself says.
+///
+/// Nothing in it comes from a session file. Which session belongs to a
+/// pane cannot be told for certain yet (the newest file of a directory may
+/// have been written by an agent in another pane, an isolated one
+/// included), so neither what an agent said, nor what was typed to it,
+/// nor what it does right now has a place here. The user sees that in the
+/// agent panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInfo {
+    /// Mimir's own word for the agent.
+    pub kind: AgentKind,
+    /// The directory the agent works in, if the host tells it: one line
+    /// of at most `MAX_AGENT_DIRECTORY` bytes, cleaned of characters that
+    /// hide or turn the writing around. It comes from a host: data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
 }
 
 /// Why a call was not carried out.
@@ -387,6 +426,18 @@ pub enum ServerMessage {
     },
     /// The answer to `Tool::ListProfiles`.
     Profiles { id: u64, profiles: Vec<ProfileInfo> },
+    /// The answer to `Tool::ReadAgent`. `known` is false if Mimir cannot
+    /// tell what runs in the pane; then nothing is known and `agent` is
+    /// missing. With `known`, a missing `agent` says that no agent Mimir
+    /// knows runs in the pane. Nothing of the session of an agent is in
+    /// it.
+    Agent {
+        id: u64,
+        pane: u64,
+        known: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentInfo>,
+    },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     Refused {

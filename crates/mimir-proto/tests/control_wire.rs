@@ -5,9 +5,10 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    ClientMessage, Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
-    MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side,
+    Tool, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
 };
+use mimir_proto::AgentKind;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
@@ -47,6 +48,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ListHostSessions { .. } => 12,
         Tool::OpenHostSession { .. } => 13,
         Tool::EndHostSession { .. } => 14,
+        Tool::ReadAgent { .. } => 15,
     }
 }
 
@@ -125,6 +127,10 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 session: "mimir-01234567-0123456789ab".to_owned(),
             },
             r#"{"type":"end_host_session","profile":"0123456789abcdef0123456789abcdef","session":"mimir-01234567-0123456789ab"}"#,
+        ),
+        (
+            Tool::ReadAgent { pane: 3 },
+            r#"{"type":"read_agent","pane":3}"#,
         ),
     ]
 }
@@ -301,6 +307,9 @@ fn the_level_of_every_tool() {
             },
             Level::Run,
         ),
+        // Which agent runs in a pane is told to whoever may read the
+        // pane: the level of `read_pane`.
+        (Tool::ReadAgent { pane: 1 }, Level::Read),
     ];
 
     // No variant is missing from the table.
@@ -776,4 +785,186 @@ fn the_answer_about_the_sessions_on_a_host_says_whether_the_host_could_be_asked(
         r#"{"type":"end_host_session","profile":"x","session":"y","force":true}"#
     )
     .is_err());
+}
+
+// The tool for the agent of a pane.
+
+/// What a client is told of an agent: which one, and where it works.
+fn agent_info() -> AgentInfo {
+    AgentInfo {
+        kind: AgentKind::ClaudeCode,
+        directory: Some("/home/u/proj".to_owned()),
+    }
+}
+
+#[test]
+fn the_agent_of_a_pane_is_asked_for_by_the_pane_and_by_nothing_else() {
+    let tool = Tool::ReadAgent { pane: 3 };
+    pinned(&tool, r#"{"type":"read_agent","pane":3}"#);
+    assert_eq!(tool.name(), "read_agent");
+    // It names a pane, so the core refuses it for an isolated one, and it
+    // needs what reading the pane needs.
+    assert_eq!(tool.pane(), Some(3));
+    let read = Tool::ReadPane {
+        pane: 3,
+        what: ReadWhat::Screen,
+    };
+    assert_eq!(tool.level(), read.level());
+    assert_eq!(tool.level(), Level::Read);
+
+    // Without the pane, with a pane that is no number, and with fields
+    // that do not belong: which part, how much, what the client knows
+    // already, a way around the isolation.
+    refused::<Tool>(r#"{"type":"read_agent"}"#);
+    refused::<Tool>(r#"{"type":"read_agent","pane":"3"}"#);
+    refused::<Tool>(r#"{"type":"read_agent","pane":-1}"#);
+    refused::<Tool>(r#"{"type":"read_agent","pane":3,"what":"session"}"#);
+    refused::<Tool>(r#"{"type":"read_agent","pane":3,"turns":100}"#);
+    refused::<Tool>(r#"{"type":"read_agent","pane":3,"known":null}"#);
+    refused::<Tool>(r#"{"type":"read_agent","pane":3,"isolated":false}"#);
+}
+
+#[test]
+fn the_answer_about_an_agent_says_which_it_is_and_where_it_works() {
+    pinned(
+        &ServerMessage::Agent {
+            id: 7,
+            pane: 3,
+            known: true,
+            agent: Some(agent_info()),
+        },
+        concat!(
+            r#"{"type":"agent","id":7,"pane":3,"known":true,"#,
+            r#""agent":{"kind":"claude_code","directory":"/home/u/proj"}}"#
+        ),
+    );
+    // The directory is left out where the host does not tell it.
+    pinned(
+        &ServerMessage::Agent {
+            id: 7,
+            pane: 3,
+            known: true,
+            agent: Some(AgentInfo {
+                kind: AgentKind::OpenCode,
+                directory: None,
+            }),
+        },
+        r#"{"type":"agent","id":7,"pane":3,"known":true,"agent":{"kind":"open_code"}}"#,
+    );
+    // No agent Mimir knows runs in the pane: that and nothing else.
+    let none = ServerMessage::Agent {
+        id: 7,
+        pane: 3,
+        known: true,
+        agent: None,
+    };
+    pinned(&none, r#"{"type":"agent","id":7,"pane":3,"known":true}"#);
+    // Mimir cannot tell what runs in the pane: an answer that says so,
+    // not a refusal.
+    pinned(
+        &ServerMessage::Agent {
+            id: 8,
+            pane: 3,
+            known: false,
+            agent: None,
+        },
+        r#"{"type":"agent","id":8,"pane":3,"known":false}"#,
+    );
+    // Said aloud, "none" reads the same as left out.
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(
+            r#"{"type":"agent","id":7,"pane":3,"known":true,"agent":null}"#
+        )
+        .unwrap(),
+        none
+    );
+}
+
+#[test]
+fn the_words_for_agents() {
+    pinned(&AgentKind::ClaudeCode, r#""claude_code""#);
+    pinned(&AgentKind::OpenCode, r#""open_code""#);
+    refused::<AgentKind>(r#""codex""#);
+    refused::<AgentKind>(r#""ClaudeCode""#);
+}
+
+#[test]
+fn an_answer_about_an_agent_has_no_place_for_anything_out_of_its_session() {
+    // Which session belongs to a pane cannot be told for certain, so the
+    // interface has no field for what a session says: not what the agent
+    // does, not what it answered, not what was typed to it, not how much
+    // there is, not the file. A message that carries one is no message.
+    for field in [
+        r#""state":"waiting""#,
+        r#""session":{}"#,
+        r#""session":null"#,
+        r#""last_answer":"a""#,
+        r#""last_prompt":"p""#,
+        r#""turns":3"#,
+        r#""damaged":0"#,
+        r#""file":"session.jsonl""#,
+    ] {
+        // In the agent, in the agent inside its message, and in the
+        // message beside it.
+        let agent = format!(r#"{{"kind":"claude_code",{field}}}"#);
+        refused::<AgentInfo>(&agent);
+        refused::<ServerMessage>(&format!(
+            r#"{{"type":"agent","id":1,"pane":2,"known":true,"agent":{agent}}}"#
+        ));
+        refused::<ServerMessage>(&format!(
+            r#"{{"type":"agent","id":1,"pane":2,"known":true,{field}}}"#
+        ));
+    }
+    // And what is written holds two things of an agent and no third.
+    let written = serde_json::to_value(agent_info()).unwrap();
+    let mut names: Vec<&str> = written
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["directory", "kind"]);
+}
+
+#[test]
+fn an_answer_about_an_agent_takes_no_field_that_does_not_belong() {
+    // The answer itself.
+    refused::<ServerMessage>(r#"{"type":"agent","id":1,"pane":2}"#);
+    refused::<ServerMessage>(r#"{"type":"agent","id":1,"known":true}"#);
+    refused::<ServerMessage>(r#"{"type":"agent","pane":2,"known":true}"#);
+    refused::<ServerMessage>(r#"{"type":"agent","id":1,"pane":2,"known":"yes"}"#);
+    refused::<ServerMessage>(r#"{"type":"agent","id":1,"pane":2,"known":true,"text":"x"}"#);
+    // The agent in it.
+    refused::<AgentInfo>(r#"{"kind":"claude_code","pid":4711}"#);
+    refused::<AgentInfo>(r#"{"kind":"codex"}"#);
+    refused::<AgentInfo>(r#"{"directory":"/home/u/proj"}"#);
+    refused::<AgentInfo>(r#"{"kind":"claude_code","directory":7}"#);
+    refused::<AgentInfo>(r#"{}"#);
+}
+
+#[test]
+fn the_longest_answer_about_an_agent_fits_a_line_many_times() {
+    assert_eq!(MAX_AGENT_DIRECTORY, 4096);
+
+    // The longest directory, made of a character that is written with two
+    // bytes on the wire.
+    let answer = ServerMessage::Agent {
+        id: u64::MAX,
+        pane: u64::MAX,
+        known: true,
+        agent: Some(AgentInfo {
+            kind: AgentKind::ClaudeCode,
+            directory: Some("\"".repeat(MAX_AGENT_DIRECTORY)),
+        }),
+    };
+
+    let line = serde_json::to_string(&answer).unwrap();
+
+    assert!(line.len() < MAX_LINE / 8, "{}", line.len());
+    assert!(!line.contains('\n'));
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&line).unwrap(),
+        answer
+    );
 }

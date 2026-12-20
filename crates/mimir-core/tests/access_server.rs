@@ -14,8 +14,9 @@ use mimir_core::access::{ClientInfo, Reply, Role, Service};
 use mimir_core::access_server::{AccessError, AccessServer, Connected, Limits};
 use mimir_core::mcp::{socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    ClientMessage, Levels, RefusalCode, ServerMessage, Side, Tool, MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Levels, RefusalCode, ServerMessage, Side, Tool, MAX_LINE, PROTOCOL,
 };
+use mimir_proto::AgentKind;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -1072,6 +1073,16 @@ async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
             code: RefusalCode::Level,
             message: "of another call".into(),
         },
+        // What another call has learned of an agent.
+        ServerMessage::Agent {
+            id: 0,
+            pane: 1,
+            known: true,
+            agent: Some(AgentInfo {
+                kind: AgentKind::ClaudeCode,
+                directory: Some("/home/u/another".into()),
+            }),
+        },
         welcome(),
     ];
     let mut client = Client::admitted(&setup.path).await;
@@ -1087,7 +1098,7 @@ async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
 
     // The connection goes on.
     assert_eq!(client.ask(&call(10, LIST)).await, done(10));
-    assert_eq!(setup.gate.calls(), [1, 2, 3, 4, 10]);
+    assert_eq!(setup.gate.calls(), [1, 2, 3, 4, 5, 10]);
 }
 
 #[tokio::test]

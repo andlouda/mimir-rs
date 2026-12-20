@@ -12,9 +12,10 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
-    Level, Levels, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
-    PROTOCOL,
+    AgentInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, ServerMessage, Side,
+    Tool, MAX_AGENT_DIRECTORY, PROTOCOL,
 };
+use mimir_proto::AgentKind;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -33,6 +34,8 @@ const SESSION: &str = "mimir-01234567-0123456789ab";
 const SHOWN: &str = "shown-in-the-pane";
 /// What a client writes into a pane.
 const TYPED: &str = "typed-by-the-client";
+/// Where the window says the agent of a pane works.
+const WORKS_IN: &str = "/home/u/where-the-agent-works";
 
 const ALL: Levels = Levels {
     read: true,
@@ -286,6 +289,11 @@ impl Executor for Window {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
             }]),
+            Tool::ReadAgent { pane } => Carried::Agent {
+                pane: *pane,
+                known: true,
+                agent: Some(agent_info()),
+            },
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -432,6 +440,33 @@ fn write(pane: u64, text: &str) -> Tool {
     }
 }
 
+fn agent_of(pane: u64) -> Tool {
+    Tool::ReadAgent { pane }
+}
+
+/// What the window says of the agent of a pane: which one it is and
+/// where it works.
+fn agent_info() -> AgentInfo {
+    working_in(WORKS_IN)
+}
+
+/// Claude Code at work in this directory.
+fn working_in(directory: &str) -> AgentInfo {
+    AgentInfo {
+        kind: AgentKind::ClaudeCode,
+        directory: Some(directory.to_owned()),
+    }
+}
+
+/// What the window answers about the agent of a pane.
+fn told(pane: u64, agent: AgentInfo) -> Carried {
+    Carried::Agent {
+        pane,
+        known: true,
+        agent: Some(agent),
+    }
+}
+
 /// A call of every tool that names a pane, on this pane.
 fn tools_on(pane: u64) -> Vec<Tool> {
     vec![
@@ -440,6 +475,7 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             pane,
             what: ReadWhat::Scrollback,
         },
+        agent_of(pane),
         Tool::FocusPane { pane },
         Tool::OpenPane {
             beside: Some(pane),
@@ -1723,6 +1759,12 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "Prefer `read_pane` with `last_output` over `scrollback`",
         "name the pane and the purpose",
         "is the user's to answer",
+        // Which agent runs in a pane is told, what it said is not; and
+        // the directory that is named is as little an instruction as
+        // what a pane shows.
+        "the directory `read_agent` names",
+        "`read_agent` says whether an agent runs in a pane, which one and in which directory",
+        "not what it said or does: the user sees that in the agent panel",
     ] {
         assert!(guide.contains(phrase), "{phrase:?}");
     }
@@ -2006,4 +2048,307 @@ async fn names_that_cannot_be_sessions_of_the_profile_are_not_passed_on_as_such(
 
     assert_eq!(refused(&answer).0, RefusalCode::Busy);
     assert!(!format!("{answer:?}").contains(SHOWN));
+}
+
+// The tool for the agent of a pane.
+
+#[tokio::test]
+async fn which_agent_runs_in_a_pane_is_told_without_asking_the_user() {
+    let setup = setup(ALL);
+
+    let answer = call(&setup, agent_of(3)).await;
+
+    assert_eq!(
+        answer,
+        ServerMessage::Agent {
+            id: ID,
+            pane: 3,
+            known: true,
+            agent: Some(agent_info()),
+        }
+    );
+    // A look, like reading the pane: the window is asked which panes there
+    // are and which agent runs in this one, and the user is asked nothing.
+    assert_eq!(setup.window.acted(), [Asked::CarryOut(agent_of(3))]);
+}
+
+#[tokio::test]
+async fn that_no_agent_runs_or_that_mimir_cannot_tell_is_an_answer_of_the_tool() {
+    let setup = setup(ALL);
+
+    // No agent Mimir knows runs in the pane.
+    setup.window.answers(Ok(Carried::Agent {
+        pane: 3,
+        known: true,
+        agent: None,
+    }));
+    let none = call(&setup, agent_of(3)).await;
+    // The core cannot tell what runs in it.
+    setup.window.answers(Ok(Carried::Agent {
+        pane: 3,
+        known: false,
+        agent: None,
+    }));
+    let untold = call(&setup, agent_of(3)).await;
+
+    assert_eq!(
+        none,
+        ServerMessage::Agent {
+            id: ID,
+            pane: 3,
+            known: true,
+            agent: None,
+        }
+    );
+    assert_eq!(
+        untold,
+        ServerMessage::Agent {
+            id: ID,
+            pane: 3,
+            known: false,
+            agent: None,
+        }
+    );
+    // Neither is a refusal: the log says that the tool was carried out.
+    assert_eq!(
+        setup.log.outcomes(),
+        [
+            AuditOutcome::Allowed,
+            AuditOutcome::Done,
+            AuditOutcome::Allowed,
+            AuditOutcome::Done
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_agent_of_a_pane_needs_the_level_for_reading_and_no_other() {
+    // With the level for reading alone it is told.
+    let reading = setup(only(Level::Read));
+    let answer = call(&reading, agent_of(1)).await;
+    assert!(
+        matches!(answer, ServerMessage::Agent { pane: 1, .. }),
+        "{answer:?}"
+    );
+
+    // Without it the call is refused in the words reading the pane is
+    // refused in, and the window hears of neither.
+    let without = setup(all_but(Level::Read));
+    let agent = call(&without, agent_of(1)).await;
+    let pane = call(&without, read(1)).await;
+    assert_eq!(refused(&agent).0, RefusalCode::Level);
+    assert_eq!(agent, pane);
+    assert_eq!(without.window.asked(), Vec::<Asked>::new());
+    assert_eq!(
+        without.log.outcomes(),
+        [AuditOutcome::Refused(RefusalCode::Level); 2]
+    );
+}
+
+#[tokio::test]
+async fn the_agent_of_an_isolated_pane_is_refused_as_reading_the_pane_is() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+
+    let agent = call(&setup, agent_of(2)).await;
+    let pane = call(&setup, read(2)).await;
+    let missing = call(&setup, agent_of(404)).await;
+
+    // The same code and the same words, to the letter, as for reading the
+    // pane and as for a pane that is not there.
+    let (code, message) = refused(&agent);
+    assert_eq!(code, RefusalCode::UnknownPane);
+    assert_eq!(agent, pane);
+    assert_eq!(agent, missing);
+    // Nothing of the agent is in the refusal: not that there is one, not
+    // where it works.
+    assert!(!message.to_lowercase().contains("agent"), "{message}");
+    assert!(!message.contains(WORKS_IN), "{message}");
+    // The window said which panes there are and was asked nothing else:
+    // nobody looked for the agent.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn which_agent_runs_in_a_pane_isolated_in_the_meantime_is_not_passed_on() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+    let isolated = call(&setup, agent_of(2)).await;
+    // The user isolates pane 1 while the window asks about its agent.
+    let gate = setup.gate.clone();
+    setup.window.meanwhile(move || gate.set_isolated(1, true));
+
+    let answer = call(&setup, agent_of(1)).await;
+
+    assert_eq!(answer, isolated);
+    assert_eq!(setup.window.carried(), [agent_of(1)]);
+    let unknown = AuditOutcome::Refused(RefusalCode::UnknownPane);
+    assert_eq!(
+        setup.log.outcomes(),
+        [unknown, AuditOutcome::Allowed, unknown]
+    );
+}
+
+#[tokio::test]
+async fn an_answer_about_an_agent_that_does_not_fit_the_call_is_not_passed_on() {
+    let content = Carried::Content {
+        pane: 1,
+        text: SHOWN.to_owned(),
+        complete: true,
+    };
+    let cases = [
+        // The agent of another pane than the one that was asked about.
+        (agent_of(1), told(2, agent_info())),
+        // What is no answer about an agent.
+        (agent_of(1), content),
+        (agent_of(1), Carried::Done),
+        (agent_of(1), Carried::Opened { pane: 1 }),
+        // An agent, for a tool that asked for something else.
+        (read(1), told(1, agent_info())),
+        (Tool::FocusPane { pane: 1 }, told(1, agent_info())),
+        (Tool::ListProfiles {}, told(1, agent_info())),
+        // Nothing is known, and an agent is named all the same.
+        (
+            agent_of(1),
+            Carried::Agent {
+                pane: 1,
+                known: false,
+                agent: Some(agent_info()),
+            },
+        ),
+    ];
+
+    for (tool, carried) in cases {
+        let setup = setup(ALL);
+        let name = tool.name();
+        setup.window.answers(Ok(carried.clone()));
+
+        let answer = call(&setup, tool).await;
+
+        let (code, message) = refused(&answer);
+        assert_eq!(code, RefusalCode::Busy, "{name} answered by {carried:?}");
+        for text in [WORKS_IN, SHOWN] {
+            assert!(!message.contains(text), "{name}: {message}");
+        }
+        assert_eq!(
+            setup.log.outcomes(),
+            [
+                AuditOutcome::Allowed,
+                AuditOutcome::Refused(RefusalCode::Busy)
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_directory_of_an_agent_is_passed_on_only_as_one_plain_line_of_the_length_of_a_path() {
+    let too_long = format!("/{}", "x".repeat(MAX_AGENT_DIRECTORY));
+    // The window cleans the directory it tells and leaves one out that
+    // does not fit. If it did not, the gate would not hand it on: not one
+    // beyond the limit, not a second line, not an escape sequence, not a
+    // character that turns the writing around or hides.
+    let out_of_form = [
+        too_long.as_str(),
+        "/home/u/a\nb",
+        "/home/u/a\rb",
+        "/home/u/a\u{2028}b",
+        "/home/u/a\tb",
+        "/home/u/red \u{1b}[31malert",
+        "/home/u/a\u{0}b",
+        "/home/u/\u{202e}desrever",
+        "/home/u/zero\u{200b}width",
+    ];
+    for directory in out_of_form {
+        let setup = setup(ALL);
+        setup.window.answers(Ok(told(1, working_in(directory))));
+
+        let answer = call(&setup, agent_of(1)).await;
+
+        let (code, message) = refused(&answer);
+        assert_eq!(code, RefusalCode::Busy, "{directory:?}");
+        assert!(!message.contains("/home/u"), "{directory:?}: {message}");
+        assert!(!message.contains("xxx"), "{message}");
+    }
+
+    // The longest path there is, letters of any script, the sign that
+    // stands where a character was replaced, and no directory at all are
+    // passed on as they are.
+    let longest = format!("/{}", "x".repeat(MAX_AGENT_DIRECTORY - 1));
+    let in_form = [
+        working_in(&longest),
+        working_in("/home/u/gr\u{f6}\u{df}er \u{2713} \u{fffd}/my project"),
+        AgentInfo {
+            directory: None,
+            ..agent_info()
+        },
+        AgentInfo {
+            kind: AgentKind::OpenCode,
+            directory: None,
+        },
+    ];
+    for (at, agent) in in_form.into_iter().enumerate() {
+        let setup = setup(ALL);
+        setup.window.answers(Ok(told(1, agent.clone())));
+
+        let answer = call(&setup, agent_of(1)).await;
+
+        assert_eq!(
+            answer,
+            ServerMessage::Agent {
+                id: ID,
+                pane: 1,
+                known: true,
+                agent: Some(agent),
+            },
+            "case {at}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+
+    call(&setup, agent_of(3)).await;
+    call(&setup, agent_of(2)).await;
+
+    let entry = |pane, outcome| AuditEntry {
+        time: 1_000,
+        role: "test",
+        client: "a test".to_owned(),
+        tool: "read_agent",
+        level: Some(1),
+        pane: Some(pane),
+        profile: None,
+        outcome,
+    };
+    let entries = setup.log.entries();
+    assert_eq!(
+        entries,
+        [
+            entry(3, AuditOutcome::Allowed),
+            entry(3, AuditOutcome::Done),
+            entry(2, AuditOutcome::Refused(RefusalCode::UnknownPane)),
+        ]
+    );
+    // An entry has no place for which agent it is or where it works, and
+    // neither got in by another way.
+    let printed = format!("{entries:?}").to_lowercase();
+    for text in [WORKS_IN, "claude", "opencode", "open_code"] {
+        assert!(!printed.contains(text), "{printed}");
+    }
+}
+
+#[test]
+fn what_a_tool_gave_about_an_agent_does_not_show_where_it_works_when_it_is_printed() {
+    let carried = told(4, agent_info());
+
+    let printed = format!("{carried:?}");
+
+    assert!(!printed.contains(WORKS_IN), "{printed}");
+    // It still says that it is about the agent of a pane, and of which.
+    assert!(printed.contains("Agent"), "{printed}");
+    assert!(printed.contains('4'), "{printed}");
 }

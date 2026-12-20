@@ -411,6 +411,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             pane: 0,
             what: ReadWhat::Screen,
         },
+        // Beside what a pane shows: which agent runs in it.
+        Tool::ReadAgent { pane: 0 },
         Tool::FocusPane { pane: 0 },
         Tool::OpenPane {
             beside: None,
@@ -470,6 +472,7 @@ fn tool_words(name: &str) -> String {
     match name {
         "list_panes" => t!("ai.tool_list_panes").into_owned(),
         "read_pane" => t!("ai.tool_read_pane").into_owned(),
+        "read_agent" => t!("ai.tool_read_agent").into_owned(),
         "focus_pane" => t!("ai.tool_focus_pane").into_owned(),
         "open_pane" => t!("ai.tool_open_pane").into_owned(),
         "minimize_pane" => t!("ai.tool_minimize_pane").into_owned(),

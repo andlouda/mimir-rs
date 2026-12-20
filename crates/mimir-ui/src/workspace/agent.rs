@@ -13,11 +13,12 @@
 //! shows it as data; nothing of it is kept here beyond what the panel
 //! shows, and nothing of it is printed.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{Context, Entity, Focusable, Window};
 use mimir_proto::{
-    AgentKind, AgentPart, AgentReport, AgentState, AgentTurn, PaneId, Request, Response,
+    AgentKind, AgentPart, AgentReport, AgentState, AgentTurn, PaneAgent, PaneId, Request, Response,
 };
 use rust_i18n::t;
 
@@ -25,9 +26,12 @@ use super::{ToggleAgentPanel, Workspace};
 use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
 };
+use crate::theme;
 
 /// How often the core is asked while the panel is shown.
 pub const AGENT_EVERY: Duration = Duration::from_millis(1500);
+/// How often the core is asked what the agents of all panes do.
+pub const AGENTS_EVERY: Duration = Duration::from_secs(2);
 /// How wide the panel is, if the window has the room.
 pub const AGENT_WIDTH: f32 = 440.;
 /// How narrow the panel may get.
@@ -178,6 +182,73 @@ impl Workspace {
         }
         self.agent_panel
             .update(cx, |panel, cx| panel.set_content(content, cx));
+    }
+}
+
+impl Workspace {
+    /// Starts asking the core, again and again, which panes have an agent
+    /// and what each of them does. The sidebar shows it at the pane, and
+    /// its lamp counts who waits. This goes on whether the agent panel is
+    /// shown or not: who waits for the user is what Mimir is there to
+    /// say. The answer holds nothing an agent said.
+    pub(super) fn watch_agents(&mut self, cx: &mut Context<Self>) {
+        self._agents_watch = Some(cx.spawn(async move |this, cx| loop {
+            let Ok(response) = this.update(cx, |this, _| this.client.send(Request::Agents {}))
+            else {
+                break;
+            };
+            let response = response.await;
+            if this
+                .update(cx, |this, cx| this.agents_answered(response, cx))
+                .is_err()
+            {
+                break;
+            }
+            // The next question waits for the answer and then a while: a
+            // core that is slow is not asked faster than it answers.
+            cx.background_executor().timer(AGENTS_EVERY).await;
+        }));
+    }
+
+    fn agents_answered(&mut self, response: Response, cx: &mut Context<Self>) {
+        // An answer that is none says nothing about any pane. What stood
+        // at the panes is then not left standing as if it were still true:
+        // the lamp says who waits now.
+        let agents: HashMap<PaneId, PaneAgent> = match response {
+            Response::Agents { agents } => agents
+                .into_iter()
+                .map(|agent| (agent.pane, agent))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        if agents != self.agents {
+            self.agents = agents;
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+    }
+
+    /// The agent of a pane and what it does, as its row in the sidebar
+    /// shows them. A state that is not known is no state: no mark says
+    /// more than Mimir knows.
+    pub(super) fn agent_in_sidebar(
+        &self,
+        pane: PaneId,
+    ) -> (Option<theme::AgentKind>, Option<theme::AgentState>) {
+        let Some(agent) = self.agents.get(&pane) else {
+            return (None, None);
+        };
+        let kind = match agent.kind {
+            AgentKind::ClaudeCode => theme::AgentKind::ClaudeCode,
+            AgentKind::OpenCode => theme::AgentKind::OpenCode,
+        };
+        let state = match agent.state {
+            AgentState::Working => Some(theme::AgentState::Working),
+            AgentState::Waiting => Some(theme::AgentState::Waiting),
+            AgentState::Done => Some(theme::AgentState::Done),
+            AgentState::Unknown => None,
+        };
+        (Some(kind), state)
     }
 }
 

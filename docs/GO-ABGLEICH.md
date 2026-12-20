@@ -41,7 +41,7 @@ Meilenstein 3 und 4, Agenten (begonnen am 20. Dezember 2026; `mimir-hook` ist le
 
 - Gebaut und im Fenster (lokal; über SSH gebaut und gegen den Testserver geprüft, aber noch nicht durch ein Pane angesehen): Erkennung des Agenten über die Prozesse unter dem ersten Prozess des Panes (`agents/process.go`, `agentsvc/agents.go`), Agent-Panel mit der Sitzung als formatiertem Text. `mimir-agents` liest die Sitzungsdateien von Claude Code (wo sie liegen, welche die laufende ist, Wortmeldungen, Zustand, letzte Antwort; nach `agents/claude.go`, `transcript.go`, `state.go`, `registry.go`). Aus Go noch nicht übernommen: Titel, Kosten, berührte Dateien, Aufgabenliste, zwei Sitzungen im selben Verzeichnis unterscheiden, Suche über alle Projekte.
 
-- Erkennung, Zustand, laufendes Tool mit Dauer; Agenten-Liste in der Sidebar nach Host und Git-Verzeichnis, sortiert nach Dringlichkeit; Inbox; Desktop-Meldung; Lastanzeige.
+- Laufendes Tool mit Dauer; Agenten-Liste in der Sidebar nach Git-Verzeichnis, sortiert nach Dringlichkeit; Inbox; Desktop-Meldung; Lastanzeige. (Erkennung und Zustand je Pane stehen seit dem 20. Dezember 2026 in der Sidebar, und ihre Lampe zählt die Wartenden; eine wartende Freigabe ist noch nicht zu sehen, die kommt mit den Hooks.)
 - Agent-Panel: Antwort, Zustand, Zeitleiste (das Panel ist von einem Unteragenten geschrieben, aber noch nicht eingebunden).
 - Links über Zeilenumbrüche, MR- und Issue-Verweise.
 - Hooks und Einmal-Freigabe, Zeitleiste mit Telemetrie und Prozessbeobachtung, Sitzungs-Browser, Kosten.

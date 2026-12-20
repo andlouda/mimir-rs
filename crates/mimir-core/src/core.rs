@@ -1,13 +1,13 @@
 //! The core: owns the panes and answers the requests of its clients.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use mimir_proto::{ErrorCode, Event, Exit, HostCapabilities, PaneId, Request, Response};
+use mimir_proto::{ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, Request, Response};
 
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
@@ -35,6 +35,13 @@ const REQUEST_QUEUE: usize = 256;
 const EVENT_QUEUE: usize = 256;
 /// Longest text a single paste may have, in bytes.
 const MAX_PASTE: usize = 8 << 20;
+/// How long a host gets to say what the agents in all of its panes do,
+/// unless the core is told otherwise.
+const AGENT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+/// How many askers one round over the agents of all panes answers. Whoever
+/// asks beyond that while the round is under way is told that the core is
+/// busy.
+const AGENT_ASKERS: usize = 64;
 
 /// Settings of a core. They are handed to the core once and not copied:
 /// the hardware key in them is the one of this run.
@@ -67,6 +74,10 @@ pub struct CoreOptions {
     /// the sockets of its shared connections. Without it no pane is opened
     /// on a host.
     pub ssh: Option<SshClient>,
+    /// How long a host gets to say what the agents in all of its panes do
+    /// when the core is asked about all panes at once. A host that takes
+    /// longer is left out of that answer, with its panes.
+    pub agent_patience: std::time::Duration,
     /// The hardware key this run can talk to, as a way into the vault.
     /// The core puts it behind the one guard of the run
     /// (`hardware_key::Guard`) and asks it nothing around that. Without
@@ -91,6 +102,7 @@ impl fmt::Debug for CoreOptions {
             .field("vault", &self.vault)
             .field("go_profiles", &self.go_profiles)
             .field("ssh", &self.ssh)
+            .field("agent_patience", &self.agent_patience)
             .field("hardware_key", &self.hardware_key.is_some())
             .finish()
     }
@@ -135,6 +147,7 @@ impl Default for CoreOptions {
             go_profiles: None,
             vault: None,
             ssh: None,
+            agent_patience: AGENT_PATIENCE,
             hardware_key: None,
         }
     }
@@ -173,6 +186,10 @@ enum Envelope {
         size: PtySize,
         reply: oneshot::Sender<Response>,
     },
+    /// A round over the agents of all panes is done, and this is what it
+    /// found; `None` if it did not come to an end. The core answers who
+    /// waits for it and keeps what is to be remembered.
+    AgentsFound(Option<Vec<agent::InPane>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -237,6 +254,9 @@ impl Core {
             remote_sessions: HashMap::new(),
             processes: HashMap::new(),
             sessions: HashMap::new(),
+            agent_states: HashMap::new(),
+            agent_askers: None,
+            agents_unwanted: HashSet::new(),
             next_pane: 1,
         };
         tokio::spawn(run(state, receiver));
@@ -335,6 +355,20 @@ struct State {
     /// The program of every pane that the core started itself in a
     /// terminal of its own, by pane.
     processes: HashMap<PaneId, ProcessNumber>,
+    /// What the last round over the agents of all panes read of the
+    /// session of each pane's agent: the stamp of the file and the state
+    /// found in it, and nothing that was said. It goes with the pane, with
+    /// the agent and with the file: after a round only what that round
+    /// read is left.
+    agent_states: HashMap<PaneId, agent::Remembered>,
+    /// Who waits for the round over the agents of all panes that is under
+    /// way; `None` while none is.
+    agent_askers: Option<Vec<oneshot::Sender<Response>>>,
+    /// The profiles whose hosts are not asked about agents although they
+    /// were made from a profile that asked for it: the user has switched
+    /// that off since, or deleted the profile. Until the next pane is
+    /// opened for the profile; the profile is read from the disk then.
+    agents_unwanted: HashSet<String>,
     next_pane: u64,
 }
 
@@ -350,6 +384,7 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
             }) => {
                 let _ = reply.send(state.open_on_host(*profile, session, size));
             }
+            Some(Envelope::AgentsFound(found)) => state.agents_found(found),
             Some(Envelope::Stop(done)) => break Some(done),
             // The last handle is gone.
             None => break None,
@@ -407,6 +442,8 @@ impl State {
                 self.remote_sessions.remove(&pane);
                 self.processes.remove(&pane);
                 self.pane_hosts.remove(&pane);
+                // Nothing of the agent of a pane outlives the pane.
+                self.agent_states.remove(&pane);
                 match self.panes.remove(&pane) {
                     Some(handle) => handle.close(Closing::End, reply),
                     None => {
@@ -625,11 +662,22 @@ impl State {
                 return;
             }
             Request::SaveProfile { profile } => {
+                // Whoever switches the search for agents off for a host
+                // means from now on, not from the next pane on. (Also if
+                // the profile is refused: then the host is not asked,
+                // which is the safe side of a wish that is not clear.)
+                if !profile.agent_host && self.ssh_hosts.contains_key(&profile.id) {
+                    self.agents_unwanted.insert(profile.id.clone());
+                }
                 let profiles = self.profiles.clone();
                 answer_later(reply, move || profiles.save(&profile));
                 return;
             }
             Request::DeleteProfile { id } => {
+                // A profile that goes leaves no wish behind.
+                if self.ssh_hosts.contains_key(&id) {
+                    self.agents_unwanted.insert(id.clone());
+                }
                 let profiles = self.profiles.clone();
                 let vault = self.vault.clone();
                 answer_later(reply, move || {
@@ -806,23 +854,9 @@ impl State {
                 // The host of the pane, and where on it the first process
                 // of the pane is found. The host is asked beside the
                 // sessions; nothing here makes a connection.
-                let session = |sessions: &HashMap<PaneId, String>| {
-                    sessions.get(&pane).cloned().map(agent::Root::Session)
-                };
                 let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
-                    Some(host) => (
-                        Arc::clone(host) as Arc<dyn Host>,
-                        session(&self.remote_sessions),
-                    ),
-                    // On this machine: the session of the pane, or the
-                    // program the core started for it, while it runs.
-                    None => (
-                        Arc::clone(&self.host),
-                        session(&self.sessions).or_else(|| {
-                            let process = self.processes.get(&pane)?.now()?;
-                            Some(agent::Root::Process(process))
-                        }),
-                    ),
+                    Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
+                    None => (Arc::clone(&self.host), self.root_here(pane)),
                 };
                 tokio::spawn(async move {
                     let response = match root {
@@ -839,6 +873,10 @@ impl State {
                 });
                 return;
             }
+            Request::Agents {} => {
+                self.ask_about_agents(reply);
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -850,6 +888,153 @@ impl State {
         match self.panes.get(&pane) {
             Some(handle) => handle.send(command),
             None => command.reply(unknown(pane)),
+        }
+    }
+
+    /// Where the first process of a pane on this machine is found: the
+    /// session of the pane, or the program the core started for it, while
+    /// it runs.
+    fn root_here(&self, pane: PaneId) -> Option<agent::Root> {
+        let session = self.sessions.get(&pane).cloned();
+        session.map(agent::Root::Session).or_else(|| {
+            let process = self.processes.get(&pane)?.now()?;
+            Some(agent::Root::Process(process))
+        })
+    }
+
+    /// Where the first process of a pane on a host is found: in the
+    /// session of the pane. A pane without one has no first process that
+    /// Mimir could ask for.
+    fn root_on_host(&self, pane: PaneId) -> Option<agent::Root> {
+        let session = self.remote_sessions.get(&pane).cloned();
+        session.map(agent::Root::Session)
+    }
+
+    /// Answers which panes have an agent and what each agent does, with
+    /// one round over all hosts, away from the core.
+    ///
+    /// Only one round runs at a time. Who asks while one is under way
+    /// gets the answer of that round when it is done, and beyond
+    /// [`AGENT_ASKERS`] of them is told that the core is busy.
+    fn ask_about_agents(&mut self, reply: oneshot::Sender<Response>) {
+        if let Some(askers) = &mut self.agent_askers {
+            if askers.len() < AGENT_ASKERS {
+                askers.push(reply);
+            } else {
+                let _ = reply.send(error(
+                    ErrorCode::Busy,
+                    "too many wait for what the agents do already",
+                ));
+            }
+            return;
+        }
+        let hosts = self.agent_questions();
+        self.agent_askers = Some(vec![reply]);
+        let patience = self.options.agent_patience;
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            // The round runs in a task of its own, so that the core hears
+            // of it even if it dies: nobody is left waiting for it, and
+            // the next round can start.
+            let found = tokio::spawn(agent::round(hosts, patience)).await.ok();
+            if let Some(back) = back.upgrade() {
+                let _ = back.send(Envelope::AgentsFound(found)).await;
+            }
+        });
+    }
+
+    /// What a round asks: the panes of each host, with where the first
+    /// process of each is found and what was read of its agent's session
+    /// before.
+    ///
+    /// Every pane on this machine is asked about. A pane on an SSH host
+    /// only if the profile of that host says so (`agent_host`): this
+    /// question is asked all the time, and on a host only by the user's
+    /// wish. The host that is asked is the one the core has for the
+    /// profile now, so a pane that was opened before the profile changed
+    /// is asked about where the profile leads today or not at all.
+    /// Nothing here makes a connection.
+    fn agent_questions(&self) -> Vec<agent::OnHost> {
+        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        panes.sort_unstable();
+        let mut here = Vec::new();
+        let mut there: HashMap<&str, Vec<agent::Asked>> = HashMap::new();
+        for pane in panes {
+            let known = self.agent_states.get(&pane).cloned();
+            let (asked, root) = match self.pane_hosts.get(&pane) {
+                Some(host) => (
+                    there.entry(host.profile_id()).or_default(),
+                    self.root_on_host(pane),
+                ),
+                None => (&mut here, self.root_here(pane)),
+            };
+            if let Some(root) = root {
+                asked.push(agent::Asked { pane, root, known });
+            }
+        }
+        let mut hosts = Vec::new();
+        if !here.is_empty() {
+            hosts.push(agent::OnHost {
+                host: Arc::clone(&self.host),
+                panes: here,
+            });
+        }
+        for (profile, panes) in there {
+            // None of its panes has a session: there is nothing to ask.
+            if panes.is_empty() {
+                continue;
+            }
+            let wanted = self
+                .ssh_hosts
+                .get(profile)
+                .filter(|(made_from, _)| made_from.agent_host)
+                .filter(|_| !self.agents_unwanted.contains(profile));
+            if let Some((_, host)) = wanted {
+                hosts.push(agent::OnHost {
+                    host: Arc::clone(host) as Arc<dyn Host>,
+                    panes,
+                });
+            }
+        }
+        hosts
+    }
+
+    /// Takes in what a round over the agents of all panes found: answers
+    /// everybody who waited for it, and keeps the state of each session it
+    /// read for the next round.
+    fn agents_found(&mut self, found: Option<Vec<agent::InPane>>) {
+        let askers = self.agent_askers.take().unwrap_or_default();
+        let Some(found) = found else {
+            // The round died. Nothing is known, and nothing stays
+            // remembered from before it.
+            self.agent_states.clear();
+            for reply in askers {
+                let _ = reply.send(error(
+                    ErrorCode::Unavailable,
+                    "the look at the agents did not come to an end",
+                ));
+            }
+            return;
+        };
+        // A pane that was closed while the round ran is neither listed nor
+        // remembered.
+        let mut found: Vec<agent::InPane> = found
+            .into_iter()
+            .filter(|one| self.panes.contains_key(&one.agent.pane))
+            .collect();
+        found.sort_by_key(|one| one.agent.pane);
+        // What is remembered is what this round read and nothing from
+        // before it: an agent that ended, a session that is not the newest
+        // any more and a host that did not answer leave nothing behind.
+        self.agent_states = found
+            .iter()
+            .filter_map(|one| Some((one.agent.pane, one.remembered.clone()?)))
+            .collect();
+        let agents: Vec<PaneAgent> = found.into_iter().map(|one| one.agent).collect();
+        for reply in askers {
+            let _ = reply.send(Response::Agents {
+                agents: agents.clone(),
+            });
         }
     }
 
@@ -1030,6 +1215,10 @@ impl State {
                 host
             }
         };
+        // The host is as the profile on the disk says now: whether agents
+        // are looked for on it is what that profile says, and no earlier
+        // wish against it stands in the way.
+        self.agents_unwanted.remove(host.profile_id());
         let wants_session = self
             .ssh_hosts
             .get(host.profile_id())

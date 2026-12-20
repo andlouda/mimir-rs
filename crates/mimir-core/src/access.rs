@@ -21,7 +21,7 @@
 //!    again: the question stood for a while.
 //! 7. The tool is carried out by the `Executor`. An answer that does not
 //!    fit the tool is not passed on, and neither is the content of a pane
-//!    that was isolated while it was read.
+//!    that was isolated while it was read, nor which agent runs in it.
 //! 8. A second audit entry says what became of the call.
 //!
 //! # Isolated panes
@@ -40,8 +40,8 @@
 //!
 //! The audit entries hold fixed words, numbers and the cleaned name of the
 //! client. The messages of refusals are fixed sentences. Neither repeats
-//! the text of a call or the content of a pane, and neither do the `Debug`
-//! forms of [`Confirmation`] and [`Carried`].
+//! the text of a call, the content of a pane or where an agent works, and
+//! neither do the `Debug` forms of [`Confirmation`] and [`Carried`].
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -51,7 +51,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool, PROTOCOL,
+    AgentInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool,
+    MAX_AGENT_DIRECTORY, PROTOCOL,
 };
 use tokio::time::timeout;
 
@@ -206,6 +207,15 @@ pub enum Carried {
         connected: bool,
         sessions: Vec<String>,
     },
+    /// Which agent runs in a pane. `known` is false if nobody can tell
+    /// what runs in the pane; `agent` is missing then, and also if no
+    /// agent Mimir knows runs there. Nothing out of the session of an
+    /// agent has a place in it.
+    Agent {
+        pane: u64,
+        known: bool,
+        agent: Option<AgentInfo>,
+    },
 }
 
 impl fmt::Debug for Carried {
@@ -240,6 +250,13 @@ impl fmt::Debug for Carried {
                 .debug_struct("HostSessions")
                 .field("connected", connected)
                 .field("count", &sessions.len())
+                .finish(),
+            // Whether there is an agent, not where it works.
+            Carried::Agent { pane, known, agent } => formatter
+                .debug_struct("Agent")
+                .field("pane", pane)
+                .field("known", known)
+                .field("found", &agent.is_some())
                 .finish(),
         }
     }
@@ -519,6 +536,7 @@ impl Gate {
             }
             Tool::ListProfiles {} => Expected::Profiles,
             Tool::ListHostSessions { profile } => Expected::HostSessions(profile.clone()),
+            Tool::ReadAgent { pane } => Expected::Agent(*pane),
             Tool::EndHostSession { .. } => Expected::Done,
             Tool::FocusPane { .. }
             | Tool::MinimizePane { .. }
@@ -576,6 +594,23 @@ impl Gate {
                     id,
                     connected,
                     sessions,
+                })
+            }
+            // Only of the pane that was asked about, and only in the
+            // form a client may get.
+            (Expected::Agent(asked), Carried::Agent { pane, known, agent })
+                if pane == asked && agent_fits(known, agent.as_ref()) =>
+            {
+                // The user may have isolated the pane while its agent was
+                // asked about: then what was learned stays here.
+                if self.is_isolated(pane) {
+                    return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
+                }
+                Ok(ServerMessage::Agent {
+                    id,
+                    pane,
+                    known,
+                    agent,
                 })
             }
             // Anything else is not passed on, least of all the content of
@@ -716,6 +751,8 @@ enum Expected {
     Profiles,
     /// The sessions of this profile.
     HostSessions(String),
+    /// Which agent runs in this pane.
+    Agent(u64),
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -779,6 +816,32 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         _ => return Ok(()),
     };
     Err(fixed(RefusalCode::Invalid, wrong))
+}
+
+/// Whether what the executor says of an agent is what a client may get:
+/// where nothing is known, no agent is named, and a directory is one line
+/// of no more than `MAX_AGENT_DIRECTORY` bytes without a character that
+/// must not reach a client as part of data. Cutting and cleaning is the
+/// work of whoever makes the answer, with the list of characters it shows
+/// by; this is a second look with the shorter list of the gate.
+fn agent_fits(known: bool, agent: Option<&AgentInfo>) -> bool {
+    let Some(agent) = agent else {
+        return true;
+    };
+    let directory_fits = agent
+        .directory
+        .as_deref()
+        .is_none_or(|directory| directory.len() <= MAX_AGENT_DIRECTORY && is_plain(directory));
+    known && directory_fits
+}
+
+/// Whether a line from a host is free of what a client must not get as
+/// part of it: line breaks and other control characters, and characters
+/// that turn the direction of writing or take no room.
+fn is_plain(line: &str) -> bool {
+    !line
+        .chars()
+        .any(|character| breaks_line(character) || character.is_control() || is_hidden(character))
 }
 
 /// A refusal of the executor as a client gets it. The code stays. The

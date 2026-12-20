@@ -3,18 +3,32 @@
 //! The core asks the host for everything, through its one interface; the
 //! host of these tests answers from what a test tells it, and starts the
 //! programs of panes on this machine.
+//!
+//! The second half is the question about all panes at once: which of them
+//! have an agent and what each agent does right now, without what it said.
+//! There the host also counts how often it was asked, and a test can make
+//! it slow or failing. A pane on an SSH host has a program of the test in
+//! the place of `ssh`, which reaches no host and writes down that it was
+//! called.
 
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mimir_core::host::{
     Answer, Capabilities, FileInfo, HomePath, Host, HostError, LocalHost, Session, SessionSpec,
 };
+use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
+use mimir_proto::ssh::SshProfile;
 use mimir_proto::{
-    AgentKind, AgentPart, AgentReport, AgentStamp, AgentState, ErrorCode, PaneId, Request, Response,
+    AgentKind, AgentPart, AgentReport, AgentStamp, AgentState, ErrorCode, Event, PaneAgent, PaneId,
+    Request, Response,
 };
+use tokio::time::timeout;
 
 /// Ends a program of a test if the test does not.
 const WATCHDOG: &str = "(sleep 120; kill $$) & ";
@@ -46,9 +60,58 @@ struct Script {
     contents: HashMap<Vec<String>, Vec<u8>>,
     /// Refuse every question about agents as something this host cannot do.
     cannot: bool,
+    /// Refuse every question about what runs: there is no connection.
+    not_connected: bool,
+    /// Refuse every question about what runs: the command for it failed.
+    failing: bool,
+    /// Refuse to list and to read files, as a host without the programs
+    /// for it does.
+    no_files: bool,
+    /// How long the host takes to list its processes.
+    slow: Option<Duration>,
     /// Answer with the processes of this machine and where they work,
     /// instead of with `listing` and `directories`.
     of_this_machine: bool,
+}
+
+impl Script {
+    /// A session with a shell in it, as its first process.
+    fn shell(&mut self, session: &str, shell: u32) {
+        self.sessions.insert(session.to_owned(), shell);
+        self.listing.push_str(&format!("{shell} 1 -bash\n"));
+    }
+
+    /// A program that the shell started, with the number after the
+    /// shell's, working in `/home/u/<project>`.
+    fn program(&mut self, shell: u32, command: &str, project: &str) {
+        let process = shell + 1;
+        self.listing
+            .push_str(&format!("{process} {shell} {command}\n"));
+        self.directories
+            .insert(process, format!("/home/u/{project}"));
+    }
+
+    /// A session file of `/home/u/<project>` with this in it, changed at
+    /// this time, in the place of the one of that name.
+    fn session(&mut self, project: &str, name: &str, content: &str, modified_ms: u64) {
+        let place = names(&[".claude", "projects", &format!("-home-u-{project}")]);
+        let files = self.files.entry(place.clone()).or_default();
+        files.retain(|listed| listed.name != name);
+        files.push(file(name, modified_ms, content.len()));
+        let mut at = place;
+        at.push(name.to_owned());
+        self.contents.insert(at, content.as_bytes().to_vec());
+    }
+}
+
+/// How often a host was asked each of the questions about agents, apart
+/// from reading the end of a file.
+#[derive(Default)]
+struct Asked {
+    first_process: AtomicUsize,
+    processes: AtomicUsize,
+    working_directory: AtomicUsize,
+    list_files: AtomicUsize,
 }
 
 /// A host that answers the questions about agents from a script and lets
@@ -58,6 +121,7 @@ struct Scripted {
     script: Mutex<Script>,
     /// How often the end of a file was read.
     read: AtomicUsize,
+    asked: Asked,
 }
 
 impl Scripted {
@@ -70,6 +134,7 @@ impl Scripted {
             machine: LocalHost::new("/bin/sh".into(), tmux, Vec::new()),
             script: Mutex::new(Script::default()),
             read: AtomicUsize::new(0),
+            asked: Asked::default(),
         })
     }
 
@@ -77,13 +142,33 @@ impl Scripted {
         change(&mut self.script.lock().unwrap());
     }
 
+    /// Why the host does not say what runs on it, if the script has it so.
     fn refusal(&self) -> Option<HostError> {
+        let script = self.script.lock().unwrap();
+        if script.cannot {
+            Some(HostError::NotSupported("say anything about agents"))
+        } else if script.not_connected {
+            Some(HostError::NotConnected)
+        } else if script.failing {
+            Some(HostError::Failed(1))
+        } else {
+            None
+        }
+    }
+
+    /// Why the host does not list or read files, if the script has it so.
+    fn no_files(&self) -> Option<HostError> {
         self.script
             .lock()
             .unwrap()
-            .cannot
-            .then_some(HostError::NotSupported("say anything about agents"))
+            .no_files
+            .then_some(HostError::NotSupported("list or read files"))
     }
+}
+
+/// How often something was counted.
+fn count(counter: &AtomicUsize) -> usize {
+    counter.load(Ordering::SeqCst)
 }
 
 impl Host for Scripted {
@@ -113,6 +198,7 @@ impl Host for Scripted {
 
     fn first_process<'a>(&'a self, session: &'a str) -> Answer<'a, Result<Option<u32>, HostError>> {
         Box::pin(async move {
+            self.asked.first_process.fetch_add(1, Ordering::SeqCst);
             match self.refusal() {
                 Some(refusal) => Err(refusal),
                 None => Ok(self.script.lock().unwrap().sessions.get(session).copied()),
@@ -122,8 +208,14 @@ impl Host for Scripted {
 
     fn processes(&self) -> Answer<'_, Result<String, HostError>> {
         Box::pin(async move {
+            self.asked.processes.fetch_add(1, Ordering::SeqCst);
             if let Some(refusal) = self.refusal() {
                 return Err(refusal);
+            }
+            // The script is looked at and let go of before the wait.
+            let slow = self.script.lock().unwrap().slow;
+            if let Some(slow) = slow {
+                tokio::time::sleep(slow).await;
             }
             if self.script.lock().unwrap().of_this_machine {
                 return self.machine.processes().await;
@@ -134,6 +226,7 @@ impl Host for Scripted {
 
     fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
         Box::pin(async move {
+            self.asked.working_directory.fetch_add(1, Ordering::SeqCst);
             if self.script.lock().unwrap().of_this_machine {
                 return self.machine.working_directory(process).await;
             }
@@ -152,6 +245,10 @@ impl Host for Scripted {
         directory: &'a HomePath,
     ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
         Box::pin(async move {
+            self.asked.list_files.fetch_add(1, Ordering::SeqCst);
+            if let Some(refusal) = self.no_files() {
+                return Err(refusal);
+            }
             let script = self.script.lock().unwrap();
             Ok(script
                 .files
@@ -168,6 +265,9 @@ impl Host for Scripted {
     ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
         Box::pin(async move {
             self.read.fetch_add(1, Ordering::SeqCst);
+            if let Some(refusal) = self.no_files() {
+                return Err(refusal);
+            }
             let script = self.script.lock().unwrap();
             Ok(script.contents.get(file.names()).map(|content| {
                 let most = usize::try_from(most).unwrap_or(usize::MAX);
@@ -564,6 +664,16 @@ async fn a_pane_without_a_session_is_asked_about_by_the_program_the_core_started
         report.session.map(|session| session.stamp.file),
         Some(SESSION.to_owned())
     );
+    // The question about all panes finds it the same way.
+    assert_eq!(
+        agents_of(&core).await,
+        [PaneAgent {
+            pane,
+            kind: AgentKind::ClaudeCode,
+            directory: directory.to_str().map(str::to_owned),
+            state: AgentState::Working,
+        }]
+    );
 
     // Once the pane is closed there is nothing to ask about.
     core.request(Request::ClosePane { pane }).await;
@@ -571,5 +681,743 @@ async fn a_pane_without_a_session_is_asked_about_by_the_program_the_core_started
         Response::Error { code, .. } => assert_eq!(code, ErrorCode::UnknownPane),
         other => panic!("{other:?}"),
     }
+    assert_eq!(agents_of(&core).await, Vec::<PaneAgent>::new());
+    core.stop().await;
+}
+
+// From here on: the question about all panes at once. It says which panes
+// have an agent and what each agent does right now, and nothing of what
+// was said in a session.
+
+/// How long a test waits for what has to come.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// Another session file than [`SESSION`].
+const OTHER: &str = "11111111-2222-4333-8444-555555555555.jsonl";
+
+/// The agent asked the user something and has no answer yet.
+const WAITING: &str = r#"{"type":"user","timestamp":"2026-09-15T11:00:00Z","message":{"role":"user","content":"paint the fence"}}
+{"type":"assistant","timestamp":"2026-09-15T11:00:05Z","message":{"id":"m2","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t2","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour is it to be?"}]}}]}}
+"#;
+
+/// The agent closed its answer: the next prompt is up to the user.
+const DONE: &str = r#"{"type":"user","timestamp":"2026-09-15T12:00:00Z","message":{"role":"user","content":"say when you are through"}}
+{"type":"assistant","timestamp":"2026-09-15T12:00:05Z","message":{"id":"m3","stop_reason":"end_turn","content":[{"type":"text","text":"All of it is through."}]}}
+"#;
+
+/// A host with six sessions, each with a shell in it:
+///
+/// - `pane-1`: Claude Code in `/home/u/proj`, in the middle of its work;
+/// - `pane-2`: the shell and nothing else;
+/// - `pane-3`: Claude Code in `/home/u/ask`, which asked the user something;
+/// - `pane-4`: Claude Code in `/home/u/done`, which closed its answer;
+/// - `pane-5`: OpenCode in `/home/u/open`, whose sessions Mimir cannot read;
+/// - `pane-6`: Claude Code in `/home/u/new`, which has written no session.
+fn with_many_agents() -> Arc<Scripted> {
+    let host = Scripted::new();
+    host.set(|script| {
+        script.listing = "1 0 init\n".to_owned();
+        for (number, shell) in [(1, 40), (2, 50), (3, 60), (4, 70), (5, 80), (6, 90)] {
+            script.shell(&format!("pane-{number}"), shell);
+        }
+        script.program(40, "claude", "proj");
+        // Started the way the package of Claude Code starts it.
+        let packaged = "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+        script.program(60, packaged, "ask");
+        script.program(70, "claude --continue", "done");
+        script.program(80, "opencode", "open");
+        script.program(90, "claude", "new");
+        script.session("proj", SESSION, WORKING, 5_000);
+        script.session("ask", SESSION, WAITING, 6_000);
+        script.session("done", SESSION, DONE, 7_000);
+        // A session of Claude Code where OpenCode works is not OpenCode's.
+        script.session("open", SESSION, WORKING, 8_000);
+    });
+    host
+}
+
+/// The settings of the core of a test.
+fn options() -> CoreOptions {
+    CoreOptions {
+        shell: "/bin/sh".into(),
+        ..CoreOptions::default()
+    }
+}
+
+/// A core on the host of a test, without a pane. Nobody reads its events.
+fn core_on(host: &Arc<Scripted>, options: CoreOptions) -> Core {
+    let (core, mut events) = Core::start_on(options, host.clone());
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    core
+}
+
+/// Opens a pane in the session of this name: a program of the test that
+/// does nothing. What "runs in" the session is the script's to say.
+async fn pane_in(core: &Core, session: &str) -> PaneId {
+    let opened = core
+        .request(Request::OpenPane {
+            command: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("{WATCHDOG}sleep 600"),
+            ]),
+            directory: None,
+            session: Some(session.to_owned()),
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+    match opened {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("no pane: {other:?}"),
+    }
+}
+
+/// The agents of all panes, as the core lists them.
+async fn agents_of(core: &Core) -> Vec<PaneAgent> {
+    match core.request(Request::Agents {}).await {
+        Response::Agents { agents } => agents,
+        other => panic!("no answer about the agents: {other:?}"),
+    }
+}
+
+/// The panes with an agent and what each agent does.
+async fn states_of(core: &Core) -> Vec<(PaneId, AgentState)> {
+    let agents = agents_of(core).await;
+    agents
+        .into_iter()
+        .map(|agent| (agent.pane, agent.state))
+        .collect()
+}
+
+/// The panes with an agent.
+async fn panes_with_an_agent(core: &Core) -> Vec<PaneId> {
+    let agents = agents_of(core).await;
+    agents.into_iter().map(|agent| agent.pane).collect()
+}
+
+/// Claude Code in `/home/u/proj` in this pane, doing this.
+fn in_proj(pane: PaneId, state: AgentState) -> PaneAgent {
+    PaneAgent {
+        pane,
+        kind: AgentKind::ClaudeCode,
+        directory: Some("/home/u/proj".to_owned()),
+        state,
+    }
+}
+
+#[tokio::test]
+async fn the_agents_of_all_panes_are_listed_in_order_each_with_what_it_does() {
+    let host = with_many_agents();
+    let core = core_on(&host, options());
+    let mut panes = Vec::new();
+    for number in 1..=6 {
+        panes.push(pane_in(&core, &format!("pane-{number}")).await);
+    }
+
+    let agents = agents_of(&core).await;
+
+    let agent = |number: usize, kind: AgentKind, project: &str, state: AgentState| PaneAgent {
+        pane: panes[number - 1],
+        kind,
+        directory: Some(format!("/home/u/{project}")),
+        state,
+    };
+    // Exactly the panes with an agent, in the order of their numbers. The
+    // pane with nothing but a shell is not among them.
+    assert_eq!(
+        agents,
+        [
+            agent(1, AgentKind::ClaudeCode, "proj", AgentState::Working),
+            agent(3, AgentKind::ClaudeCode, "ask", AgentState::Waiting),
+            agent(4, AgentKind::ClaudeCode, "done", AgentState::Done),
+            // An agent without a session Mimir can read is there all the
+            // same; what it does is not known.
+            agent(5, AgentKind::OpenCode, "open", AgentState::Unknown),
+            agent(6, AgentKind::ClaudeCode, "new", AgentState::Unknown),
+        ]
+    );
+    // Each of the three sessions was read once, and nothing was read for
+    // the agent whose sessions are no files.
+    assert_eq!(count(&host.read), 3);
+    assert_eq!(count(&host.asked.list_files), 4);
+    assert_eq!(count(&host.asked.working_directory), 5);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_round_lists_the_processes_of_a_host_once_however_many_panes_it_has() {
+    let host = with_many_agents();
+    let core = core_on(&host, options());
+
+    // Without a pane there is nothing to ask a host.
+    assert_eq!(agents_of(&core).await, Vec::<PaneAgent>::new());
+    assert_eq!(count(&host.asked.processes), 0);
+    assert_eq!(count(&host.asked.first_process), 0);
+
+    pane_in(&core, "pane-1").await;
+    assert_eq!(agents_of(&core).await.len(), 1);
+    assert_eq!(count(&host.asked.processes), 1);
+    assert_eq!(count(&host.asked.first_process), 1);
+
+    // Five more panes: one more listing for the round, not five. Only the
+    // first process is asked for pane by pane.
+    for number in 2..=6 {
+        pane_in(&core, &format!("pane-{number}")).await;
+    }
+    assert_eq!(agents_of(&core).await.len(), 5);
+    assert_eq!(count(&host.asked.processes), 2);
+    assert_eq!(count(&host.asked.first_process), 1 + 6);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn panes_whose_sessions_the_host_does_not_know_cost_no_listing() {
+    let host = with_many_agents();
+    host.set(|script| script.sessions.clear());
+    let core = core_on(&host, options());
+    pane_in(&core, "pane-1").await;
+    pane_in(&core, "pane-3").await;
+
+    // No pane has a first process to look below.
+    assert_eq!(agents_of(&core).await, Vec::<PaneAgent>::new());
+    assert_eq!(count(&host.asked.first_process), 2);
+    assert_eq!(count(&host.asked.processes), 0);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn the_end_of_a_session_is_read_once_and_again_only_when_the_file_has_changed() {
+    let host = with_an_agent();
+    let (core, pane) = core_with_a_pane(&host).await;
+
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Working)]);
+    assert_eq!(count(&host.read), 1);
+
+    // The file is as it was: the directory is listed again, the file is
+    // not read again, and the state is the one that was found.
+    for _ in 0..3 {
+        assert_eq!(states_of(&core).await, [(pane, AgentState::Working)]);
+    }
+    assert_eq!(count(&host.read), 1);
+    assert_eq!(count(&host.asked.list_files), 4);
+
+    // The agent closed its answer: the file is another, it is read, and
+    // the state follows it.
+    host.set(|script| script.session("proj", SESSION, DONE, 6_000));
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Done)]);
+    assert_eq!(count(&host.read), 2);
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Done)]);
+    assert_eq!(count(&host.read), 2);
+
+    // Written again with the same length: the time alone says that it
+    // changed.
+    host.set(|script| script.session("proj", SESSION, DONE, 6_001));
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Done)]);
+    assert_eq!(count(&host.read), 3);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn what_is_remembered_of_a_session_goes_when_another_file_is_the_newest() {
+    let host = with_an_agent();
+    let (core, pane) = core_with_a_pane(&host).await;
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Working)]);
+    assert_eq!(count(&host.read), 1);
+
+    // A newer session in the same directory: that one is the agent's now.
+    host.set(|script| script.session("proj", OTHER, WAITING, 9_000));
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Waiting)]);
+    assert_eq!(count(&host.read), 2);
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Waiting)]);
+    assert_eq!(count(&host.read), 2);
+
+    // The other one turns out to be the older: the first session is the
+    // newest again, exactly as it was when it was read. It is read anew:
+    // one file is remembered for a pane, not every file that ever was its
+    // session.
+    host.set(|script| script.session("proj", OTHER, WAITING, 1_000));
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Working)]);
+    assert_eq!(count(&host.read), 3);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn an_agent_that_ended_is_gone_at_the_next_round_and_nothing_of_it_is_remembered() {
+    let host = with_an_agent();
+    let (core, pane) = core_with_a_pane(&host).await;
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Working)]);
+    assert_eq!(count(&host.read), 1);
+
+    // The agent ends; the shell it was started from stays.
+    host.set(|script| script.listing = "1 0 init\n40 1 -bash\n".to_owned());
+    assert_eq!(agents_of(&core).await, Vec::<PaneAgent>::new());
+
+    // An agent is started in the pane again. Its session file is as the
+    // one before left it, and it is read all the same: what was known of
+    // the agent that ended went with it.
+    host.set(|script| script.listing = "1 0 init\n40 1 -bash\n41 40 claude\n".to_owned());
+    assert_eq!(states_of(&core).await, [(pane, AgentState::Working)]);
+    assert_eq!(count(&host.read), 2);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_pane_that_is_closed_is_not_listed_even_by_a_round_that_was_under_way() {
+    let host = with_many_agents();
+    let core = core_on(&host, options());
+    let works = pane_in(&core, "pane-1").await;
+    let asks = pane_in(&core, "pane-3").await;
+    assert_eq!(panes_with_an_agent(&core).await, [works, asks]);
+
+    // Closed between two rounds. (For the host of the test the session is
+    // still there: the core alone knows that its pane is not.)
+    let closed = core.request(Request::ClosePane { pane: works }).await;
+    assert_eq!(closed, Response::Done);
+    assert_eq!(panes_with_an_agent(&core).await, [asks]);
+
+    // Closed while a round asks the host about it: the round finds the
+    // agent, and the core does not pass on what was found for a pane that
+    // is gone.
+    host.set(|script| script.slow = Some(Duration::from_millis(200)));
+    let round = core.send(Request::Agents {});
+    let closed = core.send(Request::ClosePane { pane: asks });
+    assert_eq!(closed.await, Response::Done);
+    assert_eq!(round.await, Response::Agents { agents: Vec::new() });
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_say_what_runs_on_it_leaves_its_panes_out_of_the_list() {
+    for way in ["not supported", "not connected", "failed"] {
+        let host = with_an_agent();
+        host.set(|script| match way {
+            "not supported" => script.cannot = true,
+            "not connected" => script.not_connected = true,
+            _ => script.failing = true,
+        });
+        let (core, pane) = core_with_a_pane(&host).await;
+
+        // An answer without the panes of that host, not a failure of the
+        // whole question, and nothing of a session was looked at.
+        let answer = core.request(Request::Agents {}).await;
+        assert_eq!(answer, Response::Agents { agents: Vec::new() }, "{way}");
+        assert_eq!(count(&host.asked.list_files), 0, "{way}");
+        assert_eq!(count(&host.read), 0, "{way}");
+
+        // Once the host answers again, its panes are back.
+        host.set(|script| {
+            script.cannot = false;
+            script.not_connected = false;
+            script.failing = false;
+        });
+        assert_eq!(agents_of(&core).await, [in_proj(pane, AgentState::Working)]);
+        core.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn an_agent_whose_session_the_host_cannot_read_is_listed_with_an_unknown_state() {
+    let host = with_an_agent();
+    host.set(|script| script.no_files = true);
+    let (core, pane) = core_with_a_pane(&host).await;
+
+    // The agent runs, and the list says so; what it does is not known.
+    assert_eq!(agents_of(&core).await, [in_proj(pane, AgentState::Unknown)]);
+    assert_eq!(agents_of(&core).await, [in_proj(pane, AgentState::Unknown)]);
+
+    // Nothing was remembered of a session that could not be read.
+    host.set(|script| script.no_files = false);
+    assert_eq!(agents_of(&core).await, [in_proj(pane, AgentState::Working)]);
+    assert_eq!(count(&host.read), 1);
+
+    // The host does not tell where the agent works: no directory, and so
+    // no session to look for.
+    host.set(|script| script.directories.clear());
+    let nowhere = PaneAgent {
+        directory: None,
+        ..in_proj(pane, AgentState::Unknown)
+    };
+    assert_eq!(agents_of(&core).await, [nowhere]);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_host_that_does_not_answer_in_time_is_left_out_and_holds_up_nothing_else() {
+    let host = with_an_agent();
+    // An hour for a listing: the test is over long before.
+    host.set(|script| script.slow = Some(Duration::from_secs(3600)));
+    let impatient = CoreOptions {
+        agent_patience: Duration::from_millis(300),
+        ..options()
+    };
+    let core = core_on(&host, impatient);
+    let pane = pane_in(&core, "pane-1").await;
+
+    let round = core.send(Request::Agents {});
+    // While the host is silent the core answers everything else at once.
+    let listed = timeout(PATIENCE, core.request(Request::ListPanes {})).await;
+    let listed = listed.expect("the core is not held up");
+    assert_eq!(listed, Response::Panes { panes: vec![pane] });
+    // The round ends when the patience with the host does, without the
+    // panes of that host.
+    let answer = timeout(PATIENCE, round).await;
+    let answer = answer.expect("the round does not wait for the host");
+    assert_eq!(answer, Response::Agents { agents: Vec::new() });
+
+    // The round that gave up is not in the way of the next one, and the
+    // host is asked again as if nothing had been.
+    host.set(|script| script.slow = None);
+    let agents = timeout(PATIENCE, agents_of(&core)).await;
+    let agents = agents.expect("a new round is answered");
+    assert_eq!(agents, [in_proj(pane, AgentState::Working)]);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn who_asks_while_a_round_is_under_way_gets_the_answer_of_that_round() {
+    let host = with_an_agent();
+    host.set(|script| script.slow = Some(Duration::from_millis(200)));
+    let (core, pane) = core_with_a_pane(&host).await;
+
+    // Three ask at once.
+    let first = core.send(Request::Agents {});
+    let second = core.send(Request::Agents {});
+    let third = core.send(Request::Agents {});
+    let (first, second, third) = tokio::join!(first, second, third);
+
+    let expected = Response::Agents {
+        agents: vec![in_proj(pane, AgentState::Working)],
+    };
+    assert_eq!(first, expected);
+    assert_eq!(second, expected);
+    assert_eq!(third, expected);
+    // One round answered the three: the host was asked once.
+    assert_eq!(count(&host.asked.first_process), 1);
+    assert_eq!(count(&host.asked.processes), 1);
+    assert_eq!(count(&host.read), 1);
+
+    // Who asks when that round is done starts one of its own.
+    assert_eq!(core.request(Request::Agents {}).await, expected);
+    assert_eq!(count(&host.asked.processes), 2);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn more_askers_than_one_round_answers_are_told_that_the_core_is_busy() {
+    let host = with_an_agent();
+    host.set(|script| script.slow = Some(Duration::from_millis(200)));
+    let (core, pane) = core_with_a_pane(&host).await;
+
+    // More than one round lets wait for it, fewer than the core takes in
+    // at all. They are all queued before the core gets to the first.
+    let asked: Vec<_> = (0..200).map(|_| core.send(Request::Agents {})).collect();
+    let (mut answered, mut busy) = (0, 0);
+    for response in asked {
+        match response.await {
+            Response::Agents { agents } => {
+                assert_eq!(agents, [in_proj(pane, AgentState::Working)]);
+                answered += 1;
+            }
+            Response::Error {
+                code: ErrorCode::Busy,
+                ..
+            } => busy += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(answered > 1 && busy > 0, "{answered} answered, {busy} busy");
+    assert_eq!(answered + busy, 200);
+    // Whoever was answered was answered by the one round.
+    assert_eq!(count(&host.asked.processes), 1);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn nothing_a_session_says_is_in_the_answer_about_all_panes() {
+    let host = with_many_agents();
+    let core = core_on(&host, options());
+    for number in 1..=6 {
+        pane_in(&core, &format!("pane-{number}")).await;
+    }
+
+    let answer = core.request(Request::Agents {}).await;
+
+    // Neither printed nor as it travels: not what was typed to an agent,
+    // not what it answered or ran, not the name of its session file.
+    let printed = format!("{answer:?}");
+    let sent = serde_json::to_string(&answer).unwrap();
+    for said in [
+        "find the bug",
+        "parser.rs",
+        "cargo test",
+        "paint the fence",
+        "Which colour",
+        "through",
+        SESSION,
+    ] {
+        assert!(!printed.contains(said), "{said} in {printed}");
+        assert!(!sent.contains(said), "{said} in {sent}");
+    }
+    // What it is made of is to be seen: the kind, where the agent works,
+    // what it does.
+    for shown in ["ClaudeCode", "OpenCode", "/home/u/ask", "Waiting", "Done"] {
+        assert!(printed.contains(shown), "{shown} not in {printed}");
+    }
+
+    // And there is no place in it for more: every agent is its pane, its
+    // kind, where it works and one of four states.
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    let agents = sent["agents"].as_array().expect("a list of agents");
+    assert_eq!(agents.len(), 5);
+    for agent in agents {
+        let mut fields: Vec<&str> = agent
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["directory", "kind", "pane", "state"]);
+        assert!(agent["pane"].is_u64(), "{agent}");
+        let kind = agent["kind"].as_str().expect("a kind");
+        assert!(["claude_code", "open_code"].contains(&kind), "{agent}");
+        let state = agent["state"].as_str().expect("a state");
+        let states = ["working", "waiting", "done", "unknown"];
+        assert!(states.contains(&state), "{agent}");
+    }
+    core.stop().await;
+}
+
+// Panes on SSH hosts. The questions of a round go to a host only if the
+// profile of that host asks for it. No host is contacted here: a program
+// of the test stands in the place of `ssh`.
+
+/// What stands in the place of `ssh`: it writes a line for each call into
+/// a file beside itself and ends the way `ssh` does without a connection.
+/// While a file `ssh.silent` is beside it, it says nothing for a long
+/// while instead, as `ssh` does over a connection that went dead; it is
+/// the sleeping program itself then, so that it ends when the core lets
+/// go of it.
+const NO_SSH: &str = r#"#!/bin/sh
+echo called >> "$0.calls"
+if [ -e "$0.silent" ]; then exec sleep 120; fi
+exit 255
+"#;
+
+/// A program in the place of `ssh` that reaches no host.
+struct NoSsh {
+    directory: tempfile::TempDir,
+}
+
+impl NoSsh {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("ssh");
+        std::fs::write(&program, NO_SSH).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self { directory }
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.directory.path().join(name)
+    }
+
+    /// An ssh client that is this program and reads nothing of the user's.
+    fn client(&self) -> SshClient {
+        SshClient {
+            program: self.path("ssh"),
+            config: Some("/dev/null".into()),
+            known_hosts: Some(self.path("known_hosts")),
+            agent: false,
+            control_directory: self.path("control"),
+        }
+    }
+
+    /// How often the program was called so far, for whatever.
+    fn calls(&self) -> usize {
+        std::fs::read_to_string(self.path("ssh.calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// From now on the program says nothing when it is called, or ends at
+    /// once again.
+    fn silent(&self, silent: bool) {
+        if silent {
+            std::fs::write(self.path("ssh.silent"), b"").unwrap();
+        } else {
+            std::fs::remove_file(self.path("ssh.silent")).unwrap();
+        }
+    }
+}
+
+/// A core on the host of a test that keeps its data in `data` and reaches
+/// "hosts" with the program of the test.
+fn core_with_hosts(
+    host: &Arc<Scripted>,
+    ssh: &NoSsh,
+    data: &Path,
+    options: CoreOptions,
+) -> (Core, tokio::sync::mpsc::Receiver<Event>) {
+    let options = CoreOptions {
+        data: Some(data.to_owned()),
+        ssh: Some(ssh.client()),
+        ..options
+    };
+    Core::start_on(options, host.clone())
+}
+
+/// Stores a made-up profile whose panes get a session on their host, and
+/// which asks for agents to be looked for there or does not.
+async fn stored_profile(core: &Core, agent_host: bool) -> SshProfile {
+    let profile = Box::new(SshProfile {
+        host: "example.invalid".to_owned(),
+        user: "dev".to_owned(),
+        tmux: true,
+        agent_host,
+        ..SshProfile::default()
+    });
+    match core.request(Request::SaveProfile { profile }).await {
+        Response::ProfileSaved { profile } => *profile,
+        other => panic!("not saved: {other:?}"),
+    }
+}
+
+/// Stores the profile again with the search for agents on or off.
+async fn switched(core: &Core, profile: &SshProfile, agent_host: bool) {
+    let profile = Box::new(SshProfile {
+        agent_host,
+        ..profile.clone()
+    });
+    let saved = core.request(Request::SaveProfile { profile }).await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+}
+
+/// Opens a pane on the host of a profile and waits until its try to
+/// connect has ended. From then on the program in the place of `ssh` is
+/// called only when somebody asks the host something.
+async fn pane_on_host(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    profile: &str,
+) -> PaneId {
+    let opened = core
+        .request(Request::OpenSshPane {
+            profile: profile.to_owned(),
+            session: None,
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+    let Response::PaneOpened { pane } = opened else {
+        panic!("no pane: {opened:?}");
+    };
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::PaneExited { pane: ended, .. })) if ended == pane => return pane,
+            Ok(Some(_)) => {}
+            other => panic!("the pane never gave up connecting: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pane_on_a_host_is_asked_about_only_if_its_profile_says_so() {
+    let ssh = NoSsh::new();
+    let data = tempfile::tempdir().unwrap();
+    let host = with_an_agent();
+    let (core, mut events) = core_with_hosts(&host, &ssh, data.path(), options());
+    let here = pane_in(&core, "pane-1").await;
+
+    // A profile that does not ask for agents to be looked for.
+    let quiet = stored_profile(&core, false).await;
+    pane_on_host(&core, &mut events, &quiet.id).await;
+    let before = ssh.calls();
+    assert!(before > 0, "the pane tried to connect with the program");
+
+    // Its host is not asked: not by a command beside the session, not even
+    // whether its connection stands. The agent on this machine is listed.
+    assert_eq!(agents_of(&core).await, [in_proj(here, AgentState::Working)]);
+    assert_eq!(ssh.calls(), before);
+
+    // A profile that asks for it: its host is asked. It cannot answer, for
+    // there is no connection and nothing here makes one. Its pane is left
+    // out, and the agent on this machine is listed all the same.
+    let looked_at = stored_profile(&core, true).await;
+    pane_on_host(&core, &mut events, &looked_at.id).await;
+    let before = ssh.calls();
+    assert_eq!(agents_of(&core).await, [in_proj(here, AgentState::Working)]);
+    assert!(ssh.calls() > before, "the host of the profile was asked");
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_host_is_asked_no_more_once_the_user_has_switched_that_off() {
+    let ssh = NoSsh::new();
+    let data = tempfile::tempdir().unwrap();
+    let host = with_an_agent();
+    let (core, mut events) = core_with_hosts(&host, &ssh, data.path(), options());
+    let profile = stored_profile(&core, true).await;
+    pane_on_host(&core, &mut events, &profile.id).await;
+    let before = ssh.calls();
+    agents_of(&core).await;
+    assert!(ssh.calls() > before, "the host of the profile was asked");
+
+    // The user switches it off in the profile. No pane is opened after
+    // that, so the core still has the host as it was made: it is asked no
+    // more all the same.
+    switched(&core, &profile, false).await;
+    let before = ssh.calls();
+    agents_of(&core).await;
+    assert_eq!(ssh.calls(), before);
+
+    // Switched on again, it holds from the next pane that is opened on the
+    // host: the profile is read for that, and what it says then counts.
+    switched(&core, &profile, true).await;
+    agents_of(&core).await;
+    assert_eq!(ssh.calls(), before);
+    pane_on_host(&core, &mut events, &profile.id).await;
+    let before = ssh.calls();
+    agents_of(&core).await;
+    assert!(ssh.calls() > before, "the host is asked again");
+
+    // A profile that is deleted leaves no wish behind.
+    let id = profile.id.clone();
+    let deleted = core.request(Request::DeleteProfile { id }).await;
+    assert_eq!(deleted, Response::Done);
+    let before = ssh.calls();
+    agents_of(&core).await;
+    assert_eq!(ssh.calls(), before);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_silent_host_does_not_keep_the_agents_of_this_machine_waiting() {
+    let ssh = NoSsh::new();
+    let data = tempfile::tempdir().unwrap();
+    let host = with_an_agent();
+    let impatient = CoreOptions {
+        agent_patience: Duration::from_millis(500),
+        ..options()
+    };
+    let (core, mut events) = core_with_hosts(&host, &ssh, data.path(), impatient);
+    let here = pane_in(&core, "pane-1").await;
+    let profile = stored_profile(&core, true).await;
+    pane_on_host(&core, &mut events, &profile.id).await;
+    ssh.silent(true);
+    let before = ssh.calls();
+
+    // The host is asked and says nothing. The round waits for it as long
+    // as its patience goes, not as long as the host takes, and the agent
+    // on this machine is in the answer.
+    let agents = timeout(PATIENCE, agents_of(&core)).await;
+    let agents = agents.expect("the round does not wait for the silent host");
+    assert_eq!(agents, [in_proj(here, AgentState::Working)]);
+    assert!(ssh.calls() > before, "the host of the profile was asked");
+
+    // The core ends the connections of its hosts when it stops; that is
+    // not to wait for a program that says nothing either.
+    ssh.silent(false);
     core.stop().await;
 }
