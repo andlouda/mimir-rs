@@ -2538,7 +2538,7 @@ fn opening_the_page_about_ai_asks_its_owner_for_what_is_true_now(cx: &mut TestAp
 
     assert_eq!(
         *events.borrow(),
-        [WorkspaceEvent::Ai(AiPageEvent::LogRequested)]
+        [WorkspaceEvent::Ai(AiPageEvent::StateRequested)]
     );
 }
 
@@ -5832,6 +5832,57 @@ fn the_key_for_the_log_opens_it_and_escape_goes_back_to_the_pane(cx: &mut TestAp
         [],
         "the keys were not input for a program"
     );
+}
+
+#[gpui::test]
+fn the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does(cx: &mut TestAppContext) {
+    use mimir_ui::sidebar::PageKind;
+    let mut setup = open_two(cx);
+    let open_page = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).open_page()
+        })
+    };
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    // The page is long; the window is made tall enough to show its end.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(3200.)));
+    setup.cx.run_until_parked();
+    assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
+    setup.core.take();
+    let events = told(&mut setup);
+
+    press(&mut setup, "ai-open-log");
+
+    // The log stands where the page about AI stood, and the sidebar marks
+    // it as the open page.
+    assert!(audit_shown(&mut setup) && !ai_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("audit-page").is_some());
+    assert!(setup.cx.debug_bounds("ai-page").is_none());
+    assert_eq!(open_page(&mut setup), Some(PageKind::Audit));
+    // Its owner is asked to read the log, as every time that page is
+    // opened. Which page is shown the window decided itself: nobody is
+    // told of that wish, and nothing of it is for a program.
+    assert_eq!(*events.borrow(), [WorkspaceEvent::AuditRequested]);
+    assert_eq!(setup.core.take(), []);
+
+    // The key for the log does the same from the same place: afterwards
+    // the two ways cannot be told apart.
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
+    events.borrow_mut().clear();
+    setup.cx.simulate_keystrokes("ctrl-shift-l");
+    setup.cx.run_until_parked();
+    assert!(audit_shown(&mut setup) && !ai_shown(&mut setup));
+    assert_eq!(open_page(&mut setup), Some(PageKind::Audit));
+    assert_eq!(*events.borrow(), [WorkspaceEvent::AuditRequested]);
+
+    // And the log is left for the panes as it is when its key opened it
+    // from there.
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert!(!audit_shown(&mut setup) && !ai_shown(&mut setup));
+    assert_eq!(open_page(&mut setup), None);
+    assert_eq!(setup.active(), Some(PaneId(2)));
 }
 
 #[gpui::test]

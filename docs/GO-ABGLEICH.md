@@ -88,7 +88,7 @@ Verbinden:
 
 Host-Schlüssel (Weg 2):
 
-- [ ] Eigene `known_hosts` im OpenSSH-Format (`host` oder `[host]:port`), atomar geschrieben; Ergebnis bekannt, unbekannt oder abweichend; im Zweifel ablehnen.
+- [ ] Eigene `known_hosts` im OpenSSH-Format (`host` oder `[host]:port`), atomar geschrieben; Ergebnis bekannt, unbekannt oder abweichend; im Zweifel ablehnen. Aus der Praxis (20. Dezember 2026, Test-Host des Nutzers): Steht für Host und Port schon ein anderer Schlüssel in der Liste, zeigt das Pane heute nur die rohe Warnung von `ssh` ("REMOTE HOST IDENTIFICATION HAS CHANGED"). Mimir soll in eigenen Worten sagen, was los ist (der Schlüssel des Hosts ist ein anderer als der gemerkte), den Fingerabdruck zeigen und die Wahl lassen; ablehnen bleibt die Vorgabe.
 - [ ] Bestätigung im Pane der Verbindung: Host, Schlüsselart, Fingerabdruck (SHA256); "Vertrauen und verbinden" oder "Ablehnen"; bei abweichendem Schlüssel eine deutliche Warnung und kein Annehmen mit einem Tastendruck.
 - [x] Jump Host und Ziel werden getrennt geprüft: jeder mit seinem Host-Schlüssel, jeder im Pane gefragt; ein Ja für den Jump Host ist kein Ja für das Ziel. (`crates/mimir-core/tests/ssh.rs`)
 

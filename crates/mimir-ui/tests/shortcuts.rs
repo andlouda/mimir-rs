@@ -39,7 +39,7 @@ fn both(german: &str, english: &str) -> (String, String) {
 }
 
 #[test]
-fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_and_of_the_sidebar() {
+fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_the_panel() {
     assert_eq!(
         keys_in(Scope::Window),
         [
@@ -80,6 +80,40 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_and_of_the_sidebar() {
         keys_in(Scope::Sidebar),
         ["up", "down", "enter", "left", "right", "delete", "escape"]
     );
+    // The agent panel: walking its links and copy actions, reading on,
+    // copying, and the way out last.
+    assert_eq!(
+        keys_in(Scope::AgentPanel),
+        [
+            "tab",
+            "shift-tab",
+            "enter",
+            "end",
+            "pageup",
+            "pagedown",
+            "ctrl-shift-c",
+            "ctrl-shift-a",
+            "escape",
+        ]
+    );
+}
+
+#[test]
+fn every_shortcut_belongs_to_a_scope_the_page_lists() {
+    assert_eq!(
+        Scope::ALL,
+        [
+            Scope::Window,
+            Scope::Pane,
+            Scope::Sidebar,
+            Scope::AgentPanel
+        ]
+    );
+    let listed: usize = Scope::ALL
+        .into_iter()
+        .map(|scope| keys_in(scope).len())
+        .sum();
+    assert_eq!(listed, all().len());
 }
 
 #[test]
@@ -88,13 +122,14 @@ fn the_shortcuts_of_a_scope_stand_together_in_the_order_of_the_page() {
         Scope::Window => 0,
         Scope::Pane => 1,
         Scope::Sidebar => 2,
+        Scope::AgentPanel => 3,
     };
 
     let places: Vec<u8> = all().iter().map(|shortcut| place(shortcut.scope)).collect();
 
     assert!(
         places.windows(2).all(|pair| pair[0] <= pair[1]),
-        "window, then pane, then sidebar: {places:?}"
+        "window, then pane, then sidebar, then agent panel: {places:?}"
     );
 }
 
@@ -118,7 +153,7 @@ fn every_shortcut_says_what_it_does_in_german_and_english() {
 
 #[test]
 fn no_two_shortcuts_of_a_scope_have_the_same_keys() {
-    for scope in [Scope::Window, Scope::Pane, Scope::Sidebar] {
+    for scope in Scope::ALL {
         let keys = keys_in(scope);
         let different: BTreeSet<&str> = keys.iter().copied().collect();
 

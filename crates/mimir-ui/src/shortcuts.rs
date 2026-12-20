@@ -18,6 +18,18 @@ pub enum Scope {
     Pane,
     /// While the sidebar has the keyboard.
     Sidebar,
+    /// While the agent panel has the keyboard.
+    AgentPanel,
+}
+
+impl Scope {
+    /// Every scope, in the order the page lists them.
+    pub const ALL: [Scope; 4] = [
+        Scope::Window,
+        Scope::Pane,
+        Scope::Sidebar,
+        Scope::AgentPanel,
+    ];
 }
 
 /// One keyboard shortcut.
@@ -68,10 +80,24 @@ const ALL: &[Shortcut] = &[
     shortcut("right", "keys.sidebar_unfold", Scope::Sidebar),
     shortcut("delete", "keys.sidebar_end", Scope::Sidebar),
     shortcut("escape", "keys.sidebar_keep", Scope::Sidebar),
+    shortcut("tab", "keys.agent_panel_next", Scope::AgentPanel),
+    shortcut("shift-tab", "keys.agent_panel_previous", Scope::AgentPanel),
+    shortcut("enter", "keys.agent_panel_choose", Scope::AgentPanel),
+    shortcut("end", "keys.agent_panel_newest", Scope::AgentPanel),
+    shortcut("pageup", "keys.agent_panel_page_up", Scope::AgentPanel),
+    shortcut("pagedown", "keys.agent_panel_page_down", Scope::AgentPanel),
+    shortcut("ctrl-shift-c", "keys.copy", Scope::AgentPanel),
+    shortcut(
+        "ctrl-shift-a",
+        "keys.agent_panel_copy_answer",
+        Scope::AgentPanel,
+    ),
+    shortcut("escape", "keys.agent_panel_close", Scope::AgentPanel),
 ];
 
 /// Every shortcut, in the order the page lists them: what works in the
-/// whole window, then in a pane, then in the sidebar.
+/// whole window, then in a pane, then in the sidebar, then in the agent
+/// panel.
 pub fn all() -> &'static [Shortcut] {
     ALL
 }

@@ -71,7 +71,7 @@ use crate::page::{self, Tone};
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
 use crate::theme::{
-    GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
+    INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
@@ -425,13 +425,14 @@ fn scope_name(scope: Scope) -> String {
         Scope::Window => t!("settings.scope_window").into_owned(),
         Scope::Pane => t!("settings.scope_pane").into_owned(),
         Scope::Sidebar => t!("settings.scope_sidebar").into_owned(),
+        Scope::AgentPanel => t!("settings.scope_agent_panel").into_owned(),
     }
 }
 
 /// The shortcuts in their groups, each under its name.
 fn shortcut_groups() -> Vec<Div> {
     let mut children = Vec::new();
-    for scope in [Scope::Window, Scope::Pane, Scope::Sidebar] {
+    for scope in Scope::ALL {
         let rows: Vec<Div> = shortcuts::all()
             .iter()
             .enumerate()
@@ -470,16 +471,6 @@ pub(crate) fn section_title(title: String) -> Div {
         .line_height(px(PROSE_LINE))
         .text_color(rgb(TEXT))
         .child(title)
-}
-
-/// The line between two groups on a page that is one column.
-pub(crate) fn hairline() -> Div {
-    div()
-        // Room above and below, so that the line belongs to neither group.
-        .my(px(PAD_SMALL))
-        .h(px(GAP))
-        .flex_none()
-        .bg(rgb(LINE))
 }
 
 /// A note with its name above it.

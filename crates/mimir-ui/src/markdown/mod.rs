@@ -4,5 +4,8 @@
 mod document;
 mod view;
 
-pub use document::{Block, BlockKind, DocPoint, Document, InlineStyle, Span};
-pub use view::{init, Copy, MarkdownView, SELECTION_BACKGROUND};
+pub use document::{Block, BlockKind, DocPoint, Document, InlineStyle, Link, Span};
+pub use view::{
+    init, stops_of, tidy_links, Copy, MarkdownEvent, MarkdownStop, MarkdownView, Names, TextLink,
+    COPIED_FOR, SELECTION_BACKGROUND,
+};

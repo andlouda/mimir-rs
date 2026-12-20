@@ -393,20 +393,19 @@ async fn at_the_end_the_socket_is_gone_and_clients_with_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_page_about_ai_is_told_what_is_true_of_gate_server_and_log() {
+async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_of_the_log() {
     let places = Places::new();
     let (asks, _window) = mpsc::channel(8);
     let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
 
-    // At the start: off, nobody connected, an empty log.
+    // At the start: off, nobody connected.
     let command = Some("claude mcp add mimir -- /opt/mimir mcp".to_owned());
     let state = ai_state(Ok(&access), 0, false, command.clone());
     assert!(!state.enabled && state.unavailable.is_none());
     assert_eq!(state.levels, Levels::default());
     assert_eq!(state.socket, Some(places.socket()));
-    assert_eq!(state.log_directory.as_deref(), Some(places.log().as_path()));
     assert_eq!(state.command, command);
-    assert!(state.clients.is_empty() && state.log.is_empty());
+    assert!(state.clients.is_empty());
 
     access.gate.set_settings(AccessSettings {
         enabled: true,
@@ -422,12 +421,31 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_server_and_log() {
     assert_eq!(state.clients.len(), 1);
     assert_eq!(state.clients[0].role, "mcp");
     assert_eq!(state.clients[0].name, "claude-code");
-    // The log: the hello that was admitted, as the newest and only entry.
-    assert_eq!(state.log.len(), 1);
-    assert_eq!(state.log[0].tool, "hello");
-    assert_eq!(state.log[0].client, "claude-code");
-    assert_eq!(state.log[0].outcome, LogOutcome::Allowed);
-    assert_eq!(state.log_damaged, 0);
+
+    // The hello that was admitted is in the log, as its newest and only
+    // entry. The page about AI is told nothing of it: its state has no
+    // place for an entry, and the page "Log" is given the log and where it
+    // is.
+    let log = audit_state(Ok(&access));
+    assert_eq!(log.directory.as_deref(), Some(places.log().as_path()));
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].tool, "hello");
+    assert_eq!(log.entries[0].client, "claude-code");
+    assert_eq!(log.entries[0].outcome, LogOutcome::Allowed);
+    assert_eq!(log.damaged, 0);
+    // Every field of the state by name and without `..`: a field for
+    // entries of the log would have to be added here, and whoever adds one
+    // reads this first.
+    let mimir_ui::ai_page::AiState {
+        unavailable: _,
+        enabled: _,
+        levels: _,
+        socket: _,
+        command: _,
+        clients: _,
+        isolated: _,
+        test_interface: _,
+    } = state;
 }
 
 #[test]
@@ -439,8 +457,8 @@ fn a_run_without_access_says_why_and_shows_everything_off() {
         Some("another Mimir is listening")
     );
     assert!(!state.enabled);
-    assert!(state.socket.is_none() && state.log_directory.is_none());
-    assert!(state.clients.is_empty() && state.log.is_empty());
+    assert!(state.socket.is_none());
+    assert!(state.clients.is_empty());
     assert_eq!(state.isolated, 1);
 }
 

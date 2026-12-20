@@ -690,8 +690,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
 
     // The page about AI and the sidebar show what is true of AI access:
     // whenever something may have changed, the state is put together anew
-    // (the log is read from the disk, away from the interface) and handed
-    // to the window.
+    // (the gate and the server are asked, away from the interface) and
+    // handed to the window. The log is no part of it: its page asks for it.
     let (refresh, mut refreshes) = mpsc::channel::<()>(1);
     let command = std::env::current_exe()
         .ok()
@@ -812,7 +812,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     });
                                 }
                                 AiPageEvent::DisconnectRequested => access.disconnect_all(),
-                                AiPageEvent::LogRequested
+                                // The page was opened and may show what
+                                // is old: it is told what is true below.
+                                // The other three are the window's own.
+                                AiPageEvent::StateRequested
+                                | AiPageEvent::LogRequested
                                 | AiPageEvent::Closed
                                 | AiPageEvent::CommandCopied => {}
                             }

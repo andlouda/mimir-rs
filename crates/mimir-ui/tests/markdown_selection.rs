@@ -1,14 +1,24 @@
 //! Probe 3 (docs/PROBE-RESULTS.md): selecting and copying formatted Markdown
-//! with the mouse, driven by simulated input without a window.
+//! with the mouse, driven by simulated input without a window. Further down:
+//! what the view does for the agent panel, which shows answers through it:
+//! links the owner declares, the action that copies a code block, and where
+//! the keyboard is.
 //!
 //! The test platform has stub font metrics, so positions always come from
 //! the layout the view reports, never from fixed pixel values.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    point, px, rgb, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, Pixels, Point,
+    point, px, rgb, ClipboardItem, Entity, Focusable, Hsla, Modifiers, MouseButton, Pixels, Point,
     TestAppContext, VisualTestContext,
 };
-use mimir_ui::markdown::{self, BlockKind, DocPoint, MarkdownView, SELECTION_BACKGROUND};
+use mimir_ui::markdown::{
+    self, stops_of, tidy_links, BlockKind, DocPoint, Document, MarkdownEvent, MarkdownStop,
+    MarkdownView, TextLink, COPIED_FOR, SELECTION_BACKGROUND,
+};
+use mimir_ui::theme::TEXT;
 
 /// An answer the way Claude Code writes them: prose with inline formatting,
 /// a fenced code block with indentation, an empty line and a tab, and lists.
@@ -247,5 +257,390 @@ fn a_drag_goes_on_outside_the_view(cx: &mut TestAppContext) {
         Some(format!(
             "Fix for the parser\n\n{PARAGRAPH}\n\n{CODE}\n\n1. "
         ))
+    );
+}
+
+// What the view does for the agent panel.
+
+type Events = Rc<RefCell<Vec<MarkdownEvent>>>;
+
+const DOCS: &str = "https://example.org/vte";
+
+/// A view of this answer, and what it tells its owner.
+fn open_with_events<'a>(
+    cx: &'a mut TestAppContext,
+    source: &str,
+) -> (Entity<MarkdownView>, &'a mut VisualTestContext, Events) {
+    let (view, cx) = open(cx, source);
+    let events = Events::default();
+    cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &MarkdownEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+        .detach();
+    });
+    (view, cx, events)
+}
+
+/// What an owner declares for the words "the docs" of the paragraph.
+fn docs_link() -> TextLink {
+    let from = PARAGRAPH.find("the docs").unwrap();
+    TextLink {
+        block: 1,
+        range: from..from + "the docs".len(),
+        url: DOCS.to_owned(),
+    }
+}
+
+/// Does what the owner does when it has judged the links of the answer.
+fn declare(view: &Entity<MarkdownView>, cx: &mut VisualTestContext, links: Vec<TextLink>) {
+    view.update(cx, |view, cx| view.set_links(links, cx));
+    cx.run_until_parked();
+}
+
+/// The middle of the first character of `word` in a block. The texts of
+/// these tests are ASCII where they are clicked.
+fn middle_of(
+    view: &Entity<MarkdownView>,
+    cx: &mut VisualTestContext,
+    block: usize,
+    word: &str,
+) -> Point<Pixels> {
+    let index = view.read_with(cx, |view, _| {
+        view.document().blocks()[block]
+            .text
+            .find(word)
+            .unwrap_or_else(|| panic!("block {block} does not say {word}"))
+    });
+    let left = at(view, cx, block, index);
+    let right = at(view, cx, block, index + 1);
+    assert_eq!(left.y, right.y, "the character is not at the end of a line");
+    point(left.x + (right.x - left.x) / 2., left.y)
+}
+
+/// Whether the thing with this name has a frame in the colour of text,
+/// painted where the thing is: the frame of the keyboard.
+fn outlined(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let Some(place) = cx.debug_bounds(selector) else {
+        return false;
+    };
+    let left = f32::from(place.left());
+    let top = f32::from(place.top());
+    let colour: Hsla = rgb(TEXT).into();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            quad.border_color == colour
+                && quad.border_widths.top.0 > 0.
+                && (quad.bounds.origin.x.0 / scale - left).abs() < 1.
+                && (quad.bounds.origin.y.0 / scale - top).abs() < 1.
+        })
+    })
+}
+
+#[test]
+fn links_that_do_not_lie_in_the_text_are_dropped_and_the_rest_put_in_order() {
+    // "Gr\u{fc}n" is five bytes: the letter in its middle takes two.
+    let document = Document::parse("Gr\u{fc}n and blue.");
+    assert_eq!(document.blocks()[0].text, "Gr\u{fc}n and blue.");
+    let link = |block: usize, range: std::ops::Range<usize>, url: &str| TextLink {
+        block,
+        range,
+        url: url.to_owned(),
+    };
+
+    let kept = tidy_links(
+        &document,
+        vec![
+            link(0, 6..9, "and"),
+            link(0, 0..5, "green"),
+            // It starts inside a character.
+            link(0, 3..5, "half a letter"),
+            // It starts inside the link before it.
+            link(0, 8..12, "overlaps"),
+            // No such block, nothing in it, more than there is.
+            link(1, 0..1, "no block"),
+            link(0, 10..10, "empty"),
+            link(0, 10..99, "too long"),
+        ],
+    );
+
+    assert_eq!(kept, vec![link(0, 0..5, "green"), link(0, 6..9, "and")]);
+}
+
+#[test]
+fn the_keyboard_stops_at_links_and_copy_actions_in_the_order_they_are_read() {
+    let document = Document::parse(
+        "See [a](https://example.org/a).\n\n```sh\nmake\n```\n\n\
+         And [b](https://example.org/b) or [c](https://example.org/c).\n\n```\nx\n```\n",
+    );
+    let written: Vec<TextLink> = document
+        .blocks()
+        .iter()
+        .enumerate()
+        .flat_map(|(number, block)| {
+            block.links.iter().map(move |link| TextLink {
+                block: number,
+                range: link.range.clone(),
+                url: link.url.clone(),
+            })
+        })
+        .collect();
+    let links = tidy_links(&document, written);
+    assert_eq!(links.len(), 3);
+
+    assert_eq!(
+        stops_of(&document, &links),
+        [
+            MarkdownStop::Link(0),
+            MarkdownStop::Copy(1),
+            MarkdownStop::Link(1),
+            MarkdownStop::Link(2),
+            MarkdownStop::Copy(3),
+        ]
+    );
+    // Without links the copy actions are all there is.
+    assert_eq!(
+        stops_of(&document, &[]),
+        [MarkdownStop::Copy(1), MarkdownStop::Copy(3)]
+    );
+}
+
+#[gpui::test]
+fn a_link_in_the_source_is_plain_text_until_the_owner_declares_it(cx: &mut TestAppContext) {
+    let (view, cx, events) = open_with_events(cx, ANSWER);
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+    assert!(view.read_with(cx, |view, _| view.links().is_empty()));
+    assert!(cx.debug_bounds("markdown-link-0").is_none());
+
+    // The answer says where its link leads. That is the agent's word: a
+    // click on it tells the owner of a press and of nothing else.
+    let on_docs = middle_of(&view, cx, 1, "docs");
+    cx.simulate_click(on_docs, Modifiers::none());
+    assert_eq!(*events.borrow(), [MarkdownEvent::Pressed]);
+
+    events.borrow_mut().clear();
+    declare(&view, cx, vec![docs_link()]);
+    assert_eq!(view.read_with(cx, |view, _| view.links().len()), 1);
+    // The link has a place of its own, where its words begin.
+    let link = cx
+        .debug_bounds("markdown-link-0")
+        .expect("the link has a place");
+    let begins = at(&view, cx, 1, PARAGRAPH.find("the docs").unwrap());
+    assert!(
+        (link.left() - begins.x).abs() <= px(3.),
+        "{link:?}, {begins:?}"
+    );
+    assert!(link.top() <= begins.y && begins.y <= link.bottom());
+    let on_docs = middle_of(&view, cx, 1, "docs");
+
+    cx.simulate_click(on_docs, Modifiers::none());
+
+    // Where it leads is said from the press on, and the click chooses it.
+    assert_eq!(
+        *events.borrow(),
+        [
+            MarkdownEvent::LinkPointed(Some(DOCS.to_owned())),
+            MarkdownEvent::Pressed,
+            MarkdownEvent::LinkChosen(DOCS.to_owned()),
+        ]
+    );
+    // The view opened nothing and copied nothing.
+    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+    assert!(view.read_with(cx, |view, _| view.selection().is_none()));
+}
+
+#[gpui::test]
+fn the_pointer_on_a_link_tells_where_it_leads_and_when_it_leaves(cx: &mut TestAppContext) {
+    let (view, cx, events) = open_with_events(cx, ANSWER);
+    declare(&view, cx, vec![docs_link()]);
+    let on_docs = middle_of(&view, cx, 1, "docs");
+    let on_the = middle_of(&view, cx, 1, "the docs");
+    let beside = middle_of(&view, cx, 1, "bug");
+
+    cx.simulate_mouse_move(on_docs, None::<MouseButton>, Modifiers::none());
+    assert_eq!(
+        *events.borrow(),
+        [MarkdownEvent::LinkPointed(Some(DOCS.to_owned()))]
+    );
+
+    // On the same link it is said once.
+    cx.simulate_mouse_move(on_the, None::<MouseButton>, Modifiers::none());
+    assert_eq!(events.borrow().len(), 1);
+
+    cx.simulate_mouse_move(beside, None::<MouseButton>, Modifiers::none());
+    assert_eq!(
+        *events.borrow(),
+        [
+            MarkdownEvent::LinkPointed(Some(DOCS.to_owned())),
+            MarkdownEvent::LinkPointed(None),
+        ]
+    );
+
+    // An owner that moved the view under the pointer hears of the link
+    // again when the pointer moves.
+    cx.simulate_mouse_move(on_docs, None::<MouseButton>, Modifiers::none());
+    view.update(cx, |view, _| view.pointer_left());
+    cx.simulate_mouse_move(on_the, None::<MouseButton>, Modifiers::none());
+    assert_eq!(events.borrow().len(), 4);
+    assert_eq!(
+        events.borrow()[3],
+        MarkdownEvent::LinkPointed(Some(DOCS.to_owned()))
+    );
+}
+
+#[gpui::test]
+fn a_drag_that_starts_on_a_link_selects_and_chooses_nothing(cx: &mut TestAppContext) {
+    let (view, cx, events) = open_with_events(cx, ANSWER);
+    declare(&view, cx, vec![docs_link()]);
+    let on_docs = middle_of(&view, cx, 1, "docs");
+    let before_see = at(&view, cx, 1, PARAGRAPH.find("See").unwrap());
+
+    drag(cx, on_docs, before_see);
+
+    assert_eq!(clipboard(cx).as_deref(), Some("See the d"));
+    assert!(!events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, MarkdownEvent::LinkChosen(_))));
+
+    // Nor does a press on the link that is released beside it.
+    events.borrow_mut().clear();
+    let beside = middle_of(&view, cx, 1, "bug");
+    cx.simulate_mouse_down(on_docs, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+    assert!(!events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, MarkdownEvent::LinkChosen(_))));
+}
+
+#[gpui::test]
+fn the_action_of_a_code_block_copies_it_and_says_so_for_a_moment(cx: &mut TestAppContext) {
+    let (view, cx, events) = open_with_events(cx, ANSWER);
+    let code = cx
+        .debug_bounds("markdown-code-0")
+        .expect("the code has a place");
+    let action = cx
+        .debug_bounds("markdown-copy-0")
+        .expect("so has its action");
+    assert!(
+        action.bottom() <= code.top() + px(0.5),
+        "the action is above"
+    );
+    assert!(cx.debug_bounds("markdown-copy-1").is_none());
+    assert_eq!(view.read_with(cx, |view, _| view.copied_block()), None);
+
+    cx.simulate_click(action.center(), Modifiers::none());
+
+    // Byte for byte, with its tab and its empty line.
+    assert_eq!(
+        clipboard(cx).map(String::into_bytes),
+        Some(CODE.as_bytes().to_vec())
+    );
+    assert_eq!(view.read_with(cx, |view, _| view.copied_block()), Some(2));
+    // The press was the action's: nothing is selected, nothing went to
+    // the primary selection, and the owner heard of no press on the text.
+    assert!(view.read_with(cx, |view, _| view.selection().is_none()));
+    assert_eq!(primary(cx), None);
+    assert!(events.borrow().is_empty());
+
+    cx.executor().advance_clock(COPIED_FOR / 2);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.copied_block()), Some(2));
+    cx.executor().advance_clock(COPIED_FOR);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.copied_block()), None);
+}
+
+#[gpui::test]
+fn press_does_for_the_keyboard_what_a_click_does(cx: &mut TestAppContext) {
+    let (view, cx, events) = open_with_events(cx, ANSWER);
+    declare(&view, cx, vec![docs_link()]);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.stops()),
+        [MarkdownStop::Link(0), MarkdownStop::Copy(2)]
+    );
+
+    view.update(cx, |view, cx| view.press(MarkdownStop::Link(0), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        *events.borrow(),
+        [MarkdownEvent::LinkChosen(DOCS.to_owned())]
+    );
+
+    view.update(cx, |view, cx| view.press(MarkdownStop::Copy(2), cx));
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some(CODE));
+
+    // What the view does not have does nothing: no such link, and a block
+    // that is no code.
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+    view.update(cx, |view, cx| {
+        view.press(MarkdownStop::Link(7), cx);
+        view.press(MarkdownStop::Copy(1), cx);
+        view.press(MarkdownStop::Copy(99), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(events.borrow().len(), 1);
+    assert_eq!(clipboard(cx).as_deref(), Some("kept"));
+}
+
+#[gpui::test]
+fn the_keyboard_on_a_link_or_an_action_gives_it_a_frame(cx: &mut TestAppContext) {
+    let (view, cx, _events) = open_with_events(cx, ANSWER);
+    declare(&view, cx, vec![docs_link()]);
+    assert!(!outlined(cx, "markdown-link-0"));
+    assert!(!outlined(cx, "markdown-copy-0"));
+
+    view.update(cx, |view, cx| {
+        view.set_cursor(Some(MarkdownStop::Link(0)), false, cx)
+    });
+    cx.run_until_parked();
+    assert!(outlined(cx, "markdown-link-0"));
+    assert!(!outlined(cx, "markdown-copy-0"));
+
+    view.update(cx, |view, cx| {
+        view.set_cursor(Some(MarkdownStop::Copy(2)), false, cx)
+    });
+    cx.run_until_parked();
+    assert!(!outlined(cx, "markdown-link-0"));
+    assert!(outlined(cx, "markdown-copy-0"));
+
+    view.update(cx, |view, cx| view.set_cursor(None, false, cx));
+    cx.run_until_parked();
+    assert!(!outlined(cx, "markdown-link-0"));
+    assert!(!outlined(cx, "markdown-copy-0"));
+}
+
+#[gpui::test]
+fn an_embedded_view_leaves_the_keyboard_to_its_owner(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, ANSWER);
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.focus_handle(cx).is_focused(window))
+    };
+
+    // Alone, a click gives the view the keyboard.
+    let position = at(&view, cx, 1, 2);
+    cx.simulate_click(position, Modifiers::none());
+    assert!(focused(cx));
+
+    cx.update(|window, cx| window.blur(cx));
+    view.update(cx, |view, cx| view.embed(cx));
+    cx.run_until_parked();
+
+    // Embedded, it selects as before and takes no keyboard: its owner has
+    // it, and copies with its own keys.
+    select(&view, cx, (1, 0), (1, 3));
+    assert_eq!(clipboard(cx).as_deref(), Some("The"));
+    assert!(!focused(cx));
+    cx.write_to_clipboard(ClipboardItem::new_string("something else".into()));
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("something else"));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_text())
+            .as_deref(),
+        Some("The")
     );
 }

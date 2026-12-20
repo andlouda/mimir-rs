@@ -48,11 +48,23 @@ pub struct Span {
     pub style: InlineStyle,
 }
 
+/// A Markdown link: the bytes of a block's text that show it, and the
+/// address behind them as the answer wrote it. Whether that address may be
+/// opened is not decided here: the text is data, and so is the address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub range: Range<usize>,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
     pub text: String,
     pub spans: Vec<Span>,
+    /// The links of the block, each with the same range as its
+    /// `InlineStyle::Link` span.
+    pub links: Vec<Link>,
 }
 
 /// A position between two characters: block number and byte offset in its text.
@@ -89,6 +101,11 @@ impl Document {
 
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// The whole text as it is copied: every block, see `text_between`.
+    pub fn text(&self) -> String {
+        self.text_between(DocPoint::new(0, 0), DocPoint::new(usize::MAX, usize::MAX))
     }
 
     /// The text from `a` to `b` (any order) as it is copied. Blocks are
@@ -134,6 +151,8 @@ struct Builder {
     current: Option<Block>,
     /// Open inline styles and where they began in the current block.
     open: Vec<(InlineStyle, usize)>,
+    /// The addresses of the open links, the innermost last.
+    targets: Vec<String>,
     /// One entry per open list: the next number of an ordered list.
     lists: Vec<Option<u64>>,
     quotes: usize,
@@ -147,6 +166,7 @@ impl Builder {
             kind,
             text: String::new(),
             spans: Vec::new(),
+            links: Vec::new(),
         });
     }
 
@@ -161,11 +181,13 @@ impl Builder {
             },
             text: String::new(),
             spans: Vec::new(),
+            links: Vec::new(),
         })
     }
 
     fn flush(&mut self) {
         self.open.clear();
+        self.targets.clear();
         if let Some(block) = self.current.take() {
             if !block.text.is_empty() || block.kind == BlockKind::Rule {
                 self.blocks.push(block);
@@ -187,6 +209,33 @@ impl Builder {
         if from < block.text.len() {
             let range = from..block.text.len();
             block.spans.push(Span { range, style });
+        }
+    }
+
+    /// Ends the innermost link: its text gets the style and the address.
+    fn end_link(&mut self) {
+        let url = self.targets.pop();
+        let Some(position) = self
+            .open
+            .iter()
+            .rposition(|(open, _)| *open == InlineStyle::Link)
+        else {
+            return;
+        };
+        let (_, from) = self.open.remove(position);
+        let block = self.block();
+        if from < block.text.len() {
+            let range = from..block.text.len();
+            if let Some(url) = url {
+                block.links.push(Link {
+                    range: range.clone(),
+                    url,
+                });
+            }
+            block.spans.push(Span {
+                range,
+                style: InlineStyle::Link,
+            });
         }
     }
 
@@ -291,7 +340,10 @@ impl Builder {
             Tag::Emphasis => self.begin(InlineStyle::Emphasis),
             Tag::Strong => self.begin(InlineStyle::Strong),
             Tag::Strikethrough => self.begin(InlineStyle::Strikethrough),
-            Tag::Link { .. } => self.begin(InlineStyle::Link),
+            Tag::Link { dest_url, .. } => {
+                self.begin(InlineStyle::Link);
+                self.targets.push(dest_url.to_string());
+            }
             // Shown as their text content: images, footnotes, HTML blocks and
             // everything this parser configuration does not produce.
             _ => {}
@@ -322,7 +374,7 @@ impl Builder {
             TagEnd::Emphasis => self.end(InlineStyle::Emphasis),
             TagEnd::Strong => self.end(InlineStyle::Strong),
             TagEnd::Strikethrough => self.end(InlineStyle::Strikethrough),
-            TagEnd::Link => self.end(InlineStyle::Link),
+            TagEnd::Link => self.end_link(),
             _ => {}
         }
     }
@@ -419,6 +471,74 @@ fn feed(&mut self, bytes: &[u8]) {
                 ("the docs", InlineStyle::Link),
             ]
         );
+    }
+
+    #[test]
+    fn a_link_keeps_the_address_it_leads_to() {
+        let document = Document::parse(
+            "See [the docs](https://example.org/vte), <https://example.org/b> \
+             and [this](file:///etc/passwd).",
+        );
+        let paragraph = &document.blocks()[0];
+        let links: Vec<(&str, &str)> = paragraph
+            .links
+            .iter()
+            .map(|link| (&paragraph.text[link.range.clone()], link.url.as_str()))
+            .collect();
+        // The address is kept as written; nothing is judged here.
+        assert_eq!(
+            links,
+            vec![
+                ("the docs", "https://example.org/vte"),
+                ("https://example.org/b", "https://example.org/b"),
+                ("this", "file:///etc/passwd"),
+            ]
+        );
+        // Every link is also a styled range, as before.
+        let styled = paragraph
+            .spans
+            .iter()
+            .filter(|span| span.style == InlineStyle::Link)
+            .count();
+        assert_eq!(styled, 3);
+    }
+
+    #[test]
+    fn the_words_of_a_link_do_not_decide_where_it_leads() {
+        // The words name one address, the link another. The document keeps
+        // both apart: the words are text, the address is the address.
+        let document =
+            Document::parse("Open [https://example.org/safe](https://example.net/other) now.");
+        let paragraph = &document.blocks()[0];
+        assert_eq!(paragraph.text, "Open https://example.org/safe now.");
+        assert_eq!(paragraph.links.len(), 1);
+        let link = &paragraph.links[0];
+        assert_eq!(
+            &paragraph.text[link.range.clone()],
+            "https://example.org/safe"
+        );
+        assert_eq!(link.url, "https://example.net/other");
+    }
+
+    #[test]
+    fn code_keeps_no_links() {
+        let document =
+            Document::parse("```\n[a](https://example.org)\n```\n\n`[b](https://example.org)`\n");
+        for block in document.blocks() {
+            assert!(block.links.is_empty(), "{block:?}");
+        }
+    }
+
+    #[test]
+    fn the_whole_text_is_every_block_as_it_is_copied() {
+        let document = Document::parse(ANSWER);
+        assert_eq!(
+            document.text(),
+            document.text_between(DocPoint::new(0, 0), DocPoint::new(6, usize::MAX))
+        );
+        assert!(document.text().starts_with("Fix for the parser\n\nThe bug"));
+        assert!(document.text().ends_with("- [x] done\n- [ ] open"));
+        assert_eq!(Document::parse("").text(), "");
     }
 
     #[test]

@@ -1,13 +1,16 @@
 //! The page "AI", shown in the place of the panes: whether AI clients may
 //! reach Mimir, what they may do there, who is connected right now, and
-//! what they did.
+//! the way to the log of what they did.
 //!
 //! # What the page is for
 //!
 //! Mimir is meant for work where it has to be checked what a program did.
-//! This page answers that in the program itself: is the access on, which
-//! levels count, which clients are connected, and what did each of them
-//! call. Three rules hold it together.
+//! This page answers the first half of that in the program itself: is the
+//! access on, which levels count, which clients are connected. What each of
+//! them called is the log, and the log has a page of its own
+//! ([`crate::audit_page`]): this page lists no entry of it and is given
+//! none. It ends with one sentence that says what is found there and one
+//! action that leads there. Three rules hold it together.
 //!
 //! - **It shows what it is given and decides nothing.** The owner fills in
 //!   an [`AiState`] and replaces it whenever something changes. A click on
@@ -17,12 +20,13 @@
 //!   kept between two frames that could go stale: every row is made from
 //!   the state while the frame is built.
 //! - **Nothing that matters is behind a click.** The levels with the tools
-//!   they cover, the fixed rules, the connected clients and the log stand
-//!   on the page, one under the other.
-//! - **What a client says is data.** Its role, its name and the names in
-//!   the log are set in the terminal's typeface, and every character that
-//!   does not show is written as its code ([`as_data`]), so that a name
-//!   cannot pose as a part of the page.
+//!   they cover, the fixed rules and the connected clients stand on the
+//!   page, one under the other. The log is the one thing that is elsewhere,
+//!   and the page says where.
+//! - **What a client says is data.** Its role and its name are set in the
+//!   terminal's typeface, and every character that does not show is written
+//!   as its code ([`as_data`]), so that a name cannot pose as a part of the
+//!   page.
 //!
 //! # The look
 //!
@@ -30,17 +34,35 @@
 //! of the moment. Everything else is quiet: switches stand at the left edge
 //! and what a switch means hangs under its words; the one action of a
 //! section stands at the right end of its title, the way the way back
-//! stands in the head row. The log is a ledger in the terminal's grid. A
-//! refused call is told by a bar at the edge and by heavier words, not by
-//! the red lamp: that one belongs to agents.
+//! stands in the head row.
+//!
+//! The way to the log is the exception to that, because it has no list
+//! under it that would say what it belongs to. It stands under its
+//! sentence, where the entries stood, and has the frame every page gives an
+//! action ([`page::button_look`]), so that nobody takes it for the last
+//! words of the sentence. Its frame stands in the margin like the frame of
+//! the command, and its label at the edge of the text. Beside it are the
+//! keys that open the same page from anywhere, each in its cap
+//! ([`page::keys`]), the way the foot of the sidebar names a page and its
+//! keys.
+//!
+//! ```text
+//! What clients did
+//! Everything an AI client did through Mimir, and everything it was
+//! refused, is on the page "Log": each call with its time, tool, pane
+//! and result.
+//!
+//! [ Open the log ]  [Ctrl] [Shift] [L]
+//! ```
 //!
 //! # The keyboard
 //!
 //! Every switch and action is a *stop*. Building the page puts the stops
-//! into the order in which they are read, and Tab walks exactly that order.
-//! Enter and Space press the stop with the keyboard, which has an outline
-//! in the colour of text. The arrow keys, Page Up, Page Down, Home and End
-//! scroll, so that the log can be read without a pointer.
+//! into the order in which they are read, and Tab walks exactly that order;
+//! the way to the log is the last of them. Enter and Space press the stop
+//! with the keyboard, which has an outline in the colour of text. The arrow
+//! keys, Page Up, Page Down, Home and End scroll, so that the page can be
+//! read without a pointer.
 //!
 //! The keyboard is not left on the page itself: when it arrives there, it
 //! goes on to the action it was on last, else to the way back. It never
@@ -55,19 +77,31 @@
 //! Like the other pages this one sets no background of its own: a cleared
 //! window is black already, and with software rendering every painted area
 //! costs time on each key press.
+//!
+//! # What is here for the page "Log"
+//!
+//! An entry of the log and how it is said in words ([`LogRow`],
+//! [`LogOutcome`], [`LogLine`], [`outcome_text`], [`damaged_text`]) were
+//! written for the list this page once had. The page "Log" builds its list
+//! from them, together with what both pages need ([`as_data`],
+//! [`role_text`], [`span_text`], [`utc_day`], [`utc_time`]). They are kept
+//! here so that the other page finds them where it looks; nothing on this
+//! page uses the first five.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
     actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, ScrollHandle, Stateful, Window,
+    EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
+    ScrollHandle, Stateful, Window,
 };
 use mimir_proto::control::{Level, Levels, ReadWhat, Tool};
 use rust_i18n::t;
 
-use crate::settings_page::{hairline, section_title, COLUMN_WIDTH};
+use crate::page;
+use crate::settings_page::{section_title, COLUMN_WIDTH};
+use crate::shortcuts;
 use crate::theme::{
     INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
     RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
@@ -117,20 +151,15 @@ const SWITCH_HEIGHT: f32 = 12.;
 const KNOB_WIDTH: f32 = 10.;
 /// Where the words of a switch start, and with them what hangs under it.
 const HANG: f32 = PAD + SWITCH_WIDTH + PAD;
-/// The first column of a row: the time of an entry, the name of a value.
-/// 11 cells, room for "59 min ago".
+/// The first column of a row with a name and its value: 11 cells.
 const FIRST_COLUMN: f32 = INDENT * 5.5;
 /// The column with the name of a tool: 14 cells, the longest name has 13.
 const TOOL_COLUMN: f32 = INDENT * 7.;
-/// The columns with the pane and with the level of an entry: 8 cells each.
-const PANE_COLUMN: f32 = INDENT * 4.;
-const LEVEL_COLUMN: f32 = INDENT * 4.;
-/// The bar at the edge of an entry that was refused.
-const REFUSAL_BAR: f32 = 2.;
 /// How far an arrow key scrolls.
 const SCROLL_STEP: f32 = 3. * ROW_HEIGHT;
-/// The most entries of the log the page shows: the newest ones.
-pub const LOG_SHOWN: usize = 200;
+/// What the list of shortcuts calls the key that opens the page "Log". The
+/// keys beside the way to the log are found there by this.
+const LOG_SHORTCUT: &str = "keys.open_audit";
 /// The most characters of a text from a client that are shown. A name is a
 /// few words; what is longer is cut, and the page says by how much.
 const DATA_SHOWN: usize = 120;
@@ -154,7 +183,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// Everything the page shows; the owner fills it in and replaces it
-/// whenever something changes.
+/// whenever something changes. No entry of the log is among it: the log is
+/// what the page "Log" shows, and this page only leads there.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AiState {
     /// Why AI clients cannot connect in this run at all, if so (for
@@ -175,13 +205,6 @@ pub struct AiState {
     pub clients: Vec<ClientRow>,
     /// How many panes are isolated (no client is told about them).
     pub isolated: usize,
-    /// The newest entries of the audit log, the newest LAST (the page shows
-    /// the newest first).
-    pub log: Vec<LogRow>,
-    /// Lines of the log that could not be read.
-    pub log_damaged: usize,
-    /// Where the audit log is on disk.
-    pub log_directory: Option<PathBuf>,
     /// The control interface of the test mode is open in this run (a start
     /// switch opens it; it is not this access and has no levels).
     pub test_interface: bool,
@@ -240,8 +263,13 @@ pub enum AiPageEvent {
     /// The user wants every connected client disconnected now. The user was
     /// asked and said yes.
     DisconnectRequested,
-    /// The user wants the log read again.
+    /// The user wants to see the log: the page "Log", in the place of this
+    /// one.
     LogRequested,
+    /// What the page shows may be old: the owner is asked to say what is
+    /// true now. No control of the page asks for this. Whoever shows the
+    /// page sends it in the page's name when it opens it.
+    StateRequested,
     /// The user wants the command line in the clipboard.
     CommandCopied,
 }
@@ -566,6 +594,20 @@ pub fn span_text(then: u64, now: u64) -> Option<String> {
     Some(text)
 }
 
+/// The keys that open the page "Log" from anywhere in the window, as a
+/// user reads them in the language of the interface, e.g. "Ctrl+Shift+L".
+///
+/// They are written down once, in the list of shortcuts, and found there by
+/// what they do, so that this page cannot name other keys than the page
+/// with the settings does. `None` if the list names none; the page then
+/// shows the action without keys.
+pub fn log_keys() -> Option<String> {
+    shortcuts::all()
+        .iter()
+        .find(|shortcut| shortcut.label == LOG_SHORTCUT)
+        .map(|shortcut| shortcuts::display(shortcut.keys))
+}
+
 /// The name of a level's switch for tests.
 fn level_selector(level: Level) -> &'static str {
     match level {
@@ -610,7 +652,8 @@ enum Stop {
     Yes,
     /// The answer that changes nothing.
     No,
-    LogAgain,
+    /// The way to the page "Log".
+    OpenLog,
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -624,13 +667,14 @@ enum Act {
     CopyCommand,
     AskDisconnect,
     Answer { yes: bool },
-    ReadLog,
+    OpenLog,
 }
 
 impl Act {
-    /// Whether the owner decides where the keyboard goes after this.
+    /// Whether the owner decides where the keyboard goes after this: both
+    /// of these leave the page.
     fn hands_over(self) -> bool {
-        matches!(self, Act::Close)
+        matches!(self, Act::Close | Act::OpenLog)
     }
 }
 
@@ -641,6 +685,9 @@ enum Tone {
     Main,
     /// Everything else: quiet text.
     Quiet,
+    /// The way to another page: the frame every page gives an action, so
+    /// that it is not taken for a word of the sentence above it.
+    Framed,
 }
 
 struct Button {
@@ -728,9 +775,9 @@ impl AiPage {
     }
 
     /// The time "now" in milliseconds since the Unix epoch, for "connected
-    /// for 3 min" and the times in the log; the owner sets it when it sets
-    /// the state, tests set a fixed one. Without it durations are left out.
-    /// The page says which moment its durations count up to.
+    /// for 3 min"; the owner sets it when it sets the state, tests set a
+    /// fixed one. Without it durations are left out. The page says which
+    /// moment its durations count up to.
     pub fn set_now(&mut self, now: u64, cx: &mut Context<Self>) {
         if self.now != Some(now) {
             self.now = Some(now);
@@ -761,40 +808,6 @@ impl AiPage {
                         .and_then(|now| span_text(client.since, now))
                         .map(|span| t!("ai.client_for", span = span).into_owned()),
                 }
-            })
-            .collect()
-    }
-
-    /// The log as its rows show it: the newest entry first, at most
-    /// [`LOG_SHOWN`] of them.
-    pub fn log_lines(&self) -> Vec<LogLine> {
-        self.state
-            .log
-            .iter()
-            .rev()
-            .take(LOG_SHOWN)
-            .map(|entry| LogLine {
-                day: utc_day(entry.time),
-                time: utc_time(entry.time),
-                ago: self
-                    .now
-                    .and_then(|now| span_text(entry.time, now))
-                    .map(|span| t!("ai.ago", span = span).into_owned()),
-                role: role_text(&entry.role),
-                client: as_data(&entry.client),
-                tool: as_data(&entry.tool),
-                pane: entry
-                    .pane
-                    .map(|pane| t!("ai.log_pane", pane = pane).into_owned())
-                    .or_else(|| {
-                        let profile = as_data(entry.profile.as_deref()?);
-                        Some(t!("ai.log_profile", profile = profile).into_owned())
-                    }),
-                level: entry
-                    .level
-                    .map(|level| t!("ai.log_level", level = level).into_owned()),
-                outcome: outcome_text(&entry.outcome),
-                refused: matches!(entry.outcome, LogOutcome::Refused(_)),
             })
             .collect()
     }
@@ -976,7 +989,9 @@ impl AiPage {
             }
             Act::AskDisconnect => self.ask(window, cx),
             Act::Answer { yes } => self.answer(yes, window, cx),
-            Act::ReadLog => cx.emit(AiPageEvent::LogRequested),
+            // Which page stands in the place of the panes is the owner's
+            // to say.
+            Act::OpenLog => cx.emit(AiPageEvent::LogRequested),
         }
         cx.notify();
     }
@@ -1048,14 +1063,14 @@ impl AiPage {
             self.bring_into_view(stop);
         }
         let focused = self.focused_stop(window);
-        // Not where the page is left from, and not an answer that will be
-        // gone: the keyboard does not come back to those. And not a switch:
-        // the keyboard never arrives on one without the user putting it
-        // there.
+        // Not where the page is left from (the way back, the way to the
+        // log), and not an answer that will be gone: the keyboard does not
+        // come back to those. And not a switch: the keyboard never arrives
+        // on one without the user putting it there.
         let lasting = focused.filter(|stop| {
             !matches!(
                 stop,
-                Stop::Back | Stop::Yes | Stop::No | Stop::Access | Stop::Level(_)
+                Stop::Back | Stop::OpenLog | Stop::Yes | Stop::No | Stop::Access | Stop::Level(_)
             )
         });
         if let Some(stop) = lasting {
@@ -1108,16 +1123,8 @@ impl AiPage {
             tone,
         } = button;
         let handle = self.stop_handle(stop, cx);
-        let (text, frame): (u32, Hsla) = match tone {
-            Tone::Main => (TEXT, rgb(LINE).into()),
-            Tone::Quiet => (TEXT_MUTED, transparent_black()),
-        };
-        let frame = if handle.is_focused(window) {
-            rgb(TEXT).into()
-        } else {
-            frame
-        };
-        div()
+        let focused = handle.is_focused(window);
+        let action: Stateful<Div> = div()
             .id(selector)
             .debug_selector(move || selector.into())
             .track_focus(&handle)
@@ -1137,18 +1144,19 @@ impl AiPage {
                         this.pressed(stop, act, window, cx);
                     }
                 }),
-            )
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .px(px(PAD - OUTLINE))
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(frame)
-            .rounded(px(RADIUS))
-            .whitespace_nowrap()
-            .text_color(rgb(text))
-            .cursor_pointer()
+            );
+        let action = match tone {
+            Tone::Main => own_look(action, TEXT, rgb(LINE).into(), focused),
+            Tone::Quiet => own_look(action, TEXT_MUTED, transparent_black(), focused),
+            // The look all pages share. Its frame takes the room the
+            // outline of this page's own actions takes, so that the label
+            // stands where theirs stands: at the edge of the text when the
+            // frame starts at the edge of the column.
+            Tone::Framed => {
+                page::button_look(action, page::Tone::Plain, focused).px(px(PAD - OUTLINE))
+            }
+        };
+        action
             .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .child(label)
     }
@@ -1560,78 +1568,46 @@ impl AiPage {
         self.push(blocks, block().mt(px(PAD_SMALL)).child(note));
     }
 
-    /// The log: what it holds and what it never holds, where it is on
-    /// disk, and its newest entries, the newest first.
+    /// The way to the log, where its entries stood: one sentence that says
+    /// what is found there, and the action that leads there with the keys
+    /// that do the same from anywhere. The entries themselves are the page
+    /// "Log"'s to show; this page is given none.
     fn log_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let again = self.button(
+        self.section(blocks, t!("ai.log_title").into_owned());
+        let found_there =
+            prose(t!("ai.log_where").into_owned()).debug_selector(|| "ai-log-where".into());
+        self.push(blocks, block().child(found_there));
+
+        let open = self.button(
             Button {
-                stop: Stop::LogAgain,
-                act: Act::ReadLog,
-                selector: "ai-log-again",
-                label: t!("ai.log_again").into_owned(),
-                tone: Tone::Quiet,
+                stop: Stop::OpenLog,
+                act: Act::OpenLog,
+                selector: "ai-open-log",
+                label: t!("ai.log_open").into_owned(),
+                tone: Tone::Framed,
             },
             window,
             cx,
         );
-        let head = block()
+        let keys =
+            log_keys().map(|keys| page::keys(&keys).debug_selector(|| "ai-open-log-keys".into()));
+        // The frame of the action reaches to the edge of the column, like
+        // the frame of the command. Where the row is too narrow for both,
+        // the keys go under the action.
+        let way = bare_block()
+            .mt(px(PAD))
             .flex()
-            .items_end()
-            .justify_between()
+            .flex_wrap()
+            .items_center()
             .gap(px(PAD))
-            .child(section_title(t!("ai.log_title").into_owned()))
-            .child(again);
-        self.push(blocks, head);
-
-        let (directory, colour) = match &self.state.log_directory {
-            Some(path) => (path.display().to_string(), TEXT),
-            None => (t!("ai.log_directory_unknown").into_owned(), TEXT_FAINT),
-        };
-        let directory = pair(t!("ai.log_directory").into_owned(), directory, colour)
-            .debug_selector(|| "ai-log-directory".into());
-        let shown = LOG_SHOWN;
-        // Lines that could not be read are missing from the list below: the
-        // page says so, as bright as text that is read.
-        let damaged = damaged_text(self.state.log_damaged).map(|text| {
-            prose(text)
-                .text_color(rgb(TEXT))
-                .debug_selector(|| "ai-log-damaged".into())
-        });
-        let about = block()
-            .flex()
-            .flex_col()
-            .gap(px(PAD_SMALL))
-            .child(prose(t!("ai.log_holds").into_owned()))
-            .child(prose(t!("ai.log_order", count = shown).into_owned()))
-            .child(directory)
-            .children(damaged);
-        self.push(blocks, about);
-
-        let lines = self.log_lines();
-        if lines.is_empty() {
-            let empty =
-                prose(t!("ai.log_empty").into_owned()).debug_selector(|| "ai-log-empty".into());
-            self.push(blocks, block().mt(px(PAD)).child(empty));
-            return;
-        }
-        // The entries of a day stand under its date, with a line between
-        // two days: a time alone would not say which day it belongs to.
-        let mut day: Option<&str> = None;
-        for (index, line) in lines.iter().enumerate() {
-            if day != Some(line.day.as_str()) {
-                if day.is_some() {
-                    self.push(blocks, block().flex().flex_col().child(hairline()));
-                }
-                self.push(blocks, day_row(index, &line.day));
-                day = Some(line.day.as_str());
-            }
-            self.push(blocks, log_row(index, line));
-        }
+            .child(open)
+            .children(keys);
+        self.push(blocks, way);
     }
 
     /// The last line of the page, while the test interface is open: it is
@@ -1644,6 +1620,24 @@ impl AiPage {
             .debug_selector(|| "ai-test-interface".into());
         self.push(blocks, block().mt(px(2. * PAD)).child(note));
     }
+}
+
+/// The look of this page's own actions: words in a row, with a frame of
+/// the given colour that turns to the colour of text where the keyboard is.
+fn own_look(action: Stateful<Div>, text: u32, frame: Hsla, focused: bool) -> Stateful<Div> {
+    let frame: Hsla = if focused { rgb(TEXT).into() } else { frame };
+    action
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .px(px(PAD - OUTLINE))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(frame)
+        .rounded(px(RADIUS))
+        .whitespace_nowrap()
+        .text_color(rgb(text))
+        .cursor_pointer()
 }
 
 /// The outline of a stop: in the colour of text where the keyboard is, not
@@ -1752,76 +1746,6 @@ fn client_row(index: usize, line: &ClientLine) -> Div {
         .flex_col()
         .child(who)
         .child(when)
-}
-
-/// The date above the entries of a day: small, like the name of a group.
-/// It carries the place of the first entry under it.
-fn day_row(index: usize, day: &str) -> Div {
-    block()
-        .debug_selector(move || format!("ai-log-day-{index}"))
-        .mt(px(PAD_SMALL))
-        .h(px(ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .text_size(px(TEXT_SMALL))
-        .child(day.to_owned())
-}
-
-/// An entry of the log. The first line says what was called and what
-/// became of it, in columns that can be read down the page; the second
-/// says who called, and how long ago.
-fn log_row(index: usize, line: &LogLine) -> Div {
-    let outcome = div().flex_1().min_w_0().child(line.outcome.clone());
-    // A refusal is told by its words, by their weight and by a bar at the
-    // edge, not by a colour: red is the lamp of an agent that failed.
-    let outcome = if line.refused {
-        outcome.text_color(rgb(TEXT)).font_weight(FontWeight::BOLD)
-    } else {
-        outcome
-    };
-    let what = div()
-        .flex()
-        .items_start()
-        .gap(px(PAD))
-        .child(cell(FIRST_COLUMN).child(line.time.clone()))
-        .child(
-            cell(TOOL_COLUMN)
-                .text_color(rgb(TEXT))
-                .child(line.tool.clone()),
-        )
-        .child(cell(PANE_COLUMN).children(line.pane.clone()))
-        .child(cell(LEVEL_COLUMN).children(line.level.clone()))
-        .child(outcome);
-    let who = div()
-        .flex()
-        .items_start()
-        .gap(px(PAD))
-        .child(
-            cell(FIRST_COLUMN)
-                .text_color(rgb(TEXT_FAINT))
-                .children(line.ago.clone()),
-        )
-        .child(div().min_w_0().child(line.role.clone()))
-        .child(div().flex_1().min_w_0().child(line.client.clone()));
-    block()
-        .debug_selector(move || format!("ai-log-{index}"))
-        .relative()
-        .py(px(ROW_INSET))
-        .flex()
-        .flex_col()
-        .child(what)
-        .child(who)
-        .when(line.refused, |row| {
-            row.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(REFUSAL_BAR))
-                    .bg(rgb(TEXT)),
-            )
-        })
 }
 
 /// The mark of a switch: a track with a knob, on the left and hollow while

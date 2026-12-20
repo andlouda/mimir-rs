@@ -225,14 +225,11 @@ impl Access {
     }
 }
 
-/// How many entries of the log the page about AI is given.
-const LOG_ENTRIES: usize = 200;
-
-/// What the page about AI shows: what is true of the gate, the server and
-/// the log at this moment. Without access the reason says why.
+/// What the page about AI shows: what is true of the gate and the server
+/// at this moment. Without access the reason says why.
 ///
-/// It reads the log from the disk, so it is not for a thread that must
-/// not wait.
+/// No entry of the log is among it, and the log is not read for it: what
+/// clients did is the page "Log"'s to show ([`audit_state`]).
 pub fn ai_state(
     access: Result<&Access, &str>,
     isolated: usize,
@@ -261,7 +258,6 @@ pub fn ai_state(
             since: connected.since,
         })
         .collect();
-    let (log, log_damaged) = read_log(access, LOG_ENTRIES);
     AiState {
         unavailable: None,
         enabled: settings.enabled,
@@ -270,9 +266,6 @@ pub fn ai_state(
         command,
         clients,
         isolated,
-        log,
-        log_damaged,
-        log_directory: Some(access.log.directory().to_owned()),
         test_interface,
     }
 }
@@ -307,10 +300,10 @@ pub fn mcp_command(program: &Path) -> String {
     format!("claude mcp add mimir -- {word} mcp")
 }
 
-/// The newest entries of the log as rows for a page, the newest last, and
-/// how many lines could not be read. A log that cannot be read at all is
-/// said as one line that could not be read: a page shows no entries it
-/// does not have.
+/// The newest entries of the log as rows for the page "Log", the newest
+/// last, and how many lines could not be read. A log that cannot be read
+/// at all is said as one line that could not be read: a page shows no
+/// entries it does not have.
 fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
     match access.log.recent(count) {
         Ok(recent) => {

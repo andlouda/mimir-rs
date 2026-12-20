@@ -27,6 +27,7 @@ use mimir_proto::{
 use mimir_term::{Terminal, TerminalOptions};
 use rust_i18n::t;
 
+use crate::agent_panel;
 use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
@@ -150,6 +151,7 @@ pub fn init(cx: &mut App) {
     audit_page::init(cx);
     ssh_page::init(cx);
     vault_page::init(cx);
+    agent_panel::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
@@ -215,7 +217,8 @@ pub enum WorkspaceEvent {
     /// clients in has to know before the next call.
     Isolated { pane: PaneId, isolated: bool },
     /// The user asked for something on the page about AI that the
-    /// workspace does not decide: a switch, a disconnect, a fresh log.
+    /// workspace does not decide: a switch, a disconnect. Or that page was
+    /// opened and asks for what is true now.
     Ai(AiPageEvent),
     /// The page with the log wants the log read: it was opened, or the
     /// user asked for it. The log is on the disk and not the window's to
@@ -676,8 +679,7 @@ impl Workspace {
     /// about AI shows it, and the sidebar says whether clients are
     /// connected. `now` is the time this state is of, in milliseconds
     /// since the Unix epoch.
-    pub fn set_ai_state(&mut self, mut state: AiState, now: u64, cx: &mut Context<Self>) {
-        self.name_profiles(&mut state.log);
+    pub fn set_ai_state(&mut self, state: AiState, now: u64, cx: &mut Context<Self>) {
         let clients = state.clients.len();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_ai_clients(clients, cx));
@@ -1439,6 +1441,8 @@ impl Workspace {
                 cx.subscribe_in(&page, window, |this, _, event: &AiPageEvent, window, cx| {
                     match event {
                         AiPageEvent::Closed => this.close_settings(window, cx),
+                        // The way to the log does what the key for it does.
+                        AiPageEvent::LogRequested => this.show_audit(window, cx),
                         AiPageEvent::CommandCopied => {
                             if let Some(command) = this.ai_state.command.clone() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
@@ -1453,7 +1457,7 @@ impl Workspace {
             self.ai = Some((page, closed));
             self.tell_open_page(cx);
             // What the page shows may be old: its owner is asked.
-            cx.emit(WorkspaceEvent::Ai(AiPageEvent::LogRequested));
+            cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
         }
         self.drag = None;
         self.hovered = None;
