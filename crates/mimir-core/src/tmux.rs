@@ -324,8 +324,8 @@ impl TmuxCommand {
             Start::Create => {
                 let environment = self.environment();
                 let removed = environment.iter().filter(|(_, value)| value.is_none());
-                // The five settings and the new session.
-                6 + removed.count()
+                // The three settings and the new session.
+                4 + removed.count()
             }
         }
     }
@@ -358,13 +358,7 @@ impl TmuxCommand {
                 command.arg(self.history_limit.to_string());
                 // tmux only keeps the session; it shows and handles nothing.
                 command.args([";", "set-option", "-g", "status", "off"]);
-                command.args([";", "set-option", "-g", "mouse", "off"]);
-                // tmux tells every control client when it renames a window
-                // after the program in it, which is all the time. Mimir
-                // has no use for the names, and news at the wrong moment
-                // can end the server (see `Server`).
-                command.args([";", "set-option", "-wg", "automatic-rename", "off"]);
-                command.args([";", "set-option", "-wg", "allow-rename", "off", ";"]);
+                command.args([";", "set-option", "-g", "mouse", "off", ";"]);
                 for (name, _) in environment.iter().filter(|(_, value)| value.is_none()) {
                     command.args(["set-environment", "-g", "-u"]);
                     command.arg(name).arg(";");
@@ -680,22 +674,28 @@ struct Links {
 /// tmux can crash when it tells a control client something at the moment
 /// that client is still signing on: between saying that it is a control
 /// client and being set up as one. Every session of the server ends with
-/// such a crash (probe 10; seen with tmux 3.3a). tmux tells its control
-/// clients whenever a session, a window or a client comes, goes or changes
-/// its size, so the news that one client of Mimir causes can hit another
-/// client of Mimir that is just signing on: a pane that is opened while
-/// its neighbour gets a new size, two panes that are opened at once, a
-/// pane that is closed while another comes back.
+/// such a crash (probe 10; seen with tmux 3.3a, read in the source up to
+/// 3.6). Not all news is told to a client that is in no session yet. What
+/// is: a session was made, has ended or was renamed, a client has left,
+/// and from tmux 3.4 on a paste buffer was set or deleted. News about
+/// sizes and about the names of windows is not.
 ///
-/// So the clients of one server keep out of each other's way:
+/// Mimir causes such news itself, so one of its clients can hit another
+/// that is just signing on: two panes that are opened at once, a pane
+/// that is closed while another comes back, a paste into one pane while
+/// another is opened. So the clients of one server keep out of each
+/// other's way:
 ///
-/// - One client at a time signs on or ends ([`Turn`]).
-/// - While one signs on, no other client writes anything to the server.
-///   What they have to say waits a moment.
+/// - One client at a time signs on or ends ([`Turn`]): no session is made
+///   or ended and no client leaves while another signs on.
+/// - While one signs on, no other client writes anything to the server,
+///   so none sets a paste buffer. What they have to say waits a moment.
+///   (This part cannot be tried with tmux 3.3a, which has no news about
+///   paste buffers.)
 ///
-/// What other programs do to the server at that moment is not Mimir's to
-/// hold back. A new session also turns off the news tmux makes by itself
-/// most often: renaming windows after the program that runs in them.
+/// What happens to the server from elsewhere at that moment is not
+/// Mimir's to hold back: a program that ends by itself and takes its
+/// session with it, or another program at the same server.
 struct Server {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Whether a client is signing on right now.
@@ -2735,18 +2735,6 @@ mod tests {
                 "set-option",
                 "-g",
                 "mouse",
-                "off",
-                // No news about windows that are renamed by themselves
-                // (probe 10).
-                ";",
-                "set-option",
-                "-wg",
-                "automatic-rename",
-                "off",
-                ";",
-                "set-option",
-                "-wg",
-                "allow-rename",
                 "off",
                 ";",
                 "set-environment",

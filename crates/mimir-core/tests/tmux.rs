@@ -959,6 +959,58 @@ async fn sessions_that_run_survive_new_ones_that_are_started_at_the_same_moment(
 }
 
 #[tokio::test]
+async fn a_session_that_changes_its_size_all_the_time_costs_nobody_a_session() {
+    // A pane next to one that is being opened gets a new size at that very
+    // moment: that is what a split does. News about sizes is only told to
+    // clients that are in a session, so it must not hurt a client that is
+    // just signing on (probe 10). This holds tmux and Mimir to that.
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let command = server.sh("resizing", "stty -echo; printf ready; cat");
+    let (running, mut running_events) = Tmux::spawn(command, SIZE).unwrap();
+    output_until(&mut running_events, "ready").await;
+    let running = std::sync::Arc::new(running);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let resizer = tokio::spawn({
+        let (running, stop) = (running.clone(), stop.clone());
+        async move {
+            let mut wide = false;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                wide = !wide;
+                let size = PtySize {
+                    columns: if wide { 100 } else { 80 },
+                    rows: if wide { 30 } else { 24 },
+                };
+                let _ = running.resize(size);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    });
+
+    for round in 0..4 {
+        let spawned: Vec<_> = (0..5)
+            .map(|number| {
+                let name = format!("beside-{round}-{number}");
+                let command = server.sh(&name, "stty -echo; printf ready; cat");
+                Tmux::spawn(command, SIZE).unwrap()
+            })
+            .collect();
+        for (number, (_tmux, mut events)) in spawned.into_iter().enumerate() {
+            eprintln!("round {round}, session {number}");
+            output_until(&mut events, "ready").await;
+        }
+    }
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    resizer.await.unwrap();
+    // The session that kept changing its size is the one it was.
+    assert!(server.has_session("resizing"));
+    running.write(b"still here\n".to_vec()).await.unwrap();
+    output_until(&mut running_events, "still here").await;
+}
+
+#[tokio::test]
 async fn a_session_that_cannot_start_says_why() {
     let Some(server) = Server::start() else {
         return;
