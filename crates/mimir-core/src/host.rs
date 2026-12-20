@@ -13,23 +13,40 @@
 //! Today there is one host: this machine ([`LocalHost`]), with programs in
 //! a terminal of their own or in a session of Mimir's own tmux server. SSH
 //! without and with tmux become two more.
+//!
+//! For finding coding agents a host also says which process is the first
+//! of a session, what runs on it, where a process works, and what is in
+//! the files below the home directory of the user ([`HomePath`]). What a
+//! host answers is data: it is limited in size, and nothing in it is taken
+//! for more than it is.
 
+use std::fs::File;
 use std::future::Future;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
-use crate::pty::{Pty, PtyCommand, PtyError, PtyEvent, PtySize};
+use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
 /// How long tmux gets to answer a question about its sessions.
 const TMUX_PATIENCE: Duration = Duration::from_secs(5);
+/// The most bytes of a process listing that a host hands over.
+pub const MAX_LISTING_BYTES: usize = 4 << 20;
+/// The most files of a directory that a host lists.
+pub const MAX_LISTED_FILES: usize = 10_000;
+/// The most bytes of the end of a file that a host hands over at once.
+pub const MAX_FILE_END_BYTES: u64 = 16 << 20;
 
 /// An answer of a host that may take a moment.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -48,6 +65,8 @@ pub struct Capabilities {
     pub upload: bool,
     /// A command can be run beside the sessions.
     pub run: bool,
+    /// What runs in a session can be asked.
+    pub processes: bool,
 }
 
 /// What to start, and how.
@@ -63,6 +82,57 @@ pub struct SessionSpec {
     pub size: PtySize,
     /// Rows of history the host keeps for a session.
     pub scrollback: usize,
+}
+
+/// A file in a directory of a host, as a listing shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub name: String,
+    /// When it was changed last, in milliseconds since the Unix epoch.
+    pub modified_ms: u64,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+/// A place below the home directory of the user on a host: plain names,
+/// one below the other. It cannot lead out of the home directory and means
+/// nothing to a shell, whatever it was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomePath(Vec<String>);
+
+impl HomePath {
+    /// The most bytes of one name.
+    pub const MAX_NAME_BYTES: usize = 255;
+    /// The most names of a path.
+    pub const MAX_NAMES: usize = 16;
+
+    /// `None` if there is no name, there are more than [`Self::MAX_NAMES`],
+    /// or one of them is not plain: empty, `.`, `..`, longer than
+    /// [`Self::MAX_NAME_BYTES`], or with a character other than ASCII
+    /// letters, digits, `-`, `_` and `.`.
+    pub fn new<I, S>(names: I) -> Option<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let names: Vec<String> = names.into_iter().map(Into::into).collect();
+        let plain = |name: &String| {
+            !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name.len() <= Self::MAX_NAME_BYTES
+                && name
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
+        };
+        let fits = !names.is_empty() && names.len() <= Self::MAX_NAMES;
+        (fits && names.iter().all(plain)).then_some(Self(names))
+    }
+
+    /// The names, from the home directory downwards.
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
 }
 
 /// Why a host did not do what it was asked.
@@ -102,6 +172,20 @@ impl Session {
 
     pub(crate) fn into_parts(self) -> (Backend, mpsc::Receiver<PtyEvent>) {
         (self.backend, self.events)
+    }
+
+    /// The number of the program, if the core started it itself in a
+    /// terminal of its own. A program in a session (tmux) or on another
+    /// machine has none here: ask the host ([`Host::first_process`]).
+    pub fn process_id(&self) -> Option<u32> {
+        self.backend.process_id()
+    }
+
+    /// A way to ask for that number later, when the session has been given
+    /// to a pane. It says `None` once the program has ended, because the
+    /// system may give the number to another process then.
+    pub fn process(&self) -> Option<ProcessNumber> {
+        self.backend.process()
     }
 
     /// Queues input for the program without waiting.
@@ -158,6 +242,49 @@ pub trait Host: Send + Sync + 'static {
     fn run<'a>(&'a self, _command: &'a [String]) -> Answer<'a, Result<Vec<u8>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("run commands yet")) })
     }
+
+    /// The number of the first process of a session: the one in its
+    /// terminal. `None` if there is no such session.
+    fn first_process<'a>(
+        &'a self,
+        _session: &'a str,
+    ) -> Answer<'a, Result<Option<u32>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say what runs in a session")) })
+    }
+
+    /// The processes of the host, as `ps -eo pid=,ppid=,args=` prints them:
+    /// number, parent and command line of each, one a line, no head line.
+    /// At most [`MAX_LISTING_BYTES`]; a longer listing is cut at a line.
+    fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("list its processes")) })
+    }
+
+    /// The directory a process works in. `None` if the process is gone or
+    /// the host does not tell.
+    fn working_directory(&self, _process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say where a process works")) })
+    }
+
+    /// The regular files in a directory below the home of the user, in no
+    /// order; none if there is no such directory. No link is followed and
+    /// none is listed. At most [`MAX_LISTED_FILES`].
+    fn list_files<'a>(
+        &'a self,
+        _directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("list files")) })
+    }
+
+    /// The last `most` bytes of a regular file below the home of the user,
+    /// or all of it if it is shorter. `None` if there is no such file or
+    /// it is no regular file; a link is not followed.
+    fn read_file_end<'a>(
+        &'a self,
+        _file: &'a HomePath,
+        _most: u64,
+    ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("read files")) })
+    }
 }
 
 /// This machine: programs in a terminal of their own, or in a session of
@@ -166,6 +293,9 @@ pub struct LocalHost {
     shell: PathBuf,
     tmux: TmuxServer,
     environment: Vec<(String, Option<String>)>,
+    /// The home directory of the user. Files are listed and read below it
+    /// and nowhere else; without it none are.
+    home: Option<PathBuf>,
 }
 
 impl LocalHost {
@@ -182,7 +312,16 @@ impl LocalHost {
             shell,
             tmux,
             environment,
+            home: None,
         }
+    }
+
+    /// Tells the host where the home directory of the user is. Without it
+    /// the host lists and reads no file ([`Host::list_files`],
+    /// [`Host::read_file_end`]) and says that it cannot.
+    pub fn home(mut self, home: PathBuf) -> Self {
+        self.home = Some(home);
+        self
     }
 
     /// The variables every program of a pane gets, apart from the name of
@@ -283,7 +422,7 @@ impl Host for LocalHost {
     fn capabilities(&self) -> Answer<'_, Capabilities> {
         Box::pin(async move {
             // Sessions are kept by tmux: without it nothing is taken up
-            // again. The rest is not built yet for any host.
+            // again.
             let mut tmux = tokio::process::Command::new(&self.tmux.program);
             tmux.arg("-V")
                 .stdin(Stdio::null())
@@ -296,6 +435,12 @@ impl Host for LocalHost {
             );
             Capabilities {
                 resume,
+                // The system itself is asked what runs on it.
+                processes: true,
+                // Only below the home directory of the user, and only if
+                // the host was told where that is.
+                read_files: self.home.is_some(),
+                // The rest is not built for this machine.
                 ..Capabilities::default()
             }
         })
@@ -350,5 +495,409 @@ impl Host for LocalHost {
                 Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             }
         })
+    }
+
+    /// Asked of Mimir's own tmux server, which keeps the sessions. Without
+    /// tmux or without its server there is no session, and so no process.
+    fn first_process<'a>(&'a self, session: &'a str) -> Answer<'a, Result<Option<u32>, HostError>> {
+        Box::pin(async move {
+            // The name goes into a tmux target: only a plain one may.
+            check_session(session).map_err(|failure| HostError::Invalid(failure.to_string()))?;
+            // `=` and `:`: this session and no other whose name starts
+            // like it. Of its panes the first one is the one Mimir made.
+            let target = format!("={session}:");
+            let mut tmux = self.tmux(&["list-panes", "-s", "-t", &target, "-F", "#{pane_pid}"]);
+            match timeout(TMUX_PATIENCE, tmux.output()).await {
+                Ok(Ok(output)) if output.status.success() => Ok(process_number(&output.stdout)),
+                // tmux says no when the session or the server is not
+                // there, and without tmux there is neither.
+                Ok(_) => Ok(None),
+                Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
+            }
+        })
+    }
+
+    fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+        Box::pin(async move {
+            let mut ps = tokio::process::Command::new("ps");
+            ps.args(["-eo", "pid=,ppid=,args="])
+                // The same columns and signs whatever language the user
+                // reads.
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let mut child = ps
+                .spawn()
+                .map_err(|failure| HostError::Spawn(format!("cannot start ps: {failure}")))?;
+            let Some(mut stdout) = child.stdout.take() else {
+                return Err(HostError::Spawn("ps has no output to read".to_owned()));
+            };
+            let reading = async {
+                let mut listed = Vec::new();
+                // One byte more than is handed over says that there is
+                // more.
+                let limit = MAX_LISTING_BYTES as u64 + 1;
+                let _ = (&mut stdout).take(limit).read_to_end(&mut listed).await;
+                // The rest of a listing that is too long is not read, and
+                // how `ps` ends when nobody reads it says nothing.
+                let ended = if listed.len() > MAX_LISTING_BYTES {
+                    None
+                } else {
+                    Some(child.wait().await)
+                };
+                (listed, ended)
+            };
+            let read = timeout(LISTING_PATIENCE, reading).await;
+            let Ok((listed, ended)) = read else {
+                // It is not left running behind the answer.
+                let _ = child.kill().await;
+                return Err(HostError::Spawn("ps did not answer in time".to_owned()));
+            };
+            match ended {
+                None => {
+                    let _ = child.kill().await;
+                }
+                Some(Ok(status)) if status.success() => {}
+                // Without a code a signal ended it.
+                Some(Ok(status)) => return Err(HostError::Failed(status.code().unwrap_or(-1))),
+                Some(Err(failure)) => {
+                    return Err(HostError::Spawn(format!("ps did not end: {failure}")))
+                }
+            }
+            Ok(listing(&listed))
+        })
+    }
+
+    /// What the system itself says of the process. It says nothing of one
+    /// that is gone or that is another user's.
+    fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            let link = tokio::fs::read_link(format!("/proc/{process}/cwd")).await;
+            Ok(link
+                .ok()
+                .and_then(|directory| directory_text(directory.as_os_str().as_bytes())))
+        })
+    }
+
+    fn list_files<'a>(
+        &'a self,
+        directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Err(HostError::NotSupported("list files"));
+            };
+            let names = directory.names().to_vec();
+            on_disk(move || list_below(&home, &names)).await
+        })
+    }
+
+    fn read_file_end<'a>(
+        &'a self,
+        file: &'a HomePath,
+        most: u64,
+    ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Err(HostError::NotSupported("read files"));
+            };
+            let names = file.names().to_vec();
+            on_disk(move || read_end_below(&home, &names, most)).await
+        })
+    }
+}
+
+/// How long `ps` gets to list the processes of this machine.
+const LISTING_PATIENCE: Duration = Duration::from_secs(10);
+/// The most entries of a directory that one listing looks at. Only regular
+/// files with plain names are listed; this keeps a directory full of other
+/// things from being gone through without end.
+const MAX_SEEN_ENTRIES: usize = 10 * MAX_LISTED_FILES;
+/// The longest path of a directory that a host tells: what Linux takes for
+/// a path.
+pub(crate) const MAX_DIRECTORY_BYTES: usize = 4096;
+
+/// A process listing as text, held to [`MAX_LISTING_BYTES`]: a longer one
+/// is cut after the last whole line that fits. Bytes that are no text do
+/// not make it fail; they are shown as the sign for what cannot be read.
+pub(crate) fn listing(listed: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(listed).into_owned();
+    if text.len() > MAX_LISTING_BYTES {
+        // A line break is one byte: the cut is never inside a character.
+        let whole_lines = text.as_bytes()[..MAX_LISTING_BYTES]
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |last| last + 1);
+        text.truncate(whole_lines);
+    }
+    text
+}
+
+/// The number of a process as tmux prints it (`#{pane_pid}`), a line for
+/// each pane: the first line, if it is a number. Anything else is no
+/// process.
+pub(crate) fn process_number(answer: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(answer).ok()?;
+    let first = text.lines().next()?.trim();
+    if first.is_empty() || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    first.parse::<u32>().ok().filter(|number| *number != 0)
+}
+
+/// Where a process works, as a host told it, if that can be handed on as
+/// the text of a directory: an absolute path of at most
+/// [`MAX_DIRECTORY_BYTES`] without a control character. What a host tells
+/// is data; a path that is not text, or that has a line break or an escape
+/// sequence in it, is not passed on changed but not at all.
+pub(crate) fn directory_text(told: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(told).ok()?;
+    let fits = text.starts_with('/') && text.len() <= MAX_DIRECTORY_BYTES;
+    (fits && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+/// Whether a name is one a [`HomePath`] takes. A listing leaves out every
+/// other name: nobody could ask for the file, and the name would go on as
+/// data to whoever shows it.
+pub(crate) fn plain_name(name: &str) -> bool {
+    HomePath::new([name]).is_some()
+}
+
+/// Reads the disk away from the runtime.
+async fn on_disk<T, W>(work: W) -> Result<T, HostError>
+where
+    T: Send + 'static,
+    W: FnOnce() -> Result<T, HostError> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(work).await {
+        Ok(read) => read,
+        // The work was cut off or it panicked: nothing of it is handed on.
+        Err(_) => Err(HostError::Spawn("the disk could not be read".to_owned())),
+    }
+}
+
+/// Whether a failure says that a name is not there, or stands below
+/// something that is no directory.
+fn not_there(failure: &io::Error) -> bool {
+    matches!(
+        failure.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The failure of the system as a failure of the host. It gives the
+/// reason, never a name and never what is in a file.
+fn unreadable(failure: &io::Error) -> HostError {
+    HostError::Spawn(format!("cannot read below the home directory: {failure}"))
+}
+
+/// Goes from the home directory down the names of a path and looks at each
+/// of them itself, not at what a link leads to. `None` if a name is not
+/// there, if one of them is a link, or if one that has names below it is
+/// no directory: such a path leads nowhere. Otherwise the place and what
+/// stands there.
+fn below(home: &Path, names: &[String]) -> Result<Option<(PathBuf, std::fs::Metadata)>, HostError> {
+    let mut path = home.to_owned();
+    let mut found = None;
+    for (position, name) in names.iter().enumerate() {
+        path.push(name);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(failure) if not_there(&failure) => return Ok(None),
+            Err(failure) => return Err(unreadable(&failure)),
+        };
+        let has_names_below = position + 1 < names.len();
+        if metadata.file_type().is_symlink() || (has_names_below && !metadata.is_dir()) {
+            return Ok(None);
+        }
+        found = Some(metadata);
+    }
+    Ok(found.map(|metadata| (path, metadata)))
+}
+
+/// When a file was changed last, in milliseconds since the Unix epoch; 0
+/// if the system does not say or names a time before it.
+fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The regular files with plain names in the directory at the end of a
+/// path below the home; none if the path leads to no directory.
+fn list_below(home: &Path, names: &[String]) -> Result<Vec<FileInfo>, HostError> {
+    let Some((directory, found)) = below(home, names)? else {
+        return Ok(Vec::new());
+    };
+    if !found.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(failure) if not_there(&failure) => return Ok(Vec::new()),
+        Err(failure) => return Err(unreadable(&failure)),
+    };
+    let mut files = Vec::new();
+    for entry in entries.take(MAX_SEEN_ENTRIES) {
+        let entry = entry.map_err(|failure| unreadable(&failure))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !plain_name(&name) {
+            continue;
+        }
+        // The data of the entry itself: a link is not followed. An entry
+        // that went away since it was listed is left out.
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        files.push(FileInfo {
+            name,
+            modified_ms: modified_ms(&metadata),
+            size: metadata.len(),
+        });
+        if files.len() >= MAX_LISTED_FILES {
+            break;
+        }
+    }
+    Ok(files)
+}
+
+/// The last `most` bytes of the regular file at the end of a path below
+/// the home, held to [`MAX_FILE_END_BYTES`]. `None` if the path leads to
+/// no regular file.
+fn read_end_below(home: &Path, names: &[String], most: u64) -> Result<Option<Vec<u8>>, HostError> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let most = most.min(MAX_FILE_END_BYTES);
+    // Looked at before it is opened, and without following a link: opening
+    // a pipe would wait for someone to write into it.
+    let Some((path, seen)) = below(home, names)? else {
+        return Ok(None);
+    };
+    if !seen.is_file() {
+        return Ok(None);
+    }
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(failure) if not_there(&failure) => return Ok(None),
+        Err(failure) => return Err(unreadable(&failure)),
+    };
+    // What was opened is looked at again, in case the name stands for
+    // something else by now: it has to be a regular file, and the very one
+    // that was seen under that name.
+    let opened = file.metadata().map_err(|failure| unreadable(&failure))?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(opened.len().saturating_sub(most)))
+        .map_err(|failure| unreadable(&failure))?;
+    // The file may grow while it is read: no more than the most is taken.
+    let expected = usize::try_from(opened.len().min(most)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(expected);
+    file.take(most)
+        .read_to_end(&mut bytes)
+        .map_err(|failure| unreadable(&failure))?;
+    Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_that_is_too_long_is_cut_after_its_last_whole_line() {
+        // What fits is handed over as it is.
+        assert_eq!(listing(b"1 0 init\n2 1 sh\n"), "1 0 init\n2 1 sh\n");
+        assert_eq!(listing(b""), "");
+
+        // Eighteen bytes a line, which the most is no multiple of: the cut
+        // falls into a line, and that line is left out whole.
+        let line = "12345 1 a-program\n";
+        let whole_lines = MAX_LISTING_BYTES / line.len();
+        let long = line.repeat(whole_lines + 10);
+        let cut = listing(long.as_bytes());
+        assert_eq!(cut.len(), whole_lines * line.len());
+        assert!(cut.len() <= MAX_LISTING_BYTES && cut.ends_with(line));
+
+        // One line that never ends has no whole line in it.
+        let endless = "x".repeat(MAX_LISTING_BYTES + 1);
+        assert_eq!(listing(endless.as_bytes()), "");
+
+        // Bytes that are no text do not make the listing fail.
+        assert_eq!(listing(b"7 1 caf\xff\n"), "7 1 caf\u{fffd}\n");
+    }
+
+    #[test]
+    fn the_number_of_a_process_is_the_first_line_if_that_is_a_number() {
+        assert_eq!(process_number(b"4711\n"), Some(4711));
+        // A session with more panes than the one Mimir made: the first.
+        assert_eq!(process_number(b"4711\n4712\n"), Some(4711));
+        assert_eq!(process_number(b"4711"), Some(4711));
+
+        // An answer is data: what is no number of a process is none.
+        let no_numbers: [&[u8]; 10] = [
+            b"",
+            b"\n",
+            b"\n4711\n",
+            b"0\n",
+            b"-1\n",
+            b"+5\n",
+            b"12a\n",
+            b"1 2\n",
+            b"4294967296\n",
+            b"\xff\n",
+        ];
+        for answer in no_numbers {
+            assert_eq!(process_number(answer), None, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_directory_is_told_only_as_an_absolute_path_of_clean_text() {
+        assert_eq!(directory_text(b"/srv/work").as_deref(), Some("/srv/work"));
+        assert_eq!(directory_text(b"/").as_deref(), Some("/"));
+        // Blanks and letters of any language are part of a path.
+        assert_eq!(
+            directory_text("/srv/café au lait".as_bytes()).as_deref(),
+            Some("/srv/café au lait")
+        );
+        let longest = format!("/{}", "x".repeat(MAX_DIRECTORY_BYTES - 1));
+        assert!(directory_text(longest.as_bytes()).is_some());
+
+        // Not a path from the root, a line break, an escape sequence, bytes
+        // that are no text, a NUL, more than a path can have.
+        let too_long = format!("{longest}x");
+        let not_told: [&[u8]; 7] = [
+            b"",
+            b"srv/work",
+            b"/srv/work\n",
+            b"/srv/\x1b[31mwork",
+            b"/srv/\xff",
+            b"/srv\0/work",
+            too_long.as_bytes(),
+        ];
+        for told in not_told {
+            assert_eq!(directory_text(told), None);
+        }
+    }
+
+    #[test]
+    fn a_name_is_plain_by_the_rules_of_a_path_below_the_home() {
+        for plain in ["0b1c.jsonl", ".hidden", "-dash", "a_b"] {
+            assert!(plain_name(plain), "{plain:?}");
+        }
+        for not_plain in ["", ".", "..", "a/b", "a b", "a\nb", "a\rb", "é", "$HOME"] {
+            assert!(!plain_name(not_plain), "{not_plain:?}");
+        }
     }
 }

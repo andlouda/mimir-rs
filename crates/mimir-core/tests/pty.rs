@@ -246,6 +246,47 @@ async fn closing_ends_a_program_that_ignores_the_hangup() {
 }
 
 #[tokio::test]
+async fn the_number_of_the_program_is_known_while_it_runs_and_not_after() {
+    let script = "stty -echo; echo pid:$$.; read line";
+    let (pty, mut events) = Pty::spawn(sh(script), SIZE).unwrap();
+    let output = read_until(&mut events, ".").await;
+    let pid: u32 = output
+        .trim()
+        .trim_start_matches("pid:")
+        .trim_end_matches('.')
+        .parse()
+        .unwrap();
+
+    // The number the system gave the program is the one the program sees.
+    assert_eq!(pty.process_id(), Some(pid));
+
+    pty.write(b"\n".to_vec()).await.unwrap();
+    let (_, exit) = run_to_end(&mut events).await;
+    assert_eq!(exit, Exit::Code(0));
+    // The program has ended: the system may give its number to another
+    // process, and nobody is to take that one for the program of a pane.
+    assert_eq!(pty.process_id(), None);
+}
+
+#[tokio::test]
+async fn a_number_that_was_forgotten_is_not_told_and_the_program_runs_on() {
+    let script = "stty -echo; printf ready; read line; printf 'got:%s.' \"$line\"";
+    let (pty, mut events) = Pty::spawn(sh(script), SIZE).unwrap();
+    assert!(pty.process_id().is_some());
+
+    // For a program that only carries one on another machine: its own
+    // number says nothing about what runs there.
+    let pty = pty.without_process_id();
+
+    assert_eq!(pty.process_id(), None);
+    read_until(&mut events, "ready").await;
+    pty.write(b"abc\n".to_vec()).await.unwrap();
+    let (output, exit) = run_to_end(&mut events).await;
+    assert!(output.ends_with("got:abc."), "output: {output:?}");
+    assert_eq!(exit, Exit::Code(0));
+}
+
+#[tokio::test]
 async fn a_missing_program_is_an_error() {
     let result = Pty::spawn(PtyCommand::new("/nonexistent/mimir-test-program"), SIZE);
 

@@ -3367,6 +3367,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
+ "mimir-agents",
  "mimir-proto",
  "mimir-term",
  "pty-process",

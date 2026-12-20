@@ -10,7 +10,7 @@ use mimir_term::{clean_paste, encode_paste, GridPoint, Paste, Terminal, Terminal
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::pty::{Kept, Pty, PtyError, PtyEvent, PtySize};
+use crate::pty::{Kept, ProcessNumber, Pty, PtyError, PtyEvent, PtySize};
 use crate::tmux::{PasteError, Tmux};
 
 /// Commands waiting for a pane.
@@ -193,6 +193,26 @@ impl Backend {
                     None => Ok(()),
                 }
             }
+        }
+    }
+
+    /// The number of the program, if it runs in a terminal of its own on
+    /// this machine. In a session the program is tmux's and not this
+    /// process's, and a staged program is on its way to a host or runs
+    /// there: for those the host is asked.
+    pub(crate) fn process_id(&self) -> Option<u32> {
+        match self {
+            Backend::Pty(pty) => pty.process_id(),
+            Backend::Tmux(_) | Backend::Staged(_) => None,
+        }
+    }
+
+    /// A way to ask for that number later, when the backend is with its
+    /// pane.
+    pub(crate) fn process(&self) -> Option<ProcessNumber> {
+        match self {
+            Backend::Pty(pty) => pty.process(),
+            Backend::Tmux(_) | Backend::Staged(_) => None,
         }
     }
 

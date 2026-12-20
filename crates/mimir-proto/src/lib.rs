@@ -71,7 +71,8 @@ impl Request {
             | Request::Input { pane, .. }
             | Request::Paste { pane, .. }
             | Request::Resize { pane, .. }
-            | Request::ReadPane { pane, .. } => Some(*pane),
+            | Request::ReadPane { pane, .. }
+            | Request::Agent { pane, .. } => Some(*pane),
             Request::OpenPane { .. }
             | Request::ListSessions {}
             | Request::ListHostSessions {}
@@ -155,6 +156,112 @@ pub struct KeptSecret {
     pub slot: SecretSlot,
 }
 
+/// Text out of the session of an agent: what the user typed to it, what it
+/// answered, what it ran. Printing it shows how long it is and nothing of
+/// it, so that it reaches no log by the way of a message that is printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Said(String);
+
+impl Said {
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The text itself, for the one who shows it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The text itself, handed over to the one who shows it.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for Said {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Said({} bytes)", self.0.len())
+    }
+}
+
+/// Which coding agent runs in a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    ClaudeCode,
+    OpenCode,
+}
+
+/// What an agent does right now, as far as its session says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Working,
+    /// It asked the user something and waits for the answer.
+    Waiting,
+    Done,
+    Unknown,
+}
+
+/// What one side said before the other did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTurn {
+    pub from_user: bool,
+    /// Milliseconds since the Unix epoch, if the session says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<u64>,
+    pub parts: Vec<AgentPart>,
+}
+
+/// A piece of a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "part", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentPart {
+    /// Markdown, as it was written.
+    Text { text: Said },
+    /// A tool the agent called, and one line that says on what.
+    Tool { name: String, on: Said },
+}
+
+/// Which state of which session file an answer was read from. Who has it
+/// can ask without being sent the same turns again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentStamp {
+    /// The name of the session file.
+    pub file: String,
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
+/// What the session file of an agent says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSession {
+    pub stamp: AgentStamp,
+    pub state: AgentState,
+    /// The oldest first.
+    pub turns: Vec<AgentTurn>,
+    /// How many lines of the file are damaged and were left out.
+    pub damaged: u32,
+}
+
+/// The agent of a pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentReport {
+    pub kind: AgentKind,
+    /// The directory the agent works in, if the host tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// `None`: the agent is there, but Mimir found no session file of it
+    /// (or cannot read the sessions of this kind of agent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<AgentSession>,
+}
+
 /// A session on a host that Mimir remembers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,6 +335,14 @@ pub enum Request {
     /// Returns the panes there are. (Written with braces so that fields
     /// that do not belong are refused here as everywhere.)
     ListPanes {},
+    /// Which agent runs in a pane, and what its session says. `known`: the
+    /// stamp of what the asker has already; if the session is still in
+    /// that state the answer is `AgentUnchanged` and carries no turns.
+    Agent {
+        pane: PaneId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known: Option<AgentStamp>,
+    },
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
@@ -351,6 +466,12 @@ pub enum Response {
     Panes {
         panes: Vec<PaneId>,
     },
+    /// The agent of the pane; `None` if no agent Mimir knows runs in it.
+    Agent {
+        agent: Option<AgentReport>,
+    },
+    /// The session of the pane's agent is as the asker knows it.
+    AgentUnchanged,
     /// The names of the tmux sessions, sorted.
     Sessions {
         sessions: Vec<String>,

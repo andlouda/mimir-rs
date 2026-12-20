@@ -8,13 +8,15 @@
 //! contacted (probe 9). Without `sshd` on the machine the tests say so and
 //! do nothing.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
-use mimir_core::host::{Capabilities, Host, HostError, Session, SessionSpec};
+use mimir_core::host::{
+    Capabilities, FileInfo, HomePath, Host, HostError, Session, SessionSpec, MAX_LISTING_BYTES,
+};
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
@@ -490,6 +492,8 @@ async fn a_connected_host_says_what_it_can_do() {
     let can = host.capabilities().await;
 
     assert!(can.run && can.upload && can.read_files);
+    // The host has `ps`: what runs on it can be asked.
+    assert!(can.processes);
     // Sessions are kept by tmux on the host: there if tmux is. Hooks are
     // not built yet and not claimed.
     let tmux_there = Command::new("tmux").arg("-V").output().is_ok();
@@ -2900,4 +2904,453 @@ async fn own_settings_that_cannot_be_carried_end_the_pane_with_the_reason() {
         assert!(said.contains(reason), "{reason}: {said}");
     }
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+// What a host says about the coding agents that run on it: the first
+// process of a session, the processes, where one of them works, and the
+// files below the home of the user. The "host" is this machine with a
+// temporary home, so the tests can put files there and start a program
+// that the host then finds.
+
+/// The directory of a made-up project below the home on the "host", named
+/// the way a coding agent names it (the name starts with a dash), and the
+/// path to it as the host is asked for it.
+fn project_on(server: &Server) -> (PathBuf, HomePath) {
+    let directory = server.path("home/.claude/projects/-srv-work");
+    std::fs::create_dir_all(&directory).expect("the directory of a project");
+    let path = HomePath::new([".claude", "projects", "-srv-work"]).expect("plain names");
+    (directory, path)
+}
+
+/// The path of a file in the made-up project.
+fn in_project(name: &str) -> HomePath {
+    HomePath::new([".claude", "projects", "-srv-work", name]).expect("plain names")
+}
+
+/// Writes a file that was last changed `modified_s` seconds after the Unix
+/// epoch.
+fn write_at(file: &Path, content: &[u8], modified_s: u64) {
+    std::fs::write(file, content).unwrap();
+    let handle = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+    handle
+        .set_modified(UNIX_EPOCH + Duration::from_secs(modified_s))
+        .unwrap();
+}
+
+/// Makes a pipe nobody writes into: whoever opens it to read waits.
+fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+}
+
+/// A program of the test that does nothing for a while. It is ended with
+/// the test, by the handle the test has of it and by nothing else.
+struct Idle(std::process::Child);
+
+impl Idle {
+    fn start_in(directory: &Path) -> Self {
+        let child = Command::new("sleep")
+            .arg("600")
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sleep starts");
+        Self(child)
+    }
+
+    fn number(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Ends the program and waits until the system has forgotten it.
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// The number a script printed as `process <number> here`, whatever a
+/// terminal wrote before it.
+fn printed_process(output: &str) -> u32 {
+    output
+        .split("process ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("no process number in {output:?}"))
+}
+
+#[tokio::test]
+async fn the_processes_of_the_host_are_listed_and_where_one_of_them_works_is_told() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    // A program the test starts is one of the processes of the "host". The
+    // directory is named as the system names it: a temporary directory
+    // may be reached through a link.
+    let directory = server.path("home").canonicalize().unwrap();
+    let mut idle = Idle::start_in(&directory);
+    let number = idle.number();
+
+    let listing = host.processes().await.unwrap();
+    let told = host.working_directory(number).await.unwrap();
+    idle.end();
+    let gone = host.working_directory(number).await.unwrap();
+    // A number no process has.
+    let never = host.working_directory(u32::MAX).await.unwrap();
+
+    // The listing is never printed here: it holds the command lines of
+    // everything that runs on the machine of whoever runs the tests.
+    assert!(listing.len() <= MAX_LISTING_BYTES);
+    let own = number.to_string();
+    let line = listing
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(own.as_str()))
+        .expect("the program of the test is in the listing");
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    // Number, parent, command line: the parent is this test.
+    assert_eq!(parts[1], std::process::id().to_string());
+    assert_eq!(&parts[2..], ["sleep", "600"]);
+    assert_eq!(told.as_deref(), directory.to_str());
+    assert_eq!(gone, None);
+    assert_eq!(never, None);
+    assert_eq!(server.logins(), 1, "all of it over the shared connection");
+}
+
+#[tokio::test]
+async fn a_program_on_the_host_has_no_number_on_this_machine() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    // The `ssh` that makes the connection and the `ssh` that carries a
+    // shell are programs of this machine. Their numbers say nothing about
+    // what runs on the host, and nobody is to look for them among the
+    // processes there.
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+    assert_eq!(connecting.process_id(), None);
+    let (output, exit) = to_the_end(&mut connecting).await;
+    assert_eq!(exit, Exit::Code(0), "{output}");
+    let mut shell = host
+        .open(SessionSpec {
+            session: None,
+            command: Some(words(&["/bin/sh", "-c", "echo there; cat"])),
+            directory: None,
+            size: SIZE,
+            scrollback: 1000,
+        })
+        .expect("ssh starts");
+    output_until(&mut shell, "there").await;
+
+    assert_eq!(shell.process_id(), None);
+    shell.end();
+}
+
+#[tokio::test]
+async fn the_first_process_of_a_session_on_the_host_is_the_program_in_its_pane() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let host = server.host();
+    connect(&host).await;
+    // Before the tmux server of the host runs there is no session to ask
+    // about, and asking starts none.
+    assert_eq!(host.first_process("mimir-t-7").await.unwrap(), None);
+    assert_eq!(host.sessions().await, Vec::<String>::new());
+    let mut session = host
+        .open(in_session(
+            "mimir-t-7",
+            "printf 'process %s here' $$; sleep 600",
+        ))
+        .expect("the session starts");
+    let process = printed_process(&output_until(&mut session, " here").await);
+
+    let first = host.first_process("mimir-t-7").await.unwrap();
+    let missing = host.first_process("mimir-t-8").await.unwrap();
+    // This session and no other whose name starts like it.
+    let shorter = host.first_process("mimir-t").await.unwrap();
+
+    assert_eq!(first, Some(process));
+    assert_eq!(missing, None);
+    assert_eq!(shorter, None);
+    // The session itself has no number to give: the host is asked.
+    assert_eq!(session.process_id(), None);
+    // The name goes into a tmux target: only a plain one may.
+    for name in ["", "a b", "a:b", "a.b", "=x", "-x", "x\n", "$1", "it's"] {
+        assert!(
+            matches!(host.first_process(name).await, Err(HostError::Invalid(_))),
+            "{name:?}"
+        );
+    }
+    session.end();
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn the_regular_files_of_a_directory_on_the_host_are_listed_with_size_and_time() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let (directory, path) = project_on(&server);
+    write_at(&directory.join("one.jsonl"), b"12345", 1_700_000_000);
+    write_at(&directory.join("two.jsonl"), b"", 1_700_000_060);
+    // A name may start with a dot or a dash; neither is read as an option
+    // by a program on the host.
+    write_at(&directory.join(".hidden"), b"x", 1_700_000_120);
+    write_at(&directory.join("-dash"), b"xy", 1_700_000_180);
+    // What is no regular file is not listed, whatever it is called: not a
+    // directory, not a link to a file that is listed, not a pipe.
+    std::fs::create_dir(directory.join("directory.jsonl")).unwrap();
+    symlink(directory.join("one.jsonl"), directory.join("link.jsonl")).unwrap();
+    make_pipe(&directory.join("pipe.jsonl"));
+    // A name that is not plain is left out: the listing comes from a host
+    // and is data. A name with a line break in it does not become two
+    // files either.
+    for name in [
+        "not plain.jsonl",
+        "it's.jsonl",
+        "line\nbreak.jsonl",
+        "é.jsonl",
+        "$HOME",
+    ] {
+        std::fs::write(directory.join(name), b"x").unwrap();
+    }
+
+    let mut files = host.list_files(&path).await.unwrap();
+    files.sort_by(|one, other| one.name.cmp(&other.name));
+
+    // The host tells the time in whole seconds.
+    let file = |name: &str, modified_s: u64, size: u64| FileInfo {
+        name: name.to_owned(),
+        modified_ms: modified_s * 1000,
+        size,
+    };
+    assert_eq!(
+        files,
+        [
+            file("-dash", 1_700_000_180, 2),
+            file(".hidden", 1_700_000_120, 1),
+            file("one.jsonl", 1_700_000_000, 5),
+            file("two.jsonl", 1_700_000_060, 0),
+        ]
+    );
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn a_directory_that_is_not_on_the_host_lists_nothing_and_a_link_leads_nowhere() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let home = server.path("home");
+    // A place outside the home, with a file that is nobody's to read
+    // through Mimir, and a link below the home that leads there. For the
+    // host the file is below the home now.
+    let outside = server.path("outside");
+    std::fs::create_dir_all(outside.join("projects")).unwrap();
+    std::fs::write(outside.join("projects/secret.jsonl"), b"not for a panel").unwrap();
+    symlink(&outside, home.join("linked")).unwrap();
+    assert!(home.join("linked/projects/secret.jsonl").is_file());
+    std::fs::write(home.join("file"), b"x").unwrap();
+    // An empty directory lists nothing too, and is no failure.
+    std::fs::create_dir(home.join("empty")).unwrap();
+    let at = |names: &[&str]| HomePath::new(names.iter().copied()).expect("plain names");
+
+    let nowhere: [&[&str]; 7] = [
+        &["no-such-directory"],
+        &["no", "such", "directory"],
+        // A link in the middle of the path, and a link at its end.
+        &["linked", "projects"],
+        &["linked"],
+        // A file is no directory, and nothing is below it.
+        &["file"],
+        &["file", "below"],
+        &["empty"],
+    ];
+    for names in nowhere {
+        let listed = host.list_files(&at(names)).await.unwrap();
+        assert!(listed.is_empty(), "{names:?}: {listed:?}");
+    }
+    // The file behind the link is not read either.
+    let unread: [&[&str]; 2] = [&["linked", "projects", "secret.jsonl"], &["file", "below"]];
+    for names in unread {
+        let read = host.read_file_end(&at(names), 100).await.unwrap();
+        assert_eq!(read, None, "{names:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_a_file_on_the_host_is_read_and_all_of_a_short_file() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let (directory, _) = project_on(&server);
+    // Not text, and longer than a command on the host may answer
+    // otherwise: the end of a session file is.
+    let content: Vec<u8> = (0..1_500_000u32).map(|n| (n * 31 % 251) as u8).collect();
+    std::fs::write(directory.join("session.jsonl"), &content).unwrap();
+    let file = in_project("session.jsonl");
+
+    let end = host.read_file_end(&file, 1000).await.unwrap();
+    let all = host.read_file_end(&file, 2 << 20).await.unwrap();
+    let nothing = host.read_file_end(&file, 0).await.unwrap();
+
+    // Megabytes are compared and not printed.
+    assert!(
+        end.as_deref() == Some(&content[content.len() - 1000..]),
+        "the last thousand bytes of a file that is longer"
+    );
+    assert!(
+        all.as_deref() == Some(&content[..]),
+        "all of a file that is shorter than what was asked for"
+    );
+    // Nothing of a file that is there is not the same as no file.
+    assert_eq!(nothing.as_deref(), Some(&b""[..]));
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn only_a_regular_file_on_the_host_is_read_not_a_link_a_directory_a_pipe_or_nothing() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let (directory, _) = project_on(&server);
+    std::fs::write(directory.join("session.jsonl"), b"what an agent said").unwrap();
+    symlink(
+        directory.join("session.jsonl"),
+        directory.join("link.jsonl"),
+    )
+    .unwrap();
+    std::fs::create_dir(directory.join("directory.jsonl")).unwrap();
+    make_pipe(&directory.join("pipe.jsonl"));
+
+    for name in [
+        "link.jsonl",
+        "directory.jsonl",
+        "pipe.jsonl",
+        "missing.jsonl",
+    ] {
+        // Opening a pipe would wait for someone to write into it: it is
+        // looked at and not opened.
+        let read = timeout(PATIENCE, host.read_file_end(&in_project(name), 100))
+            .await
+            .unwrap_or_else(|_| panic!("{name} kept the reader waiting"))
+            .unwrap();
+        assert_eq!(read, None, "{name}");
+    }
+    // The file the link leads to is read under its own name, and a name
+    // that starts with a dash is a name there too.
+    std::fs::write(directory.join("-dash"), b"no option").unwrap();
+    let read = host
+        .read_file_end(&in_project("session.jsonl"), 100)
+        .await
+        .unwrap();
+    let dashed = host.read_file_end(&in_project("-dash"), 100).await.unwrap();
+    assert_eq!(read.as_deref(), Some(&b"what an agent said"[..]));
+    assert_eq!(dashed.as_deref(), Some(&b"no option"[..]));
+}
+
+#[tokio::test]
+async fn a_host_that_lacks_the_programs_says_that_it_cannot_answer() {
+    // A "host" where programs are looked for in a place where there are
+    // none: no tmux, no `ps`, no `stat`, no `tail`. Its shell still works.
+    let Some(server) = Server::start_without_tmux() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let (directory, path) = project_on(&server);
+    std::fs::write(directory.join("session.jsonl"), b"x").unwrap();
+
+    let first = host.first_process("mimir-t-1").await;
+    let processes = host.processes().await.map(|_| ());
+    let listed = host.list_files(&path).await;
+    let read = host.read_file_end(&in_project("session.jsonl"), 100).await;
+
+    // Without tmux there is no session, and nothing to say about one.
+    assert!(
+        matches!(first, Err(HostError::NotSupported(_))),
+        "{first:?}"
+    );
+    assert!(
+        matches!(processes, Err(HostError::NotSupported(_))),
+        "{processes:?}"
+    );
+    assert!(
+        matches!(listed, Err(HostError::NotSupported(_))),
+        "{listed:?}"
+    );
+    assert!(matches!(read, Err(HostError::NotSupported(_))), "{read:?}");
+    // What is not there is found out by the shell alone: that is an
+    // answer on such a host too.
+    let nowhere = HomePath::new(["no-such-directory"]).unwrap();
+    assert!(host.list_files(&nowhere).await.unwrap().is_empty());
+    let missing = host.read_file_end(&in_project("missing.jsonl"), 100).await;
+    assert_eq!(missing.unwrap(), None);
+    // Where a process works is not told: no answer, and no failure.
+    let own = host.working_directory(std::process::id()).await;
+    assert_eq!(own.unwrap(), None);
+    // The host says so before anybody asks.
+    let can = host.capabilities().await;
+    assert!(!can.processes && !can.resume);
+    assert!(can.run && can.read_files);
+}
+
+#[tokio::test]
+async fn without_the_connection_nothing_is_asked_about_agents_and_nobody_logs_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    let (directory, path) = project_on(&server);
+    std::fs::write(directory.join("session.jsonl"), b"x").unwrap();
+    let file = in_project("session.jsonl");
+
+    // The key would let every one of them in. None may try: only a
+    // terminal session makes a connection.
+    let asked = async {
+        [
+            host.first_process("mimir-t-1").await.map(|_| ()),
+            host.processes().await.map(|_| ()),
+            host.working_directory(std::process::id()).await.map(|_| ()),
+            host.list_files(&path).await.map(|_| ()),
+            host.read_file_end(&file, 100).await.map(|_| ()),
+        ]
+    };
+    let answers = timeout(PATIENCE, asked)
+        .await
+        .expect("each of them answers at once");
+
+    for (question, refused) in answers.into_iter().enumerate() {
+        assert!(
+            matches!(refused, Err(HostError::NotConnected)),
+            "question {question}: {refused:?}"
+        );
+    }
+    assert_eq!(server.logins(), 0);
 }

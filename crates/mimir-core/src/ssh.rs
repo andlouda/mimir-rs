@@ -26,7 +26,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
-use crate::host::{Answer, Capabilities, Host, HostError, Session, SessionSpec};
+use crate::host::{
+    directory_text, listing, plain_name, process_number, Answer, Capabilities, FileInfo, HomePath,
+    Host, HostError, Session, SessionSpec, MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES,
+    MAX_LISTED_FILES, MAX_LISTING_BYTES,
+};
 use crate::pane::Backend;
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
@@ -131,8 +135,10 @@ const READ: &str = r#"cd -- "$HOME" || exit 125; exec cat -- "$1""#;
 /// Starts the words after `$1` in the directory `$1`, or where the login
 /// put them if that is empty.
 const START: &str = r#"if [ -n "$1" ]; then cd -- "$1" || exit 125; fi; shift; exec "$@""#;
-/// What the tmux on the host calls itself; fails if there is none.
-const TMUX_VERSION: &str = r#"command -v tmux >/dev/null 2>&1 && exec tmux -V"#;
+/// What the host has of the programs Mimir asks beside the sessions, in
+/// one question: a line that says whether its processes can be listed
+/// (`ps` or `none`), then what its tmux calls itself, if it has one.
+const INSTALLED: &str = r#"if command -v ps >/dev/null 2>&1; then echo ps; else echo none; fi; command -v tmux >/dev/null 2>&1 && exec tmux -V; exit 0"#;
 
 /// The oldest tmux that sessions are kept in: the first that can hold
 /// output back for a client that does not keep up (probe 5). An older one
@@ -172,6 +178,50 @@ const END_SESSION: &str =
 /// Starts the user's shell in the directory `$1`.
 const SHELL_IN: &str = r#"cd -- "$1" || exit 125; exec "${SHELL:-/bin/sh}" -l"#;
 
+/// The exit code of a script of Mimir's that did not find on the host what
+/// it was asked for.
+const NOT_THERE: i32 = 44;
+/// The exit code of a script of Mimir's on a host that lacks a program the
+/// script needs.
+const LACKING: i32 = 45;
+/// The exit codes of a shell that could not start a program, or did not
+/// find it.
+const NOT_STARTED: [i32; 2] = [126, 127];
+/// The number of the first process in the session `$1` on Mimir's own tmux
+/// server on the host: the process of its first pane. `=` and `:` mean
+/// this session and no other whose name starts like it. Without tmux the
+/// script says that the host lacks it (45); tmux itself says no when the
+/// session or its server is not there. No server is started.
+const FIRST_PROCESS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; exec tmux -L mimir -f /dev/null list-panes -s -t "=$1:" -F "#{pane_pid}" 2>/dev/null"##;
+/// The processes of the host: number, parent and command line of each,
+/// with the same columns and signs whatever language the host speaks.
+const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args="#;
+/// Where the process `$1` works, as the system of the host says it.
+const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
+/// Lists the regular files of a directory below the home. The words are
+/// the names of the path, one below the other. Each of them is looked at
+/// before it is entered: a name that is a link, or no directory, leads
+/// nowhere, and then nothing is printed. Every name stands behind `./`,
+/// so that one that starts with a dash is no option to anybody.
+///
+/// A line for each file: its time of change in seconds, its size, and its
+/// name between `./` and `/`. A name cannot have a slash in it, so a name
+/// with a line break in it makes no line that ends like a whole one. Links
+/// are not followed and not listed (`-type f`). A file that goes away
+/// while it is listed is left out; a host without `stat -c` or `find`
+/// says that it lacks them (45).
+///
+/// One line and no exclamation mark, like the other scripts: the login
+/// shell of the host hands it on as one word, and not every shell takes a
+/// line break or that mark inside a word as it stands.
+const LIST_FILES: &str = r##"cd -- "$HOME" || exit 125; for name in "$@"; do [ -L "./$name" ] && exit 0; [ -d "./$name" ] && cd -- "./$name" || exit 0; done; stat -c '%Y %s %n/' -- . >/dev/null 2>&1 || exit 45; find . -maxdepth 1 -type f -exec stat -c '%Y %s %n/' -- {} + 2>/dev/null; [ "$?" -lt 126 ] || exit 45; exit 0"##;
+/// Prints the last `$1` bytes of a regular file below the home. The words
+/// after `$1` are the names of the path, looked at one by one as in
+/// [`LIST_FILES`]; the last one has to be a regular file and no link. A
+/// pipe is not opened. If the path leads to no such file the script says
+/// so by its exit code (44).
+const READ_END: &str = r##"most=$1; shift; cd -- "$HOME" || exit 125; while [ "$#" -gt 1 ]; do [ -L "./$1" ] && exit 44; [ -d "./$1" ] && cd -- "./$1" || exit 44; shift; done; [ "$#" -eq 1 ] || exit 44; [ -L "./$1" ] && exit 44; [ -f "./$1" ] || exit 44; exec tail -c "$most" -- "./$1""##;
+
 /// The `ssh` program and its files.
 ///
 /// In the program the user's own configuration, known hosts and agent
@@ -200,6 +250,25 @@ impl SshClient {
             known_hosts: None,
             agent: true,
             control_directory,
+        }
+    }
+}
+
+/// How much a command on the host may give back.
+#[derive(Debug, Clone, Copy)]
+enum Most {
+    /// Up to this many bytes. An answer that is longer is refused: it
+    /// would not be whole.
+    Whole(usize),
+    /// The first so many bytes. What the host sends after them is not
+    /// read, and its command is cut off.
+    Start(usize),
+}
+
+impl Most {
+    fn bytes(self) -> usize {
+        match self {
+            Self::Whole(bytes) | Self::Start(bytes) => bytes,
         }
     }
 }
@@ -462,7 +531,12 @@ impl SshHost {
             .chain(arguments)
             .fold(start, |command, word| command.arg(word))
             .env("TERM", "xterm-256color");
-        Pty::spawn(command, size).map_err(|failure| HostError::Spawn(failure.to_string()))
+        let (pty, events) =
+            Pty::spawn(command, size).map_err(|failure| HostError::Spawn(failure.to_string()))?;
+        // The program in this terminal is `ssh`, a process of this
+        // machine. Its number says nothing about what runs on the host,
+        // and nobody may look for it among the processes there.
+        Ok((pty.without_process_id(), events))
     }
 
     /// A session of Mimir's own tmux server on the host: started if there
@@ -889,10 +963,22 @@ impl SshHost {
         arguments: &[&str],
         input: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, HostError> {
+        self.side_within(script, arguments, input, Most::Whole(MAX_OUTPUT))
+            .await
+    }
+
+    /// The same, with a limit of its own on what the script gives back.
+    async fn side_within(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        input: Option<Vec<u8>>,
+        most: Most,
+    ) -> Result<Vec<u8>, HostError> {
         let mut last = HostError::NotConnected;
         for carrier in 0..self.carriers() {
             match self
-                .side_on(carrier, script, arguments, input.clone())
+                .side_on_within(carrier, script, arguments, input.clone(), most)
                 .await
             {
                 // `ssh` failed itself: this connection is not there or
@@ -917,6 +1003,20 @@ impl SshHost {
         script: &str,
         arguments: &[&str],
         input: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, HostError> {
+        self.side_on_within(carrier, script, arguments, input, Most::Whole(MAX_OUTPUT))
+            .await
+    }
+
+    /// The same over this one of the shared connections, with a limit of
+    /// its own on what the script gives back.
+    async fn side_on_within(
+        &self,
+        carrier: usize,
+        script: &str,
+        arguments: &[&str],
+        input: Option<Vec<u8>>,
+        most: Most,
     ) -> Result<Vec<u8>, HostError> {
         let remote = remote_command(script, arguments)?;
         let mut ssh = tokio::process::Command::new(&self.client.program);
@@ -951,15 +1051,27 @@ impl SshHost {
             };
             let read = async {
                 let mut output = Vec::new();
-                let limit = MAX_OUTPUT as u64 + 1;
+                // One byte more than is taken says that there is more.
+                let limit = (most.bytes() as u64).saturating_add(1);
                 let _ = (&mut stdout).take(limit).read_to_end(&mut output).await;
                 output
             };
-            let ((), output) = tokio::join!(write, read);
-            if output.len() > MAX_OUTPUT {
-                return Err(invalid(format!(
-                    "the host sent more than {MAX_OUTPUT} bytes"
-                )));
+            let ((), mut output) = tokio::join!(write, read);
+            if output.len() > most.bytes() {
+                match most {
+                    Most::Whole(bytes) => {
+                        return Err(invalid(format!("the host sent more than {bytes} bytes")));
+                    }
+                    Most::Start(bytes) => {
+                        // The start is what was asked for. The rest is not
+                        // read: the command is cut off with its `ssh`, and
+                        // how that ends says nothing.
+                        output.truncate(bytes);
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        return Ok((output, Some(0)));
+                    }
+                }
             }
             let status = child
                 .wait()
@@ -998,13 +1110,19 @@ impl Host for SshHost {
             if !stands {
                 return Capabilities::default();
             }
+            // One question for what the host has installed. A host that
+            // does not answer it has neither.
+            let installed = self.side(INSTALLED, &[], None).await.unwrap_or_default();
+            let installed = String::from_utf8_lossy(&installed).into_owned();
+            let (ps, tmux) = installed
+                .split_once('\n')
+                .unwrap_or((installed.as_str(), ""));
             Capabilities {
                 // Sessions are kept by tmux on the host: without it
                 // nothing is taken up again.
-                resume: self
-                    .side(TMUX_VERSION, &[], None)
-                    .await
-                    .is_ok_and(|answer| tmux_keeps_sessions(&String::from_utf8_lossy(&answer))),
+                resume: tmux_keeps_sessions(tmux),
+                // What runs in a session is asked of `ps` on the host.
+                processes: ps == "ps",
                 read_files: true,
                 upload: true,
                 run: true,
@@ -1099,6 +1217,153 @@ impl Host for SshHost {
             self.side(RUN, &words, None).await
         })
     }
+
+    /// Asked of Mimir's own tmux server on the host, which keeps the
+    /// sessions there. A host without tmux keeps none and cannot say.
+    fn first_process<'a>(&'a self, session: &'a str) -> Answer<'a, Result<Option<u32>, HostError>> {
+        Box::pin(async move {
+            // The name goes into a tmux target: only a plain one may.
+            check_session(session).map_err(|failure| invalid(failure.to_string()))?;
+            match self.side(FIRST_PROCESS, &[session], None).await {
+                // What tmux printed is data: a number, or no process.
+                Ok(answer) => Ok(process_number(&answer)),
+                Err(HostError::Failed(code)) if host_lacks(code) => {
+                    Err(HostError::NotSupported("say what runs in a session"))
+                }
+                // tmux says no when the session or its server is not
+                // there. `ssh` saying no is another matter.
+                Err(HostError::Failed(code)) if code != SSH_FAILED => Ok(None),
+                Err(other) => Err(other),
+            }
+        })
+    }
+
+    fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+        Box::pin(async move {
+            // One byte more than is handed over, so that a listing that
+            // is too long is seen and cut at a line.
+            let most = Most::Start(MAX_LISTING_BYTES + 1);
+            match self.side_within(PROCESSES, &[], None, most).await {
+                Ok(listed) => Ok(listing(&listed)),
+                Err(HostError::Failed(code)) if host_lacks(code) => {
+                    Err(HostError::NotSupported("list its processes"))
+                }
+                Err(other) => Err(other),
+            }
+        })
+    }
+
+    /// What the system of the host says of the process. Whatever keeps it
+    /// from saying it, the answer is that the host does not tell; only a
+    /// connection that is not there is said as such.
+    fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            let number = process.to_string();
+            // A path and the line break after it. A host that sends more
+            // is not telling a directory.
+            let most = Most::Whole(MAX_DIRECTORY_BYTES + 1);
+            match self
+                .side_within(WORKING_DIRECTORY, &[&number], None, most)
+                .await
+            {
+                Ok(told) => Ok(told.strip_suffix(b"\n").and_then(directory_text)),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                // The process is gone, it is another user's, or the host
+                // has no such place to ask.
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
+    fn list_files<'a>(
+        &'a self,
+        directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
+        Box::pin(async move {
+            // The names are words of their own for the script: none of
+            // them is part of what a shell reads.
+            let names: Vec<&str> = directory.names().iter().map(String::as_str).collect();
+            let most = Most::Start(MAX_LISTING_BYTES + 1);
+            match self.side_within(LIST_FILES, &names, None, most).await {
+                Ok(listed) => Ok(listed_files(&listed)),
+                Err(HostError::Failed(code)) if host_lacks(code) => {
+                    Err(HostError::NotSupported("list files"))
+                }
+                Err(other) => Err(other),
+            }
+        })
+    }
+
+    fn read_file_end<'a>(
+        &'a self,
+        file: &'a HomePath,
+        most: u64,
+    ) -> Answer<'a, Result<Option<Vec<u8>>, HostError>> {
+        Box::pin(async move {
+            let most = most.min(MAX_FILE_END_BYTES);
+            let count = most.to_string();
+            let mut words = vec![count.as_str()];
+            words.extend(file.names().iter().map(String::as_str));
+            // Held to what was asked for here too, whatever the host
+            // sends: a file may grow while it is read, and a host is not
+            // taken at its word.
+            let taken = Most::Start(usize::try_from(most).unwrap_or(usize::MAX));
+            match self.side_within(READ_END, &words, None, taken).await {
+                Ok(end) => Ok(Some(end)),
+                Err(HostError::Failed(NOT_THERE)) => Ok(None),
+                Err(HostError::Failed(code)) if host_lacks(code) => {
+                    Err(HostError::NotSupported("read files"))
+                }
+                Err(other) => Err(other),
+            }
+        })
+    }
+}
+
+/// Whether a script of Mimir's ended the way it does on a host that lacks
+/// a program it needs: with its own code for that, or with the code of a
+/// shell that did not find or could not start the program.
+fn host_lacks(code: i32) -> bool {
+    code == LACKING || NOT_STARTED.contains(&code)
+}
+
+/// The files of a directory as [`LIST_FILES`] printed them on a host. The
+/// listing is data from a host: a line that is not of the form of the
+/// script is left out, and so is a name that is not plain. At most
+/// [`MAX_LISTED_FILES`], and of a listing that is too long only the lines
+/// that arrived whole.
+fn listed_files(listed: &[u8]) -> Vec<FileInfo> {
+    let text = listing(listed);
+    // Not `lines`: that takes a carriage return at the end of a line away,
+    // and with it a part of a name.
+    text.split('\n')
+        .filter_map(listed_file)
+        .take(MAX_LISTED_FILES)
+        .collect()
+}
+
+/// One line of such a listing: the time of change in seconds, the size,
+/// and the name between `./` and `/`.
+fn listed_file(line: &str) -> Option<FileInfo> {
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let mut parts = line.splitn(3, ' ');
+    let (changed, size, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let seconds: u64 = match changed.strip_prefix('-') {
+        // Before the epoch: as on this machine, the epoch.
+        Some(before) if digits(before) => 0,
+        _ if digits(changed) => changed.parse().ok()?,
+        _ => return None,
+    };
+    if !digits(size) {
+        return None;
+    }
+    let size: u64 = size.parse().ok()?;
+    let name = name.strip_prefix("./")?.strip_suffix('/')?;
+    plain_name(name).then(|| FileInfo {
+        name: name.to_owned(),
+        modified_ms: seconds.saturating_mul(1000),
+        size,
+    })
 }
 
 fn invalid(message: impl Into<String>) -> HostError {
@@ -1515,6 +1780,116 @@ mod tests {
             "3.4",
         ] {
             assert!(!tmux_keeps_sessions(unreadable), "{unreadable}");
+        }
+    }
+
+    #[test]
+    fn the_listing_of_a_host_is_read_as_data_and_only_whole_plain_lines_count() {
+        let file = |name: &str, modified_ms: u64, size: u64| FileInfo {
+            name: name.to_owned(),
+            modified_ms,
+            size,
+        };
+        let listed = [
+            "1700000000 5 ./one.jsonl/",
+            // A name may start with a dash or a dot.
+            "1700000060 0 ./-dash/",
+            "1700000120 1 ./.hidden/",
+            // A time before the epoch is the epoch, a time beyond what
+            // can be counted in milliseconds is the last one.
+            "-5 3 ./before-the-epoch/",
+            "18446744073709551615 1 ./far/",
+            // A name that is not plain is left out.
+            "1700000000 1 ./not plain/",
+            "1700000000 1 ./é/",
+            "1700000000 1 ./$HOME/",
+            "1700000000 1 ./../",
+            "1700000000 1 ./a/b/",
+            "1700000000 1 ./cr\r/",
+            // A name with a line break in it makes two lines, and neither
+            // is a whole one.
+            "1700000000 1 ./line",
+            "break.jsonl/",
+            // What is not of the form of the script is left out.
+            "1700000000 1 no-dot-slash/",
+            "1700000000 1 ./no-slash-at-the-end",
+            "1700000000 ./no-size/",
+            "x 1 ./no-time/",
+            "1700000000 y ./no-size-either/",
+            "+1700000000 1 ./signed/",
+            "1700000000 +1 ./signed-size/",
+            "1700000000 99999999999999999999 ./too-large/",
+            "1700000000  1 ./two-blanks/",
+            "",
+            "total 12",
+        ]
+        .join("\n");
+
+        assert_eq!(
+            listed_files(listed.as_bytes()),
+            [
+                file("one.jsonl", 1_700_000_000_000, 5),
+                file("-dash", 1_700_000_060_000, 0),
+                file(".hidden", 1_700_000_120_000, 1),
+                file("before-the-epoch", 0, 3),
+                file("far", u64::MAX, 1),
+            ]
+        );
+        assert!(listed_files(b"").is_empty());
+        // Bytes that are no text do not make it fail.
+        assert!(listed_files(b"1700000000 1 ./\xff/\n\xff\xfe").is_empty());
+    }
+
+    #[test]
+    fn a_host_lists_no_more_files_than_the_most() {
+        let listed: String = (0..MAX_LISTED_FILES + 5)
+            .map(|number| format!("1700000000 1 ./{number}.jsonl/\n"))
+            .collect();
+
+        let files = listed_files(listed.as_bytes());
+
+        assert_eq!(files.len(), MAX_LISTED_FILES);
+        assert_eq!(files[0].name, "0.jsonl");
+    }
+
+    #[test]
+    fn the_names_of_a_path_reach_the_host_as_words_and_never_as_script() {
+        // The scripts are fixed: nothing of a path is ever part of them.
+        // A name is a word of its own on the line for the host, quoted,
+        // and the scripts put `./` before it wherever a program sees it.
+        let line = remote_command(READ_END, &["100", ".claude", "-srv-work", "a.jsonl"]).unwrap();
+        assert!(
+            line.ends_with(" mimir '100' '.claude' '-srv-work' 'a.jsonl'"),
+            "{line}"
+        );
+        for script in [LIST_FILES, READ_END] {
+            // Every use of a name in a test or a program has `./` before
+            // it, so that a dash at its start is no option.
+            assert!(!script.contains(" \"$name\"") && !script.contains(" \"$1\""));
+            assert!(script.contains("./$"), "{script}");
+        }
+        // Each script is one word for the login shell of the host, which
+        // may be any shell: no line break and no exclamation mark in it.
+        for script in [
+            INSTALLED,
+            FIRST_PROCESS,
+            PROCESSES,
+            WORKING_DIRECTORY,
+            LIST_FILES,
+            READ_END,
+        ] {
+            assert!(!script.contains(['\n', '!']), "{script}");
+        }
+    }
+
+    #[test]
+    fn only_a_code_that_says_so_means_that_the_host_lacks_a_program() {
+        for lacking in [LACKING, 126, 127] {
+            assert!(host_lacks(lacking), "{lacking}");
+        }
+        // Not found there, a failure of the program, a failure of `ssh`.
+        for other in [0, 1, 2, NOT_THERE, 125, SSH_FAILED, -1] {
+            assert!(!host_lacks(other), "{other}");
         }
     }
 

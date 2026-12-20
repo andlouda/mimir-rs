@@ -5,6 +5,8 @@ use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use mimir_proto::Exit;
@@ -127,6 +129,21 @@ const DRAIN_IDLE: Duration = Duration::from_millis(50);
 const DRAIN_LIMIT: usize = 1 << 20;
 /// How long a program gets to end after the hangup before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
+/// What stands where the number of a program stood once the program has
+/// ended. No process ever has this number.
+const NO_PROCESS: u32 = 0;
+
+/// The number of a program in a terminal, for as long as the program runs.
+#[derive(Debug, Clone)]
+pub struct ProcessNumber(Arc<AtomicU32>);
+
+impl ProcessNumber {
+    /// The number now; `None` once the program has ended.
+    pub fn now(&self) -> Option<u32> {
+        let number = self.0.load(Ordering::SeqCst);
+        (number != NO_PROCESS).then_some(number)
+    }
+}
 
 /// A running program in a PTY.
 ///
@@ -135,6 +152,9 @@ const HANGUP_GRACE: Duration = Duration::from_secs(2);
 pub struct Pty {
     input: mpsc::Sender<Vec<u8>>,
     size: watch::Sender<PtySize>,
+    /// The number of the program for as long as it runs; `None` if nobody
+    /// is to learn it (`without_process_id`).
+    process: Option<Arc<AtomicU32>>,
 }
 
 impl Pty {
@@ -171,6 +191,9 @@ impl Pty {
             program: command.program.to_string_lossy().into_owned(),
             source,
         })?;
+        // Known from the start and forgotten at the end: the system gives
+        // the number of a program that has ended to another process.
+        let process = Arc::new(AtomicU32::new(child.id().unwrap_or(NO_PROCESS)));
 
         let (reader, writer) = pty.into_split();
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
@@ -180,6 +203,7 @@ impl Pty {
             reader,
             writer,
             child,
+            process: Arc::clone(&process),
             input: input_receiver,
             size: size_receiver,
             events,
@@ -188,9 +212,41 @@ impl Pty {
             Self {
                 input,
                 size: size_sender,
+                process: Some(process),
             },
             events_receiver,
         ))
+    }
+
+    /// The number the system gave the program. `None` once the program has
+    /// ended, because the system may give the number to another process
+    /// then, and for a program whose number was forgotten
+    /// ([`Self::without_process_id`]).
+    ///
+    /// A number that was read is the program's only while the program
+    /// runs: whoever asks the system about it later has to be ready for
+    /// another process behind it, or for none.
+    pub fn process_id(&self) -> Option<u32> {
+        let number = self.process.as_ref()?.load(Ordering::SeqCst);
+        (number != NO_PROCESS).then_some(number)
+    }
+
+    /// A way to ask for the number of the program later, when the terminal
+    /// itself has been handed on: it says `None` from the moment the
+    /// program has ended. `None` for a program whose number was forgotten.
+    pub fn process(&self) -> Option<ProcessNumber> {
+        self.process
+            .as_ref()
+            .map(|number| ProcessNumber(Arc::clone(number)))
+    }
+
+    /// Forgets the number of the program. For a program that only carries
+    /// one on another machine (`ssh`): its own number says nothing about
+    /// what runs there, and nobody may take it for a process of that
+    /// machine.
+    pub fn without_process_id(mut self) -> Self {
+        self.process = None;
+        self
     }
 
     /// Sends input to the program. Waits while the program is not reading
@@ -228,6 +284,8 @@ struct Session {
     reader: OwnedReadPty,
     writer: OwnedWritePty,
     child: Child,
+    /// The number of the program, taken away when the program has ended.
+    process: Arc<AtomicU32>,
     input: mpsc::Receiver<Vec<u8>>,
     size: watch::Receiver<PtySize>,
     events: mpsc::Sender<PtyEvent>,
@@ -246,6 +304,7 @@ async fn run(session: Session) {
         mut reader,
         mut writer,
         mut child,
+        process,
         mut input,
         mut size,
         events,
@@ -264,7 +323,12 @@ async fn run(session: Session) {
         // was sent after it, and input gets through while output floods.
         tokio::select! {
             biased;
-            status = child.wait() => break End::Exited(status),
+            status = child.wait() => {
+                // From here on the number may be another process's: it is
+                // taken away before anything else is done or said.
+                process.store(NO_PROCESS, Ordering::SeqCst);
+                break End::Exited(status);
+            }
             changed = size.changed() => match changed {
                 Ok(()) => {
                     let new_size = *size.borrow_and_update();
@@ -342,6 +406,8 @@ async fn run(session: Session) {
             }
         }
     };
+    // Also for a program that was closed: it has ended by now.
+    process.store(NO_PROCESS, Ordering::SeqCst);
     let exit = match status {
         Ok(status) => match (status.code(), status.signal()) {
             (Some(code), _) => Exit::Code(code),

@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 argon2.workspace = true
 chacha20poly1305.workspace = true
+mimir-agents.workspace = true
 mimir-proto.workspace = true
 mimir-term.workspace = true
 pty-process.workspace = true

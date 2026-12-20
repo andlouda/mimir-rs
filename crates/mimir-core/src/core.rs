@@ -11,11 +11,12 @@ use mimir_proto::{ErrorCode, Event, Exit, HostCapabilities, PaneId, Request, Res
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::agent;
 use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::profiles::Profiles;
-use crate::pty::{Kept, PtyEvent, PtySize};
+use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use mimir_proto::ssh::{SshProfile, SshShell};
@@ -157,6 +158,12 @@ impl Core {
             options.tmux.clone(),
             options.environment.clone(),
         );
+        // With the home of the user the host can read below it: the
+        // sessions of agents are kept there.
+        let host = match &options.home {
+            Some(home) => host.home(home.clone()),
+            None => host,
+        };
         Self::start_on(options, Arc::new(host))
     }
 
@@ -182,6 +189,8 @@ impl Core {
             host,
             events,
             panes: HashMap::new(),
+            remote_sessions: HashMap::new(),
+            processes: HashMap::new(),
             sessions: HashMap::new(),
             next_pane: 1,
         };
@@ -271,6 +280,12 @@ struct State {
     panes: HashMap<PaneId, PaneHandle>,
     /// The tmux sessions that panes of this core show, by pane.
     sessions: HashMap<PaneId, String>,
+    /// The session on its host that the pane of an SSH profile was opened
+    /// for, by pane. Whether the host keeps it is the host's to say.
+    remote_sessions: HashMap<PaneId, String>,
+    /// The program of every pane that the core started itself in a
+    /// terminal of its own, by pane.
+    processes: HashMap<PaneId, ProcessNumber>,
     next_pane: u64,
 }
 
@@ -340,6 +355,8 @@ impl State {
             }
             Request::ClosePane { pane } => {
                 self.sessions.remove(&pane);
+                self.remote_sessions.remove(&pane);
+                self.processes.remove(&pane);
                 self.pane_hosts.remove(&pane);
                 match self.panes.remove(&pane) {
                     Some(handle) => handle.close(Closing::End, reply),
@@ -662,6 +679,47 @@ impl State {
                 });
                 return;
             }
+            Request::Agent { pane, known } => {
+                if !self.panes.contains_key(&pane) {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                }
+                // The host of the pane, and where on it the first process
+                // of the pane is found. The host is asked beside the
+                // sessions; nothing here makes a connection.
+                let session = |sessions: &HashMap<PaneId, String>| {
+                    sessions.get(&pane).cloned().map(agent::Root::Session)
+                };
+                let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
+                    Some(host) => (
+                        Arc::clone(host) as Arc<dyn Host>,
+                        session(&self.remote_sessions),
+                    ),
+                    // On this machine: the session of the pane, or the
+                    // program the core started for it, while it runs.
+                    None => (
+                        Arc::clone(&self.host),
+                        session(&self.sessions).or_else(|| {
+                            let process = self.processes.get(&pane)?.now()?;
+                            Some(agent::Root::Process(process))
+                        }),
+                    ),
+                };
+                tokio::spawn(async move {
+                    let response = match root {
+                        Some(root) => agent::report(host.as_ref(), root, known).await,
+                        // A pane on a host without a session, or one whose
+                        // program has ended: Mimir cannot say what runs
+                        // below it.
+                        None => error(
+                            ErrorCode::Unavailable,
+                            "what runs in this pane cannot be told",
+                        ),
+                    };
+                    let _ = reply.send(response);
+                });
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -719,6 +777,7 @@ impl State {
 
     /// Gives a program that a host started a pane of its own.
     fn adopt(&mut self, opened: Session, columns: u16, rows: u16) -> PaneId {
+        let process = opened.process();
         let (backend, backend_events) = opened.into_parts();
         let options = TerminalOptions {
             scrollback: self.options.scrollback,
@@ -729,6 +788,9 @@ impl State {
         self.next_pane += 1;
         let handle = pane::start(pane, terminal, backend, backend_events, self.events.clone());
         self.panes.insert(pane, handle);
+        if let Some(process) = process {
+            self.processes.insert(pane, process);
+        }
         pane
     }
 
@@ -884,6 +946,7 @@ impl State {
             let opened = Session::new(Backend::Staged(staged), from_stages);
             let pane = self.adopt(opened, size.columns, size.rows);
             self.pane_hosts.insert(pane, Arc::clone(&host));
+            self.remote_sessions.insert(pane, session.clone());
             let plan = Plan {
                 own_settings: own_settings.clone(),
                 wants_session: true,
