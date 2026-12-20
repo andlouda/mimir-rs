@@ -34,9 +34,21 @@ pub struct Options {
     /// Test mode: the configuration file `ssh` reads in the place of the
     /// user's own, so that a test touches nothing of the user's SSH files.
     pub test_ssh_config: Option<PathBuf>,
+    /// Test mode: the program may talk to the hardware key that is plugged
+    /// in. Without it a run in test mode has no key.
+    pub test_hardware_key: bool,
 }
 
 impl Options {
+    /// Whether this run may talk to the hardware key that is plugged in.
+    ///
+    /// A hardware key counts wrong PINs and locks for good. A run that a
+    /// test drives therefore has no key to talk to, whatever is plugged
+    /// in, unless the test asks for the real one by a switch of its own.
+    pub fn reaches_hardware_key(&self) -> bool {
+        self.test_socket.is_none() || self.test_hardware_key
+    }
+
     /// What a test fixes about the window. The switches count in test mode
     /// only: without the socket of a test the window is the user's, opens
     /// as it was left and is remembered as it is. In test mode the window
@@ -106,6 +118,7 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
                 });
             }
             "--test-socket" => options.test_socket = Some(PathBuf::from(value_of(name)?)),
+            "--test-hardware-key" => options.test_hardware_key = true,
             "--test-ssh-config" => {
                 options.test_ssh_config = Some(PathBuf::from(value_of(name)?));
             }

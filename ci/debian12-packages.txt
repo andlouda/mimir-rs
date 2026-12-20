@@ -12,6 +12,7 @@ libxkbcommon-x11-dev
 libx11-xcb-dev
 libxcb1-dev
 libssl-dev
+libudev-dev
 fonts-dejavu-core
 tmux
 less

@@ -1,0 +1,284 @@
+//! The hardware key at a USB port: a FIDO2 key, spoken to over CTAP2.
+//!
+//! This is the one [`Authenticator`] that reaches a real device. It does as
+//! little as it can: it finds the one key that is plugged in, asks it one
+//! thing, and says what the key answered. Everything that keeps a key from
+//! being locked is in the [`Guard`](crate::hardware_key::Guard), which is
+//! the only caller; nothing here decides whether a PIN is sent, and nothing
+//! here sends one a second time.
+//!
+//! - **One call, one try.** Making a credential and asking for the answer
+//!   each hand the PIN to the key once (the library gets one PIN token for
+//!   the call). A call that fails is over: nothing is repeated.
+//! - **Asking for the tries costs none** and needs neither PIN nor touch.
+//! - **Nothing is printed.** The library can write to the terminal while it
+//!   waits for a touch; that is switched off. The window says "touch the
+//!   key".
+//! - **Nothing is kept.** The key is found anew for every call, so a key
+//!   that was unplugged and plugged in again, or another key, is simply the
+//!   key that is there now. No PIN, no token and no answer outlives a call.
+//!   (The library copies the PIN while it works; those copies are not
+//!   wiped by it. That is outside this module's hands.)
+//! - **What the key says is data.** Its refusals come back as text of the
+//!   library; they are read for the status code and passed on as one of
+//!   the known kinds, or as "other" with that text for the guard to clean.
+//!
+//! A vault is opened by a key through the extension `hmac-secret`: the key
+//! mixes a secret of the credential with the salt it is handed, and the 32
+//! bytes that come out are what a way into the vault is made of. The
+//! credential is not kept on the key (it is not "resident"): the vault
+//! keeps it and hands it back with every question.
+
+use ctap_hid_fido2::fidokey::get_assertion::Extension as AnswerExtension;
+use ctap_hid_fido2::fidokey::make_credential::Extension as CredentialExtension;
+use ctap_hid_fido2::fidokey::{GetAssertionArgsBuilder, MakeCredentialArgsBuilder};
+use ctap_hid_fido2::public_key_credential_user_entity::PublicKeyCredentialUserEntity;
+use ctap_hid_fido2::{Cfg, FidoKeyHid, FidoKeyHidFactory};
+
+use crate::hardware_key::{Authenticator, KeyError};
+use crate::secrets::Secret;
+
+/// What the credential is made for, as the key is told: every key answers
+/// only for the credential and the name it was made with.
+const USER_ID: &[u8] = b"mimir vault";
+/// The challenge of a new credential. Nothing here checks the attestation
+/// of a key (the vault trusts what opens it, not who made it), so the
+/// challenge has nothing to protect.
+const CHALLENGE: &[u8] = b"mimir vault: a new way in";
+
+/// The FIDO2 key that is plugged in.
+pub struct UsbKey {
+    settings: Cfg,
+}
+
+impl UsbKey {
+    pub fn new() -> Self {
+        let mut settings = Cfg::init();
+        // Nothing of the talk with the key goes to the terminal: no traces,
+        // and no line that asks for a touch.
+        settings.enable_log = false;
+        settings.enable_keep_alive_msg = false;
+        settings.keep_alive_msg = String::new();
+        Self { settings }
+    }
+
+    /// The key that is plugged in now.
+    fn key(&self) -> Result<FidoKeyHid, KeyError> {
+        FidoKeyHidFactory::create(&self.settings).map_err(|failure| refusal(&failure.to_string()))
+    }
+}
+
+impl Default for UsbKey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Authenticator for UsbKey {
+    fn pin_tries_left(&mut self) -> Result<u32, KeyError> {
+        let left = self
+            .key()?
+            .get_pin_retries()
+            .map_err(|failure| refusal(&failure.to_string()))?;
+        // A count that is no count is not passed on as zero: zero would
+        // mean "locked".
+        u32::try_from(left).map_err(|_| KeyError::NotSupported)
+    }
+
+    fn make_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Vec<u8>, KeyError> {
+        let pin = pin_text(pin)?;
+        let key = self.key()?;
+        let user = PublicKeyCredentialUserEntity::new(Some(USER_ID), Some(name), Some(name));
+        let wanted = MakeCredentialArgsBuilder::new(relying_party, CHALLENGE)
+            .pin(pin)
+            .user_entity(&user)
+            .extensions(&[CredentialExtension::HmacSecret(Some(true))])
+            .build();
+        let made = key
+            .make_credential_with_args(&wanted)
+            .map_err(|failure| refusal(&failure.to_string()))?;
+        // A key that made a credential without the extension cannot open a
+        // vault with it.
+        let answers = made
+            .extensions
+            .iter()
+            .any(|extension| matches!(extension, CredentialExtension::HmacSecret(Some(true))));
+        let credential = made.credential_descriptor.id;
+        if !answers || credential.is_empty() {
+            return Err(KeyError::NotSupported);
+        }
+        Ok(credential)
+    }
+
+    fn answer(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        credential: &[u8],
+        salt: &[u8; 32],
+    ) -> Result<Secret, KeyError> {
+        let pin = pin_text(pin)?;
+        let key = self.key()?;
+        let asked = GetAssertionArgsBuilder::new(relying_party, salt)
+            .pin(pin)
+            .credential_id(credential)
+            .extensions(&[AnswerExtension::HmacSecret(Some(*salt))])
+            .build();
+        let answers = key
+            .get_assertion_with_args(&asked)
+            .map_err(|failure| refusal(&failure.to_string()))?;
+        // The answer of the one credential that was named.
+        let mut found = answers
+            .into_iter()
+            .flat_map(|answer| answer.extensions)
+            .filter_map(|extension| match extension {
+                AnswerExtension::HmacSecret(Some(output)) => Some(output),
+                _ => None,
+            });
+        match (found.next(), found.next()) {
+            (Some(output), None) => Ok(Secret::new(output.to_vec())),
+            _ => Err(KeyError::NotSupported),
+        }
+    }
+}
+
+/// The PIN as the text the key is handed. The guard lets only text
+/// through; a PIN that is none is refused here once more, without a word
+/// to the key.
+fn pin_text(pin: &Secret) -> Result<&str, KeyError> {
+    std::str::from_utf8(pin.expose()).map_err(|_| KeyError::Other("the PIN is no text".to_owned()))
+}
+
+/// What a failure of the library means. The library says what the key
+/// answered in words that start with the status code of CTAP2
+/// (`response_status err = 0x31 …`), and has words of its own for a key
+/// that is not there.
+pub(crate) fn refusal(words: &str) -> KeyError {
+    if let Some(status) = status_in(words) {
+        return match status {
+            // The PIN was wrong: one try is gone.
+            0x31 => KeyError::WrongPin,
+            // No tries are left.
+            0x32 => KeyError::Locked,
+            // Three wrong PINs in a row: no PIN until it is plugged in
+            // again.
+            0x34 => KeyError::NeedsReplug,
+            // Nobody touched the key in time, or the wait was broken off.
+            0x2D | 0x2F | 0x3A => KeyError::NotTouched,
+            // The key has no PIN, or cannot do what was asked of it.
+            0x01 | 0x16 | 0x26 | 0x2B | 0x2C | 0x35 | 0x3E => KeyError::NotSupported,
+            _ => KeyError::Other(words.to_owned()),
+        };
+    }
+    if words.contains("FIDO device not found") || words.contains("Failed to open device") {
+        return KeyError::NoKey;
+    }
+    KeyError::Other(words.to_owned())
+}
+
+/// The status code in the library's words for an answer of the key.
+fn status_in(words: &str) -> Option<u8> {
+    let after = words.split("response_status err = 0x").nth(1)?;
+    let digits: String = after.chars().take_while(char::is_ascii_hexdigit).collect();
+    // One or two digits: the library writes codes it has no words for
+    // without a leading zero.
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
+    u8::from_str_radix(&digits, 16).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Nothing here talks to a key: these are the words of the library, as
+    // its source writes them, and what they are read as.
+
+    #[test]
+    fn what_the_key_answers_is_read_by_its_status_code() {
+        let said = |status: &str| refusal(&format!("response_status err = {status}"));
+        assert_eq!(
+            said("0x31 CTAP2_ERR_PIN_INVALID   PIN Invalid."),
+            KeyError::WrongPin
+        );
+        assert_eq!(
+            said("0x32 CTAP2_ERR_PIN_BLOCKED PIN Blocked."),
+            KeyError::Locked
+        );
+        assert_eq!(
+            said("0x34 CTAP2_ERR_PIN_AUTH_BLOCKED PIN authentication, pinAuth, blocked."),
+            KeyError::NeedsReplug
+        );
+        for not_touched in [
+            "0x2F CTAP2_ERR_USER_ACTION_TIMEOUT   Timeout waiting for user interaction.",
+            "0x3A CTAP2_ERR_ACTION_TIMEOUT The current operation has timed out.",
+            "0x2D CTAP2_ERR_KEEPALIVE_CANCEL  Pending keep alive was cancelled.",
+        ] {
+            assert_eq!(said(not_touched), KeyError::NotTouched, "{not_touched}");
+        }
+        for cannot in [
+            "0x35 CTAP2_ERR_PIN_NOT_SET No PIN has been set.",
+            "0x16 CTAP2_ERR_UNSUPPORTED_EXTENSION Unsupported extension.",
+            "0x2B CTAP2_ERR_UNSUPPORTED_OPTION Unsupported option.",
+            "0x01 CTAP1_ERR_INVALID_COMMAND The command is not a valid CTAP command.",
+        ] {
+            assert_eq!(said(cannot), KeyError::NotSupported, "{cannot}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_only_looks_like_a_wrong_pin_is_not_one() {
+        // A wrong PIN costs a try, and the guard counts it. Only the key's
+        // own code for it is read as one: not a code that merely contains
+        // it, not the pinAuth that did not verify, and not the word in a
+        // text.
+        for words in [
+            "response_status err = 0x33 CTAP2_ERR_PIN_AUTH_INVALID PIN authentication failed.",
+            "response_status err = 0x131",
+            "response_status err = 0x3",
+            "response_status err = 31",
+            "CTAP2_ERR_PIN_INVALID",
+            "PIN Invalid.",
+            "",
+        ] {
+            assert!(
+                matches!(refusal(words), KeyError::Other(_)),
+                "{words:?} read as {:?}",
+                refusal(words)
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_not_there_is_no_key_and_two_keys_are_something_else() {
+        assert_eq!(refusal("FIDO device not found."), KeyError::NoKey);
+        assert_eq!(refusal("Failed to open device."), KeyError::NoKey);
+        // With two keys plugged in, Mimir does not choose one.
+        assert!(matches!(
+            refusal("Multiple FIDO devices found."),
+            KeyError::Other(_)
+        ));
+    }
+
+    #[test]
+    fn a_code_the_library_has_no_words_for_is_passed_on_as_it_is() {
+        match refusal("response_status err = 0xF2") {
+            KeyError::Other(words) => assert!(words.contains("0xF2")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pin_that_is_no_text_reaches_no_key() {
+        let pin = Secret::new(vec![0xff, 0xfe, 0x31, 0x32]);
+        assert!(matches!(pin_text(&pin), Err(KeyError::Other(_))));
+        let pin = Secret::new(b"not-a-real-pin".to_vec());
+        assert_eq!(pin_text(&pin).ok(), Some("not-a-real-pin"));
+    }
+}

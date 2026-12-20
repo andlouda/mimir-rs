@@ -44,6 +44,9 @@ tempfile = "=3.27.0"
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
 zeroize = { version = "=1.9.2", features = ["derive"] }
+# Talks to a FIDO2 key at a USB port (the hardware key of the vault). Needs
+# libudev-dev to build.
+ctap-hid-fido2 = "=3.6.1"
 # Texts of the user interface in German and English.
 rust-i18n = "=4.2.4"
 

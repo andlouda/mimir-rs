@@ -18,5 +18,6 @@ pub mod ssh;
 pub mod ssh_profile;
 pub mod store;
 pub mod tmux;
+pub mod usb_key;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};

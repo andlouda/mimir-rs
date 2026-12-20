@@ -15,6 +15,7 @@ use gpui::{
 use gpui_platform::application;
 use mimir_core::access::AccessSettings;
 use mimir_core::control::{ControlServer, Handler};
+use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::control::Levels;
 use mimir_proto::{
@@ -120,6 +121,11 @@ fn main() -> ExitCode {
         .map(|config| config.join("mimir").join("ssh_profiles.json"));
     // The vault of secrets: beside the entries, never among them.
     core_options.vault = vault_path(variable);
+    // The hardware key at a USB port, as a way into the vault. A run that
+    // a test drives gets none unless the test asks for it.
+    if options.reaches_hardware_key() {
+        core_options.hardware_key = Some(Box::new(UsbKey::new()));
+    }
     if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
         ssh.config = Some(config.clone());
     }

@@ -93,7 +93,7 @@ sha2 = "=0.11.3"
 | Aufgabe | Kandidaten | Wann | Stand |
 | --- | --- | --- | --- |
 | Panels und Andocken | `gpui-component` 1.0.0 oder eigener Code | M1 (Splits), M3 (Agent-Panel) | Version 1.0.0 verlangt genau `gpui = "=0.3.0"` von crates.io, also ohne Git-Abhängigkeit. Für Markdown mit Textauswahl wird sie nicht gebraucht (Probe 3). Ihre eingebauten Texte gibt es nicht auf Deutsch. |
-| FIDO2 | `ctap-hid-fido2` 3.6.1 | M2 | Braucht über `hidapi` 2.6.7 beim Bauen `libudev-dev` (Build-Skript sucht `libudev`). Frage an den Nutzer in `BLOCKED.md`. |
+| FIDO2 | `ctap-hid-fido2` 3.6.1 | M2 | In Gebrauch seit dem 20. Dezember 2026 (`mimir_core::usb_key`). Braucht über `hidapi` 2.6.7 beim Bauen `libudev-dev` (auf dem Pi installiert, in `ci/debian12-packages.txt` eingetragen). PIN-Protokoll 1; je Vorgang ein PIN-Token, also ein PIN-Versuch. Die Bibliothek meldet Ablehnungen als Text mit dem Statuscode von CTAP2; Mimir liest den Code. Sie kopiert die PIN beim Arbeiten und überschreibt die Kopien nicht. |
 | Telemetrie-Empfänger (OTLP über HTTP) | `hyper` | M4 |  |
 | Startschalter | ohne Crate, solange es wenige sind | M1 |  |
 | Syntaxhervorhebung in Codeblöcken | offen | M3 | Die Spezifikation nennt sie nicht. Frage an den Nutzer in `BLOCKED.md`. |

@@ -477,3 +477,35 @@ fn a_test_can_give_ssh_a_configuration_of_its_own() {
         Err("--test-ssh-config".to_owned())
     );
 }
+
+#[test]
+fn a_run_that_a_test_drives_does_not_reach_the_hardware_key_unless_the_test_says_so() {
+    // A hardware key counts wrong PINs and locks for good. A test that
+    // drives the program must never spend a try of a key that happens to
+    // be plugged in: in test mode the program has no key to talk to, unless
+    // the test asks for the real one by a switch of its own.
+    let options = |list: &[&str]| match arguments(list) {
+        Ok(Command::Run(options)) => options,
+        other => panic!("{other:?}"),
+    };
+    // As the user starts it.
+    assert!(options(&[]).reaches_hardware_key());
+    // As a test starts it.
+    let driven = options(&["--test-socket", "/tmp/mimir-test.sock"]);
+    assert!(!driven.test_hardware_key);
+    assert!(!driven.reaches_hardware_key());
+    // As a test starts it that is about the key itself.
+    let about_the_key = options(&[
+        "--test-socket",
+        "/tmp/mimir-test.sock",
+        "--test-hardware-key",
+    ]);
+    assert!(about_the_key.test_hardware_key);
+    assert!(about_the_key.reaches_hardware_key());
+    // The switch takes no value, and without test mode it changes nothing.
+    assert!(options(&["--test-hardware-key"]).reaches_hardware_key());
+    assert_eq!(
+        arguments(&["--test-hardware-key", "--version"]),
+        Ok(Command::Version)
+    );
+}
