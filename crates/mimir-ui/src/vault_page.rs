@@ -231,9 +231,11 @@ const FIELD_WIDTH: f32 = INDENT * 24.;
 /// How wide a sentence gets at most where it stands in the main part: about
 /// 70 characters.
 const PROSE_WIDTH: f32 = INDENT * 32.;
-/// The column with the profile a secret belongs to: 36 cells. A longer
-/// name takes another line.
-const PROFILE_COLUMN: f32 = INDENT * 18.;
+/// The column with the profile a secret belongs to: 24 cells. A longer
+/// name takes another line. No wider, so that a row with its question
+/// still has room on one line in a narrow window, in German too, where
+/// the question is the longer one.
+const PROFILE_COLUMN: f32 = INDENT * 12.;
 /// The column that says which secret of the profile it is: 16 cells.
 const SECRET_COLUMN: f32 = INDENT * 8.;
 /// The bar beside a field that has a problem.
@@ -1716,13 +1718,25 @@ fn action_width(label: &str) -> f32 {
 /// can stand there, in steps of [`INDENT`]. So a row is the same row while
 /// it asks, and nothing below it moves.
 fn actions_width() -> f32 {
+    actions_width_in(&rust_i18n::locale())
+}
+
+/// The same for the words of a language.
+fn actions_width_in(locale: &str) -> f32 {
     // The words with the room behind them, the two answers, and the gaps
     // between the three.
-    let question = cells(&t!("vault.delete_question")) as f32 * CELL
-        + action_width(&t!("vault.delete"))
-        + action_width(&t!("vault.keep"))
+    let question = cells(&crate::text("vault.delete_question", locale)) as f32 * CELL
+        + action_width(&crate::text("vault.delete", locale))
+        + action_width(&crate::text("vault.keep", locale))
         + 3. * PAD_SMALL;
     INDENT * (question / INDENT).ceil()
+}
+
+/// How wide a row of the list is in a language: its two columns, the room
+/// it keeps for its action, and the gaps between the three. A main part
+/// that is narrower puts the action on a line of its own.
+pub fn row_width(locale: &str) -> f32 {
+    PROFILE_COLUMN + SECRET_COLUMN + actions_width_in(locale) + 2. * PAD
 }
 
 /// A part of the main part that lies directly in it: as wide as the main

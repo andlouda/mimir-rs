@@ -573,6 +573,22 @@ fn every_text_of_the_page_exists_in_german_and_english() {
 }
 
 #[test]
+fn a_row_of_the_list_has_room_on_one_line_in_a_narrow_window_in_both_languages() {
+    use mimir_ui::theme::{PAD, SIDEBAR_WIDTH};
+    // The narrow window the pages are looked at in, with the sidebar at
+    // the width it starts with: what is left for a row of the list.
+    let room = 1000. - SIDEBAR_WIDTH - 2. * PAD;
+    for locale in ["en", "de"] {
+        // The row with its question, which is the widest it gets: the
+        // action must not go to a line of its own for want of room.
+        let row = vault_page::row_width(locale);
+        assert!(row <= room, "{locale}: {row} in {room}");
+    }
+    // The question is what the room is kept for: it is the wider thing.
+    assert!(vault_page::row_width("de") > vault_page::row_width("en"));
+}
+
+#[test]
 fn the_texts_say_what_the_page_does_in_both_languages() {
     assert_eq!(mimir_ui::text("vault.title", "en"), "Vault");
     assert_eq!(mimir_ui::text("vault.title", "de"), "Tresor");
