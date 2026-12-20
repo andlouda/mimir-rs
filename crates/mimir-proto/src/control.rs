@@ -163,12 +163,21 @@ pub enum Tool {
     /// machine: the user confirms it every time. What `ssh` asks on the
     /// way is asked in the pane and answered by the user there.
     ConnectProfile { profile: String },
+    /// Returns the sessions on the host of a profile that run without a
+    /// pane, if the host can be asked.
+    ListHostSessions { profile: String },
+    /// Opens a pane for a session on the host of a profile that has
+    /// none. That reaches the host: the user confirms it every time.
+    OpenHostSession { profile: String, session: String },
+    /// Ends a session on the host of a profile, and the program in it.
+    /// The user confirms it every time.
+    EndHostSession { profile: String, session: String },
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 12] = [
+    pub const NAMES: [&'static str; 15] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -181,6 +190,9 @@ impl Tool {
         "close_pane",
         "list_profiles",
         "connect_profile",
+        "list_host_sessions",
+        "open_host_session",
+        "end_host_session",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -198,6 +210,9 @@ impl Tool {
             Tool::ClosePane { .. } => "close_pane",
             Tool::ListProfiles {} => "list_profiles",
             Tool::ConnectProfile { .. } => "connect_profile",
+            Tool::ListHostSessions { .. } => "list_host_sessions",
+            Tool::OpenHostSession { .. } => "open_host_session",
+            Tool::EndHostSession { .. } => "end_host_session",
         }
     }
 
@@ -210,7 +225,10 @@ impl Tool {
     /// or end something just as Enter does.
     pub fn level(&self) -> Level {
         match self {
-            Tool::ListPanes {} | Tool::ReadPane { .. } | Tool::ListProfiles {} => Level::Read,
+            Tool::ListPanes {}
+            | Tool::ReadPane { .. }
+            | Tool::ListProfiles {}
+            | Tool::ListHostSessions { .. } => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -218,9 +236,11 @@ impl Tool {
             | Tool::ZoomPane { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
-            Tool::SendEnter { .. } | Tool::ClosePane { .. } | Tool::ConnectProfile { .. } => {
-                Level::Run
-            }
+            Tool::SendEnter { .. }
+            | Tool::ClosePane { .. }
+            | Tool::ConnectProfile { .. }
+            | Tool::OpenHostSession { .. }
+            | Tool::EndHostSession { .. } => Level::Run,
         }
     }
 
@@ -229,7 +249,12 @@ impl Tool {
     /// pane is isolated.
     pub fn pane(&self) -> Option<u64> {
         match self {
-            Tool::ListPanes {} | Tool::ListProfiles {} | Tool::ConnectProfile { .. } => None,
+            Tool::ListPanes {}
+            | Tool::ListProfiles {}
+            | Tool::ConnectProfile { .. }
+            | Tool::ListHostSessions { .. }
+            | Tool::OpenHostSession { .. }
+            | Tool::EndHostSession { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -349,9 +374,17 @@ pub enum ServerMessage {
         text: String,
         complete: bool,
     },
-    /// The answer to `Tool::OpenPane` and to `Tool::ConnectProfile`: the
-    /// new pane.
+    /// The answer to `Tool::OpenPane`, `Tool::ConnectProfile` and
+    /// `Tool::OpenHostSession`: the new pane.
     Opened { id: u64, pane: u64 },
+    /// The answer to `Tool::ListHostSessions`: the names of the sessions
+    /// that run without a pane. `connected` is false if there is no
+    /// connection to the host to ask over; then nothing is known.
+    HostSessions {
+        id: u64,
+        connected: bool,
+        sessions: Vec<String>,
+    },
     /// The answer to `Tool::ListProfiles`.
     Profiles { id: u64, profiles: Vec<ProfileInfo> },
     /// The call was not carried out. `id` is missing only where no call

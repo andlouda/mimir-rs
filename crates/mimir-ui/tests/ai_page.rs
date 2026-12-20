@@ -362,7 +362,12 @@ fn each_level_names_the_tools_it_covers() {
     };
     assert_eq!(
         names(Level::Read),
-        ["list_panes", "read_pane", "list_profiles"]
+        [
+            "list_panes",
+            "read_pane",
+            "list_profiles",
+            "list_host_sessions"
+        ]
     );
     assert_eq!(
         names(Level::Navigate),
@@ -381,11 +386,25 @@ fn each_level_names_the_tools_it_covers() {
     // machine and is asked about every time.
     assert_eq!(
         names(Level::Run),
-        ["send_enter", "close_pane", "connect_profile", "write_text"]
+        [
+            "send_enter",
+            "close_pane",
+            "connect_profile",
+            "open_host_session",
+            "end_host_session",
+            "write_text"
+        ]
     );
     let writing = level_tools(Level::Write);
     let running = level_tools(Level::Run);
-    let (plain, with_keys) = (&writing[0], &running[3]);
+    let (plain, with_keys) = (&writing[0], &running[5]);
+    // What ends a program on another machine says that it cannot be
+    // taken back.
+    assert!(
+        running[4].words.contains("cannot be taken back"),
+        "{:?}",
+        running[4]
+    );
     assert!(
         running[2].words.contains("another machine"),
         "{:?}",

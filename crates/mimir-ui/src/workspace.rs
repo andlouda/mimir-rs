@@ -101,6 +101,19 @@ actions!(
 
 const KEY_CONTEXT: &str = "Workspace";
 /// The size a pane is asked for before it has been laid out.
+/// What a client is told about a session it may not reach: the same for
+/// one that is not there, one a pane shows and one that is kept from
+/// clients, so that the three cannot be told apart.
+const NO_SESSION_WITHOUT_PANE: &str = "There is no such session without a pane.";
+
+/// A refusal for a call that names something that is not there.
+fn no_such(words: &str) -> Refusal {
+    Refusal {
+        code: RefusalCode::Invalid,
+        message: words.to_owned(),
+    }
+}
+
 const FIRST_COLUMNS: u16 = 80;
 const FIRST_ROWS: u16 = 24;
 // Colours become a theme with the settings.
@@ -2050,6 +2063,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.take_up_for(session, label, None, window, cx);
+    }
+
+    /// The same, for the user or for a client of the control interface:
+    /// `asked` is the client's call, which is answered with the new pane or
+    /// with why there is none.
+    fn take_up_for(
+        &mut self,
+        session: mimir_proto::HostSession,
+        label: String,
+        asked: Option<access::Answer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = session.session;
         let profile = session.profile.clone();
         let response = self.client.send(Request::OpenSshPane {
@@ -2073,6 +2100,13 @@ impl Workspace {
                             .saved
                             .as_ref()
                             .is_some_and(|saved| saved.isolated.contains(&name));
+                        if asked.is_some() {
+                            // The user sees that a client did this.
+                            this.note = Some(
+                                t!("notice.ai_opened_session", session = name, host = label)
+                                    .into_owned(),
+                            );
+                        }
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, profile);
                         this.wants_session.insert(pane);
@@ -2081,9 +2115,20 @@ impl Workspace {
                         if was_isolated {
                             this.set_isolated(pane, true, cx);
                         }
+                        // After the isolation is set: the gate does not
+                        // pass on the number of a pane that is isolated.
+                        if let Some(asked) = asked {
+                            let _ = asked.send(Ok(Carried::Opened { pane: pane.0 }));
+                        }
                         this.update_sidebar(cx);
                     }
                     Response::Error { message, .. } => {
+                        if let Some(asked) = asked {
+                            let _ = asked.send(Err(Refusal {
+                                code: RefusalCode::Busy,
+                                message: message.clone(),
+                            }));
+                        }
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                     }
                     _ => {}
@@ -2696,6 +2741,151 @@ impl Workspace {
                     this.notice =
                         Some(t!("notice.session_not_ended", reason = message).into_owned());
                 }
+                // Whatever came of it, the host says what is there now.
+                this.look_at_host(profile, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What the user calls a profile; nothing for one that is not there.
+    pub(crate) fn profile_name(&self, id: &str) -> String {
+        self.profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.label())
+            .unwrap_or_default()
+    }
+
+    /// Whether a client of the control interface may be told of a session
+    /// on a host, open a pane for it or end it: only one that runs
+    /// without a pane. A session a pane shows is that pane's and is
+    /// reached as a pane, with the rules of panes, or not at all if the
+    /// pane is isolated. A session whose pane was isolated in the last
+    /// run is kept from clients as well.
+    fn client_may_reach(&self, session: &str) -> bool {
+        !self.sessions.values().any(|shown| shown == session)
+            && !self.opening.contains(session)
+            && !self
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.isolated.iter().any(|kept| kept == session))
+    }
+
+    /// `Tool::ListHostSessions`: asks the host and tells the client the
+    /// sessions it may reach.
+    pub(crate) fn sessions_for_client(
+        &mut self,
+        profile: String,
+        asked: access::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.profiles.iter().any(|known| known.id == profile) {
+            let _ = asked.send(Err(no_such("There is no profile with this id.")));
+            return;
+        }
+        let response = self.client.send(Request::ListSessionsOnHost { profile });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, _| {
+                let answer = match response {
+                    Response::SessionsOnHost {
+                        connected,
+                        sessions,
+                    } => Ok(Carried::HostSessions {
+                        connected,
+                        sessions: sessions
+                            .into_iter()
+                            .filter(|session| this.client_may_reach(session))
+                            .collect(),
+                    }),
+                    Response::Error { message, .. } => Err(Refusal {
+                        code: RefusalCode::Busy,
+                        message,
+                    }),
+                    _ => Err(Refusal {
+                        code: RefusalCode::Busy,
+                        message: "The host did not say which sessions it has.".to_owned(),
+                    }),
+                };
+                let _ = asked.send(answer);
+            });
+        })
+        .detach();
+    }
+
+    /// `Tool::OpenHostSession`: a pane for a session that has none.
+    pub(crate) fn open_session_for_client(
+        &mut self,
+        profile: String,
+        session: String,
+        asked: access::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.profiles.iter().find(|known| known.id == profile);
+        let Some(label) = known.map(|known| known.label()) else {
+            let _ = asked.send(Err(no_such("There is no profile with this id.")));
+            return;
+        };
+        if !self.client_may_reach(&session) {
+            let _ = asked.send(Err(no_such(NO_SESSION_WITHOUT_PANE)));
+            return;
+        }
+        self.opening.insert(session.clone());
+        let left = mimir_proto::HostSession { profile, session };
+        self.take_up_for(left, label, Some(asked), window, cx);
+        self.update_sidebar(cx);
+    }
+
+    /// `Tool::EndHostSession`: ends a session that has no pane, and the
+    /// program in it.
+    pub(crate) fn end_session_for_client(
+        &mut self,
+        profile: String,
+        session: String,
+        asked: access::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.profiles.iter().find(|known| known.id == profile);
+        let Some(label) = known.map(|known| known.label()) else {
+            let _ = asked.send(Err(no_such("There is no profile with this id.")));
+            return;
+        };
+        if !self.client_may_reach(&session) {
+            let _ = asked.send(Err(no_such(NO_SESSION_WITHOUT_PANE)));
+            return;
+        }
+        let response = self.client.send(Request::EndHostSession {
+            profile: profile.clone(),
+            session: session.clone(),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let answer = match response {
+                    Response::Error { message, .. } => {
+                        this.notice = Some(
+                            t!("notice.session_not_ended", reason = message.clone()).into_owned(),
+                        );
+                        Err(Refusal {
+                            code: RefusalCode::Busy,
+                            message,
+                        })
+                    }
+                    _ => {
+                        // The user sees that a client did this.
+                        this.note = Some(
+                            t!("notice.ai_ended_session", session = session, host = label)
+                                .into_owned(),
+                        );
+                        Ok(Carried::Done)
+                    }
+                };
+                let _ = asked.send(answer);
                 // Whatever came of it, the host says what is there now.
                 this.look_at_host(profile, window, cx);
                 cx.notify();

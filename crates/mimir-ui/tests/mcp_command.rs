@@ -159,5 +159,5 @@ fn a_client_of_an_older_revision_is_served_too() {
         .as_array()
         .expect("a list of tools");
     assert_eq!(tools.len(), mimir_proto::control::Tool::NAMES.len());
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 15);
 }

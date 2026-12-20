@@ -27,6 +27,8 @@ const OPENED: u64 = 9;
 /// The id of the profile the window knows, and what the user calls it.
 const PROFILE: &str = "0123456789abcdef0123456789abcdef";
 const PROFILE_NAME: &str = "Build box";
+/// A session of that profile on its host, by the name Mimir gives such.
+const SESSION: &str = "mimir-01234567-0123456789ab";
 /// What the window says a pane shows.
 const SHOWN: &str = "shown-in-the-pane";
 /// What a client writes into a pane.
@@ -273,7 +275,13 @@ impl Executor for Window {
                 text: SHOWN.to_owned(),
                 complete: true,
             },
-            Tool::OpenPane { .. } | Tool::ConnectProfile { .. } => Carried::Opened { pane: OPENED },
+            Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
+                Carried::Opened { pane: OPENED }
+            }
+            Tool::ListHostSessions { .. } => Carried::HostSessions {
+                connected: true,
+                sessions: vec![SESSION.to_owned()],
+            },
             Tool::ListProfiles {} => Carried::Profiles(vec![ProfileInfo {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
@@ -464,6 +472,17 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::ConnectProfile {
             profile: PROFILE.to_owned(),
         },
+        Tool::ListHostSessions {
+            profile: PROFILE.to_owned(),
+        },
+        Tool::OpenHostSession {
+            profile: PROFILE.to_owned(),
+            session: SESSION.to_owned(),
+        },
+        Tool::EndHostSession {
+            profile: PROFILE.to_owned(),
+            session: SESSION.to_owned(),
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -482,8 +501,9 @@ fn the_calls_of_these_tests_cover_every_tool() {
     let mut on_a_pane: Vec<&str> = tools_on(1).iter().map(Tool::name).collect();
     on_a_pane.sort_unstable();
     on_a_pane.dedup();
-    // The two lists and the connection to a host name none.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 3);
+    // The lists, the connection to a host and the sessions there name
+    // none.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 6);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -1052,9 +1072,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
         );
     }
 
-    // Enter, closing a pane, text with a line break, and a connection to
-    // a host.
-    assert_eq!(expected.len(), 4);
+    // Enter, closing a pane, text with a line break, a connection to a
+    // host, and opening or ending a session there.
+    assert_eq!(expected.len(), 6);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -1860,4 +1880,130 @@ async fn the_log_says_to_which_profile_a_client_connected() {
     );
     assert!(of("list_profiles").iter().all(Option::is_none));
     assert!(!format!("{entries:?}").contains("etc/passwd"));
+}
+
+// The tools for sessions on a host.
+
+#[tokio::test]
+async fn the_sessions_on_a_host_are_listed_without_asking_the_user() {
+    let setup = setup(ALL);
+
+    let answer = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: PROFILE.to_owned(),
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(
+            &answer,
+            ServerMessage::HostSessions { connected: true, sessions, .. }
+                if sessions == &[SESSION.to_owned()]
+        ),
+        "{answer:?}"
+    );
+    let confirmed = setup
+        .window
+        .asked()
+        .iter()
+        .any(|asked| matches!(asked, Asked::Confirm(_)));
+    assert!(!confirmed);
+}
+
+#[tokio::test]
+async fn a_session_is_opened_or_ended_only_with_the_users_yes() {
+    let open = || Tool::OpenHostSession {
+        profile: PROFILE.to_owned(),
+        session: SESSION.to_owned(),
+    };
+    let end = || Tool::EndHostSession {
+        profile: PROFILE.to_owned(),
+        session: SESSION.to_owned(),
+    };
+    for tool in [open(), end()] {
+        let refusing = setup(ALL);
+        refusing.window.user_says(false);
+        let answer = call(&refusing, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed, "{tool:?}");
+        let carried = refusing
+            .window
+            .asked()
+            .iter()
+            .any(|asked| matches!(asked, Asked::CarryOut(_)));
+        assert!(!carried, "{tool:?}");
+    }
+
+    let agreeing = setup(ALL);
+    agreeing.window.user_says(true);
+    let opened = call(&agreeing, open()).await;
+    assert!(
+        matches!(opened, ServerMessage::Opened { pane: OPENED, .. }),
+        "{opened:?}"
+    );
+    let ended = call(&agreeing, end()).await;
+    assert!(matches!(ended, ServerMessage::Done { .. }), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_one_of_the_profile_goes_nowhere() {
+    // Another profile's session, a session of the user's own tmux, a name
+    // tmux would read as a target, a profile that is no id.
+    let cases = [
+        (PROFILE, "mimir-76543210-0123456789ab"),
+        (PROFILE, "main"),
+        (PROFILE, "mimir-01234567-0123456789ab:1.0"),
+        (PROFILE, ""),
+        ("Build box", SESSION),
+        ("", SESSION),
+    ];
+    for (profile, session) in cases {
+        for end in [false, true] {
+            let setup = setup(ALL);
+            setup.window.user_says(true);
+            let (profile, session) = (profile.to_owned(), session.to_owned());
+            let tool = if end {
+                Tool::EndHostSession { profile, session }
+            } else {
+                Tool::OpenHostSession { profile, session }
+            };
+            let answer = call(&setup, tool.clone()).await;
+            assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{tool:?}");
+            // Neither the user nor the window hears of it.
+            assert_eq!(setup.window.asked(), [], "{tool:?}");
+        }
+    }
+    let setup = setup(ALL);
+    let answer = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: "../../etc".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(refused(&answer).0, RefusalCode::Invalid);
+    assert_eq!(setup.window.asked(), []);
+}
+
+#[tokio::test]
+async fn names_that_cannot_be_sessions_of_the_profile_are_not_passed_on_as_such() {
+    let setup = setup(ALL);
+    // Whatever the window answers with: only sessions of the profile
+    // that was asked about reach the client.
+    setup.window.answers(Ok(Carried::HostSessions {
+        connected: true,
+        sessions: vec![SESSION.to_owned(), SHOWN.to_owned()],
+    }));
+
+    let answer = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: PROFILE.to_owned(),
+        },
+    )
+    .await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Busy);
+    assert!(!format!("{answer:?}").contains(SHOWN));
 }

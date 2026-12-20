@@ -160,6 +160,20 @@ impl Workspace {
                     .unwrap_or_default();
                 t!("question.connect", client = client, profile = name).into_owned()
             }
+            Tool::OpenHostSession { profile, session } => t!(
+                "question.open_session",
+                client = client,
+                session = session,
+                profile = self.profile_name(profile)
+            )
+            .into_owned(),
+            Tool::EndHostSession { profile, session } => t!(
+                "question.end_session",
+                client = client,
+                session = session,
+                profile = self.profile_name(profile)
+            )
+            .into_owned(),
             Tool::WriteText { text, .. } => {
                 let (keys, count) = visible_keys(text);
                 t!(
@@ -346,6 +360,15 @@ impl Workspace {
                 // As if the user had chosen the profile: the pane opens,
                 // and what `ssh` asks is asked in it.
                 self.connect_for(profile, Some(reply), window, cx);
+            }
+            Tool::ListHostSessions { profile } => {
+                self.sessions_for_client(profile, reply, window, cx);
+            }
+            Tool::OpenHostSession { profile, session } => {
+                self.open_session_for_client(profile, session, reply, window, cx);
+            }
+            Tool::EndHostSession { profile, session } => {
+                self.end_session_for_client(profile, session, reply, window, cx);
             }
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());

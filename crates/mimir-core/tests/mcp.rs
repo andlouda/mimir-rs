@@ -207,9 +207,14 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             text: SCREEN.into(),
             complete: true,
         },
-        Tool::OpenPane { .. } | Tool::ConnectProfile { .. } => {
+        Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
             ServerMessage::Opened { id, pane: 9 }
         }
+        Tool::ListHostSessions { .. } => ServerMessage::HostSessions {
+            id,
+            connected: true,
+            sessions: vec!["mimir-01234567-0123456789ab".into()],
+        },
         Tool::ListProfiles {} => ServerMessage::Profiles {
             id,
             profiles: vec![mimir_proto::control::ProfileInfo {
@@ -501,6 +506,35 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             json!({"profile": "0123456789abcdef0123456789abcdef"}),
             Tool::ConnectProfile {
                 profile: "0123456789abcdef0123456789abcdef".into(),
+            },
+        ),
+        (
+            "list_host_sessions",
+            json!({"profile": "0123456789abcdef0123456789abcdef"}),
+            Tool::ListHostSessions {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+            },
+        ),
+        (
+            "open_host_session",
+            json!({
+                "profile": "0123456789abcdef0123456789abcdef",
+                "session": "mimir-01234567-0123456789ab",
+            }),
+            Tool::OpenHostSession {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+                session: "mimir-01234567-0123456789ab".into(),
+            },
+        ),
+        (
+            "end_host_session",
+            json!({
+                "profile": "0123456789abcdef0123456789abcdef",
+                "session": "mimir-01234567-0123456789ab",
+            }),
+            Tool::EndHostSession {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+                session: "mimir-01234567-0123456789ab".into(),
             },
         ),
     ]
@@ -953,13 +987,20 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
             ],
             "{name}"
         );
-        let reads_only = matches!(*name, "list_panes" | "read_pane" | "list_profiles");
-        let destroys = matches!(*name, "send_enter" | "close_pane");
+        let reads_only = matches!(
+            *name,
+            "list_panes" | "read_pane" | "list_profiles" | "list_host_sessions"
+        );
+        let destroys = matches!(*name, "send_enter" | "close_pane" | "end_host_session");
         assert_eq!(hints["readOnlyHint"], reads_only, "{name}");
         assert_eq!(hints["destructiveHint"], destroys, "{name}");
         // Only a connection to a host reaches beyond this machine by
         // itself.
-        assert_eq!(hints["openWorldHint"], *name == "connect_profile", "{name}");
+        let reaches_out = matches!(
+            *name,
+            "connect_profile" | "list_host_sessions" | "open_host_session" | "end_host_session"
+        );
+        assert_eq!(hints["openWorldHint"], reaches_out, "{name}");
         assert!(hints["idempotentHint"].is_boolean(), "{name}");
     }
 
@@ -1107,9 +1148,24 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 assert_eq!(structured, &json!({"done": "open_pane", "pane": 9}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
-            "connect_profile" => {
+            "connect_profile" | "open_host_session" => {
                 // The pane that was opened on the host.
-                assert_eq!(structured, &json!({"done": "connect_profile", "pane": 9}));
+                assert_eq!(structured, &json!({"done": name, "pane": 9}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "end_host_session" => {
+                // No pane is left to name.
+                assert_eq!(structured, &json!({"done": "end_host_session"}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "list_host_sessions" => {
+                assert_eq!(structured["connected"], true);
+                assert_eq!(
+                    structured["sessions"],
+                    json!(["mimir-01234567-0123456789ab"])
+                );
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("nothing is known"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "list_profiles" => {

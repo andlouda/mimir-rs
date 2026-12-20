@@ -5961,3 +5961,172 @@ fn the_question_about_a_connection_names_the_profile(cx: &mut TestAppContext) {
     assert!(asked.contains("another machine"), "{asked}");
     assert!(!asked.contains(&build_box().id), "{asked}");
 }
+
+// The tools for sessions on a host, as the window carries them out.
+
+/// The build box with a pane in `SESSION_ON_HOST` and another session,
+/// `WITHOUT_PANE`, that runs there without one.
+fn with_a_session_without_a_pane<'a>(cx: &'a mut TestAppContext) -> Setup<'a> {
+    let mut setup = open_two(cx);
+    build_box_with_a_session_without_a_pane(&mut setup);
+    setup
+}
+
+#[gpui::test]
+fn a_client_is_told_the_sessions_without_a_pane_and_no_other(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+
+    let carried = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: build_box().id,
+        },
+    );
+
+    // The one a pane shows is that pane's: it is reached as a pane, if at
+    // all, and not listed here.
+    assert_eq!(
+        carried,
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec![WITHOUT_PANE.to_owned()],
+        })
+    );
+    // A profile that is not there has no sessions to speak of.
+    let nobody = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: "000000000000000000000000000000ff".to_owned(),
+        },
+    );
+    assert_eq!(
+        nobody.map_err(|refusal| refusal.code),
+        Err(RefusalCode::Invalid)
+    );
+}
+
+#[gpui::test]
+fn a_client_opens_a_pane_for_a_session_without_one_and_the_user_sees_it(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::OpenHostSession {
+        profile: build_box().id,
+        session: WITHOUT_PANE.to_owned(),
+    };
+
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: Some(WITHOUT_PANE.to_owned()),
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(4);
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 4 })
+    );
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains(WITHOUT_PANE), "{notice}");
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_client_ends_a_session_without_a_pane_and_the_user_sees_it(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+
+    let carried = carry(
+        &mut setup,
+        Tool::EndHostSession {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+        },
+    );
+
+    assert_eq!(carried, Ok(Carried::Done));
+    assert_eq!(
+        setup.core.take(),
+        [Request::EndHostSession {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+        }]
+    );
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains(WITHOUT_PANE), "{notice}");
+}
+
+#[gpui::test]
+fn a_client_cannot_reach_the_session_of_a_pane_through_the_tools_for_sessions(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = with_a_session_without_a_pane(cx);
+    // The pane that shows the session is isolated: no client is to reach
+    // it, and so not its session either. (The same holds for a pane that
+    // is not isolated: it is reached as a pane, with the rules of panes.)
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.core.take();
+
+    for end in [false, true] {
+        let (profile, session) = (build_box().id, SESSION_ON_HOST.to_owned());
+        let tool = if end {
+            Tool::EndHostSession { profile, session }
+        } else {
+            Tool::OpenHostSession { profile, session }
+        };
+        let carried = carry(&mut setup, tool);
+        assert_eq!(
+            carried.map_err(|refusal| refusal.code),
+            Err(RefusalCode::Invalid),
+            "end: {end}"
+        );
+    }
+    // Nothing was asked of the core: the session of the pane runs on.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_questions_about_a_session_name_the_session_and_the_profile(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+
+    let _open = ask_the_user(
+        &mut setup,
+        7,
+        Tool::OpenHostSession {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+        },
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(
+        asked.contains("Build box") && asked.contains(WITHOUT_PANE),
+        "{asked}"
+    );
+
+    let mut setup = setup;
+    setup.cx.dispatch_action(mimir_ui::workspace::RefuseAi);
+    setup.cx.run_until_parked();
+    let _end = ask_the_user(
+        &mut setup,
+        8,
+        Tool::EndHostSession {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+        },
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(
+        asked.contains("Build box") && asked.contains(WITHOUT_PANE),
+        "{asked}"
+    );
+    // Ending is said for what it is.
+    assert!(asked.contains("ends"), "{asked}");
+}

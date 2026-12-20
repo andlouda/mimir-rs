@@ -44,6 +44,9 @@ fn place(tool: &Tool) -> usize {
         Tool::ClosePane { .. } => 9,
         Tool::ListProfiles {} => 10,
         Tool::ConnectProfile { .. } => 11,
+        Tool::ListHostSessions { .. } => 12,
+        Tool::OpenHostSession { .. } => 13,
+        Tool::EndHostSession { .. } => 14,
     }
 }
 
@@ -102,6 +105,26 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
             },
             r#"{"type":"connect_profile","profile":"0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            Tool::ListHostSessions {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+            r#"{"type":"list_host_sessions","profile":"0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            Tool::OpenHostSession {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                session: "mimir-01234567-0123456789ab".to_owned(),
+            },
+            r#"{"type":"open_host_session","profile":"0123456789abcdef0123456789abcdef","session":"mimir-01234567-0123456789ab"}"#,
+        ),
+        (
+            Tool::EndHostSession {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                session: "mimir-01234567-0123456789ab".to_owned(),
+            },
+            r#"{"type":"end_host_session","profile":"0123456789abcdef0123456789abcdef","session":"mimir-01234567-0123456789ab"}"#,
         ),
     ]
 }
@@ -255,6 +278,29 @@ fn the_level_of_every_tool() {
             },
             Level::Run,
         ),
+        // Which sessions run on a host without a pane is a look.
+        (
+            Tool::ListHostSessions {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+            Level::Read,
+        ),
+        // A pane for one of them reaches the host, and ending one ends a
+        // program there: both ask the user every time.
+        (
+            Tool::OpenHostSession {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                session: "mimir-01234567-0123456789ab".to_owned(),
+            },
+            Level::Run,
+        ),
+        (
+            Tool::EndHostSession {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                session: "mimir-01234567-0123456789ab".to_owned(),
+            },
+            Level::Run,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -289,8 +335,14 @@ fn the_pane_a_tool_touches() {
     );
     for (tool, _) in every_tool() {
         match tool {
-            // The lists touch no pane, and a connection makes a new one.
-            Tool::ListPanes {} | Tool::ListProfiles {} | Tool::ConnectProfile { .. } => {
+            // The lists touch no pane, a connection makes a new one, and
+            // a session on a host is named by its own name.
+            Tool::ListPanes {}
+            | Tool::ListProfiles {}
+            | Tool::ConnectProfile { .. }
+            | Tool::ListHostSessions { .. }
+            | Tool::OpenHostSession { .. }
+            | Tool::EndHostSession { .. } => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -701,4 +753,27 @@ fn the_tools_for_ssh_touch_no_pane_and_answer_with_profiles_or_a_pane() {
     )
     .is_err());
     assert!(serde_json::from_str::<Tool>(r#"{"type":"list_profiles","all":true}"#).is_err());
+}
+
+#[test]
+fn the_answer_about_the_sessions_on_a_host_says_whether_the_host_could_be_asked() {
+    let answer = ServerMessage::HostSessions {
+        id: 7,
+        connected: true,
+        sessions: vec!["mimir-01234567-0123456789ab".to_owned()],
+    };
+    let line = serde_json::to_string(&answer).unwrap();
+    assert_eq!(
+        line,
+        r#"{"type":"host_sessions","id":7,"connected":true,"sessions":["mimir-01234567-0123456789ab"]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&line).unwrap(),
+        answer
+    );
+    // A field that does not belong is refused in the calls too.
+    assert!(serde_json::from_str::<Tool>(
+        r#"{"type":"end_host_session","profile":"x","session":"y","force":true}"#
+    )
+    .is_err());
 }

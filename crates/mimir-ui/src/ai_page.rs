@@ -401,6 +401,17 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::ConnectProfile {
             profile: String::new(),
         },
+        Tool::ListHostSessions {
+            profile: String::new(),
+        },
+        Tool::OpenHostSession {
+            profile: String::new(),
+            session: String::new(),
+        },
+        Tool::EndHostSession {
+            profile: String::new(),
+            session: String::new(),
+        },
     ];
     let mut lines: Vec<ToolLine> = calls
         .iter()
@@ -441,6 +452,9 @@ fn tool_words(name: &str) -> String {
         "close_pane" => t!("ai.tool_close_pane").into_owned(),
         "list_profiles" => t!("ai.tool_list_profiles").into_owned(),
         "connect_profile" => t!("ai.tool_connect_profile").into_owned(),
+        "list_host_sessions" => t!("ai.tool_list_host_sessions").into_owned(),
+        "open_host_session" => t!("ai.tool_open_host_session").into_owned(),
+        "end_host_session" => t!("ai.tool_end_host_session").into_owned(),
         _ => String::new(),
     }
 }

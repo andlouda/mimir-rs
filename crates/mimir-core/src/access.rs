@@ -56,6 +56,7 @@ use mimir_proto::control::{
 use tokio::time::timeout;
 
 use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
+use crate::host_sessions;
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -199,6 +200,12 @@ pub enum Carried {
     Opened { pane: u64 },
     /// The SSH profiles, as a client may know them.
     Profiles(Vec<ProfileInfo>),
+    /// The sessions on a host that run without a pane, and whether the
+    /// host could be asked.
+    HostSessions {
+        connected: bool,
+        sessions: Vec<String>,
+    },
 }
 
 impl fmt::Debug for Carried {
@@ -225,6 +232,14 @@ impl fmt::Debug for Carried {
             Carried::Profiles(profiles) => formatter
                 .debug_struct("Profiles")
                 .field("count", &profiles.len())
+                .finish(),
+            Carried::HostSessions {
+                connected,
+                sessions,
+            } => formatter
+                .debug_struct("HostSessions")
+                .field("connected", connected)
+                .field("count", &sessions.len())
                 .finish(),
         }
     }
@@ -499,8 +514,12 @@ impl Gate {
         let expected = match &tool {
             Tool::ListPanes {} => return self.list(id).await,
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
-            Tool::OpenPane { .. } | Tool::ConnectProfile { .. } => Expected::Opened,
+            Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
+                Expected::Opened
+            }
             Tool::ListProfiles {} => Expected::Profiles,
+            Tool::ListHostSessions { profile } => Expected::HostSessions(profile.clone()),
+            Tool::EndHostSession { .. } => Expected::Done,
             Tool::FocusPane { .. }
             | Tool::MinimizePane { .. }
             | Tool::RestorePane { .. }
@@ -539,6 +558,25 @@ impl Gate {
             }
             (Expected::Profiles, Carried::Profiles(profiles)) => {
                 Ok(ServerMessage::Profiles { id, profiles })
+            }
+            // Only names that can be sessions of the profile that was
+            // asked about are passed on: nothing else the window may have
+            // put there reaches a client as the name of a session.
+            (
+                Expected::HostSessions(profile),
+                Carried::HostSessions {
+                    connected,
+                    sessions,
+                },
+            ) if sessions
+                .iter()
+                .all(|session| host_sessions::belongs(&profile, session)) =>
+            {
+                Ok(ServerMessage::HostSessions {
+                    id,
+                    connected,
+                    sessions,
+                })
             }
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
@@ -655,7 +693,14 @@ impl Record {
             level: tool.level().number(),
             pane: tool.pane(),
             profile: match tool {
-                Tool::ConnectProfile { profile } if is_profile_id(profile) => Some(profile.clone()),
+                Tool::ConnectProfile { profile }
+                | Tool::ListHostSessions { profile }
+                | Tool::OpenHostSession { profile, .. }
+                | Tool::EndHostSession { profile, .. }
+                    if is_profile_id(profile) =>
+                {
+                    Some(profile.clone())
+                }
                 _ => None,
             },
         }
@@ -669,6 +714,8 @@ enum Expected {
     Content(u64),
     Opened,
     Profiles,
+    /// The sessions of this profile.
+    HostSessions(String),
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -705,6 +752,11 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
 const NO_PROFILE_ID: &str =
     "A profile is named by its id, as list_profiles gives it: 32 characters of 0-9 and a-f.";
 
+/// What a call about a session is told when the session cannot be one of
+/// the profile it names.
+const NO_SESSION_OF_PROFILE: &str = "A session is named by the id of its profile and by its own \
+     name, as list_host_sessions gives it for that profile.";
+
 /// Step 4: what is wrong with a call in itself.
 fn valid(tool: &Tool) -> Result<(), Refusal> {
     let wrong = match tool {
@@ -714,7 +766,16 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             beside: None,
             side: Some(_),
         } => SIDE_WITHOUT_PANE,
-        Tool::ConnectProfile { profile } if !is_profile_id(profile) => NO_PROFILE_ID,
+        Tool::ConnectProfile { profile } | Tool::ListHostSessions { profile }
+            if !is_profile_id(profile) =>
+        {
+            NO_PROFILE_ID
+        }
+        Tool::OpenHostSession { profile, session } | Tool::EndHostSession { profile, session }
+            if !host_sessions::belongs(profile, session) =>
+        {
+            NO_SESSION_OF_PROFILE
+        }
         _ => return Ok(()),
     };
     Err(fixed(RefusalCode::Invalid, wrong))
