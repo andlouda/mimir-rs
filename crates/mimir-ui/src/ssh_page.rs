@@ -121,6 +121,7 @@ use gpui::{
 use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell, SSH_PORT,
 };
+use mimir_proto::SecretText;
 use rust_i18n::t;
 
 use crate::page::{self, Tone};
@@ -244,10 +245,11 @@ pub struct SaveRequest {
     /// An empty id means a new profile.
     pub profile: SshProfile,
     /// The password or passphrase that was typed. `None` where nothing was
-    /// typed: then what is kept stays as it is.
-    pub secret: Option<String>,
+    /// typed: then what is kept stays as it is. It travels in the form
+    /// that is wiped from memory when it is dropped.
+    pub secret: Option<SecretText>,
     /// The same for the jump host.
-    pub jump_secret: Option<String>,
+    pub jump_secret: Option<SecretText>,
 }
 
 /// The secrets are never printed, only whether there is one.
@@ -1036,7 +1038,7 @@ impl SshPage {
         self.build(&editor.draft, cx) != editor.baseline
             || Input::ALL
                 .into_iter()
-                .any(|input| input.secret() && !self.text(input, cx).is_empty())
+                .any(|input| input.secret() && !self.field(input).read(cx).text().is_empty())
     }
 
     /// Opens the editor for a new profile.
@@ -1287,9 +1289,11 @@ impl SshPage {
     }
 
     /// The secret that was typed for a login, if any.
-    fn typed_secret(&self, jump: bool, auth: SshAuth, cx: &App) -> Option<String> {
-        let secret = self.text(Input::secret_of(jump, auth)?, cx);
-        (!secret.is_empty()).then_some(secret)
+    fn typed_secret(&self, jump: bool, auth: SshAuth, cx: &App) -> Option<SecretText> {
+        // Straight from the field into the form that is wiped: no copy of
+        // it as ordinary text on the way.
+        let typed = self.field(Input::secret_of(jump, auth)?).read(cx).text();
+        (!typed.is_empty()).then(|| SecretText::new(typed.to_owned()))
     }
 
     fn open_editor(&mut self, profile: SshProfile, window: &mut Window, cx: &mut Context<Self>) {

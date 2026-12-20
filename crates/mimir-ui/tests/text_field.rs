@@ -37,6 +37,78 @@ fn line(text: &str) -> Line {
 
 // The rules of a line, without a window.
 
+// A line may hold a secret. What it gives up, it wipes: nothing of a text
+// that was there stays in memory behind the text that is there now.
+
+#[test]
+fn what_a_line_gives_up_is_wiped_behind_its_text() {
+    let mut line = Line::new();
+    assert!(line.nothing_behind_its_text());
+    // No secret in this test is anyone's.
+    line.insert("not-a-real-password");
+    assert!(line.nothing_behind_its_text());
+
+    // Shorter by one character, by a word, by a selection, by its start.
+    assert!(line.delete_back());
+    assert!(line.nothing_behind_its_text());
+    assert!(line.delete_word_back());
+    assert!(line.nothing_behind_its_text());
+    line.select(2..5);
+    assert!(line.insert("x"));
+    assert!(line.nothing_behind_its_text());
+    line.move_end(false);
+    assert!(line.delete_to_start());
+    assert_eq!(line.text(), "");
+    assert!(line.nothing_behind_its_text());
+
+    // Another text in the place of the whole one, a shorter one and none.
+    line.set_text("not-a-real-password");
+    line.set_text("short");
+    assert_eq!(line.text(), "short");
+    assert!(line.nothing_behind_its_text());
+    line.set_text("");
+    assert!(line.nothing_behind_its_text());
+
+    // Characters of more than one byte leave nothing behind either.
+    line.set_text("pässwörd-€-🔑");
+    assert!(line.delete_back());
+    assert!(line.delete_back());
+    assert_eq!(line.text(), "pässwörd-€");
+    assert!(line.nothing_behind_its_text());
+}
+
+#[test]
+fn the_text_of_a_line_stays_in_one_place_so_that_one_wipe_is_enough() {
+    let mut line = Line::new();
+    let place = line.text().as_ptr();
+    // Growing to the limit and beyond it, shrinking, and another text:
+    // the bytes never move, so no copy of them is left somewhere else.
+    for _ in 0..(MAX_BYTES / 16 + 2) {
+        line.insert("0123456789abcdef");
+        assert_eq!(line.text().as_ptr(), place);
+    }
+    assert_eq!(line.text().len(), MAX_BYTES);
+    line.move_home(false);
+    line.delete_word_forward();
+    assert_eq!(line.text().as_ptr(), place);
+    line.set_text("another text");
+    assert_eq!(line.text().as_ptr(), place);
+    line.set_text("");
+    assert_eq!(line.text().as_ptr(), place);
+}
+
+#[test]
+fn a_copy_of_a_line_is_a_line_of_its_own() {
+    let mut line = Line::new();
+    line.insert("first");
+    let mut copy = line.clone();
+    assert_eq!(copy, line);
+    assert_ne!(copy.text().as_ptr(), line.text().as_ptr());
+    copy.set_text("");
+    assert_eq!(line.text(), "first");
+    assert!(copy.nothing_behind_its_text());
+}
+
 #[test]
 fn text_goes_in_at_the_cursor() {
     let mut line = line("ac");

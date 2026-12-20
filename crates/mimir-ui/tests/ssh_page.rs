@@ -20,6 +20,7 @@ use gpui::{
 use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell,
 };
+use mimir_proto::SecretText;
 use mimir_ui::ssh_page::{
     self, address, parse_port, problem_text, KeptSecret, ProfileRow, SaveRequest, SshPage,
     SshPageEvent, SshView,
@@ -146,6 +147,11 @@ fn rows(page: &Entity<SshPage>, cx: &mut VisualTestContext) -> Vec<ProfileRow> {
 fn draft(page: &Entity<SshPage>, cx: &mut VisualTestContext) -> SshProfile {
     page.read_with(cx, |page, cx| page.draft(cx))
         .expect("the editor is open and its ports are numbers")
+}
+
+/// What was typed as a secret, for a test to compare.
+fn typed_secret(secret: &Option<SecretText>) -> Option<&str> {
+    secret.as_ref().map(SecretText::expose)
 }
 
 fn field(page: &Entity<SshPage>, cx: &mut VisualTestContext, field: SshField) -> String {
@@ -314,8 +320,8 @@ fn a_port_is_a_number_from_1_to_65535() {
 fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
     let request = SaveRequest {
         profile: lab(),
-        secret: Some(PASSPHRASE.into()),
-        jump_secret: Some(JUMP_PASSWORD.into()),
+        secret: Some(SecretText::new(PASSPHRASE.to_owned())),
+        jump_secret: Some(SecretText::new(JUMP_PASSWORD.to_owned())),
     };
     let event = SshPageEvent::SaveRequested(request.clone());
 
@@ -1410,7 +1416,7 @@ fn a_typed_password_travels_with_the_save(cx: &mut TestAppContext) {
     let requests = saved(&events);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.auth, SshAuth::Password);
-    assert_eq!(requests[0].secret.as_deref(), Some(PASSWORD));
+    assert_eq!(typed_secret(&requests[0].secret), Some(PASSWORD));
     assert_eq!(requests[0].jump_secret, None);
 }
 
@@ -1430,8 +1436,8 @@ fn the_passphrase_of_a_key_and_the_secret_of_the_jump_host_travel_too(cx: &mut T
     let requests = saved(&events);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.key_path, "~/.ssh/id_ed25519");
-    assert_eq!(requests[0].secret.as_deref(), Some(PASSPHRASE));
-    assert_eq!(requests[0].jump_secret.as_deref(), Some(JUMP_PASSWORD));
+    assert_eq!(typed_secret(&requests[0].secret), Some(PASSPHRASE));
+    assert_eq!(typed_secret(&requests[0].jump_secret), Some(JUMP_PASSWORD));
 }
 
 #[gpui::test]
@@ -1809,7 +1815,7 @@ fn the_secrets_that_were_typed_do_not_stay_in_their_fields(cx: &mut TestAppConte
 
     let requests = saved(&events);
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].secret.as_deref(), Some(PASSWORD));
+    assert_eq!(typed_secret(&requests[0].secret), Some(PASSWORD));
     assert_eq!(requests[1].secret, None);
 }
 
@@ -2074,7 +2080,7 @@ fn tab_moves_through_the_fields_in_the_order_of_the_page(cx: &mut TestAppContext
     let requests = saved(&events);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].profile.host, "host");
-    assert_eq!(requests[0].secret.as_deref(), Some(PASSPHRASE));
+    assert_eq!(typed_secret(&requests[0].secret), Some(PASSPHRASE));
 }
 
 #[gpui::test]

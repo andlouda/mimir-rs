@@ -1767,7 +1767,7 @@ impl Workspace {
             (SecretSlot::Jump, &request.jump_secret),
         ]
         .into_iter()
-        .filter_map(|(slot, secret)| Some((slot, SecretText::new(secret.clone()?))))
+        .filter_map(|(slot, secret)| Some((slot, secret.clone()?)))
         .collect();
         let response = self.client.send(Request::SaveProfile {
             profile: Box::new(request.profile.clone()),

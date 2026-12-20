@@ -5,12 +5,17 @@
 //! tested on its own. [`TextField`] is the view around it: keys, pointer,
 //! clipboard, input method and painting.
 //!
+//! A field may hold a secret, so a line wipes what it gives up: its text
+//! lies in one place that never moves, and every byte behind the text is
+//! zero. What the window system handed over as a key or as pasted text is
+//! not the line's to wipe.
+//!
 //! The cursor moves over `char`s, not over grapheme clusters: a letter with
 //! a combining accent, or a flag made of two regional indicators, takes two
 //! steps. That is enough for now; grapheme clusters need a crate for Unicode
 //! segmentation, and none is among the dependencies.
 
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, rgb, size, App, Bounds, ClipboardItem,
@@ -23,6 +28,8 @@ use gpui::{
 use crate::theme::{
     GROUND, LINE, MONO_FONT, PAD, ROW_HEIGHT, SELECTION, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_SIZE,
 };
+
+use zeroize::{Zeroize, Zeroizing};
 
 actions!(
     text_field,
@@ -121,7 +128,9 @@ pub fn init(cx: &mut App) {
 /// control character is dropped. What does not fit is left out; the cut
 /// never splits a character.
 fn clean(text: &str, room: usize) -> String {
-    let mut line = String::new();
+    // Room for all of it from the start: what is kept is never longer
+    // than what came, so the bytes are written once and never moved.
+    let mut line = String::with_capacity(text.len().min(room));
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
         let kept = match character {
@@ -266,13 +275,84 @@ struct Spliced {
     changed: bool,
 }
 
+/// The text of a line, in a place of its own that never moves and is
+/// never larger or smaller: [`MAX_BYTES`] bytes, of which the first `len`
+/// are the text and all others are zero. A text that grows or shrinks
+/// leaves no copy of itself anywhere, and what it gives up is wiped at
+/// once; the whole place is wiped when the line goes.
+#[derive(Clone, PartialEq, Eq)]
+struct Kept {
+    bytes: Box<[u8; MAX_BYTES]>,
+    len: usize,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            bytes: Box::new([0; MAX_BYTES]),
+            len: 0,
+        }
+    }
+}
+
+impl Deref for Kept {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        // Only whole characters are ever written, so this is text. If it
+        // were not, the line would show nothing rather than something
+        // that is not what was typed.
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+impl Kept {
+    /// Puts `new` in the place of `range`, which lies on character
+    /// boundaries, and wipes what the text no longer reaches. `new` has
+    /// to fit; what does not is left out by whoever calls.
+    fn replace(&mut self, range: Range<usize>, new: &str) {
+        if range.start > range.end || range.end > self.len {
+            return;
+        }
+        let (old_len, tail) = (self.len, self.len - range.end);
+        let new_len = range.start + new.len() + tail;
+        if new_len > MAX_BYTES {
+            return;
+        }
+        self.bytes
+            .copy_within(range.end..old_len, range.start + new.len());
+        self.bytes[range.start..range.start + new.len()].copy_from_slice(new.as_bytes());
+        self.len = new_len;
+        if new_len < old_len {
+            self.bytes[new_len..old_len].zeroize();
+        }
+    }
+
+    /// Wipes the whole text.
+    fn clear(&mut self) {
+        self.bytes.zeroize();
+        self.len = 0;
+    }
+
+    /// Whether every byte behind the text is zero.
+    fn nothing_behind(&self) -> bool {
+        self.bytes[self.len..].iter().all(|byte| *byte == 0)
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
 /// One line of text with a cursor and a selection, and the rules for
 /// editing it. All offsets are bytes of UTF-8 on character boundaries.
 ///
 /// The methods that edit return whether the text is another one afterwards.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Line {
-    text: String,
+    text: Kept,
     /// The end of the selection that moves.
     cursor: usize,
     /// The end of the selection that stays; equal to `cursor` if nothing is
@@ -304,6 +384,14 @@ impl Line {
         &self.text
     }
 
+    /// Whether nothing of a text that was here is left behind the text
+    /// that is here now: every byte the line keeps beyond it is zero.
+    /// This holds after every edit; it is here so that tests can say so.
+    #[doc(hidden)]
+    pub fn nothing_behind_its_text(&self) -> bool {
+        self.text.nothing_behind()
+    }
+
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -329,7 +417,11 @@ impl Line {
     /// Replaces the whole text; the cursor is at its end. The text is made
     /// one line and cut at the limit like any other.
     pub fn set_text(&mut self, text: &str) {
-        self.text = clean(text, MAX_BYTES);
+        // The copy that was made one line is wiped when it has been
+        // written down.
+        let new = Zeroizing::new(clean(text, MAX_BYTES));
+        self.text.clear();
+        self.text.replace(0..0, &new);
         self.cursor = self.text.len();
         self.anchor = self.cursor;
         self.marked = None;
@@ -343,12 +435,12 @@ impl Line {
     /// nothing happens at all, and a selection stays as it is.
     fn splice(&mut self, range: Range<usize>, text: &str) -> Option<Spliced> {
         let room = MAX_BYTES.saturating_sub(self.text.len() - range.len());
-        let new = clean(text, room);
+        let new = Zeroizing::new(clean(text, room));
         if new.is_empty() && !text.is_empty() {
             return None;
         }
-        let changed = self.text[range.clone()] != new;
-        self.text.replace_range(range.clone(), &new);
+        let changed = self.text[range.clone()] != **new;
+        self.text.replace(range.clone(), &new);
         self.cursor = range.start + new.len();
         self.anchor = self.cursor;
         self.marked = None;
