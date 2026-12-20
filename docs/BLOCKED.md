@@ -288,3 +288,17 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 5. Rad als Pfeiltasten auf dem alternativen Bildschirm gilt, solange Modus 1007 gesetzt ist; er ist ab Start gesetzt wie bei alacritty.
 6. Ein Loslassen, das das Fenster nicht gesehen hat, wird mit der nächsten Mausbewegung gemeldet, damit das Programm die Taste nicht für immer gedrückt glaubt.
 7. Kein Werkzeug der Steuerschnittstelle für Mausmeldungen: Das ist keine Funktion, die der Nutzer auslöst, sondern der Weg seiner Hand; Menüs erreicht eine KI mit `send_key`.
+
+## tmux fehlt: Entscheidungen beim Bau
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "SSH und Persistenz", "tmux fehlt"; `crates/mimir-core/src/tmux_offer.rs`, `crates/mimir-ui/src/workspace/tmux_offer.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. **Kein Werkzeug der Steuerschnittstelle** installiert tmux: Eine KI darf auf einem Host keinen Befehl als root auslösen. Ein Werkzeug, das das Angebot nur liest, wird jetzt nicht gebaut.
+2. **Der angezeigte Befehl und der Knopf "Installieren" sind die Bestätigung**; keine zweite Rückfrage. Das Ja gilt einmal für dieses Pane, nichts wird gemerkt.
+3. **Zu altes tmux** (unter 3.2 oder ohne lesbare Version): kein Befehl, nur "tmux ab 3.2 als root installieren", weil die Paketquelle meist wieder das alte liefert und `dnf install`/`apk add` nicht aktualisieren.
+4. **root** ist der Nutzer nur, wenn der Host genau `0` meldet; `sudo ` nur, wenn es `sudo` gibt. Sonst kein Befehl. Eine unlesbare Antwort (Name doppelt, fehlend, unbekannt, über 512 Bytes, kein UTF-8) ergibt kein Angebot.
+5. **Getippt wird nur, wenn der Host sagt, dass die Shell am Prompt wartet** (`ShellWaits`). Kann er es nicht sagen, lehnt der Kern ab, im Fehlerfall sperren. **Offen:** Für ein SSH-Pane ohne Sitzung kann es der Host heute nie sagen: Der erste Prozess eines solchen Panes ist das lokale `ssh`, und die Shell auf dem Host ist über die geteilte Verbindung nicht eindeutig zu finden. Damit tippt "Installieren" auf einem echten Host ohne tmux heute nie. Als Ersatz gibt es "Befehl kopieren". Vorschlag für später: Die Shell eines Panes ohne Sitzung bekommt eine zufällige Kennung in ihre Umgebung, und der Host sucht sie unter `/proc/*/environ` der eigenen Prozesse (berührt `open_at` in `ssh.rs` und den Weg von `run_command` des anderen Leads; deshalb nicht in diesem Schritt).
+6. **Der Kern fragt den Host vor dem Tippen erneut** und prüft den Befehl noch einmal gegen die Tabelle; dem Fenster wird kein Befehl geglaubt.

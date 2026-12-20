@@ -74,7 +74,9 @@ impl Request {
             | Request::ReadPane { pane, .. }
             | Request::Agent { pane, .. }
             | Request::PaneRemote { pane }
-            | Request::ShellWaits { pane } => Some(*pane),
+            | Request::ShellWaits { pane }
+            | Request::TmuxOffer { pane }
+            | Request::InstallTmux { pane } => Some(*pane),
             Request::OpenPane { .. }
             | Request::Agents {}
             | Request::ListSessions {}
@@ -104,6 +106,46 @@ impl Request {
             | Request::ListPanes {} => None,
         }
     }
+}
+
+/// Why a host keeps no session although the profile asks for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TmuxLack {
+    /// The host has no tmux.
+    Missing,
+    /// Its tmux is older than 3.2, or its version cannot be read.
+    TooOld,
+}
+
+/// A package manager whose command to install tmux Mimir knows. The list
+/// is closed: what a host says is only ever matched against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageManager {
+    /// `apt-get` (Debian, Ubuntu).
+    Apt,
+    /// `dnf` (Fedora, RHEL).
+    Dnf,
+    /// `pacman` (Arch).
+    Pacman,
+    /// `apk` (Alpine).
+    Apk,
+}
+
+/// What Mimir offers for a host that keeps no session. Made by the core
+/// from a closed table; no text of the host is in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TmuxOffer {
+    pub kind: TmuxLack,
+    /// The first package manager of the table the host has, if any.
+    pub manager: Option<PackageManager>,
+    /// The exact command line Mimir would type into the pane, with
+    /// `sudo ` before it where the user is not root. `None` if Mimir knows
+    /// no way: no manager, not root and no `sudo`, or a tmux that is only
+    /// too old (the same command would not bring a newer one).
+    pub command: Option<String>,
 }
 
 /// A secret on its way between the window and the core: what the user
@@ -583,6 +625,18 @@ pub enum Request {
         columns: u16,
         rows: u16,
     },
+    /// What Mimir can offer for the host of a pane of a profile that asks
+    /// for sessions when that host keeps none. The core asks the host with
+    /// a fixed script beside the sessions; the answer is
+    /// `Response::TmuxOffer`.
+    TmuxOffer { pane: PaneId },
+    /// The user's yes to the offer for this pane, this one time. The core
+    /// asks the host again, never trusting a copy of the offer, and types
+    /// the command and Enter into the pane while its shell waits at the
+    /// prompt, so that everything, a password for `sudo` included, is
+    /// asked and seen in the pane. Mimir gives no password. Not a tool of
+    /// the control interface.
+    InstallTmux { pane: PaneId },
 }
 
 /// Why a request was not carried out.
@@ -737,6 +791,12 @@ pub enum Response {
     },
     Keys {
         keys: Vec<ssh::SshKey>,
+    },
+    /// The answer to `Request::TmuxOffer`: `None` if there is nothing to
+    /// offer, because the host's tmux keeps sessions or what the host said
+    /// could not be read.
+    TmuxOffer {
+        offer: Option<TmuxOffer>,
     },
     Error {
         code: ErrorCode,

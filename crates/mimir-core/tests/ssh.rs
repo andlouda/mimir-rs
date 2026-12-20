@@ -3526,3 +3526,308 @@ async fn whether_a_shell_waits_on_the_host_is_no_for_a_program_and_nothing_when_
     assert_eq!(gone, None);
     assert_eq!(never, None);
 }
+
+/// A "host" without tmux whose package manager and `sudo` are stand-ins
+/// that only write down how they were called, into `record`: nothing is
+/// ever installed. `id` is the real one, so that the host says who the
+/// user is.
+struct PackageHost {
+    /// Where the stand-ins are: the whole `PATH` of the host.
+    _bin: tempfile::TempDir,
+    server: Server,
+    record: PathBuf,
+}
+
+impl PackageHost {
+    fn start() -> Option<Self> {
+        let bin = tempfile::tempdir().expect("a temporary directory");
+        let record = bin.path().join("record");
+        let stand_in = |name: &str, script: &str| {
+            let path = bin.path().join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let to_record = format!(">> '{}'", record.display());
+        stand_in(
+            "sudo",
+            &format!("#!/bin/sh\nprintf 'sudo %s\\n' \"$*\" {to_record}\nexec \"$@\"\n"),
+        );
+        stand_in(
+            "apt-get",
+            &format!("#!/bin/sh\nprintf 'apt-get %s\\n' \"$*\" {to_record}\n"),
+        );
+        symlink("/usr/bin/id", bin.path().join("id")).unwrap();
+        let server = Server::start_with(bin.path().to_str().unwrap())?;
+        server.know_host_key();
+        Some(Self {
+            _bin: bin,
+            server,
+            record,
+        })
+    }
+
+    /// What the stand-ins wrote down so far.
+    fn recorded(&self) -> String {
+        std::fs::read_to_string(&self.record).unwrap_or_default()
+    }
+}
+
+/// Whether the user who runs the tests is root, as the host sees them.
+fn tests_run_as_root() -> bool {
+    let output = Command::new("id").arg("-u").output().unwrap();
+    String::from_utf8_lossy(&output.stdout).trim() == "0"
+}
+
+/// The command Mimir offers on a [`PackageHost`] for the user who runs
+/// the tests.
+fn offered_on_package_host() -> &'static str {
+    if tests_run_as_root() {
+        "apt-get install tmux"
+    } else {
+        "sudo apt-get install tmux"
+    }
+}
+
+/// Opens a pane on the host of a profile that asks for sessions, which the
+/// host cannot keep, and waits until its shell is there.
+async fn pane_without_tmux(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    server: &Server,
+) -> PaneId {
+    let profile = stored(core, server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert!(!kept(events, pane).await, "the host has no tmux");
+    pane
+}
+
+#[tokio::test]
+async fn a_host_without_tmux_is_offered_the_command_of_its_package_manager() {
+    let Some(host) = PackageHost::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&host.server, data.path());
+    let pane = pane_without_tmux(&core, &mut events, &host.server).await;
+
+    let answer = timeout(PATIENCE, core.request(Request::TmuxOffer { pane }))
+        .await
+        .expect("an answer in time");
+
+    assert_eq!(
+        answer,
+        Response::TmuxOffer {
+            offer: Some(mimir_proto::TmuxOffer {
+                kind: mimir_proto::TmuxLack::Missing,
+                manager: Some(mimir_proto::PackageManager::Apt),
+                command: Some(offered_on_package_host().to_owned()),
+            })
+        }
+    );
+    // Asking installs nothing.
+    assert_eq!(host.recorded(), "");
+    assert_eq!(host.server.logins(), 1, "asked over the shared connection");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+#[ignore = "the target: needs a way to tell that the shell of a pane without a session waits (docs/BLOCKED.md, \"tmux fehlt\")"]
+async fn the_yes_types_exactly_the_offered_command_into_the_pane() {
+    let Some(host) = PackageHost::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&host.server, data.path());
+    let pane = pane_without_tmux(&core, &mut events, &host.server).await;
+    // The shell is at its prompt.
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo ready-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "ready-42").await;
+
+    let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
+        .await
+        .expect("an answer in time");
+
+    assert_eq!(answer, Response::Done);
+    // The command stands in the pane, where the user sees it run.
+    printed(&mut events, pane, offered_on_package_host()).await;
+    let expected = if tests_run_as_root() {
+        "apt-get install tmux\n"
+    } else {
+        "sudo apt-get install tmux\napt-get install tmux\n"
+    };
+    let ran = async {
+        while host.recorded() != expected {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, ran)
+        .await
+        .unwrap_or_else(|_| panic!("ran {:?}", host.recorded()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// What holds today (docs/BLOCKED.md, "tmux fehlt"): for a pane without a
+/// session the host cannot say whether its shell waits at the prompt, so
+/// the yes types nothing and says why. The window offers the command to
+/// copy instead.
+#[tokio::test]
+async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
+    let Some(host) = PackageHost::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&host.server, data.path());
+    let pane = pane_without_tmux(&core, &mut events, &host.server).await;
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo ready-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "ready-42").await;
+
+    let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
+        .await
+        .expect("an answer in time");
+
+    match &answer {
+        Response::Error { message, .. } => {
+            assert!(message.contains("cannot be told"), "{message}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(host.recorded(), "", "nothing ran");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn nothing_is_typed_while_another_program_runs_in_the_pane() {
+    let Some(host) = PackageHost::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&host.server, data.path());
+    let pane = pane_without_tmux(&core, &mut events, &host.server).await;
+    // A program that reads what is typed holds the terminal: a shell of
+    // its own below the login shell, named by its path, as nothing else
+    // is on this host's PATH.
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo reading-$((40 + 2)); /bin/sh -c 'read line; echo got-$line'\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "reading-42").await;
+    // The program after the echo has started by now.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
+        .await
+        .expect("an answer in time");
+
+    assert!(
+        matches!(answer, Response::Error { .. }),
+        "refused: {answer:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(host.recorded(), "", "nothing ran");
+    // Nothing reached the program either: what the user types next is
+    // the first it reads.
+    core.request(Request::Input {
+        pane,
+        bytes: b"mine\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "got-mine").await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_pane_in_a_session_gets_no_install() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    assert!(kept(&mut events, pane).await);
+
+    // The host's tmux keeps sessions: nothing to offer, nothing to do.
+    let offered = timeout(PATIENCE, core.request(Request::TmuxOffer { pane }))
+        .await
+        .expect("an answer in time");
+    assert_eq!(offered, Response::TmuxOffer { offer: None });
+    let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
+        .await
+        .expect("an answer in time");
+    assert!(
+        matches!(
+            answer,
+            Response::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn tmux_is_offered_only_for_a_pane_on_a_host_whose_profile_asks_for_sessions() {
+    let Some(host) = PackageHost::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&host.server, data.path());
+    let refused = |answer: &Response| {
+        matches!(
+            answer,
+            Response::Error {
+                code: ErrorCode::Invalid | ErrorCode::UnknownPane,
+                ..
+            }
+        )
+    };
+
+    // A pane on this machine.
+    let Response::PaneOpened { pane: local } = core
+        .request(Request::OpenPane {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "sleep 600".into()]),
+            directory: None,
+            session: None,
+            columns: 80,
+            rows: 24,
+        })
+        .await
+    else {
+        panic!("no local pane");
+    };
+    // A pane on the host of a profile that asks for no session.
+    let profile = stored(&core, &host.server, false).await;
+    let Response::PaneOpened { pane: plain } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, plain).await;
+
+    for pane in [local, plain, PaneId(99)] {
+        let offered = core.request(Request::TmuxOffer { pane }).await;
+        assert!(refused(&offered), "{pane}: {offered:?}");
+        let answer = core.request(Request::InstallTmux { pane }).await;
+        assert!(refused(&answer), "{pane}: {answer:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(host.recorded(), "", "nothing ran");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}

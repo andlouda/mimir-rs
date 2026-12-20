@@ -24,6 +24,7 @@ use crate::secrets::{
     RELYING_PARTY,
 };
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
+use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
@@ -928,6 +929,14 @@ impl State {
                 });
                 return;
             }
+            Request::TmuxOffer { pane } => {
+                self.offer_tmux(pane, reply);
+                return;
+            }
+            Request::InstallTmux { pane } => {
+                self.install_tmux(pane, reply);
+                return;
+            }
             Request::Agents {} => {
                 self.ask_about_agents(reply);
                 return;
@@ -1151,6 +1160,130 @@ impl State {
             self.processes.insert(pane, process);
         }
         pane
+    }
+
+    /// The host of a pane on a host whose profile asks for sessions: the
+    /// only panes tmux is offered for. Anything else is refused.
+    fn tmux_host(&self, pane: PaneId) -> Result<Arc<SshHost>, Response> {
+        if !self.panes.contains_key(&pane) {
+            return Err(unknown(pane));
+        }
+        let Some(host) = self.pane_hosts.get(&pane) else {
+            return Err(error(
+                ErrorCode::Invalid,
+                "the pane is on this machine: Mimir installs tmux only on a host",
+            ));
+        };
+        let wants_session = self
+            .ssh_hosts
+            .get(host.profile_id())
+            .is_some_and(|(profile, _)| profile.tmux);
+        if !wants_session {
+            return Err(error(
+                ErrorCode::Invalid,
+                "the profile of the pane asks for no session",
+            ));
+        }
+        Ok(Arc::clone(host))
+    }
+
+    /// Says what Mimir can offer for the host of a pane that keeps no
+    /// session. The host is asked beside the sessions, away from the core.
+    fn offer_tmux(&self, pane: PaneId, reply: oneshot::Sender<Response>) {
+        let host = match self.tmux_host(pane) {
+            Ok(host) => host,
+            Err(refused) => {
+                let _ = reply.send(refused);
+                return;
+            }
+        };
+        tokio::spawn(async move {
+            let response = match tmux_offer::ask(host.as_ref()).await {
+                Ok(offer) => Response::TmuxOffer { offer },
+                Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
+            };
+            let _ = reply.send(response);
+        });
+    }
+
+    /// Carries out the user's yes to the offer for a pane, this one time:
+    /// asks the host again (no copy of the offer is trusted), and types the
+    /// command of the table and Enter into the pane while its shell waits
+    /// at its prompt. Whatever `sudo` or the package manager asks is asked
+    /// in the pane; Mimir gives no password. Nothing is remembered.
+    fn install_tmux(&self, pane: PaneId, reply: oneshot::Sender<Response>) {
+        let host = match self.tmux_host(pane) {
+            Ok(host) => host,
+            Err(refused) => {
+                let _ = reply.send(refused);
+                return;
+            }
+        };
+        let root = self.root_on_host(pane);
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            let offer = match tmux_offer::ask(host.as_ref()).await {
+                Ok(Some(offer)) => offer,
+                // A pane in a session is on a host whose tmux keeps them.
+                Ok(None) => {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "the host has tmux 3.2 or newer, or did not say what it has: nothing to install",
+                    ));
+                    return;
+                }
+                Err(failure) => {
+                    let _ = reply.send(error(ErrorCode::Unavailable, failure.to_string()));
+                    return;
+                }
+            };
+            let Some(bytes) = tmux_offer::typed(&offer) else {
+                let _ = reply.send(error(
+                    ErrorCode::Unavailable,
+                    "Mimir knows no command to install tmux on this host: install tmux 3.2 or newer there as root",
+                ));
+                return;
+            };
+            // Nothing is typed into a program that is not the shell at its
+            // prompt: an editor or an agent would take the command for
+            // text. A host that cannot say counts as no.
+            // needs ShellWaits (other lead)
+            let waits = match root {
+                Some(root) => match agent::shell_waits(host.as_ref(), root).await {
+                    Response::ShellWaits { waits } => waits,
+                    _ => None,
+                },
+                None => None,
+            };
+            match waits {
+                Some(true) => {}
+                Some(false) => {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the shell of the pane does not wait at its prompt: nothing was typed",
+                    ));
+                    return;
+                }
+                None => {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "whether the shell of the pane waits at its prompt cannot be told: nothing was typed",
+                    ));
+                    return;
+                }
+            }
+            let Some(back) = back.upgrade() else {
+                let _ = reply.send(stopped());
+                return;
+            };
+            let (typed, done) = oneshot::channel();
+            let input = Request::Input { pane, bytes };
+            if back.send(Envelope::Request(input, typed)).await.is_err() {
+                let _ = reply.send(stopped());
+                return;
+            }
+            let _ = reply.send(done.await.unwrap_or_else(|_| stopped()));
+        });
     }
 
     /// Puts a file or a picture on the host of a pane and types its path

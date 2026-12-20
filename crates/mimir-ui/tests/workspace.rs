@@ -107,6 +107,12 @@ struct FakeCore {
     states: RefCell<Vec<PaneAgent>>,
     /// How often the core was asked what the agents of all panes do.
     states_asked: Cell<usize>,
+    /// What the core offers for a host that keeps no session.
+    tmux_offer: RefCell<Option<mimir_proto::TmuxOffer>>,
+    /// How often the core was asked what it offers for such a host.
+    tmux_offers_asked: Cell<usize>,
+    /// Why the core does not install tmux, if it does not.
+    install_fails: RefCell<Option<String>>,
 }
 
 impl FakeCore {
@@ -157,6 +163,11 @@ impl FakeCore {
                         | Request::Vault {}
                         | Request::VaultWays {}
                         | Request::Agents {}
+                        // Nor the question what can be offered for a host
+                        // that keeps no session, which comes with every
+                        // such pane: it changes nothing (counted in
+                        // `tmux_offers_asked`).
+                        | Request::TmuxOffer { .. }
                 )
             })
             .collect()
@@ -402,6 +413,19 @@ impl CoreClient for FakeCore {
                     Response::Agent { agent }
                 }
             }
+            Request::TmuxOffer { .. } => {
+                self.tmux_offers_asked.set(self.tmux_offers_asked.get() + 1);
+                Response::TmuxOffer {
+                    offer: self.tmux_offer.borrow().clone(),
+                }
+            }
+            Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
+                Some(message) => Response::Error {
+                    code: ErrorCode::Unavailable,
+                    message,
+                },
+                None => Response::Done,
+            },
             _ => Response::Done,
         };
         self.requests.borrow_mut().push(request);
@@ -4773,6 +4797,202 @@ fn a_profile_that_asks_for_no_session_is_not_told_that_it_has_none(cx: &mut Test
     });
 
     assert_eq!(notice_of(&mut setup), None);
+}
+
+/// The offer of the core for a host without tmux, with `sudo` and
+/// `apt-get` there.
+fn apt_offer() -> mimir_proto::TmuxOffer {
+    mimir_proto::TmuxOffer {
+        kind: mimir_proto::TmuxLack::Missing,
+        manager: Some(mimir_proto::PackageManager::Apt),
+        command: Some("sudo apt-get install tmux".to_owned()),
+    }
+}
+
+/// Connects to the build box, whose host has no tmux, with this offer of
+/// the core for it.
+fn build_box_without_tmux(setup: &mut Setup, offer: Option<mimir_proto::TmuxOffer>) {
+    *setup.core.tmux_offer.borrow_mut() = offer;
+    connect_to_build_box(setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: None,
+        resumed: false,
+    });
+}
+
+fn tmux_offer_of(setup: &mut Setup) -> Option<(PaneId, String, Option<String>)> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.tmux_offer())
+}
+
+#[gpui::test]
+fn a_host_without_tmux_is_offered_the_exact_command_with_its_name(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    build_box_without_tmux(&mut setup, Some(apt_offer()));
+
+    assert_eq!(setup.core.tmux_offers_asked.get(), 1);
+    assert_eq!(
+        tmux_offer_of(&mut setup),
+        Some((
+            PaneId(3),
+            build_box().label(),
+            Some("sudo apt-get install tmux".to_owned())
+        ))
+    );
+    // The window shows it, with the command and both answers.
+    for shown in [
+        "tmux-offer",
+        "tmux-offer-command",
+        "tmux-offer-install",
+        "tmux-offer-decline",
+    ] {
+        assert!(setup.cx.debug_bounds(shown).is_some(), "{shown}");
+    }
+    // Asking installs nothing.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn going_on_without_tmux_closes_the_offer_and_sends_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_without_tmux(&mut setup, Some(apt_offer()));
+
+    press(&mut setup, "tmux-offer-decline");
+
+    assert_eq!(tmux_offer_of(&mut setup), None);
+    assert!(setup.cx.debug_bounds("tmux-offer").is_none());
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn installing_asks_the_core_to_install_tmux_for_that_pane_once(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_without_tmux(&mut setup, Some(apt_offer()));
+
+    press(&mut setup, "tmux-offer-install");
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::InstallTmux { pane: PaneId(3) }]
+    );
+    // The yes was for this one time: the offer is gone.
+    assert_eq!(tmux_offer_of(&mut setup), None);
+    // Under what was said about the host first, the window says where the
+    // command runs and what a new pane on that host gets.
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+    setup.cx.run_until_parked();
+    let note = notice_of(&mut setup).expect("the user is told");
+    assert!(note.contains(&build_box().label()), "{note}");
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn copying_puts_exactly_the_offered_command_on_the_clipboard_and_sends_nothing(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_without_tmux(&mut setup, Some(apt_offer()));
+    let offered = tmux_offer_of(&mut setup)
+        .and_then(|(_, _, command)| command)
+        .expect("a command is offered");
+
+    press(&mut setup, "tmux-offer-copy");
+
+    let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(offered.as_str()));
+    // Nothing is typed and nothing installed: the user pastes it.
+    assert_eq!(setup.core.take(), []);
+    // The offer stays until the user goes on without tmux.
+    assert!(tmux_offer_of(&mut setup).is_some());
+}
+
+#[gpui::test]
+fn an_install_the_core_refused_is_said_with_its_reason(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_without_tmux(&mut setup, Some(apt_offer()));
+    *setup.core.install_fails.borrow_mut() =
+        Some("the shell of the pane does not wait at its prompt".to_owned());
+
+    press(&mut setup, "tmux-offer-install");
+
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("does not wait at its prompt"), "{notice}");
+    assert!(notice.contains(&build_box().label()), "{notice}");
+    assert!(says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn without_a_command_the_offer_has_nothing_to_install(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    build_box_without_tmux(
+        &mut setup,
+        Some(mimir_proto::TmuxOffer {
+            kind: mimir_proto::TmuxLack::Missing,
+            manager: None,
+            command: None,
+        }),
+    );
+
+    assert_eq!(
+        tmux_offer_of(&mut setup),
+        Some((PaneId(3), build_box().label(), None))
+    );
+    assert!(setup.cx.debug_bounds("tmux-offer-install").is_none());
+    assert!(setup.cx.debug_bounds("tmux-offer-copy").is_none());
+    assert!(setup.cx.debug_bounds("tmux-offer-command").is_none());
+    press(&mut setup, "tmux-offer-decline");
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_host_the_core_offers_nothing_for_shows_no_offer(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    build_box_without_tmux(&mut setup, None);
+
+    assert_eq!(setup.core.tmux_offers_asked.get(), 1);
+    assert_eq!(tmux_offer_of(&mut setup), None);
+    assert!(setup.cx.debug_bounds("tmux-offer").is_none());
+    // What the window said about the host stays.
+    assert!(notice_of(&mut setup).is_some());
+}
+
+#[gpui::test]
+fn a_profile_that_asks_for_no_session_is_offered_no_tmux(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.tmux_offer.borrow_mut() = Some(apt_offer());
+    setup.core.profiles.borrow_mut().push(SshProfile {
+        tmux: false,
+        ..build_box()
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-connect-0");
+    setup.announce(3);
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: None,
+        resumed: false,
+    });
+
+    assert_eq!(setup.core.tmux_offers_asked.get(), 0);
+    assert_eq!(tmux_offer_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn the_offer_goes_with_its_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_without_tmux(&mut setup, Some(apt_offer()));
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    assert_eq!(tmux_offer_of(&mut setup), None);
 }
 
 /// The session on the build box that an earlier run left.

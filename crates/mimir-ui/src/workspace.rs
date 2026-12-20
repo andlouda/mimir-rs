@@ -46,6 +46,7 @@ use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, 
 
 mod access;
 mod agent;
+mod tmux_offer;
 
 pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
@@ -560,6 +561,10 @@ pub struct Workspace {
     /// How many of the offered words the user kept for "commands that
     /// begin so", for the question that stands (by its id).
     question_words: Option<(u64, usize)>,
+    /// What the window offers for hosts that keep no session although the
+    /// profile of a pane asks for one, the oldest first. Nothing of it is
+    /// kept beyond the run.
+    tmux_offers: Vec<tmux_offer::ShownOffer>,
     focus_handle: FocusHandle,
 }
 
@@ -646,6 +651,7 @@ impl Workspace {
             uploads: HashMap::new(),
             questions: VecDeque::new(),
             question_words: None,
+            tmux_offers: Vec::new(),
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -1156,7 +1162,7 @@ impl Workspace {
                 self.update_sidebar(cx);
                 cx.notify();
                 if self.wants_session.contains(&pane) {
-                    self.say_not_kept(pane);
+                    self.say_not_kept(pane, cx);
                     cx.notify();
                 } else {
                     // The answer that says whose pane this is may still be
@@ -1268,7 +1274,7 @@ impl Workspace {
                         if wants_session {
                             this.wants_session.insert(pane);
                             if not_kept {
-                                this.say_not_kept(pane);
+                                this.say_not_kept(pane, cx);
                             }
                         } else {
                             this.no_session.insert(pane);
@@ -1457,6 +1463,8 @@ impl Workspace {
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.not_kept.remove(&id);
+        // An offer for the host of a pane goes with the pane.
+        self.tmux_offers.retain(|shown| shown.pane != id);
         if self.panes.remove(&id).is_none() {
             return;
         }
@@ -2254,7 +2262,7 @@ impl Workspace {
                         if wants_session {
                             this.wants_session.insert(pane);
                             if not_kept {
-                                this.say_not_kept(pane);
+                                this.say_not_kept(pane, cx);
                             }
                         }
                         // The pane may be there already, announced by the
@@ -2524,9 +2532,12 @@ impl Workspace {
     /// Tells the user that the host of this pane keeps no session for it,
     /// although its profile asks for one: nobody is to rely on a program
     /// that ends with the connection.
-    fn say_not_kept(&mut self, pane: PaneId) {
+    fn say_not_kept(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let host = self.pane_hosts.get(&pane).cloned().unwrap_or_default();
         self.notice = Some(t!("notice.ssh_without_tmux", host = host).into_owned());
+        // What can be done about it: the core says whether and how tmux
+        // can be installed there.
+        self.ask_tmux_offer(pane, cx);
     }
 
     /// Takes a pane out of the arrangement. Its program runs on and its
@@ -4163,6 +4174,7 @@ impl Render for Workspace {
             }))
             .child(beside)
             .children(self.question_bar(cx))
+            .children(self.tmux_offer_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {
                 // The colour of a failure is for failures. Anything else is
                 // said on chrome that is picked out.
