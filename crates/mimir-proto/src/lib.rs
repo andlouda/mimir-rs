@@ -80,6 +80,7 @@ impl Request {
             | Request::SaveProfile { .. }
             | Request::DeleteProfile { .. }
             | Request::ListKeys {}
+            | Request::ImportGoProfiles {}
             | Request::OpenSshPane { .. }
             | Request::ListPanes {} => None,
         }
@@ -197,6 +198,10 @@ pub enum Request {
     /// there into the pane, without Enter. Only for a pane on a host: on
     /// this machine a file has a path already.
     UploadToPane { pane: PaneId, source: UploadSource },
+    /// Takes over the SSH profiles of the Go version of Mimir from its
+    /// file, once: a profile that is there already is not taken again.
+    /// The file is only read. No secret comes with a profile.
+    ImportGoProfiles {},
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -261,6 +266,15 @@ pub enum Response {
     /// names.
     HostSessions {
         sessions: Vec<HostSession>,
+    },
+    /// What an import of profiles did.
+    ProfilesImported {
+        /// How many profiles were taken over.
+        added: u32,
+        /// How many were there already and left as they are.
+        known: u32,
+        /// How many entries of the file are no profile that can be used.
+        skipped: u32,
     },
     /// The sessions of a profile on its host, sorted.
     SessionsOnHost {

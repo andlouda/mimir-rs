@@ -99,6 +99,18 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
         .map(|home| home.join(".ssh"));
+    // Where the Go version of Mimir kept its SSH profiles. The core reads
+    // the file when the user asks for the import, and never writes it.
+    core_options.go_profiles = variable("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|config| config.is_absolute())
+        .or_else(|| {
+            variable("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".config"))
+        })
+        .map(|config| config.join("mimir").join("ssh_profiles.json"));
     if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
         ssh.config = Some(config.clone());
     }

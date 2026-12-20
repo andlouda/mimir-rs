@@ -232,6 +232,10 @@ pub enum SshPageEvent {
     /// The user wants to choose a key: the page asks for the list of keys
     /// and gets it through [`SshPage::set_keys`].
     KeysRequested,
+    /// The user wants the profiles of the old Mimir taken over. The owner
+    /// does that, tells the user what came of it and hands over the new
+    /// list.
+    ImportRequested,
 }
 
 /// A profile to save, and the secrets the user typed for it.
@@ -594,6 +598,8 @@ enum Stop {
     Edit(usize),
     Delete(usize),
     New,
+    /// The action that takes over the profiles of the old Mimir.
+    Import,
     Input(Input),
     Choice(Choice),
     /// The action that asks for the keys on this machine.
@@ -645,6 +651,7 @@ enum Act {
     Edit(String),
     AskDelete(String),
     New,
+    Import,
     Pick(Pick),
     Toggle(Switch),
     Choose { jump: bool },
@@ -1819,6 +1826,7 @@ impl SshPage {
                 }
             }
             Act::New => self.new_profile(window, cx),
+            Act::Import => cx.emit(SshPageEvent::ImportRequested),
             Act::Pick(pick) => self.pick(pick, cx),
             Act::Toggle(switch) => self.toggle(switch, cx),
             Act::Choose { jump } => self.choose_key(jump, cx),
@@ -2099,6 +2107,22 @@ impl SshPage {
             .child(back)
     }
 
+    /// The action that takes over the profiles of the old Mimir. It is
+    /// done once, so it is never the next step.
+    fn import_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.button(
+            Button {
+                stop: Some(Stop::Import),
+                act: Act::Import,
+                selector: "ssh-import".into(),
+                label: t!("ssh.import").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        )
+    }
+
     /// The action for a new profile. It is the next step only where there
     /// is no profile yet: in a list with profiles that is "Connect".
     fn new_button(&mut self, tone: Tone, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2298,6 +2322,15 @@ impl SshPage {
             // An empty list says what would be in it, and offers the one
             // thing to do.
             let new = self.new_button(Tone::Primary, window, cx);
+            // Whoever comes from the old Mimir has profiles already.
+            let import = self.import_button(window, cx);
+            let actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(PAD))
+                .child(new)
+                .child(import);
             let invitation = block()
                 .debug_selector(|| "ssh-empty".into())
                 .flex()
@@ -2305,7 +2338,8 @@ impl SshPage {
                 .items_start()
                 .gap(px(PAD))
                 .child(prose(t!("ssh.empty").into_owned()))
-                .child(new);
+                .child(actions)
+                .child(prose(t!("ssh.import_note").into_owned()));
             self.push(blocks, invitation);
         } else {
             let heads = [
@@ -2322,6 +2356,18 @@ impl SshPage {
                 // outline and the pointer's mark stand clear of its text.
                 self.push(blocks, bare_block().child(row));
             }
+            // Under the rows, the thing that is done once: taking over the
+            // profiles of the old Mimir, with what it does and does not.
+            let import = self.import_button(window, cx);
+            let offer = block()
+                .mt(px(2. * PAD))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(PAD_SMALL))
+                .child(import)
+                .child(prose(t!("ssh.import_note").into_owned()));
+            self.push(blocks, offer);
             // This note also says what a profile is. An empty list says
             // that in its invitation and has no row to connect to.
             notes.push(note(

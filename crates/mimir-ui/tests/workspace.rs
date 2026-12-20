@@ -57,6 +57,9 @@ struct FakeCore {
     ending_fails: RefCell<Option<String>>,
     /// Whether the answer to a pane on a host never comes.
     host_pane_hangs: Cell<bool>,
+    /// What the core finds in the file of the old Mimir: the profiles it
+    /// takes over, or why it takes none.
+    old_profiles: RefCell<Option<Result<Vec<SshProfile>, String>>>,
 }
 
 impl FakeCore {
@@ -148,6 +151,22 @@ impl CoreClient for FakeCore {
             }
             Request::ListKeys {} => Response::Keys {
                 keys: self.keys.borrow().clone(),
+            },
+            Request::ImportGoProfiles {} => match self.old_profiles.borrow().clone() {
+                Some(Ok(found)) => {
+                    let added = found.len() as u32;
+                    self.profiles.borrow_mut().extend(found);
+                    Response::ProfilesImported {
+                        added,
+                        known: 1,
+                        skipped: 2,
+                    }
+                }
+                Some(Err(message)) => Response::Error {
+                    code: ErrorCode::Unavailable,
+                    message,
+                },
+                None => Response::Done,
             },
             Request::ListSessionsOnHost { .. } => {
                 self.host_questions.set(self.host_questions.get() + 1);
@@ -4063,6 +4082,44 @@ fn splitting_a_pane_of_this_machine_stays_on_this_machine(cx: &mut TestAppContex
         matches!(asked.as_slice(), [Request::OpenPane { .. }]),
         "{asked:?}"
     );
+}
+
+#[gpui::test]
+fn asking_for_the_profiles_of_the_old_mimir_takes_them_over_and_says_how_many(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.old_profiles.borrow_mut() = Some(Ok(vec![build_box()]));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.take();
+
+    press(&mut setup, "ssh-import");
+
+    assert!(setup.core.take().contains(&Request::ImportGoProfiles {}));
+    // The list has the profile now, and the user reads what was done: one
+    // taken over, one that was here already, two that are no profiles.
+    let (_, rows) = ssh_rows(&mut setup);
+    assert!(rows.iter().any(|row| row.contains("Build box")), "{rows:?}");
+    let notice = notice_of(&mut setup).expect("the user is told");
+    for number in ["1", "2"] {
+        assert!(notice.contains(number), "{notice}");
+    }
+}
+
+#[gpui::test]
+fn an_import_that_found_no_file_says_so_and_changes_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.old_profiles.borrow_mut() = Some(Err(
+        "no file with profiles of the earlier Mimir could be read".to_owned(),
+    ));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    press(&mut setup, "ssh-import");
+
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("no file"), "{notice}");
+    let (_, rows) = ssh_rows(&mut setup);
+    assert!(rows.is_empty(), "{rows:?}");
 }
 
 // ---------------------------------------------------------------------------

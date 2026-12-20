@@ -692,6 +692,40 @@ fn an_empty_list_invites_to_create_a_profile(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_profiles_of_the_old_mimir_can_be_asked_for_from_the_empty_list(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    assert!(rows(&page, cx).is_empty());
+
+    // Whoever comes from the old Mimir has profiles already: the offer to
+    // take them over stands in the invitation, beside the new profile.
+    let import = bounds(cx, "ssh-import");
+    assert!(inside(import, bounds(cx, "ssh-empty")));
+
+    click(cx, "ssh-import");
+
+    // The page takes nothing itself: the owner is asked.
+    assert_eq!(*events.borrow(), [SshPageEvent::ImportRequested]);
+    assert_eq!(view(&page, cx), SshView::List);
+}
+
+#[gpui::test]
+fn the_profiles_of_the_old_mimir_can_be_asked_for_under_the_list_as_well(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+
+    // Under the rows, in the main part: not among the actions of a row
+    // and not in the band, it is a thing done once.
+    let import = bounds(cx, "ssh-import");
+    assert!(inside(import, bounds(cx, "ssh-main")));
+    assert!(above(bounds(cx, "ssh-row-1"), import));
+    assert!(!inside(import, bounds(cx, "ssh-band")));
+
+    click(cx, "ssh-import");
+
+    assert_eq!(*events.borrow(), [SshPageEvent::ImportRequested]);
+}
+
+#[gpui::test]
 fn a_click_on_connect_asks_for_a_connection_to_that_profile(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     list(&page, cx, vec![build_server(), lab(), pi()]);
@@ -2133,8 +2167,14 @@ fn tab_walks_the_list_in_the_order_in_which_it_is_read(cx: &mut TestAppContext) 
         *events.borrow(),
         [SshPageEvent::ConnectRequested { id: "p-lab".into() }]
     );
-    // And round the end to the band: Edit, Delete, New profile.
+    // Then Edit, Delete, and under the rows the action that takes over the
+    // profiles of the old Mimir.
+    events.borrow_mut().clear();
     cx.simulate_keystrokes("tab tab tab enter");
+    assert_eq!(*events.borrow(), [SshPageEvent::ImportRequested]);
+    assert_eq!(view(&page, cx), SshView::List);
+    // And round the end to the band: New profile.
+    cx.simulate_keystrokes("tab enter");
     assert_eq!(view(&page, cx), SshView::Editor);
     assert_eq!(draft(&page, cx), SshProfile::default());
 }
@@ -2150,8 +2190,9 @@ fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
         page.set_profiles(vec![build_server(), with_password()], kept, cx)
     });
 
-    // The list: the band, and the three actions of every row.
-    for action in ["ssh-new", "ssh-back"] {
+    // The list: the band, the import under the rows, and the three actions
+    // of every row.
+    for action in ["ssh-new", "ssh-back", "ssh-import"] {
         assert!(shown(cx, action), "{action}");
     }
     for row in 0..2 {

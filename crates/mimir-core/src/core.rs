@@ -46,6 +46,9 @@ pub struct CoreOptions {
     /// Where the user's private SSH keys are looked for, to offer them for
     /// a profile. Without it none are offered.
     pub ssh_directory: Option<PathBuf>,
+    /// The file in which the Go version of Mimir kept its SSH profiles,
+    /// for the import the user can ask for. Never written.
+    pub go_profiles: Option<PathBuf>,
     /// The `ssh` program for the hosts of the profiles, with the place for
     /// the sockets of its shared connections. Without it no pane is opened
     /// on a host.
@@ -87,6 +90,7 @@ impl Default for CoreOptions {
             tmux: TmuxServer::default(),
             data: None,
             ssh_directory: None,
+            go_profiles: None,
             ssh: None,
         }
     }
@@ -160,6 +164,7 @@ impl Core {
             profiles: Profiles::open(options.data.as_deref()),
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
+            go_profiles: options.go_profiles.clone(),
             options,
             host,
             events,
@@ -243,6 +248,8 @@ struct State {
     /// The sessions on hosts that the next run opens again.
     host_sessions: HostSessions,
     ssh_directory: Option<PathBuf>,
+    /// Where the profiles of the Go version would be.
+    go_profiles: Option<PathBuf>,
     /// The machine the programs run on.
     host: Arc<dyn Host>,
     events: mpsc::Sender<Event>,
@@ -546,6 +553,14 @@ impl State {
                 answer_later(reply, move || profiles.delete(&id));
                 return;
             }
+            Request::ImportGoProfiles {} => {
+                let profiles = self.profiles.clone();
+                let file = self.go_profiles.clone();
+                answer_later(reply, move || {
+                    import_go_profiles(&profiles, file.as_deref())
+                });
+                return;
+            }
             Request::ListKeys {} => {
                 let directory = self.ssh_directory.clone();
                 answer_later(reply, move || Response::Keys {
@@ -824,6 +839,70 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
     let line = format!("{failure}\r\n").into_bytes();
     let _ = pane.send(PtyEvent::Output(line)).await;
     let _ = pane.send(PtyEvent::Exited(Exit::Lost)).await;
+}
+
+/// Takes over the SSH profiles of the Go version from its file. A profile
+/// that is here already (the same name for the same user on the same host
+/// and port) is left as it is. The file is read and nothing else.
+fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Response {
+    let Some(file) = file else {
+        return error(
+            ErrorCode::Unavailable,
+            "the core was not told where the earlier Mimir kept its profiles",
+        );
+    };
+    // Not more than the import takes, whatever the file is.
+    let limit = crate::ssh_profile::MAX_IMPORT_BYTES as u64 + 1;
+    let mut text = String::new();
+    let read = std::fs::File::open(file).and_then(|opened| {
+        std::io::Read::read_to_string(&mut std::io::Read::take(opened, limit), &mut text)
+    });
+    if read.is_err() {
+        // Why is not passed on: the reason of the system names the path,
+        // and the answer says the one thing the user can check.
+        return error(
+            ErrorCode::Unavailable,
+            "no file with profiles of the earlier Mimir could be read",
+        );
+    }
+    let imported = match crate::ssh_profile::import_go(&text) {
+        Ok(imported) => imported,
+        Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
+    };
+    let mut there = match profiles.list() {
+        Response::Profiles { profiles, .. } => profiles,
+        other => return other,
+    };
+    let same = |a: &SshProfile, b: &SshProfile| {
+        a.name == b.name && a.host == b.host && a.port == b.port && a.user == b.user
+    };
+    let (mut added, mut known) = (0, 0);
+    let mut skipped = imported.skipped.len();
+    for candidate in imported.profiles {
+        if there
+            .iter()
+            .any(|profile| same(profile, &candidate.profile))
+        {
+            known += 1;
+            continue;
+        }
+        match profiles.save(&candidate.profile) {
+            Response::ProfileSaved { profile } => {
+                added += 1;
+                there.push(*profile);
+            }
+            // A profile that passed the check of the import and not that
+            // of the store is counted with the ones that cannot be used.
+            Response::ProfileRefused { .. } => skipped += 1,
+            other => return other,
+        }
+    }
+    let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
+    Response::ProfilesImported {
+        added: count(added),
+        known: count(known),
+        skipped: count(skipped),
+    }
 }
 
 /// What the steps of a pane on a host need to know.

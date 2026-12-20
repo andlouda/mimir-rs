@@ -237,6 +237,18 @@ fn events() {
         json!({"type": "list_host_sessions"})
     );
     assert_eq!(
+        as_json(&Request::ImportGoProfiles {}),
+        json!({"type": "import_go_profiles"})
+    );
+    assert_eq!(
+        as_json(&Response::ProfilesImported {
+            added: 2,
+            known: 1,
+            skipped: 0,
+        }),
+        json!({"type": "profiles_imported", "added": 2, "known": 1, "skipped": 0})
+    );
+    assert_eq!(
         as_json(&Request::ListSessionsOnHost {
             profile: "0123456789abcdef0123456789abcdef".to_owned(),
         }),

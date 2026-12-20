@@ -1492,6 +1492,7 @@ impl Workspace {
     ) {
         match event {
             SshPageEvent::Closed => self.close_settings(window, cx),
+            SshPageEvent::ImportRequested => self.import_profiles(window, cx),
             SshPageEvent::ConnectRequested { id } => self.connect(id.clone(), window, cx),
             SshPageEvent::SaveRequested(request) => self.save_profile(request, window, cx),
             SshPageEvent::DeleteRequested { id } => {
@@ -1787,6 +1788,39 @@ impl Workspace {
                     }
                     _ => {}
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the core to take over the SSH profiles of the old Mimir, says
+    /// what came of it and shows the list as it is afterwards.
+    fn import_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::ImportGoProfiles {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.notice = match response {
+                    Response::ProfilesImported {
+                        added,
+                        known,
+                        skipped,
+                    } => Some(
+                        t!(
+                            "notice.import_done",
+                            added = added,
+                            known = known,
+                            skipped = skipped
+                        )
+                        .into_owned(),
+                    ),
+                    Response::Error { message, .. } => {
+                        Some(t!("notice.import_failed", reason = message).into_owned())
+                    }
+                    _ => None,
+                };
+                this.load_profiles(window, cx);
                 cx.notify();
             });
         })
