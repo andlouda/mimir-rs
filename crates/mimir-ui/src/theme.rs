@@ -62,9 +62,9 @@
 //!
 //! The sidebar lists agents by host and directory; its first row is the
 //! lamp that says how many wait. The panel on the right belongs to the
-//! agent in the active pane, or shows the inbox: everyone who waits, with
-//! the exact request and the answers. Both sides can be closed; the panes
-//! take the room.
+//! agent in the active pane, or shows the inbox: everyone who waits, over
+//! all hosts, with the last tool each called and its exact command. Both
+//! sides can be closed; the panes take the room.
 //!
 //! The terminal's own sixteen colours and its background are not here: they
 //! belong to the grid (`mimir_term::palette`), because the core answers the

@@ -9410,3 +9410,34 @@ fn the_developer_mode_is_marked_at_the_top_of_the_window_while_it_is_on(cx: &mut
     setup.cx.run_until_parked();
     assert!(setup.cx.debug_bounds("developer-mark").is_none());
 }
+
+#[gpui::test]
+fn the_lamp_brings_out_the_inbox_in_the_place_of_the_agent_panel(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(1, AgentKind::ClaudeCode, AgentState::Waiting)];
+    a_round(&mut setup);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::InboxRequested);
+
+    let (inbox_shown, panel_out_for_2, listed) =
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            (
+                workspace.inbox_shown(),
+                workspace.agent_panel_out_for(PaneId(2)),
+                workspace
+                    .inbox()
+                    .read(cx)
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.pane)
+                    .collect::<Vec<_>>(),
+            )
+        });
+    assert!(inbox_shown);
+    // The side shows the inbox and no agent of a pane.
+    assert!(!panel_out_for_2);
+    assert_eq!(listed, [PaneId(1)]);
+    assert!(setup.cx.debug_bounds("inbox").is_some());
+    assert!(setup.cx.debug_bounds("agent-panel").is_none());
+}

@@ -5,6 +5,8 @@ pub mod agent_panel;
 pub mod ai_page;
 pub mod audit_page;
 pub mod client;
+pub mod desktop_notice;
+pub mod inbox;
 pub mod layout;
 pub mod markdown;
 pub mod page;

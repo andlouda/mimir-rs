@@ -49,6 +49,10 @@ zeroize = { version = "=1.9.2", features = ["derive"] }
 ctap-hid-fido2 = "=3.6.1"
 # Texts of the user interface in German and English.
 rust-i18n = "=4.2.4"
+# Desktop notices over the session bus, as checked in docs/VERSIONS.md:
+# the default feature (zbus in pure Rust). No tokio feature: see
+# "Schlüsselbund und GPUI" there.
+notify-rust = "=4.19.0"
 
 # Debug builds are what the tests run, and there are many of them: every
 # file under a crate's `tests/` is a program of its own that is linked

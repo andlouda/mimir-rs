@@ -31,6 +31,8 @@ use crate::agent_panel::{self, AgentPanel};
 use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
+use crate::desktop_notice::{DesktopNotifier, SilentNotifier};
+use crate::inbox::{self, Inbox};
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{
@@ -161,6 +163,7 @@ pub fn init(cx: &mut App) {
     ssh_page::init(cx);
     vault_page::init(cx);
     agent_panel::init(cx);
+    inbox::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
@@ -473,6 +476,30 @@ pub struct Workspace {
     /// Asks the core what the agents do, for as long as the window is
     /// there.
     _agents_watch: Option<Task<()>>,
+    /// What the core last said about the agents when it said something:
+    /// what a desktop notice is decided against. `None` until the first
+    /// answer of the run. An answer that is none leaves it as it was, so
+    /// that a core that could not look for a moment does not make every
+    /// agent that waits look new.
+    agents_heard: Option<HashMap<PaneId, PaneAgent>>,
+    /// In which order the agents that wait began to: the inbox lists the
+    /// one that has waited longest first.
+    wait_order: HashMap<PaneId, u64>,
+    next_wait: u64,
+    /// The list of everyone who waits, shown in the place of the agent
+    /// panel while `inbox_shown`.
+    inbox: Entity<Inbox>,
+    _inbox_events: Subscription,
+    inbox_shown: bool,
+    /// The last tool call of each agent that waits, as the core read it
+    /// for the inbox, with the stamp of the session it was read from.
+    inbox_calls: HashMap<PaneId, ReadCall>,
+    /// The panes whose session is being asked for, for the inbox.
+    inbox_asking: HashSet<PaneId>,
+    /// Shows a notice on the desktop when an agent waits or is done and
+    /// its pane is not in front. Silent until the program sets the real
+    /// one ([`Workspace::set_notifier`]).
+    notifier: Rc<dyn DesktopNotifier>,
     /// The page with the settings, while it is shown in the place of the
     /// panes, and what tells the workspace that the user wants back.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -568,6 +595,10 @@ pub struct Workspace {
     focus_handle: FocusHandle,
 }
 
+/// The last tool call of an agent as the inbox shows it (name and on
+/// what), with the stamp of the session it was read from.
+type ReadCall = (Option<AgentStamp>, Option<(String, String)>);
+
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
@@ -587,6 +618,8 @@ impl Workspace {
         let agent_panel = cx.new(AgentPanel::new);
         let agent_panel_events =
             cx.subscribe_in(&agent_panel, window, Self::handle_agent_panel_event);
+        let inbox = cx.new(Inbox::new);
+        let inbox_events = cx.subscribe_in(&inbox, window, Self::handle_inbox_event);
         let mut workspace = Self {
             client,
             panes: HashMap::new(),
@@ -620,6 +653,15 @@ impl Workspace {
             agent_watch: None,
             agents: HashMap::new(),
             _agents_watch: None,
+            agents_heard: None,
+            wait_order: HashMap::new(),
+            next_wait: 0,
+            inbox,
+            _inbox_events: inbox_events,
+            inbox_shown: false,
+            inbox_calls: HashMap::new(),
+            inbox_asking: HashSet::new(),
+            notifier: Rc::new(SilentNotifier),
             settings: None,
             settings_info: SettingsInfo::default(),
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
@@ -661,7 +703,7 @@ impl Workspace {
             FirstPanes::Plain => workspace.open_pane(None, window, cx),
             FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, window, cx),
         }
-        workspace.watch_agents(cx);
+        workspace.watch_agents(window, cx);
         workspace
     }
 
@@ -1027,6 +1069,9 @@ impl Workspace {
             self.isolated.remove(&pane)
         };
         if changed {
+            // An isolated pane's entry in the inbox shows no more than
+            // that its agent waits.
+            self.update_inbox(cx);
             cx.emit(WorkspaceEvent::Isolated { pane, isolated });
             self.update_sidebar(cx);
             cx.notify();
@@ -1509,6 +1554,8 @@ impl Workspace {
         self.ended.remove(&id);
         self.isolated.remove(&id);
         self.uploads.remove(&id);
+        self.wait_order.remove(&id);
+        self.inbox_calls.remove(&id);
         if self.zoomed == Some(id) {
             self.zoomed = None;
         }
@@ -1535,6 +1582,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::Empty);
         }
         self.update_sidebar(cx);
+        self.update_inbox(cx);
         cx.notify();
     }
 
@@ -2901,8 +2949,7 @@ impl Workspace {
                 self.restore(*pane, window, cx)
             }
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
-            // There is no inbox yet.
-            SidebarEvent::InboxRequested => {}
+            SidebarEvent::InboxRequested => self.show_inbox(window, cx),
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::SshRequested => self.show_ssh(window, cx),
@@ -4089,17 +4136,19 @@ impl Render for Workspace {
         } else {
             None
         };
-        // The agent panel stands at the right of the panes. A page takes
-        // the place of the panes and of what belongs to them.
+        // The agent panel stands at the right of the panes, or the inbox
+        // in its place. A page takes the place of the panes and of what
+        // belongs to them.
         let agent_panel = (self.agent_shown && page.is_none()).then(|| {
             // Held to the window that is there now, whatever the user chose
             // in the window that was there then.
             let width = self.agent_width_in(f32::from(window.viewport_size().width));
-            div()
-                .flex_none()
-                .w(px(width))
-                .h_full()
-                .child(self.agent_panel.clone())
+            let shown = if self.inbox_shown {
+                self.inbox.clone().into_any_element()
+            } else {
+                self.agent_panel.clone().into_any_element()
+            };
+            div().flex_none().w(px(width)).h_full().child(shown)
         });
         let main = match page {
             Some(page) => div()
@@ -4347,14 +4396,18 @@ impl Element for Arranger {
                 workspace.hovered,
             )
         };
-        let agent_shown = self.view.read(cx).agent_shown;
+        let agent_out = {
+            let workspace = self.view.read(cx);
+            // The inbox in the place of the panel is no panel for a pane.
+            workspace.agent_shown && !workspace.inbox_shown
+        };
         for (pane, button, place) in &prepaint.buttons {
             let look = ButtonLook {
                 on_active: active == Some(*pane),
                 hovered: hovered == Some((*pane, *button)),
                 zoomed: zoomed == Some(*pane),
                 // The panel is for the pane with the keyboard.
-                agent_out: agent_shown && active == Some(*pane),
+                agent_out: agent_out && active == Some(*pane),
             };
             paint_button(*button, *place, look, window, cx);
         }

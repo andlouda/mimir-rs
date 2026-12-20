@@ -302,3 +302,18 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 4. **root** ist der Nutzer nur, wenn der Host genau `0` meldet; `sudo ` nur, wenn es `sudo` gibt. Sonst kein Befehl. Eine unlesbare Antwort (Name doppelt, fehlend, unbekannt, über 512 Bytes, kein UTF-8) ergibt kein Angebot.
 5. **Getippt wird nur, wenn der Host sagt, dass die Shell am Prompt wartet** (`ShellWaits`). Kann er es nicht sagen, lehnt der Kern ab, im Fehlerfall sperren. **Offen:** Für ein SSH-Pane ohne Sitzung kann es der Host heute nie sagen: Der erste Prozess eines solchen Panes ist das lokale `ssh`, und die Shell auf dem Host ist über die geteilte Verbindung nicht eindeutig zu finden. Damit tippt "Installieren" auf einem echten Host ohne tmux heute nie. Als Ersatz gibt es "Befehl kopieren". Vorschlag für später: Die Shell eines Panes ohne Sitzung bekommt eine zufällige Kennung in ihre Umgebung, und der Host sucht sie unter `/proc/*/environ` der eigenen Prozesse (berührt `open_at` in `ssh.rs` und den Weg von `run_command` des anderen Leads; deshalb nicht in diesem Schritt).
 6. **Der Kern fragt den Host vor dem Tippen erneut** und prüft den Befehl noch einmal gegen die Tabelle; dem Fenster wird kein Befehl geglaubt.
+
+## Inbox und Desktop-Meldung: Entscheidungen beim Bau
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Übersicht" (Inbox, Desktop-Meldung), "Sidebar" (Lampe); `crates/mimir-ui/src/inbox.rs`, `desktop_notice.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. **Nichts über ein isoliertes Pane in einer Meldung**, auch keine Metadaten (strenger als "kein Inhalt"); in der Inbox Agent, Host und "isoliert", aber kein Befehl.
+2. **Kein Verzeichnis und kein Pane-Titel in der Meldung**: Projektnamen stünden auf dem Sperrbildschirm, den Titel setzt das Programm. Der Host-Name wird für den Dienst als Markup maskiert.
+3. **Keine Meldung bei der ersten Antwort eines Laufs** und keine für einen neuen Agenten, der schon fertig ist. Eine Antwort des Kerns ohne Agentenliste (Fehler) ändert die Vergleichsbasis nicht, sonst gälte nach einem Aussetzer jeder Wartende als neu.
+4. **Höchstens 16 Meldungen warten** auf einen langsamen Dienst; darüber wird verworfen. Ein Dienst, der hängt, blockiert nur seinen eigenen Faden.
+5. **Kein Schalter zum Abschalten** in diesem Schritt: Der Desktop hat "Nicht stören". Die Seite "Einstellungen" legt offen, was in den Meldungen steht und wohin sie gehen.
+6. **Tasten der Inbox** (Pfeile, Enter, Esc) stehen nicht in der Tastenliste der Einstellungen; die Inbox zeigt Enter und Esc in ihrem Fuß. Eine eigene Gruppe in `shortcuts.rs` hätte bestehende Listen in Tests verändert; das holt ein eigener Schritt nach.
+7. **Offen, Werkzeuge der Steuerschnittstelle:** "Inbox lesen" (Stufe 1, `docs/SPEC.md` nennt es) und "Inbox zeigen" fehlen noch. Werkzeuge entstehen in `crates/mimir-core/src/access.rs` und `mcp.rs`, an denen gerade der andere Lead arbeitet; sie folgen, sobald er fertig ist. Die Desktop-Meldung selbst löst der Nutzer nicht aus und braucht keins.

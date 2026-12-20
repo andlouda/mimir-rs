@@ -24,6 +24,7 @@ use mimir_proto::{
 use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
+use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
@@ -662,6 +663,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             let client: Rc<dyn CoreClient> = Rc::new(core);
             let workspace = cx.new(|cx| Workspace::new(client, first, window, cx));
             workspace.update(cx, |workspace, cx| {
+                // Notices on the desktop are for the user. A run that a
+                // test drives keeps the silent one: no test may put a
+                // notice on the desktop of the machine it runs on.
+                if !test_interface {
+                    workspace.set_notifier(Rc::new(SystemNotifier::new()));
+                }
                 workspace.set_host(&host, cx);
                 workspace.set_settings_info(settings_info, cx);
                 // Before the core has answered for the first pane.

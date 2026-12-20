@@ -31,6 +31,9 @@
 //! | What                          Where                |                  |
 //! | The arrangement of the        /home/someone/...    |                  |
 //! | window: which pane is where   /layout.json         |                  |
+//! | Desktop notices ---------------------------------- |                  |
+//! | When                  An agent waits or is done... |                  |
+//! | Never in them         The directory of an agent... |                  |
 //! +---------------------------------------------------+------------------+
 //!   main part, scrolls                                   rail, stays
 //! ```
@@ -42,6 +45,11 @@
 //!   installation" has its values at the same edge.
 //! - **A path is never cut short.** It is set in the terminal's typeface
 //!   and in the colour of text, and takes another line where its cell ends.
+//! - **What leaves the window is said.** The section about desktop notices
+//!   says when one is shown, what it holds, where it goes and what it
+//!   never holds. It is the program's own account of it (docs/SPEC.md,
+//!   "Transparent"), and the same in every installation, so it is written
+//!   here and not handed in.
 //! - **Sentences that explain are notes.** In a wide window they stand in
 //!   the rail beside the content, where scrolling does not take them away;
 //!   in a narrow one they are the last blocks of the main part. The list of
@@ -321,6 +329,40 @@ impl SettingsPage {
         children
     }
 
+    /// The section about desktop notices: when one is shown, what it says,
+    /// where it goes and what is never in it. Read only: it describes what
+    /// [`crate::desktop_notice`] does.
+    fn desktop_notices() -> Vec<Div> {
+        let row = |name: &str, value: &str, selector: &'static str| {
+            value_row(t!(name).into_owned(), t!(value).into_owned(), TEXT)
+                .debug_selector(move || selector.into())
+        };
+        vec![
+            page::section(t!("settings.notices").into_owned())
+                .debug_selector(|| "settings-notices".into()),
+            row(
+                "settings.notices_when",
+                "settings.notices_when_value",
+                "settings-notices-when",
+            ),
+            row(
+                "settings.notices_what",
+                "settings.notices_what_value",
+                "settings-notices-what",
+            ),
+            row(
+                "settings.notices_where",
+                "settings.notices_where_value",
+                "settings-notices-where",
+            ),
+            row(
+                "settings.notices_never",
+                "settings.notices_never_value",
+                "settings-notices-never",
+            ),
+        ]
+    }
+
     /// The notes: the sentences that explain. How the settings file is
     /// changed, and, where places are listed, what is in none of them.
     fn notes(&self) -> Div {
@@ -556,7 +598,8 @@ impl Render for SettingsPage {
             .children(shortcut_groups())
             .child(page::section(t!("settings.installation").into_owned()))
             .children(self.installation())
-            .children(self.places());
+            .children(self.places())
+            .children(Self::desktop_notices());
         if !wide {
             // No room for the rail: the notes are the last blocks of the
             // main part, behind a rule.

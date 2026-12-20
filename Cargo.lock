@@ -3504,6 +3504,7 @@ dependencies = [
  "mimir-core",
  "mimir-proto",
  "mimir-term",
+ "notify-rust",
  "pulldown-cmark",
  "rust-i18n",
  "serde",

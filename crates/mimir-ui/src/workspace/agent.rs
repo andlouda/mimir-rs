@@ -21,6 +21,24 @@
 //! ([`held_agent_width`]): the window may be a smaller one now, and it may
 //! grow again.
 //!
+//! # The inbox in its place
+//!
+//! The lamp in the sidebar brings out the inbox ([`crate::inbox`]) in the
+//! place of the panel: everyone who waits, over all hosts. The key of the
+//! panel and the action in the header of a pane bring the agent back; an
+//! entry that is chosen gives its pane the keyboard and shows its agent.
+//! While the inbox is shown the window asks the core, every
+//! [`AGENT_EVERY`], for the session of each agent that waits, for the last
+//! tool it called. The agent of an isolated pane is not asked about: its
+//! entry shows nothing of its session. What comes back is shown as data
+//! and never printed.
+//!
+//! # Desktop notices
+//!
+//! Each answer about the agents of all panes is held against the one
+//! before ([`crate::desktop_notice::notices`]). A notice holds metadata
+//! alone; see [`crate::desktop_notice`] for what it says and when.
+//!
 //! # Without its key
 //!
 //! - The edge between the panes and the panel can be dragged, like the
@@ -33,6 +51,7 @@
 //!   active one all the while: the panel shows its agent.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Focusable, Pixels, Point, Window};
@@ -45,6 +64,8 @@ use super::{Drag, ToggleAgentPanel, Workspace};
 use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
 };
+use crate::desktop_notice::{notice_for, notices, DesktopNotice, DesktopNotifier, NoticeState};
+use crate::inbox::{Inbox, InboxCall, InboxEntry, InboxEvent};
 use crate::layout::PanelPlace;
 use crate::theme;
 
@@ -86,9 +107,27 @@ impl Workspace {
     }
 
     /// Whether the panel is out and shows the agent of this pane. The
-    /// action in the header of that pane says so.
+    /// action in the header of that pane says so. The inbox in the place
+    /// of the panel shows no agent.
     pub fn agent_panel_out_for(&self, pane: PaneId) -> bool {
-        self.agent_shown && self.active == Some(pane)
+        self.agent_shown && !self.inbox_shown && self.active == Some(pane)
+    }
+
+    /// Whether the inbox is shown in the place of the agent panel.
+    pub fn inbox_shown(&self) -> bool {
+        self.agent_shown && self.inbox_shown
+    }
+
+    /// The inbox, for whoever looks at what it shows.
+    pub fn inbox(&self) -> &Entity<Inbox> {
+        &self.inbox
+    }
+
+    /// Who shows notices on the desktop from now on. The program sets the
+    /// one that speaks to the desktop; tests and the test interface never
+    /// do, and the window has a silent one until then.
+    pub fn set_notifier(&mut self, notifier: Rc<dyn DesktopNotifier>) {
+        self.notifier = notifier;
     }
 
     /// What is to be kept of the panel between runs: whether it is out, and
@@ -133,11 +172,12 @@ impl Workspace {
         self.agent_shown && !self.page_open()
     }
 
-    /// Whether the keyboard is in the panel.
+    /// Whether the keyboard is in the panel, or in the inbox in its place.
     pub(super) fn agent_has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.agent_panel
             .focus_handle(cx)
             .contains_focused(window, cx)
+            || self.inbox.focus_handle(cx).contains_focused(window, cx)
     }
 
     pub(super) fn toggle_agent_panel(
@@ -146,7 +186,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.agent_shown {
+        if self.agent_shown && self.inbox_shown {
+            // The inbox stands where the panel stands: the key brings the
+            // agent back rather than taking the side away.
+            self.show_agent_instead_of_inbox(window, cx);
+        } else if self.agent_shown {
             self.hide_agent_panel(window, cx);
         } else {
             self.show_agent_panel(cx);
@@ -166,6 +210,8 @@ impl Workspace {
             self.hide_agent_panel(window, cx);
             return;
         }
+        // The inbox gives way to the agent of this pane.
+        self.inbox_shown = false;
         // The panel is for the pane with the keyboard. With the panel out
         // already this asks the core about that pane at once.
         self.activate(pane, window, cx);
@@ -179,7 +225,11 @@ impl Workspace {
     /// back to it.
     pub(super) fn enter_agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent_panel_seen() {
-            self.agent_panel.focus_handle(cx).focus(window, cx);
+            if self.inbox_shown {
+                self.inbox.focus_handle(cx).focus(window, cx);
+            } else {
+                self.agent_panel.focus_handle(cx).focus(window, cx);
+            }
             cx.notify();
         }
     }
@@ -270,6 +320,7 @@ impl Workspace {
     /// showed is given up.
     fn hide_agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_shown = false;
+        self.inbox_shown = false;
         self.agent_watch = None;
         self.agent_shows = None;
         self.agent_panel
@@ -304,8 +355,13 @@ impl Workspace {
 
     /// Asks the core which agent runs in the active pane and what it said.
     /// Nothing is asked while the panel is put away or an answer is still
-    /// on its way.
+    /// on its way. While the inbox is in its place, the sessions of the
+    /// agents that wait are asked for instead.
     pub(super) fn ask_agent(&mut self, cx: &mut Context<Self>) {
+        if self.agent_shown && self.inbox_shown {
+            self.ask_inbox(cx);
+            return;
+        }
         if !self.agent_shown || self.agent_asking {
             return;
         }
@@ -332,7 +388,9 @@ impl Workspace {
     }
 
     fn agent_answered(&mut self, pane: PaneId, response: Response, cx: &mut Context<Self>) {
-        if !self.agent_shown {
+        // The inbox may have taken the place of the panel meanwhile; the
+        // panel asks again when it is back.
+        if !self.agent_shown || self.inbox_shown {
             return;
         }
         // The answer is about a pane that is not the active one any more:
@@ -372,15 +430,21 @@ impl Workspace {
     /// its lamp counts who waits. This goes on whether the agent panel is
     /// shown or not: who waits for the user is what Mimir is there to
     /// say. The answer holds nothing an agent said.
-    pub(super) fn watch_agents(&mut self, cx: &mut Context<Self>) {
-        self._agents_watch = Some(cx.spawn(async move |this, cx| loop {
+    ///
+    /// The window is needed for the answer: whether it is the active one
+    /// decides whether the active pane is in front (no desktop notice for
+    /// it).
+    pub(super) fn watch_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._agents_watch = Some(cx.spawn_in(window, async move |this, cx| loop {
             let Ok(response) = this.update(cx, |this, _| this.client.send(Request::Agents {}))
             else {
                 break;
             };
             let response = response.await;
             if this
-                .update(cx, |this, cx| this.agents_answered(response, cx))
+                .update_in(cx, |this, window, cx| {
+                    this.agents_answered(response, window, cx)
+                })
                 .is_err()
             {
                 break;
@@ -391,22 +455,104 @@ impl Workspace {
         }));
     }
 
-    fn agents_answered(&mut self, response: Response, cx: &mut Context<Self>) {
+    fn agents_answered(&mut self, response: Response, window: &Window, cx: &mut Context<Self>) {
         // An answer that is none says nothing about any pane. What stood
         // at the panes is then not left standing as if it were still true:
         // the lamp says who waits now.
-        let agents: HashMap<PaneId, PaneAgent> = match response {
-            Response::Agents { agents } => agents
-                .into_iter()
-                .map(|agent| (agent.pane, agent))
-                .collect(),
-            _ => HashMap::new(),
+        let heard: Option<HashMap<PaneId, PaneAgent>> = match response {
+            Response::Agents { agents } => Some(
+                agents
+                    .into_iter()
+                    .map(|agent| (agent.pane, agent))
+                    .collect(),
+            ),
+            _ => None,
         };
+        if let Some(now) = heard.as_ref() {
+            self.tell_desktop(now, window);
+            self.agents_heard = Some(now.clone());
+        }
+        let agents = heard.unwrap_or_default();
         if agents != self.agents {
+            self.order_waits(&agents);
             self.agents = agents;
             self.update_sidebar(cx);
+            self.update_inbox(cx);
+            // Someone new may wait: the inbox, if it is shown, asks for
+            // what they called now and not at its next round.
+            self.ask_inbox(cx);
             cx.notify();
         }
+    }
+
+    /// Keeps in which order the agents that wait began to. An agent that
+    /// waits on stays where it is; one that begins to comes last; one
+    /// that waits no more is forgotten. Agents that begin in the same
+    /// answer come in the order of their panes.
+    fn order_waits(&mut self, agents: &HashMap<PaneId, PaneAgent>) {
+        self.wait_order.retain(|pane, _| {
+            agents
+                .get(pane)
+                .is_some_and(|agent| agent.state == AgentState::Waiting)
+        });
+        let mut new: Vec<PaneId> = agents
+            .values()
+            .filter(|agent| agent.state == AgentState::Waiting)
+            .map(|agent| agent.pane)
+            .filter(|pane| !self.wait_order.contains_key(pane))
+            .collect();
+        new.sort_unstable();
+        for pane in new {
+            self.wait_order.insert(pane, self.next_wait);
+            self.next_wait += 1;
+        }
+    }
+
+    /// The pane in front: the active pane, while the window is the active
+    /// one, the pane is not minimised and no page covers the panes. The
+    /// user sees what happens there; it gets no desktop notice.
+    fn front_pane(&self, window: &Window) -> Option<PaneId> {
+        if !window.is_window_active() || self.page_open() {
+            return None;
+        }
+        self.active
+            .filter(|pane| self.panes.contains_key(pane) && !self.is_minimized(*pane))
+    }
+
+    /// Shows a notice on the desktop for every agent that has begun to
+    /// wait or has finished since the last answer, as
+    /// [`crate::desktop_notice::notices`] decides.
+    fn tell_desktop(&self, now: &HashMap<PaneId, PaneAgent>, window: &Window) {
+        let empty = HashMap::new();
+        let (before, first) = match &self.agents_heard {
+            Some(before) => (before, false),
+            None => (&empty, true),
+        };
+        let front = self.front_pane(window);
+        for pane in notices(before, now, front, &self.isolated, first) {
+            if let Some(notice) = now.get(&pane).and_then(|agent| self.desktop_notice(agent)) {
+                self.notifier.show(&notice);
+            }
+        }
+    }
+
+    /// The notice for the agent of a pane: its kind, what it does, the
+    /// host of the pane and the number the sidebar shows. Nothing else of
+    /// the pane is handed on (see [`crate::desktop_notice::notice_for`]).
+    /// None for a pane the window does not show.
+    fn desktop_notice(&self, agent: &PaneAgent) -> Option<DesktopNotice> {
+        let state = match agent.state {
+            AgentState::Waiting => NoticeState::Waiting,
+            AgentState::Done => NoticeState::Done,
+            AgentState::Working | AgentState::Unknown => return None,
+        };
+        let number = self
+            .panes_in_order()
+            .iter()
+            .position(|pane| *pane == agent.pane)?
+            + 1;
+        let host = self.pane_hosts.get(&agent.pane).map(String::as_str);
+        Some(notice_for(agent.kind, state, host, number))
     }
 
     /// The agent of a pane and what it does, as its row in the sidebar
@@ -431,6 +577,196 @@ impl Workspace {
         };
         (Some(kind), state)
     }
+}
+
+impl Workspace {
+    /// Brings out the inbox in the place of the agent panel, with the
+    /// keyboard in it: the lamp was chosen to see who waits. A page in the
+    /// place of the panes goes, because the inbox belongs to them.
+    pub(super) fn show_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_open() {
+            self.close_settings(window, cx);
+        }
+        self.inbox_shown = true;
+        self.update_inbox(cx);
+        self.inbox.update(cx, |inbox, cx| inbox.to_first(cx));
+        if self.agent_shown {
+            self.ask_inbox(cx);
+        } else {
+            // Starts the round that asks the core; with the inbox shown it
+            // asks for the sessions of those who wait.
+            self.show_agent_panel(cx);
+        }
+        self.inbox.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Puts the agent of the active pane back in the place of the inbox.
+    /// The keyboard, if it was in the inbox, goes back to that pane.
+    fn show_agent_instead_of_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_keyboard = self.inbox.focus_handle(cx).contains_focused(window, cx);
+        self.inbox_shown = false;
+        if had_keyboard {
+            match self.active {
+                Some(active) => self.activate(active, window, cx),
+                None => self.focus_handle.focus(window, cx),
+            }
+        }
+        self.ask_agent(cx);
+        cx.notify();
+    }
+
+    pub(super) fn handle_inbox_event(
+        &mut self,
+        _inbox: &Entity<Inbox>,
+        event: &InboxEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // The pane of the entry gets the keyboard, and its agent the
+            // place of the inbox. A minimised pane comes back for it.
+            InboxEvent::Chosen(pane) => {
+                let pane = *pane;
+                if !self.panes.contains_key(&pane) {
+                    return;
+                }
+                self.inbox_shown = false;
+                if self.is_minimized(pane) {
+                    self.restore(pane, window, cx);
+                } else {
+                    self.activate(pane, window, cx);
+                }
+                cx.notify();
+            }
+            InboxEvent::Closed => self.hide_agent_panel(window, cx),
+        }
+    }
+
+    /// The panes of the agents that wait and that the window shows, the
+    /// one that has waited longest first.
+    fn waiting_panes(&self) -> Vec<PaneId> {
+        let mut waiting: Vec<PaneId> = self
+            .agents
+            .values()
+            .filter(|agent| agent.state == AgentState::Waiting)
+            .map(|agent| agent.pane)
+            .filter(|pane| self.panes.contains_key(pane))
+            .collect();
+        waiting.sort_by_key(|pane| {
+            (
+                self.wait_order.get(pane).copied().unwrap_or(u64::MAX),
+                *pane,
+            )
+        });
+        waiting
+    }
+
+    /// Asks the core for the session of every agent that waits, for the
+    /// last tool it called. Not for an isolated pane, and not again for a
+    /// pane whose answer is still on its way. Each question names the
+    /// session the inbox knows already, so that the core sends one only
+    /// when it has changed.
+    fn ask_inbox(&mut self, cx: &mut Context<Self>) {
+        if !self.agent_shown || !self.inbox_shown {
+            return;
+        }
+        for pane in self.waiting_panes() {
+            if self.isolated.contains(&pane) || self.inbox_asking.contains(&pane) {
+                continue;
+            }
+            let known = self
+                .inbox_calls
+                .get(&pane)
+                .and_then(|(stamp, _)| stamp.clone());
+            self.inbox_asking.insert(pane);
+            let response = self.client.send(Request::Agent { pane, known });
+            cx.spawn(async move |this, cx| {
+                let response = response.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.inbox_asking.remove(&pane);
+                    this.inbox_answered(pane, response, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn inbox_answered(&mut self, pane: PaneId, response: Response, cx: &mut Context<Self>) {
+        match response {
+            Response::AgentUnchanged => return,
+            Response::Agent { agent } => {
+                let session = agent.and_then(|agent| agent.session);
+                let stamp = session.as_ref().map(|session| session.stamp.clone());
+                let call = session.and_then(|session| last_tool(session.turns));
+                self.inbox_calls.insert(pane, (stamp, call));
+            }
+            // The core cannot say: nothing is shown as if it were known.
+            _ => {
+                self.inbox_calls.remove(&pane);
+            }
+        }
+        self.update_inbox(cx);
+    }
+
+    /// Hands the inbox its entries: everyone who waits, as the core said
+    /// last. What was read of a pane that waits no more, or that is
+    /// isolated now, is given up.
+    pub(super) fn update_inbox(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.waiting_panes();
+        let isolated = &self.isolated;
+        self.inbox_calls
+            .retain(|pane, _| waiting.contains(pane) && !isolated.contains(pane));
+        let entries = waiting
+            .into_iter()
+            .filter_map(|pane| {
+                let agent = self.agents.get(&pane)?;
+                let name = match agent.kind {
+                    AgentKind::ClaudeCode => t!("agent_panel.kind_claude_code"),
+                    AgentKind::OpenCode => t!("agent_panel.kind_open_code"),
+                };
+                let host = match self.pane_hosts.get(&pane) {
+                    Some(host) => host.clone(),
+                    None => t!("inbox.this_machine").into_owned(),
+                };
+                let call = if self.isolated.contains(&pane) {
+                    InboxCall::Isolated
+                } else {
+                    match self.inbox_calls.get(&pane) {
+                        Some((_, Some((name, on)))) => InboxCall::Tool {
+                            name: name.clone(),
+                            on: on.clone(),
+                        },
+                        _ => InboxCall::Unknown,
+                    }
+                };
+                Some(InboxEntry {
+                    pane,
+                    agent: name.into_owned(),
+                    host,
+                    directory: agent.directory.clone(),
+                    call,
+                })
+            })
+            .collect();
+        self.inbox
+            .update(cx, |inbox, cx| inbox.set_entries(entries, cx));
+    }
+}
+
+/// The last tool the agent called in a session, and what on: the newest
+/// first, whatever came after it.
+fn last_tool(turns: Vec<AgentTurn>) -> Option<(String, String)> {
+    turns
+        .into_iter()
+        .rev()
+        .filter(|turn| !turn.from_user)
+        .find_map(|turn| {
+            turn.parts.into_iter().rev().find_map(|part| match part {
+                AgentPart::Tool { name, on } => Some((name, on.into_string())),
+                AgentPart::Text { .. } => None,
+            })
+        })
 }
 
 /// What the core reports about an agent, as the panel shows it.
