@@ -115,6 +115,7 @@ fn main() -> ExitCode {
         ssh.config = Some(config.clone());
     }
     let data_directory = core_options.data.clone();
+    let old_profiles = core_options.go_profiles.clone();
     let ssh_sockets = core_options
         .ssh
         .as_ref()
@@ -234,7 +235,11 @@ fn main() -> ExitCode {
         places.extend(path.map(|path| Place { kind, path }));
     };
     place(PlaceKind::Layout, layout_file.clone());
-    place(PlaceKind::Profiles, data_directory);
+    // The store keeps each kind of entry in a directory of its own.
+    let kept = |kind: &str| data_directory.as_ref().map(|data| data.join(kind));
+    place(PlaceKind::HostSessions, kept("host_session"));
+    place(PlaceKind::OldProfiles, old_profiles);
+    place(PlaceKind::Profiles, data_directory.clone());
     if settings.persistence == Persistence::Tmux {
         let user = std::fs::metadata("/proc/self").map(|own| own.uid()).ok();
         place(

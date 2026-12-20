@@ -164,6 +164,12 @@ pub enum PlaceKind {
     ControlSocket,
     /// The log of what AI clients did.
     AuditLog,
+    /// The sessions on SSH hosts that the next start opens again, one
+    /// entry each.
+    HostSessions,
+    /// The SSH profiles of the Go version of Mimir: read when the user
+    /// asks for the import, never written.
+    OldProfiles,
 }
 
 /// The key of the text that says what is kept at a place.
@@ -175,6 +181,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::SshSockets => "settings.place_ssh",
         PlaceKind::ControlSocket => "settings.place_control",
         PlaceKind::AuditLog => "settings.place_audit",
+        PlaceKind::HostSessions => "settings.place_host_sessions",
+        PlaceKind::OldProfiles => "settings.place_old_profiles",
     }
 }
 

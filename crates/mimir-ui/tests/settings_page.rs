@@ -816,6 +816,8 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::SshSockets,
         PlaceKind::ControlSocket,
         PlaceKind::AuditLog,
+        PlaceKind::HostSessions,
+        PlaceKind::OldProfiles,
     ];
     for locale in ["en", "de"] {
         let texts: Vec<String> = kinds
@@ -833,6 +835,17 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
     // Profiles never hold a password, and the page says so where they are.
     let profiles = mimir_ui::text(place_key(PlaceKind::Profiles), "en");
     assert!(profiles.contains("no password"), "{profiles}");
+    // What is remembered about a session is its name, never what it showed.
+    let sessions = mimir_ui::text(place_key(PlaceKind::HostSessions), "en");
+    assert!(sessions.contains("Nothing a session showed"), "{sessions}");
+    // The file of the old Mimir is read at the user's wish and never
+    // written: the page does not list it as something Mimir keeps without
+    // saying so.
+    let old = mimir_ui::text(place_key(PlaceKind::OldProfiles), "en");
+    assert!(
+        old.contains("only when you ask") && old.contains("never writes"),
+        "{old}"
+    );
 }
 
 #[test]
