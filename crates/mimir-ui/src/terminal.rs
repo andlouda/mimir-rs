@@ -1,6 +1,14 @@
 //! The terminal pane: paints a `mimir_term::Terminal` and owns selection,
 //! scrolling and copying. The program in the pane never draws a selection
 //! and never sees the mouse (docs/SPEC.md, section "Terminal und Copy/Paste").
+//!
+//! An address on the web in what the pane shows can be chosen with Ctrl and
+//! a click, also where the terminal broke it over rows. While Ctrl is held
+//! and the pointer is on such an address, it is underlined on all its rows.
+//! The pane opens nothing itself: it tells its owner
+//! ([`TerminalViewEvent::LinkChosen`]). What an address is, and where the
+//! addresses are in the grid, is `mimir_term::links`'s to say. Without Ctrl
+//! nothing of this is looked for or painted.
 
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
@@ -10,18 +18,20 @@ use std::path::PathBuf;
 
 use gpui::{
     actions, div, fill, outline, point, prelude::*, px, relative, rgb, rgba, size, App,
-    BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, DispatchPhase,
-    ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontStyle, FontWeight,
-    Global, GlobalElementId, Hitbox, HitboxBehavior, ImageFormat, InspectorElementId, KeyBinding,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, SharedString, StrikethroughStyle, Style, Subscription, Task, TextAlign,
-    TextRun, UnderlineStyle, Window,
+    BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
+    DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    FontStyle, FontWeight, Global, GlobalElementId, Hitbox, HitboxBehavior, ImageFormat,
+    InspectorElementId, KeyBinding, KeyDownEvent, LayoutId, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    SharedString, StrikethroughStyle, Style, Subscription, Task, TextAlign, TextRun,
+    UnderlineStyle, Window,
 };
 use rust_i18n::t;
 
 use mimir_term::{
-    as_one_line, encode_key, search, search_rows, without_box_frame, GridPoint, KeyModifiers, Run,
-    SearchMatch, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
+    as_one_line, encode_key, link_at, search, search_rows, without_box_frame, GridPoint,
+    KeyModifiers, Link, MouseReporting, Run, SearchMatch, Selection, Terminal, MAX_COLUMNS,
+    MAX_SCREEN_LINES,
 };
 
 actions!(
@@ -66,6 +76,12 @@ pub enum TerminalViewEvent {
     /// The output that was just copied is not whole: its start has left
     /// the scrollback. The owner tells the user.
     OutputIncomplete,
+    /// The user chose an address on the web that the pane shows, with Ctrl
+    /// and a click. It is the text in the cells the user clicked on, the
+    /// rows joined, and it has passed the rule for such addresses
+    /// (`mimir_term::links::is_web_link`). The pane opens nothing itself:
+    /// its owner does, and only this event leads to it.
+    LinkChosen(String),
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -119,6 +135,13 @@ const FOREGROUND: u32 = theme::TEXT;
 pub const CURSOR_COLOR: u32 = theme::CURSOR_VEIL;
 /// Background of selected cells.
 pub const SELECTION_BACKGROUND: u32 = theme::SELECTION;
+/// The line under an address that a click would choose. As in the agent
+/// panel a link is told by its line, not by a colour.
+pub const LINK_UNDERLINE: u32 = theme::TEXT;
+/// How thick that line is, and how far its upper edge lies above the lower
+/// edge of its cells, in pixels: below the letters, above the next row.
+const LINK_LINE: f32 = 1.;
+const LINK_LINE_RISE: f32 = 2.;
 const MENU_BACKGROUND: u32 = theme::SURFACE;
 const MENU_BORDER: u32 = theme::LINE;
 const MENU_HOVER: u32 = theme::SURFACE_RAISED;
@@ -200,7 +223,18 @@ pub struct TerminalView {
     held_back_paste: Option<String>,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
+    /// The address on the web the context menu was opened over, as it
+    /// stood then; the menu has an entry that copies it.
+    menu_address: Option<String>,
     search: Option<OpenSearch>,
+    /// Where the pointer is and which keys are held, while it is over the
+    /// pane and the keys are those that choose an address
+    /// (`chooses_links`). The address under it is underlined. `None`
+    /// otherwise, which is nearly always: then no address is looked for.
+    link_pointer: Option<(Point<Pixels>, Modifiers)>,
+    /// Where the pane takes the pointer, as of the last frame: it tells
+    /// whether the pointer is over the pane when only a key changes.
+    hitbox: Option<Hitbox>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -218,7 +252,10 @@ impl TerminalView {
             fitting: None,
             held_back_paste: None,
             menu: None,
+            menu_address: None,
             search: None,
+            link_pointer: None,
+            hitbox: None,
         }
     }
 
@@ -885,18 +922,140 @@ impl TerminalView {
         }
     }
 
-    /// A press of a mouse button inside the pane.
-    fn pressed(&mut self, button: MouseButton, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Whether these keys, held during a click, choose the address under
+    /// the pointer: Ctrl. Where a program took the mouse, a click with Ctrl
+    /// is the program's like every other click; there Shift has to be held
+    /// as well, as for selecting (docs/SPEC.md, "Maus beim Agenten"). Ctrl
+    /// and Shift choose in every pane, so that nobody has to know which
+    /// program has the mouse.
+    fn chooses_links(&self, modifiers: Modifiers) -> bool {
+        if !modifiers.control || modifiers.alt || modifiers.platform {
+            return false;
+        }
+        modifiers.shift || self.terminal.mouse_modes().reporting == MouseReporting::Off
+    }
+
+    /// The cell under a position, if it is on one. Unlike `cell_at`, a
+    /// position beside the grid is on no cell: an address is chosen on its
+    /// own cells only.
+    fn cell_under(&self, position: Point<Pixels>) -> Option<GridPoint> {
+        let geometry = self.geometry?;
+        let x = position.x - geometry.bounds.origin.x;
+        let y = position.y - geometry.bounds.origin.y;
+        if x < px(0.) || y < px(0.) {
+            return None;
+        }
+        let column = (x / geometry.cell_width).floor() as usize;
+        let row = (y / geometry.line_height).floor() as usize;
+        (column < self.terminal.columns() && row < self.terminal.screen_lines())
+            .then(|| self.terminal.viewport_to_grid(row, column))
+    }
+
+    /// The address on the web under a position, as the grid has it now:
+    /// what is shown is what is chosen.
+    fn link_under(&self, position: Point<Pixels>) -> Option<Link> {
+        link_at(&self.terminal, self.cell_under(position)?)
+    }
+
+    /// The address that is underlined: the one under the pointer while the
+    /// keys that choose an address are held. It is found anew for every
+    /// picture, so that the line is right while output moves the rows.
+    fn pointed_link(&self) -> Option<Link> {
+        let (position, modifiers) = self.link_pointer?;
+        // What the program asks of the mouse may have changed since.
+        if !self.chooses_links(modifiers) {
+            return None;
+        }
+        self.link_under(position)
+    }
+
+    /// Takes note of the pointer and the keys for the line under an
+    /// address. `pointer` is where the pointer is, if it is over the pane
+    /// with no button held. Unless the keys are those that choose an
+    /// address, nothing is looked for, and a new picture is drawn only if
+    /// another address is underlined than before, or none.
+    fn point_at_links(
+        &mut self,
+        pointer: Option<Point<Pixels>>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let pointer = pointer
+            .filter(|_| self.chooses_links(modifiers) && self.drag.is_none() && self.menu.is_none())
+            .map(|position| (position, modifiers));
+        if pointer == self.link_pointer {
+            return;
+        }
+        let before = self.pointed_link();
+        self.link_pointer = pointer;
+        if self.pointed_link() != before {
+            cx.notify();
+        }
+    }
+
+    /// Ctrl or Shift went down or up while the pane has the keyboard: the
+    /// line under an address comes and goes with the key, also while the
+    /// pointer rests.
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Typing capitals costs nothing: without Ctrl there is no address
+        // to find, and nothing to take away unless a line is shown.
+        if !event.modifiers.control && self.link_pointer.is_none() {
+            return;
+        }
+        let position = window.mouse_position();
+        let over = self
+            .hitbox
+            .as_ref()
+            .is_some_and(|hitbox| hitbox.is_hovered_at(position, window));
+        self.point_at_links(over.then_some(position), event.modifiers, cx);
+    }
+
+    /// Copies the address the menu was opened over: all of it, without the
+    /// line breaks of the rows it is shown in.
+    fn copy_menu_address(&mut self, cx: &mut Context<Self>) {
+        if let Some(address) = self.menu_address.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(address));
+        }
+    }
+
+    /// A press of a mouse button inside the pane, with the keys held.
+    fn pressed(
+        &mut self,
+        button: MouseButton,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
         // With the menu open, a press beside it only closes it.
         if self.menu.take().is_some() && button != MouseButton::Right {
             cx.notify();
             return;
         }
         match button {
-            MouseButton::Left => self.mouse_down(position, cx),
+            MouseButton::Left => {
+                // Ctrl and a click on an address chooses it, and is nothing
+                // else then: not the start of a selection, and nothing for
+                // the program. Beside an address it is a click like any.
+                let chosen = self
+                    .chooses_links(modifiers)
+                    .then(|| self.link_under(position))
+                    .flatten();
+                match chosen {
+                    Some(link) => cx.emit(TerminalViewEvent::LinkChosen(link.address)),
+                    None => self.mouse_down(position, cx),
+                }
+            }
             MouseButton::Middle => self.paste_primary(cx),
             MouseButton::Right => {
+                // Over an address the menu offers to copy it whole.
+                self.menu_address = self.link_under(position).map(|link| link.address);
                 self.menu = Some(position);
+                self.link_pointer = None;
                 cx.notify();
             }
             MouseButton::Navigate(_) => {}
@@ -908,7 +1067,18 @@ impl TerminalView {
         let position = self.menu?;
         let pane = self.geometry?.bounds;
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
-        let entries = [
+        let mut entries = Vec::with_capacity(5);
+        // Only where the menu was opened over an address: the first entry
+        // is about what is under the pointer.
+        if self.menu_address.is_some() {
+            entries.push(MenuEntry {
+                selector: "menu-copy-address",
+                label: t!("menu.copy_address").into_owned(),
+                enabled: true,
+                action: Self::copy_menu_address,
+            });
+        }
+        entries.extend([
             MenuEntry {
                 selector: "menu-copy",
                 label: t!("menu.copy").into_owned(),
@@ -933,7 +1103,7 @@ impl TerminalView {
                 enabled: self.terminal.last_command_output().is_some(),
                 action: Self::copy_last_output,
             },
-        ];
+        ]);
         // Opens at the pointer, moved as far as needed to stay in the pane.
         let width = px(MENU_WIDTH);
         // The border of one pixel on each side counts.
@@ -996,15 +1166,24 @@ impl TerminalView {
     }
 
     /// What the element paints: the runs of every row of the view, the
-    /// selected columns of every row, and the cursor cell if it is in view.
+    /// selected columns of every row, the cells of the address under the
+    /// pointer while Ctrl is held, and the cursor cell if it is in view.
     fn frame(&self) -> Frame {
         let columns = self.terminal.columns();
         let range = self.selection.map(|selection| selection.range());
+        let pointed = self.pointed_link();
+        let mut underlined = Vec::new();
         let mut rows = Vec::with_capacity(self.terminal.screen_lines());
         let mut selected = Vec::with_capacity(self.terminal.screen_lines());
         for row in 0..self.terminal.screen_lines() {
             let line = self.terminal.viewport_to_grid(row, 0).line;
             rows.push(self.terminal.row_runs(line));
+            let cells = pointed
+                .as_ref()
+                .and_then(|link| link.columns_in(line, columns));
+            if let Some((from, to)) = cells {
+                underlined.push((row, from, to));
+            }
             selected.push(range.and_then(|(start, end)| {
                 if line < start.line || line > end.line {
                     return None;
@@ -1027,6 +1206,7 @@ impl TerminalView {
             rows,
             selected,
             found: self.places_in_view(),
+            link: underlined,
             cursor,
         }
     }
@@ -1055,6 +1235,7 @@ impl Render for TerminalView {
                 cx.emit(TerminalViewEvent::FilesDropped(files.paths().to_vec()));
             }))
             .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .font_family(FONT_FAMILY)
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
@@ -1073,6 +1254,10 @@ struct Frame {
     selected: Vec<Option<(usize, usize)>>,
     /// Per row: what an open search found, see `places_in_view`.
     found: Vec<Vec<(usize, usize, bool)>>,
+    /// The cells of the address a click would choose, for the line under
+    /// it: the row of the view and its columns from and to, end exclusive.
+    /// Empty unless Ctrl is held with the pointer on an address.
+    link: Vec<(usize, usize, usize)>,
     /// Row and column of the cursor in the view.
     cursor: Option<(usize, usize)>,
 }
@@ -1159,8 +1344,10 @@ impl Element for TerminalElement {
         // where the grid is, it does not change what is shown.
         let (frame, focused) = self.view.update(cx, |view, cx| {
             view.painted(geometry, cx);
+            view.hitbox = Some(hitbox.clone());
             (view.frame(), view.focus_handle.is_focused(window))
         });
+        let link_shown = !frame.link.is_empty();
         let cell = |row: usize, from: usize, to: usize| {
             Bounds::new(
                 point(
@@ -1217,6 +1404,16 @@ impl Element for TerminalElement {
                     window.paint_quad(outline(cursor, rgba(CURSOR_COLOR), BorderStyle::Solid));
                 }
             }
+            // The line under the address that a click would choose, on
+            // every row the address covers.
+            for (row, from, to) in &frame.link {
+                let cells = cell(*row, *from, *to);
+                let line = Bounds::new(
+                    point(cells.origin.x, cells.bottom() - px(LINK_LINE_RISE)),
+                    size(cells.size.width, px(LINK_LINE)),
+                );
+                window.paint_quad(fill(line, rgb(LINK_UNDERLINE)));
+            }
             for (row, runs) in frame.rows.into_iter().enumerate() {
                 for run in runs {
                     if run.text.trim_matches(' ').is_empty() && !run.underline && !run.strikethrough
@@ -1271,6 +1468,11 @@ impl Element for TerminalElement {
             }
         });
 
+        // The pointer says that the address under it can be chosen.
+        if link_shown {
+            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+        }
+
         // Mouse listeners are window-wide and live for one frame.
         window.on_mouse_event({
             let view = self.view.clone();
@@ -1280,13 +1482,14 @@ impl Element for TerminalElement {
                     return;
                 }
                 view.update(cx, |view, cx| {
-                    view.pressed(event.button, event.position, cx)
+                    view.pressed(event.button, event.position, event.modifiers, cx)
                 });
             }
         });
         window.on_mouse_event({
             let view = self.view.clone();
-            move |event: &MouseMoveEvent, phase, _window, cx| {
+            let hitbox = hitbox.clone();
+            move |event: &MouseMoveEvent, phase, window, cx| {
                 // No hitbox test: a drag goes on outside the pane. Pointer
                 // capture does not help, the hitbox is new in every frame.
                 if phase != DispatchPhase::Bubble {
@@ -1298,6 +1501,13 @@ impl Element for TerminalElement {
                     } else {
                         // The release happened where the window did not see it.
                         view.mouse_up(cx);
+                    }
+                    // The line under an address follows the pointer, but
+                    // only with Ctrl: without it, and with no line to take
+                    // away, the pointer is not even looked for.
+                    if event.modifiers.control || view.link_pointer.is_some() {
+                        let over = event.pressed_button.is_none() && hitbox.is_hovered(window);
+                        view.point_at_links(over.then_some(event.position), event.modifiers, cx);
                     }
                 });
             }

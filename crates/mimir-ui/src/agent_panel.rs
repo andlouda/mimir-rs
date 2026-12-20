@@ -88,6 +88,7 @@ use gpui::{
     ListState, MouseButton, MouseDownEvent, Pixels, Position, Style, Subscription, Task,
     WeakEntity, Window,
 };
+use mimir_term::links::{hides, MAX_ADDRESS_BYTES};
 use rust_i18n::t;
 
 use crate::ai_page::{as_data, utc_day, utc_time};
@@ -102,6 +103,13 @@ use crate::theme::{
     PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE,
     TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING, WAITING_SURFACE,
 };
+
+// What an address on the web is ([`web_addresses`]), which of them may
+// leave the panel as a link ([`is_web_link`]), and the sign that stands in
+// the place of a character that must not be shown as it is, the sign for
+// "something was here" ([`REPLACEMENT`]). The rule is written once, in
+// `mimir_term::links`, for the panel and for the panes.
+pub use mimir_term::links::{is_web_link, web_addresses, REPLACEMENT};
 
 actions!(
     agent_panel,
@@ -146,11 +154,9 @@ pub const TYPED_LINES: usize = 8;
 /// The most characters of one of those lines.
 pub const TYPED_COLUMNS: usize = 400;
 /// The most bytes an address may have to be a link. A longer one could not
-/// be read in the line that shows where a link leads.
-pub const MOST_TARGET: usize = 2048;
-/// What stands in the place of a character that must not be shown as it
-/// is: the sign for "something was here".
-pub const REPLACEMENT: char = '\u{fffd}';
+/// be read in the line that shows where a link leads. It is the limit of
+/// the rule for addresses, which the panes share.
+pub const MOST_TARGET: usize = MAX_ADDRESS_BYTES;
 
 /// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
@@ -244,30 +250,6 @@ pub enum AgentPanelEvent {
     LinkChosen(String),
 }
 
-/// Whether a character does not show or changes the direction or the lines
-/// of the text around it: control characters, characters without width,
-/// marks and overrides of the writing direction, and the invisible tags.
-/// (The page "AI" judges the names of clients by the same list.)
-fn hides(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{ad}'
-                | '\u{61c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
-}
-
 /// A text of the agent or of the user as the panel takes it in. A line
 /// break stays one (two characters that mean one line break become one),
 /// and a tab stays a tab: code is copied with it. Every other character
@@ -321,108 +303,6 @@ fn within(text: &str, most: usize) -> (&str, usize) {
         cut -= 1;
     }
     (&text[..cut], text.len() - cut)
-}
-
-/// Whether an address may leave the panel as a link. Only addresses on the
-/// web do, and only in their plainest form; everything else is shown as the
-/// text it is. In doubt the answer is no:
-///
-/// - it starts with exactly `http://` or `https://`, in lower case and
-///   without anything before it,
-/// - it names a host in ASCII, without a user or password before it,
-/// - it has no blank, no backslash, and no character that does not show or
-///   that changes the direction of writing,
-/// - it is no longer than [`MOST_TARGET`] bytes.
-///
-/// A host in another script has to be written in its ASCII form, so that
-/// letters that only look alike cannot stand in for each other.
-pub fn is_web_link(url: &str) -> bool {
-    if url.len() > MOST_TARGET {
-        return false;
-    }
-    let rest = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
-        (Some(rest), _) | (None, Some(rest)) => rest,
-        (None, None) => return false,
-    };
-    let forbidden = |character: char| {
-        character.is_whitespace()
-            || character == '\\'
-            || character == REPLACEMENT
-            || hides(character)
-    };
-    if url.chars().any(forbidden) {
-        return false;
-    }
-    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
-    host.chars()
-        .any(|character| character.is_ascii_alphanumeric())
-        && host.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | ':' | '[' | ']')
-        })
-}
-
-/// The addresses on the web that a text writes out, like
-/// `https://example.org/a`, without the punctuation of the sentence around
-/// them. Whether one of them may be a link is [`is_web_link`]'s to say.
-pub fn web_addresses(text: &str) -> Vec<Range<usize>> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(offset) = text[from..].find("http") {
-        let start = from + offset;
-        let rest = &text[start..];
-        let scheme = if rest.starts_with("https://") {
-            "https://".len()
-        } else if rest.starts_with("http://") {
-            "http://".len()
-        } else {
-            from = start + "http".len();
-            continue;
-        };
-        // Not in the middle of a word, as in "xhttp://".
-        let in_a_word = text[..start]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric);
-        let ends = |character: char| {
-            character.is_whitespace()
-                || character.is_control()
-                || character == REPLACEMENT
-                || matches!(character, '<' | '>' | '"' | '`')
-        };
-        let length = rest.find(ends).unwrap_or(rest.len());
-        let address = without_trailing_punctuation(&rest[..length]);
-        if !in_a_word && address.len() > scheme {
-            found.push(start..start + address.len());
-        }
-        from = start + address.len().max(scheme);
-    }
-    found
-}
-
-/// An address without what the sentence put behind it: a full stop, a
-/// comma, a bracket that was opened before the address began.
-fn without_trailing_punctuation(mut address: &str) -> &str {
-    loop {
-        let Some(last) = address.chars().next_back() else {
-            return address;
-        };
-        let opening = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' => None,
-            ')' => Some('('),
-            ']' => Some('['),
-            '}' => Some('{'),
-            _ => return address,
-        };
-        // A closing bracket belongs to the address if it closes one in it.
-        if let Some(opening) = opening {
-            let opened = address.matches(opening).count();
-            let closed = address.matches(last).count();
-            if closed <= opened {
-                return address;
-            }
-        }
-        address = &address[..address.len() - last.len_utf8()];
-    }
 }
 
 /// The stretches of an answer that are links, in reading order: what the

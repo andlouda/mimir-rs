@@ -86,6 +86,17 @@ said() { # <user|assistant> <json of the message>
   printf '{"type":"%s","timestamp":"2026-12-20T13:00:00Z","message":%s}\n' "$1" "$2"
 }
 
+# Starts the program in the work directory of the series; sets APP.
+start_app() {
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
+    --test-position 0,0 --test-size 1000,650
+}
+# Ends the program this script started, and waits until it has ended.
+stop_app() {
+  kill "$APP" 2>/dev/null
+  wait "$APP" 2>/dev/null
+}
+
 series() { # <x11|wayland> <none|tmux>
   local mode="$2" label="$2: " project session
   W="$WORK/$1-$mode"
@@ -106,8 +117,7 @@ series() { # <x11|wayland> <none|tmux>
 
   if [ "$1" = x11 ]; then start_x11 || return; else start_wayland || return; fi
   SOCKET="$W/xdg/mimir-test.sock"
-  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
-    --test-position 0,0 --test-size 1000,650
+  start_app
   until_shown "${label}nothing before an agent runs" "false None None 0 0" 20
 
   # The agent starts in the pane: the lamp counts it as soon as the core
@@ -119,6 +129,7 @@ series() { # <x11|wayland> <none|tmux>
   click_into_the_window
   keys chord ctrl+shift+p
   until_shown "${label}the panel shows it" "true Claude Code waiting 2 1" 15
+  screenshot "$W/panel-out.png"
 
   # The agent answers: the panel follows the file, and nobody waits.
   said user '{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"the second"}]}' >>"$session"
@@ -135,6 +146,22 @@ series() { # <x11|wayland> <none|tmux>
   until_shown "${label}the panel is back" "true Claude Code done 3 0" 15
   ask '{"type":"input","pane":1,"bytes":[3]}' >/dev/null
   until_shown "${label}an agent that ended is gone" "true None None 0 0" 15
+
+  # The panel is as the user left it at the next start: out, and after it
+  # was put away, put away (docs/SPEC.md, "Wie der Nutzer es verlassen hat").
+  stop_app
+  start_app
+  until_shown "${label}the panel is out again after a restart" "true None None 0 0" 20
+  click_into_the_window
+  keys chord ctrl+shift+p
+  until_shown "${label}put away once more" "false None None 0 0" 10
+  screenshot "$W/panel-away.png"
+  stop_app
+  start_app
+  until_shown "${label}and stays put away after a restart" "false None None 0 0" 20
+  # Long enough for a panel that came out late to be seen.
+  sleep 3
+  until_shown "${label}and is still put away a moment later" "false None None 0 0" 5
 
   kill "$APP" 2>/dev/null
   wait "$APP" 2>/dev/null

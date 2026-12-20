@@ -82,7 +82,7 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
         ["up", "down", "enter", "left", "right", "delete", "escape"]
     );
     // The agent panel: walking its links and copy actions, reading on,
-    // copying, and the way out last.
+    // copying, the way back to the pane, and the way out last.
     assert_eq!(
         keys_in(Scope::AgentPanel),
         [
@@ -94,9 +94,49 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             "pagedown",
             "ctrl-shift-c",
             "ctrl-shift-a",
+            "ctrl-shift-left",
             "escape",
         ]
     );
+}
+
+#[test]
+fn the_list_says_how_the_keyboard_gets_into_the_agent_panel_and_back() {
+    // The key for the pane on the right leads on into the panel, so its
+    // line says so; the key that leads back is listed with the keys of the
+    // panel, because it does that only there.
+    let into = all()
+        .iter()
+        .find(|shortcut| shortcut.keys == "ctrl-shift-right")
+        .expect("the key for the right is listed");
+    assert_eq!(
+        (into.label, into.scope),
+        ("keys.focus_right", Scope::Window)
+    );
+    let back = all()
+        .iter()
+        .find(|shortcut| shortcut.label == "keys.agent_panel_back")
+        .expect("the way back is listed");
+    assert_eq!(
+        (back.keys, back.scope),
+        ("ctrl-shift-left", Scope::AgentPanel)
+    );
+
+    for (key, in_german, in_english) in [
+        (
+            "keys.focus_right",
+            "Tastatur an das Pane rechts, danach in das Agent-Panel",
+            "Keyboard to the pane on the right, then into the agent panel",
+        ),
+        (
+            "keys.agent_panel_back",
+            "Tastatur zurück an das Pane",
+            "Keyboard back to the pane",
+        ),
+    ] {
+        assert_eq!(mimir_ui::text(key, "de"), in_german);
+        assert_eq!(mimir_ui::text(key, "en"), in_english);
+    }
 }
 
 #[test]

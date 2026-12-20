@@ -1,17 +1,19 @@
 //! The arrangement of the window as it is kept between runs: where the
 //! panes stand, which are minimised, how wide the sidebar is. And the
 //! window itself: how large it is, whether it fills the display, and where
-//! it stands.
+//! it stands. And the agent panel: whether it is shown, and how wide the
+//! user made it.
 //!
 //! This is the geometry of one device and nothing else. It is kept apart
 //! from the list of sessions, which may travel between devices one day; a
 //! pane is named here by its session. Nothing secret belongs in this file.
 //!
-//! The two parts of the file do not depend on each other. A run that keeps
-//! no sessions keeps no arrangement and keeps the place of its window all
-//! the same. Nonsense in the part about the window is dropped piece by
-//! piece and never costs the arrangement, and an arrangement that cannot be
-//! read never costs the place of the window.
+//! The three parts of the file do not depend on each other. A run that
+//! keeps no sessions keeps no arrangement and keeps the place of its window
+//! and its agent panel all the same. Nonsense in the part about the window
+//! or in the one about the panel is dropped piece by piece and never costs
+//! another part, and an arrangement that cannot be read costs neither the
+//! place of the window nor the panel.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -29,6 +31,9 @@ const MAX_BYTES: u64 = 1 << 20;
 /// The key under which the file has the place of the window. A file
 /// written before the window was remembered has no such key.
 const WINDOW: &str = "window";
+/// The key under which the file has what is remembered of the agent panel.
+/// A file written before the panel was remembered has no such key.
+const PANEL: &str = "agent_panel";
 
 /// How wide and how high the window opens when nothing is remembered.
 pub const DEFAULT_WINDOW: (f32, f32) = (1000., 650.);
@@ -355,6 +360,54 @@ impl WindowPlace {
     }
 }
 
+/// The agent panel as it is remembered: whether it is shown at the right of
+/// the panes, and how wide the user made it. Each part stands for itself;
+/// with nothing known the panel is put away and has its usual width, as at
+/// the first start.
+///
+/// The width is kept as the user chose it. Whoever shows the panel holds it
+/// to the window that is there then, which may be a smaller one than the
+/// window the width was chosen in.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PanelPlace {
+    /// Whether the panel is shown at the right of the panes.
+    pub shown: bool,
+    /// How wide the user made it. `None` if they never dragged its edge.
+    pub width: Option<f32>,
+}
+
+impl PanelPlace {
+    /// What a part of a file says about the panel, as far as a panel can
+    /// be like that. Whatever else stands there is dropped, each piece for
+    /// itself; this never fails. Only a plain yes shows the panel.
+    fn from_value(part: &Value) -> Self {
+        Self {
+            shown: part
+                .get("shown")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+            width: part.get("width").and_then(Value::as_f64).and_then(side),
+        }
+    }
+
+    /// The part of the file about the panel. `None` if nothing is known:
+    /// then the file says nothing about the panel, as a file of an older
+    /// Mimir does. A width that is none is not written, wherever it came
+    /// from.
+    fn to_value(self) -> Option<Value> {
+        let width = self.width.and_then(|width| side(width.into()));
+        if !self.shown && width.is_none() {
+            return None;
+        }
+        let mut part = serde_json::Map::new();
+        part.insert("shown".to_owned(), Value::from(self.shown));
+        if let Some(width) = width {
+            part.insert("width".to_owned(), Value::from(width));
+        }
+        Some(Value::Object(part))
+    }
+}
+
 /// What the layout file holds.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Kept {
@@ -364,6 +417,8 @@ pub struct Kept {
     pub layout: Option<Layout>,
     /// The size and the place of the window, as far as they are known.
     pub window: WindowPlace,
+    /// Whether the agent panel is shown, and how wide the user made it.
+    pub panel: PanelPlace,
 }
 
 /// The entries of the file, if it is one of this version: `None` if there
@@ -397,8 +452,9 @@ impl Kept {
     /// first time.
     ///
     /// The error says why the arrangement in the file was not used. The
-    /// place of the window is read all the same where the file can be read
-    /// at all, and what is wrong in it is never an error.
+    /// place of the window and the agent panel are read all the same where
+    /// the file can be read at all, and what is wrong in them is never an
+    /// error.
     pub fn load(path: &Path) -> (Self, Option<LayoutError>) {
         let invalid = |reason: String| LayoutError {
             path: path.to_owned(),
@@ -409,11 +465,16 @@ impl Kept {
             Ok(None) => return (Self::default(), None),
             Err(reason) => return (Self::default(), Some(invalid(reason))),
         };
-        // The place of the window is taken out before the arrangement is
-        // read: the arrangement refuses every key it does not know.
+        // The place of the window and the agent panel are taken out before
+        // the arrangement is read: the arrangement refuses every key it
+        // does not know.
         let window = entries
             .remove(WINDOW)
             .map(|part| WindowPlace::from_value(&part))
+            .unwrap_or_default();
+        let panel = entries
+            .remove(PANEL)
+            .map(|part| PanelPlace::from_value(&part))
             .unwrap_or_default();
         // A run that keeps no arrangement writes none. The version is then
         // all that is left.
@@ -422,6 +483,7 @@ impl Kept {
                 Self {
                     layout: None,
                     window,
+                    panel,
                 },
                 None,
             );
@@ -440,6 +502,7 @@ impl Kept {
                 Self {
                     layout: Some(layout),
                     window,
+                    panel,
                 },
                 None,
             ),
@@ -447,6 +510,7 @@ impl Kept {
                 Self {
                     layout: None,
                     window,
+                    panel,
                 },
                 Some(invalid(reason)),
             ),
@@ -458,8 +522,9 @@ impl Kept {
     /// The file and its directory are the user's alone.
     ///
     /// The arrangement stands in the file as it always did, and the place
-    /// of the window beside it under a key of its own. A file without an
-    /// arrangement says its version and nothing about panes.
+    /// of the window and the agent panel beside it, each under a key of its
+    /// own. A file without an arrangement says its version and nothing
+    /// about panes.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let directory = path.parent().ok_or_else(|| {
             std::io::Error::new(
@@ -471,8 +536,13 @@ impl Kept {
             Some(layout) => serde_json::to_value(layout)?,
             None => serde_json::json!({ "version": VERSION }),
         };
-        if let (Some(entries), Some(window)) = (whole.as_object_mut(), self.window.to_value()) {
-            entries.insert(WINDOW.to_owned(), window);
+        if let Some(entries) = whole.as_object_mut() {
+            if let Some(window) = self.window.to_value() {
+                entries.insert(WINDOW.to_owned(), window);
+            }
+            if let Some(panel) = self.panel.to_value() {
+                entries.insert(PANEL.to_owned(), panel);
+            }
         }
         std::fs::DirBuilder::new()
             .recursive(true)

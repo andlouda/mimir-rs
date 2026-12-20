@@ -238,3 +238,14 @@ Drei Wege:
 Der Nutzer: "Zudem haette ich gerne, dass man die groesse in den settings einstellen kann. Halt, dass die schrift etwas groesser ist". Ob er nur die Sidebar meint oder die ganze Oberfläche, ist offen.
 
 **Entscheidung:** eine Einstellung für die Schriftgröße der ganzen Oberfläche samt Terminal (die Spezifikation legt fest, dass Terminal und Rahmen eine Größe teilen), aus der Zeilenhöhen und Abstände folgen. Heute sind alle Maße feste Pixel (527 Stellen); der Umbau ist ein eigener Schritt, nachdem die beiden laufenden Agenten übernommen sind, damit sich die Änderungen nicht überkreuzen.
+
+## Kein Werkzeug der Steuerschnittstelle, das Adressen öffnet
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** Regel "jede Funktion, die der Nutzer auslösen kann, bekommt ein Werkzeug"; Strg+Klick auf eine Adresse im Pane, Link im Agent-Panel.
+
+Eine KI, die im Browser des Nutzers beliebige Adressen öffnen kann, kann darüber Daten nach außen tragen (in der Adresse selbst) und Seiten in seiner angemeldeten Sitzung aufrufen. Lesen kann sie die Adressen ohnehin (`read_pane`).
+
+**Entscheidung** ("Sicherheit und Stabilität zuerst"): Das Öffnen einer Adresse bleibt dem Nutzer vorbehalten und bekommt kein Werkzeug. Das Ein- und Ausblenden des Agent-Panels bekommt eines (Stufe "navigieren"); es ist noch nicht gebaut.
+
+**Frage an den Nutzer:** einverstanden, oder soll es ein solches Werkzeug auf der höchsten Stufe mit Rückfrage je Adresse geben?

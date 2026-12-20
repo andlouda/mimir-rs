@@ -47,7 +47,9 @@ use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, 
 mod access;
 mod agent;
 
-pub use agent::{agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH};
+pub use agent::{
+    agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
+};
 
 pub use access::Ask;
 
@@ -254,6 +256,20 @@ enum Drag {
         /// Where the border was when the pointer took hold of it.
         start: f32,
     },
+    /// The edge between the panes and the agent panel follows the pointer.
+    /// What a move needs is all in here and was taken when the pointer
+    /// took hold, see `Workspace::grab_agent_edge`.
+    AgentEdge {
+        /// How far the pointer was right of the edge then.
+        grab: f32,
+        /// How wide the window was then. The panel ends where the window
+        /// ends, so this is the side of the panel that stays where it is,
+        /// and what the limits of the panel follow from.
+        window: f32,
+        /// The width the user had chosen for the panel until then, if they
+        /// had chosen one.
+        start: Option<f32>,
+    },
     /// The header of a pane is held.
     Pane {
         pane: PaneId,
@@ -289,6 +305,10 @@ enum Drag {
 /// A button in the header of a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderButton {
+    /// Brings out the agent panel for this pane, which gets the keyboard,
+    /// or puts the panel away if it is out for this pane. The only button
+    /// that says what it is in a word, see `paint_button`.
+    AgentPanel,
     /// Opens a pane to the right of this one.
     SplitRight,
     /// Opens a pane below this one.
@@ -303,35 +323,67 @@ pub enum HeaderButton {
 
 /// The buttons from left to right. Where a header is too narrow for all of
 /// them, the ones at the left go first.
-const HEADER_BUTTONS: [HeaderButton; 5] = [
+const HEADER_BUTTONS: [HeaderButton; 6] = [
+    HeaderButton::AgentPanel,
     HeaderButton::SplitRight,
     HeaderButton::SplitDown,
     HeaderButton::Zoom,
     HeaderButton::Minimize,
     HeaderButton::Close,
 ];
-/// A button is a square of the header's height.
+/// A button is a square of the header's height, with its sign in the
+/// middle.
 const BUTTON_WIDTH: f32 = theme::ROW_HEIGHT;
+/// How wide and how high the sign of a button is at most.
+const SIGN: (f32, f32) = (12., 10.);
 /// What a header keeps for its title before it shows a button.
 const TITLE_ROOM: f32 = 72.;
+/// One cell of the terminal's type in pixels, as the width of a word on a
+/// button is counted: a little more than the typeface takes, so that what
+/// is counted to fit does fit.
+const CELL: f32 = theme::INDENT / 2.;
+
+/// How wide a button is. All are squares but the one for the agent panel:
+/// that one has its sign in a square like the others and its word behind
+/// it, with as much room after the word as a sign has beside it.
+fn button_width(button: HeaderButton) -> f32 {
+    match button {
+        HeaderButton::AgentPanel => {
+            let word = t!("pane.agent_panel").chars().count() as f32 * CELL;
+            (BUTTON_WIDTH + word + (BUTTON_WIDTH - SIGN.0) / 2.).ceil()
+        }
+        HeaderButton::SplitRight
+        | HeaderButton::SplitDown
+        | HeaderButton::Zoom
+        | HeaderButton::Minimize
+        | HeaderButton::Close => BUTTON_WIDTH,
+    }
+}
 
 /// The buttons a header shows and where, at its right end.
 fn header_buttons(header: Rect) -> Vec<(HeaderButton, Rect)> {
-    let fit = ((header.width - TITLE_ROOM) / BUTTON_WIDTH).floor().max(0.) as usize;
-    let shown = &HEADER_BUTTONS[HEADER_BUTTONS.len() - fit.min(HEADER_BUTTONS.len())..];
+    let mut room = header.width - TITLE_ROOM;
+    let mut right = header.x + header.width;
+    let mut shown = Vec::with_capacity(HEADER_BUTTONS.len());
+    // From the right end, so that a button stands where it stands whatever
+    // is left of it. The first that has no room ends the row: nothing
+    // further left is shown in its place.
+    for button in HEADER_BUTTONS.into_iter().rev() {
+        let width = button_width(button);
+        if width > room {
+            break;
+        }
+        room -= width;
+        right -= width;
+        let place = Rect {
+            x: right,
+            width,
+            ..header
+        };
+        shown.push((button, place));
+    }
+    shown.reverse();
     shown
-        .iter()
-        .enumerate()
-        .map(|(index, button)| {
-            let from_right = (shown.len() - index) as f32;
-            let place = Rect {
-                x: header.x + header.width - from_right * BUTTON_WIDTH,
-                width: BUTTON_WIDTH,
-                ..header
-            };
-            (*button, place)
-        })
-        .collect()
 }
 
 /// A pane that is out of the arrangement. Its view and its program go on.
@@ -402,6 +454,11 @@ pub struct Workspace {
     _agent_panel_events: Subscription,
     /// Whether it is shown at the right of the panes.
     agent_shown: bool,
+    /// How wide the user made it by dragging its edge, in this run or in
+    /// an earlier one. `None` until they did: it then has its usual width.
+    /// It is kept as it was chosen and held to the window where it is
+    /// used.
+    agent_wanted: Option<f32>,
     /// The pane the panel shows the agent of, with the stamp of the
     /// session it shows, if it shows one.
     agent_shows: Option<(PaneId, Option<AgentStamp>)>,
@@ -549,6 +606,7 @@ impl Workspace {
             agent_panel,
             _agent_panel_events: agent_panel_events,
             agent_shown: false,
+            agent_wanted: None,
             agent_shows: None,
             agent_asking: false,
             agent_watch: None,
@@ -3135,6 +3193,11 @@ impl Workspace {
                 self.notice = Some(t!("notice.output_incomplete").into_owned());
                 cx.notify();
             }
+            // As for a link of the agent panel: the pane lets only plain
+            // addresses on the web through, and the address is the text
+            // the user clicked on. The system opens it with the program
+            // the user set for the web; Mimir connects to nothing itself.
+            TerminalViewEvent::LinkChosen(url) => cx.open_url(url),
             TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
             TerminalViewEvent::PasteImage { bytes, format } => {
                 self.take_picture(pane, bytes, *format, cx)
@@ -3184,6 +3247,11 @@ impl Workspace {
     }
 
     fn focus_left(&mut self, _: &FocusLeft, window: &mut Window, cx: &mut Context<Self>) {
+        // Left of the agent panel stands the pane whose agent it shows:
+        // the keyboard goes back to where it came from.
+        if self.leave_agent_panel(window, cx) {
+            return;
+        }
         self.focus_neighbour(Edge::Left, window, cx);
     }
 
@@ -3200,25 +3268,38 @@ impl Workspace {
     }
 
     /// Gives the keyboard to the pane on the given side of the active one.
-    /// Without a pane there, it stays where it is.
+    /// Without a pane there, it stays where it is, with one exception: at
+    /// the right of the last pane stands the agent panel, if it is out,
+    /// and the keyboard goes into it.
     fn focus_neighbour(&mut self, edge: Edge, window: &mut Window, cx: &mut Context<Self>) {
+        // The agent panel has nothing at its right, above it or below it,
+        // and the panes beside the active one are not beside the panel.
+        if self.agent_has_keyboard(window, cx) {
+            return;
+        }
         let neighbour = self
             .active
             .and_then(|active| self.tree.neighbour(active, edge));
-        if let Some(neighbour) = neighbour {
-            self.activate(neighbour, window, cx);
+        match neighbour {
+            Some(neighbour) => self.activate(neighbour, window, cx),
+            None if edge == Edge::Right => self.enter_agent_panel(window, cx),
+            None => {}
         }
+    }
+
+    /// Whether a page stands in the place of the panes.
+    fn page_open(&self) -> bool {
+        self.settings.is_some()
+            || self.ai.is_some()
+            || self.vault.is_some()
+            || self.ssh_shown
+            || self.audit_shown
     }
 
     /// Where every pane is in the window; nothing before the first frame.
     fn layout(&self) -> Vec<(PaneId, Rect)> {
         // Behind a page no pane is shown.
-        if self.settings.is_some()
-            || self.ai.is_some()
-            || self.vault.is_some()
-            || self.ssh_shown
-            || self.audit_shown
-        {
+        if self.page_open() {
             return Vec::new();
         }
         match (self.room, self.zoomed) {
@@ -3289,6 +3370,7 @@ impl Workspace {
     /// one would go. It marks the side, not the room the pane gets.
     fn drop_zone(&self) -> Option<Bounds<Pixels>> {
         let target = match self.drag? {
+            Drag::AgentEdge { .. } => None,
             Drag::Pane { target, .. } => target,
             Drag::Border { .. } | Drag::Sidebar { .. } => None,
         };
@@ -3300,6 +3382,7 @@ impl Workspace {
     fn drag_cursor(&self) -> Option<CursorStyle> {
         match self.drag? {
             Drag::Border { edge, .. } => Some(resize_cursor(edge.axis())),
+            Drag::AgentEdge { .. } => Some(resize_cursor(Axis::Row)),
             Drag::Pane { moved: true, .. } => Some(CursorStyle::ClosedHand),
             Drag::Pane { .. } => None,
             Drag::Sidebar { .. } => Some(resize_cursor(Axis::Row)),
@@ -3371,6 +3454,7 @@ impl Workspace {
         }
         self.drag = None;
         match button {
+            HeaderButton::AgentPanel => self.toggle_agent_panel_for(pane, window, cx),
             HeaderButton::SplitRight => self.open_pane(Some((pane, Edge::Right)), window, cx),
             HeaderButton::SplitDown => self.open_pane(Some((pane, Edge::Bottom)), window, cx),
             HeaderButton::Zoom => self.toggle_zoom(pane, window, cx),
@@ -3433,6 +3517,12 @@ impl Workspace {
             return;
         };
         match drag {
+            // From where the pointer is and from what was so when it took
+            // hold, and from nothing the last frame recorded: several
+            // moves may come before the next frame.
+            Drag::AgentEdge { grab, window, .. } => {
+                self.set_agent_edge(f32::from(position.x) - grab, window, cx);
+            }
             Drag::Border {
                 pane, edge, grab, ..
             } => {
@@ -3520,6 +3610,7 @@ impl Workspace {
             return;
         };
         match drag {
+            Drag::AgentEdge { start, .. } => self.put_agent_edge_back(start, cx),
             Drag::Border {
                 pane, edge, start, ..
             } => {
@@ -3611,9 +3702,10 @@ impl Workspace {
         };
         // As wide as the pane was in the last frame; before the first one
         // the title gets all the room.
-        let buttons = self
-            .pane_rect(id)
-            .map_or(0, |rect| header_buttons(header_of(rect)).len());
+        let buttons = self.pane_rect(id).map_or(0., |rect| {
+            let shown = header_buttons(header_of(rect));
+            shown.iter().map(|(_, place)| place.width).sum::<f32>()
+        });
         div()
             .size_full()
             .flex()
@@ -3634,7 +3726,7 @@ impl Workspace {
                     .line_height(px(theme::TEXT_LINE))
                     // The buttons are painted over the right end of the
                     // header; the title ends before them.
-                    .pr(px(buttons as f32 * BUTTON_WIDTH))
+                    .pr(px(buttons))
                     .child(
                         div()
                             .min_w_0()
@@ -3656,10 +3748,23 @@ struct ButtonLook {
     hovered: bool,
     /// Whether its pane has the room of all panes.
     zoomed: bool,
+    /// Whether the agent panel is out for its pane.
+    agent_out: bool,
 }
 
 /// Paints a button of a header: a small sign made of lines, on the colour
 /// of the header so that a long title does not show through.
+///
+/// The button for the agent panel is the one that needs a word. Its sign is
+/// the window in small, a frame with the panel as a column at its right,
+/// and nobody has learnt that sign elsewhere the way the signs for
+/// splitting and closing are learnt; so the word of the panel stands behind
+/// it, in the type of the title. Whether the panel is out is told by the
+/// sign and not by a colour: the column is a line while the panel is put
+/// away, and filled while it is out for this pane. Then the sign and the
+/// word are as bright as text that is read, the way the header of the pane
+/// with the keyboard is. No lamp is lit for it: nothing waits and nothing
+/// failed.
 fn paint_button(
     button: HeaderButton,
     place: Bounds<Pixels>,
@@ -3672,13 +3777,17 @@ fn paint_button(
         (false, true) => HEADER_ACTIVE,
         (false, false) => HEADER_INACTIVE,
     };
-    let ink = rgb(if look.hovered {
+    let out = button == HeaderButton::AgentPanel && look.agent_out;
+    let ink = rgb(if look.hovered || out {
         theme::TEXT
     } else {
         theme::TEXT_MUTED
     });
     window.paint_quad(fill(place, rgb(ground)));
-    let centre = place.center();
+    // The sign stands in the middle of a square at the left end of the
+    // button. For every button but the one with a word that is the button.
+    let square = BUTTON_WIDTH.min(f32::from(place.size.width));
+    let centre = point(place.left() + px(square / 2.), place.center().y);
     let frame = |width: f32, height: f32| {
         Bounds::new(
             point(centre.x - px(width / 2.), centre.y - px(height / 2.)),
@@ -3686,7 +3795,44 @@ fn paint_button(
         )
     };
     let line = px(1.);
+    // A sign or a word in the type of the title, its line on the middle of
+    // the button: from `left` on, or around the middle of the sign's
+    // square without one.
+    let write = |text: SharedString, left: Option<Pixels>, window: &mut Window, cx: &mut App| {
+        let run = TextRun {
+            len: text.len(),
+            font: font(theme::MONO_FONT),
+            color: ink.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let font_size = px(theme::TEXT_SIZE);
+        let shaped = window
+            .text_system()
+            .shape_line(text, font_size, &[run], None);
+        let line_height = px(theme::TEXT_LINE);
+        let left = left.unwrap_or(centre.x - shaped.width / 2.);
+        let origin = point(left, centre.y - line_height / 2.);
+        let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
+    };
     match button {
+        HeaderButton::AgentPanel => {
+            let frame = frame(SIGN.0, SIGN.1);
+            window.paint_quad(outline(frame, ink, BorderStyle::Solid));
+            // The panel in the sign: a third of the frame, at its right.
+            let column = px(SIGN.0 / 3.);
+            let width = if out { column } else { line };
+            let panel = Bounds::new(
+                point(frame.right() - column, frame.top()),
+                size(width, frame.size.height),
+            );
+            window.paint_quad(fill(panel, ink));
+            // The word starts where the square of the sign ends: as far
+            // from the sign as the sign is from the edge of the button.
+            let word = SharedString::from(t!("pane.agent_panel").into_owned());
+            write(word, Some(place.left() + px(square)), window, cx);
+        }
         HeaderButton::SplitRight => {
             let frame = frame(12., 10.);
             window.paint_quad(outline(frame, ink, BorderStyle::Solid));
@@ -3720,24 +3866,7 @@ fn paint_button(
             );
             window.paint_quad(fill(stroke, ink));
         }
-        HeaderButton::Close => {
-            let sign = SharedString::from(CLOSE_SIGN);
-            let run = TextRun {
-                len: sign.len(),
-                font: font(theme::MONO_FONT),
-                color: ink.into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let font_size = px(theme::TEXT_SIZE);
-            let shaped = window
-                .text_system()
-                .shape_line(sign, font_size, &[run], None);
-            let line_height = px(theme::TEXT_LINE);
-            let origin = point(centre.x - shaped.width / 2., centre.y - line_height / 2.);
-            let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
-        }
+        HeaderButton::Close => write(SharedString::from(CLOSE_SIGN), None, window, cx),
     }
 }
 
@@ -3904,7 +4033,9 @@ impl Render for Workspace {
         // The agent panel stands at the right of the panes. A page takes
         // the place of the panes and of what belongs to them.
         let agent_panel = (self.agent_shown && page.is_none()).then(|| {
-            let width = agent::agent_width(f32::from(window.viewport_size().width));
+            // Held to the window that is there now, whatever the user chose
+            // in the window that was there then.
+            let width = self.agent_width_in(f32::from(window.viewport_size().width));
             div()
                 .flex_none()
                 .w(px(width))
@@ -4012,6 +4143,8 @@ enum Grip {
     Sidebar,
     /// A button in the header of a pane.
     Button(PaneId, HeaderButton),
+    /// The edge between the panes and the agent panel.
+    AgentEdge,
 }
 
 struct ArrangerPrepaint {
@@ -4103,6 +4236,17 @@ impl Element for Arranger {
             let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
             grips.push((Grip::Sidebar, hitbox));
         }
+        // The edge of the agent panel is the right edge of this room. Its
+        // area reaches into the panes and into the panel like a border's,
+        // and lies over everything else here: it is the last.
+        if self.view.read(cx).agent_shown {
+            let area = Bounds::new(
+                point(bounds.right() - px(GRIP_WIDTH / 2.), bounds.top()),
+                size(px(GRIP_WIDTH), bounds.size.height),
+            );
+            let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
+            grips.push((Grip::AgentEdge, hitbox));
+        }
         ArrangerPrepaint { grips, buttons }
     }
 
@@ -4126,11 +4270,14 @@ impl Element for Arranger {
                 workspace.hovered,
             )
         };
+        let agent_shown = self.view.read(cx).agent_shown;
         for (pane, button, place) in &prepaint.buttons {
             let look = ButtonLook {
                 on_active: active == Some(*pane),
                 hovered: hovered == Some((*pane, *button)),
                 zoomed: zoomed == Some(*pane),
+                // The panel is for the pane with the keyboard.
+                agent_out: agent_shown && active == Some(*pane),
             };
             paint_button(*button, *place, look, window, cx);
         }
@@ -4139,6 +4286,7 @@ impl Element for Arranger {
         }
         for (grip, hitbox) in &prepaint.grips {
             match grip {
+                Grip::AgentEdge => window.set_cursor_style(resize_cursor(Axis::Row), hitbox),
                 Grip::Border(border) => {
                     window.set_cursor_style(resize_cursor(border.edge.axis()), hitbox)
                 }
@@ -4159,7 +4307,7 @@ impl Element for Arranger {
             let view = self.view.clone();
             let grips = prepaint.grips.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                if event.button != MouseButton::Left {
                     return;
                 }
                 // At most one is hovered: a border keeps the pointer from
@@ -4168,6 +4316,16 @@ impl Element for Arranger {
                 let Some((grip, _)) = pressed else {
                     return;
                 };
+                // The edge of the agent panel reaches into the panel, and
+                // the panel is painted after this element: it would hear
+                // of a press there first, take it for a click into itself
+                // and take the keyboard. So a press on that edge is taken
+                // on its way down, before anything else hears of it.
+                // Every other press is taken on its way up, as ever.
+                let early = matches!(grip, Grip::AgentEdge);
+                if early != (phase == DispatchPhase::Capture) {
+                    return;
+                }
                 view.update(cx, |workspace, cx| match *grip {
                     // The second press of a double click.
                     Grip::Pane(pane) if event.click_count >= 2 => {
@@ -4175,6 +4333,7 @@ impl Element for Arranger {
                     }
                     Grip::Pane(pane) => workspace.press_header(pane, event.position, window, cx),
                     Grip::Button(pane, button) => workspace.press_button(pane, button, window, cx),
+                    Grip::AgentEdge => workspace.grab_agent_edge(event.position, window, cx),
                     Grip::Border(border) => {
                         workspace.grab_border(border.pane, border.edge, event.position, cx)
                     }

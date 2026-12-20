@@ -388,6 +388,8 @@ impl Keeping {
         if self.arrangement {
             self.now.layout = Some(workspace.layout_snapshot(cx));
         }
+        // The agent panel is the user's with or without sessions.
+        self.now.panel = workspace.agent_panel_place();
         let seen = seen_now(window, self.places);
         self.now.window = self.now.window.seen(seen, self.fixed);
         self.now.clone()
@@ -556,6 +558,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     })
     .detach();
     let remembered = kept.window;
+    // Whether the agent panel was out, and how wide the user made it.
+    let panel = kept.panel;
     let (options, places) = cx.update(|cx| {
         // GPUI says which window system this is. Only under X11 does a
         // program say where its window goes and learn where it is.
@@ -655,6 +659,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
                 }
+                // The agent panel is as it was left, with or without
+                // sessions: it is no part of the arrangement of the panes.
+                workspace.restore_agent_panel(panel, window, cx);
                 // With the layout in place, so that each pane finds its
                 // place in it. Without sessions this hands over the
                 // profiles alone.
@@ -853,10 +860,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // the next run.
     if let Some(keeping) = keeping {
         cx.update(|cx| {
-            // Without sessions no arrangement is kept, and the workspace
-            // has nothing to say.
-            let arrangement = keeping.borrow().arrangement;
-            if let (true, Ok(workspace)) = (arrangement, window.entity(cx)) {
+            // Without sessions no arrangement is kept. The workspace has
+            // something to say all the same: how the agent panel was left.
+            if let Ok(workspace) = window.entity(cx) {
                 let changed = changed.clone();
                 cx.observe(&workspace, move |_, _| {
                     let _ = changed.try_send(());

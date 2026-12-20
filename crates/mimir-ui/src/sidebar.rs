@@ -8,11 +8,14 @@
 //! decides what follows from it.
 //!
 //! The first row is the lamp. It is lit while at least one agent waits and
-//! leads to the inbox; otherwise it is dark and says that nobody waits. Below
-//! it are the hosts, their directories and the agents in them, and after
-//! them the SSH profiles nothing of which is open. A group can be folded
-//! away, but nothing that waits can be hidden that way: a folded group
-//! lights a small lamp of its own with the number of agents that wait in it.
+//! leads to the inbox; otherwise it is dark and says that nobody waits. Its
+//! words are never cut: in a sidebar too narrow for all of them it says the
+//! same in fewer, and the number of agents that wait is what it gives up
+//! last ([`lamp_text_at`]). Below it are the hosts, their directories and
+//! the agents in them, and after them the SSH profiles nothing of which is
+//! open. A group can be folded away, but nothing that waits can be hidden
+//! that way: a folded group lights a small lamp of its own with the number
+//! of agents that wait in it.
 //!
 //! Painting and the keyboard walk the same list, [`visible_lines`], so the
 //! cursor can only be on something that is shown.
@@ -290,13 +293,86 @@ pub fn waiting_count(overview: &Overview) -> usize {
         .count()
 }
 
-/// What the lamp row says for a number of agents that wait.
+/// What the lamp row says for a number of agents that wait, where it has
+/// room for all its words.
 pub fn lamp_text(waiting: usize) -> String {
     match waiting {
         0 => t!("sidebar.waiting_none").into_owned(),
         1 => t!("sidebar.waiting_one").into_owned(),
         count => t!("sidebar.waiting_many", count = count).into_owned(),
     }
+}
+
+/// What the lamp row says in a sidebar this wide, in the language of the
+/// interface: [`lamp_text`] where that is whole, and the same in fewer
+/// words where it is not.
+pub fn lamp_text_at(waiting: usize, width: f32) -> String {
+    lamp_words(waiting, width, |key| t!(key).into_owned())
+}
+
+/// [`lamp_text_at`] in a given language, whatever the language of the
+/// interface is. For tests and tools.
+pub fn lamp_text_in(waiting: usize, width: f32, locale: &str) -> String {
+    lamp_words(waiting, width, |key| t!(key, locale = locale).into_owned())
+}
+
+/// The words of the lamp, from the most to the fewest, for no agent that
+/// waits, for one and for more. Every form says the same; the shorter ones
+/// leave out whom the agents wait for, and then that they are agents.
+const LAMP_FORMS: [&[&str]; 3] = [
+    &["sidebar.waiting_none", "sidebar.waiting_none_short"],
+    &[
+        "sidebar.waiting_one",
+        "sidebar.waiting_one_short",
+        "sidebar.waiting_one_shortest",
+    ],
+    &[
+        "sidebar.waiting_many",
+        "sidebar.waiting_many_short",
+        "sidebar.waiting_many_shortest",
+    ],
+];
+
+/// Where a text of the lamp names the number of agents that wait. The
+/// texts name it themselves, so that each language puts it where it
+/// belongs.
+const LAMP_NUMBER: &str = "%{count}";
+
+/// The longest form of the lamp's words that is whole in a sidebar this
+/// wide. `text` looks up the text of a translation key.
+///
+/// Like the plan of the foot this counts cells and measures nothing. Where
+/// agents wait and no form has room, the number stands alone: it is what
+/// the lamp is there to say, and no cut may take it. Where nobody waits
+/// there is no number, and the shortest form is cut with the sign of a cut.
+fn lamp_words(waiting: usize, width: f32, text: impl Fn(&str) -> String) -> String {
+    let room = lamp_room(width);
+    let number = waiting.to_string();
+    let mut shortest = String::new();
+    for &key in LAMP_FORMS[waiting.min(2)] {
+        let form = text(key).replace(LAMP_NUMBER, &number);
+        if cells(&form) * CELL <= room {
+            return form;
+        }
+        shortest = form;
+    }
+    if waiting > 0 {
+        number
+    } else {
+        shortest
+    }
+}
+
+/// What the lit tile of the lamp keeps free at both ends of its words, so
+/// that they start where the names of the hosts start.
+const LAMP_PAD: f32 = PAD - 2. * OUTLINE;
+
+/// How much room the words of the lamp have in a sidebar this wide: what is
+/// left after the hairline at the edge of the sidebar, the outline of the
+/// cursor and the pixel the tile keeps away from it at both ends, and the
+/// room the tile keeps free around its words.
+fn lamp_room(width: f32) -> f32 {
+    width - GAP - 4. * OUTLINE - 2. * LAMP_PAD
 }
 
 /// The mark of a session that runs without a pane: the outline of a pane in
@@ -1371,8 +1447,9 @@ impl Sidebar {
     }
 
     /// The first row: a lit tile across the row while someone waits, a dark
-    /// row that says so while nobody does.
-    fn lamp_row(waiting: usize, on_cursor: bool, cx: &mut Context<Self>) -> Div {
+    /// row that says so while nobody does. `width` is how wide the sidebar
+    /// is: the lamp says what is whole in it.
+    fn lamp_row(waiting: usize, width: f32, on_cursor: bool, cx: &mut Context<Self>) -> Div {
         let lit = waiting > 0;
         let tile = div()
             .flex_1()
@@ -1380,9 +1457,18 @@ impl Sidebar {
             .flex()
             .items_center()
             // The text starts where the names of the hosts start.
-            .px(px(PAD - 2. * OUTLINE))
+            .px(px(LAMP_PAD))
             .rounded(px(RADIUS))
-            .child(div().min_w_0().truncate().child(lamp_text(waiting)));
+            .child(
+                div()
+                    .debug_selector(|| "sidebar-lamp-text".into())
+                    .min_w_0()
+                    // Should another typeface stand in for the terminal's,
+                    // words that then have no room end with the sign of a
+                    // cut.
+                    .truncate()
+                    .child(lamp_text_at(waiting, width)),
+            );
         let tile = if lit {
             tile.bg(rgb(WAITING)).text_color(rgb(ON_LAMP))
         } else {
@@ -2101,7 +2187,7 @@ impl Render for Sidebar {
                 .is_some_and(|cursor| line.target() == *cursor);
             rows.push(self.line_row(index, line, on_cursor, cx));
         }
-        let lamp = Self::lamp_row(waiting, cursor == Some(Target::Lamp), cx);
+        let lamp = Self::lamp_row(waiting, self.width, cursor == Some(Target::Lamp), cx);
         let foot = self.foot(cx);
 
         div()

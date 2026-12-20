@@ -12,36 +12,66 @@
 //! What comes back is data from a session file on some host. The panel
 //! shows it as data; nothing of it is kept here beyond what the panel
 //! shows, and nothing of it is printed.
+//!
+//! # As the user left it
+//!
+//! Whether the panel is out and how wide the user made it is kept between
+//! runs ([`Workspace::agent_panel_place`], [`Workspace::restore_agent_panel`]).
+//! The width is kept as it was chosen and held to the window at every use
+//! ([`held_agent_width`]): the window may be a smaller one now, and it may
+//! grow again.
+//!
+//! # Without its key
+//!
+//! - The edge between the panes and the panel can be dragged, like the
+//!   edge of the sidebar.
+//! - The header of every pane has an action that brings the panel out for
+//!   that pane, and puts it away where it is out for that pane.
+//! - The key that moves the keyboard to the pane on the right moves it
+//!   into the panel where no pane is further right, and the key for the
+//!   left moves it back to the pane it came from. That pane stays the
+//!   active one all the while: the panel shows its agent.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{Context, Entity, Focusable, Window};
+use gpui::{App, Context, Entity, Focusable, Pixels, Point, Window};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentState, AgentTurn, PaneAgent, PaneId, Request, Response,
 };
 use rust_i18n::t;
 
-use super::{ToggleAgentPanel, Workspace};
+use super::{Drag, ToggleAgentPanel, Workspace};
 use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
 };
+use crate::layout::PanelPlace;
 use crate::theme;
 
 /// How often the core is asked while the panel is shown.
 pub const AGENT_EVERY: Duration = Duration::from_millis(1500);
 /// How often the core is asked what the agents of all panes do.
 pub const AGENTS_EVERY: Duration = Duration::from_secs(2);
-/// How wide the panel is, if the window has the room.
+/// How wide the panel is, if the window has the room and the user has
+/// chosen no other width.
 pub const AGENT_WIDTH: f32 = 440.;
-/// How narrow the panel may get.
+/// How narrow the panel may get: the least it can be read at.
 pub const AGENT_LEAST: f32 = 320.;
 /// How much of the window's width the panel takes at most.
 pub const AGENT_MOST: f32 = 0.5;
 
-/// The width of the panel in a window this wide.
+/// The width of the panel in a window this wide, while the user has chosen
+/// none.
 pub fn agent_width(window: f32) -> f32 {
-    AGENT_WIDTH.min(window * AGENT_MOST).max(AGENT_LEAST)
+    held_agent_width(AGENT_WIDTH, window)
+}
+
+/// A width for the panel, held to what a window this wide allows: no wider
+/// than its share of the window, and no narrower than it can be read at.
+/// The least wins where the two meet, because a panel nobody can read is
+/// of no use.
+pub fn held_agent_width(wanted: f32, window: f32) -> f32 {
+    wanted.min(window * AGENT_MOST).max(AGENT_LEAST)
 }
 
 impl Workspace {
@@ -55,6 +85,61 @@ impl Workspace {
         &self.agent_panel
     }
 
+    /// Whether the panel is out and shows the agent of this pane. The
+    /// action in the header of that pane says so.
+    pub fn agent_panel_out_for(&self, pane: PaneId) -> bool {
+        self.agent_shown && self.active == Some(pane)
+    }
+
+    /// What is to be kept of the panel between runs: whether it is out, and
+    /// the width the user gave it, if they gave it one.
+    pub fn agent_panel_place(&self) -> PanelPlace {
+        PanelPlace {
+            shown: self.agent_shown,
+            width: self.agent_wanted,
+        }
+    }
+
+    /// Takes what the last run left of the panel: it is out or put away as
+    /// it was, and as wide as it was.
+    ///
+    /// What is handed in is checked like what a file says, wherever it
+    /// comes from: a width that is none leaves the panel its usual one. A
+    /// width that is one is kept as it is and held to the window where the
+    /// panel is shown, not here: the window may grow again.
+    pub fn restore_agent_panel(
+        &mut self,
+        place: PanelPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_wanted = place.width.filter(|width| width.is_finite() && *width > 0.);
+        match (place.shown, self.agent_shown) {
+            (true, false) => self.show_agent_panel(cx),
+            (false, true) => self.hide_agent_panel(window, cx),
+            _ => cx.notify(),
+        }
+    }
+
+    /// How wide the panel is shown in a window this wide: as wide as the
+    /// user made it, or as it comes, held to what the window allows.
+    pub(super) fn agent_width_in(&self, window: f32) -> f32 {
+        held_agent_width(self.agent_wanted.unwrap_or(AGENT_WIDTH), window)
+    }
+
+    /// Whether the panel is to be seen: out, and no page in the place of
+    /// the panes and of what belongs to them.
+    fn agent_panel_seen(&self) -> bool {
+        self.agent_shown && !self.page_open()
+    }
+
+    /// Whether the keyboard is in the panel.
+    pub(super) fn agent_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.agent_panel
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
     pub(super) fn toggle_agent_panel(
         &mut self,
         _: &ToggleAgentPanel,
@@ -66,6 +151,105 @@ impl Workspace {
         } else {
             self.show_agent_panel(cx);
         }
+    }
+
+    /// The action in the header of a pane: brings the panel out for that
+    /// pane, which gets the keyboard, or puts the panel away if it is out
+    /// for that pane.
+    pub(super) fn toggle_agent_panel_for(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_panel_out_for(pane) {
+            self.hide_agent_panel(window, cx);
+            return;
+        }
+        // The panel is for the pane with the keyboard. With the panel out
+        // already this asks the core about that pane at once.
+        self.activate(pane, window, cx);
+        if !self.agent_shown {
+            self.show_agent_panel(cx);
+        }
+    }
+
+    /// Gives the keyboard to the panel, if the panel is to be seen. The
+    /// pane it shows the agent of stays the active one: the keyboard goes
+    /// back to it.
+    pub(super) fn enter_agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_panel_seen() {
+            self.agent_panel.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Takes the keyboard out of the panel and gives it to the pane it came
+    /// from. Returns whether the panel had it.
+    pub(super) fn leave_agent_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.agent_has_keyboard(window, cx) {
+            return false;
+        }
+        match self.active {
+            Some(active) => self.activate(active, window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+        true
+    }
+
+    /// The left button went down on the edge between the panes and the
+    /// panel: the edge follows the pointer from now on.
+    ///
+    /// Everything the drag needs is taken here, once: where the pointer is
+    /// relative to the edge, and how wide the window is. A pointer reports
+    /// more often than the window is painted. A move that looked again at
+    /// where the last frame had the edge would set that old place against
+    /// a width the drag has changed since, and the edge would run ahead
+    /// and jump back.
+    pub(super) fn grab_agent_edge(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The listener that calls this is as old as the last frame; the
+        // panel may be put away since.
+        if !self.agent_shown {
+            return;
+        }
+        let window = f32::from(window.viewport_size().width);
+        // The panel ends where the window ends: its edge is its width away
+        // from there.
+        let edge = window - self.agent_width_in(window);
+        self.drag = Some(Drag::AgentEdge {
+            grab: f32::from(position.x) - edge,
+            window,
+            start: self.agent_wanted,
+        });
+        cx.notify();
+    }
+
+    /// Puts the edge of the panel as near to `edge`, a distance from the
+    /// left of a window `window` wide, as the limits of the panel allow
+    /// there. The width it has then is the one the user chose.
+    pub(super) fn set_agent_edge(&mut self, edge: f32, window: f32, cx: &mut Context<Self>) {
+        let width = held_agent_width(window - edge, window);
+        if self.agent_wanted != Some(width) {
+            self.agent_wanted = Some(width);
+            cx.notify();
+        }
+    }
+
+    /// Gives up a drag of the edge of the panel: the panel is as wide as
+    /// it was when the pointer took hold. `start` is what the user had
+    /// chosen then.
+    pub(super) fn put_agent_edge_back(&mut self, start: Option<f32>, cx: &mut Context<Self>) {
+        self.agent_wanted = start;
+        cx.notify();
     }
 
     /// Brings the panel out and starts asking the core. The keyboard stays
@@ -90,17 +274,14 @@ impl Workspace {
         self.agent_shows = None;
         self.agent_panel
             .update(cx, |panel, cx| panel.set_content(None, cx));
-        // A panel that is put away cannot keep the keyboard.
-        if self
-            .agent_panel
-            .focus_handle(cx)
-            .contains_focused(window, cx)
-        {
-            match self.active {
-                Some(active) => self.activate(active, window, cx),
-                None => self.focus_handle.focus(window, cx),
-            }
+        // An edge that is gone cannot be held: a drag of it is given up,
+        // as Escape gives it up.
+        if let Some(Drag::AgentEdge { start, .. }) = self.drag {
+            self.drag = None;
+            self.put_agent_edge_back(start, cx);
         }
+        // A panel that is put away cannot keep the keyboard.
+        self.leave_agent_panel(window, cx);
         cx.notify();
     }
 

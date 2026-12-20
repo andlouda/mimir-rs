@@ -93,6 +93,13 @@ const ALL: &[Shortcut] = &[
         "keys.agent_panel_copy_answer",
         Scope::AgentPanel,
     ),
+    // The key that leads to the pane on the left elsewhere. From the panel
+    // it leads back to the pane the keyboard came from.
+    shortcut(
+        "ctrl-shift-left",
+        "keys.agent_panel_back",
+        Scope::AgentPanel,
+    ),
     shortcut("escape", "keys.agent_panel_close", Scope::AgentPanel),
 ];
 

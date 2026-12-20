@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    point, px, size, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext,
 };
 use mimir_core::access::{
@@ -31,6 +31,7 @@ use mimir_proto::{
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
+use mimir_ui::layout::PanelPlace;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::ssh_page::SshView;
@@ -2287,6 +2288,9 @@ fn a_narrow_pane_keeps_the_buttons_at_the_right_as_long_as_they_fit(cx: &mut Tes
     let close = button(&mut setup, 1, HeaderButton::Close).expect("the last button stays");
     assert!(near(close.right(), header.right()));
     assert_eq!(button(&mut setup, 1, HeaderButton::SplitRight), None);
+    // The action for the agent panel stands left of them all and is the
+    // widest: it is the first to go. Its key still brings the panel out.
+    assert_eq!(button(&mut setup, 1, HeaderButton::AgentPanel), None);
     // Whatever is shown lies inside the header and leaves the title room.
     for which in [
         HeaderButton::SplitDown,
@@ -7281,6 +7285,38 @@ fn a_link_chosen_in_the_panel_is_handed_to_the_system_and_closing_the_panel_give
 }
 
 #[gpui::test]
+fn a_link_chosen_in_a_pane_is_handed_to_the_system_and_nothing_is_sent_to_the_core(
+    cx: &mut TestAppContext,
+) {
+    let setup = open(cx);
+    let pane = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .pane_view(PaneId(1))
+            .expect("the pane exists")
+            .clone()
+    });
+    assert_eq!(setup.cx.opened_url(), None);
+
+    // The pane has found the address in what it shows and checked it; the
+    // window hands it to the system, as it does for a link of the agent
+    // panel, and opens nothing itself.
+    pane.update(setup.cx, |_, cx| {
+        cx.emit(mimir_ui::terminal::TerminalViewEvent::LinkChosen(
+            "https://example.org/run/7".to_owned(),
+        ))
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        setup.cx.opened_url().as_deref(),
+        Some("https://example.org/run/7")
+    );
+    // Choosing an address is between the user and the system: the program
+    // in the pane and the core hear nothing of it.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
 fn a_page_takes_the_place_of_the_panel_too_and_gives_it_back(cx: &mut TestAppContext) {
     let mut setup = open(cx);
     setup.cx.simulate_keystrokes("ctrl-shift-p");
@@ -7304,6 +7340,738 @@ fn the_panel_is_as_wide_as_the_window_has_room_for() {
     assert_eq!(workspace::agent_width(1700.), workspace::AGENT_WIDTH);
     assert_eq!(workspace::agent_width(700.), 350.);
     assert_eq!(workspace::agent_width(500.), workspace::AGENT_LEAST);
+}
+
+#[test]
+fn a_width_the_user_chose_for_the_panel_is_held_to_what_the_window_allows() {
+    // As it was chosen where the window has the room.
+    assert_eq!(workspace::held_agent_width(600., 1700.), 600.);
+    assert_eq!(workspace::held_agent_width(330., 1700.), 330.);
+    // No wider than half the window, which may be smaller now than when
+    // the width was chosen.
+    assert_eq!(workspace::held_agent_width(900., 1700.), 850.);
+    assert_eq!(workspace::held_agent_width(600., 1000.), 500.);
+    // And never narrower than it can be read, which wins where the two
+    // meet.
+    assert_eq!(
+        workspace::held_agent_width(100., 1700.),
+        workspace::AGENT_LEAST
+    );
+    assert_eq!(
+        workspace::held_agent_width(600., 500.),
+        workspace::AGENT_LEAST
+    );
+    // With no width chosen it is the usual one, held the same way.
+    assert_eq!(
+        workspace::agent_width(1700.),
+        workspace::held_agent_width(workspace::AGENT_WIDTH, 1700.)
+    );
+}
+
+/// A workspace whose first pane, pane 1, is open, started with the agent
+/// panel as the last run left it. What it asked of the core at its start
+/// is still to be taken.
+fn open_with_panel<'a>(
+    cx: &'a mut TestAppContext,
+    core: Rc<FakeCore>,
+    panel: PanelPlace,
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let client: Rc<dyn CoreClient> = core.clone();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(client, FirstPanes::Plain, window, cx);
+        workspace.restore_agent_panel(panel, window, cx);
+        workspace
+    });
+    cx.run_until_parked();
+    let mut setup = Setup {
+        core,
+        workspace,
+        cx,
+    };
+    setup.announce(1);
+    setup
+}
+
+/// A core that finds an agent in pane 1.
+fn core_with_agent() -> Rc<FakeCore> {
+    let core = Rc::new(FakeCore::default());
+    core.agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    core
+}
+
+/// What the workspace says is to be kept of the agent panel.
+fn panel_place(setup: &mut Setup) -> PanelPlace {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.agent_panel_place())
+}
+
+/// Where the agent panel was painted.
+fn panel_bounds(setup: &mut Setup) -> Bounds<Pixels> {
+    setup
+        .cx
+        .debug_bounds("agent-panel")
+        .expect("the panel is shown")
+}
+
+fn panel_width(setup: &mut Setup) -> Pixels {
+    panel_bounds(setup).size.width
+}
+
+/// A point on the edge between the panes and the agent panel.
+fn panel_edge(setup: &mut Setup) -> Point<Pixels> {
+    let panel = panel_bounds(setup);
+    point(panel.left(), panel.top() + px(200.))
+}
+
+fn window_width(setup: &mut Setup) -> Pixels {
+    setup.cx.update(|window, _| window.viewport_size().width)
+}
+
+/// Whether the keyboard is in the agent panel.
+fn panel_has_keyboard(setup: &mut Setup) -> bool {
+    let panel = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.agent_panel().clone());
+    setup
+        .cx
+        .update(|window, cx| gpui::Focusable::focus_handle(&panel, cx).contains_focused(window, cx))
+}
+
+/// Brings the agent panel out with its key.
+fn bring_panel_out(setup: &mut Setup) {
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(panel_shown(setup));
+}
+
+/// Whether something was typed into a pane among these requests.
+fn typed_into_a_pane(requests: &[Request]) -> bool {
+    requests
+        .iter()
+        .any(|request| matches!(request, Request::Input { .. }))
+}
+
+#[gpui::test]
+fn the_agent_panel_comes_back_shown_and_as_wide_as_the_user_left_it(cx: &mut TestAppContext) {
+    let last_run = PanelPlace {
+        shown: true,
+        width: Some(600.),
+    };
+    let mut setup = open_with_panel(cx, core_with_agent(), last_run);
+
+    // It is there from the start, without its key: at the right edge, as
+    // wide as it was, and the pane ends where it begins.
+    assert!(panel_shown(&mut setup));
+    let window = window_width(&mut setup);
+    let panel = panel_bounds(&mut setup);
+    assert!(near(panel.right(), window), "{panel:?}");
+    assert!(near(panel.size.width, px(600.)), "{panel:?}");
+    assert!(near(setup.pane_bounds(1).right(), panel.left()));
+    // And it is fed like a panel that was brought out: the core is asked
+    // as soon as a pane has the keyboard, and again and again after that.
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    assert!(panel_content(&mut setup).is_some());
+    a_while(&mut setup);
+    assert_eq!(agent_questions(&setup.core.take()), [(1, Some(100))]);
+    // The keyboard is in the pane, as after the key.
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert!(!panel_has_keyboard(&mut setup));
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+    // What the workspace says is to be kept is what it was given.
+    assert_eq!(panel_place(&mut setup), last_run);
+
+    // Its key puts it away as ever, and what is kept says so.
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    assert_eq!(
+        panel_place(&mut setup),
+        PanelPlace {
+            shown: false,
+            width: Some(600.),
+        }
+    );
+}
+
+#[gpui::test]
+fn an_agent_panel_that_was_left_put_away_stays_away_and_comes_out_as_wide_as_it_was(
+    cx: &mut TestAppContext,
+) {
+    let last_run = PanelPlace {
+        shown: false,
+        width: Some(600.),
+    };
+    let mut setup = open_with_panel(cx, core_with_agent(), last_run);
+
+    // Put away, and the core is asked nothing about what an agent said.
+    assert!(!panel_shown(&mut setup));
+    assert_eq!(setup.cx.debug_bounds("agent-panel"), None);
+    a_while(&mut setup);
+    a_while(&mut setup);
+    assert!(agent_questions(&setup.core.take()).is_empty());
+    assert_eq!(panel_place(&mut setup), last_run);
+
+    bring_panel_out(&mut setup);
+    assert!(near(panel_width(&mut setup), px(600.)));
+}
+
+#[gpui::test]
+fn with_nothing_remembered_the_agent_panel_is_put_away_and_has_its_usual_width(
+    cx: &mut TestAppContext,
+) {
+    // What a file without the panel is read as.
+    let mut setup = open_with_panel(cx, core_with_agent(), PanelPlace::default());
+    assert!(!panel_shown(&mut setup));
+    // And what a workspace that was given nothing says is to be kept: no
+    // width is the user's until they drag the edge.
+    assert_eq!(panel_place(&mut setup), PanelPlace::default());
+
+    bring_panel_out(&mut setup);
+    let window = window_width(&mut setup);
+    assert!(near(
+        panel_width(&mut setup),
+        px(workspace::agent_width(f32::from(window)))
+    ));
+    assert_eq!(
+        panel_place(&mut setup),
+        PanelPlace {
+            shown: true,
+            width: None,
+        }
+    );
+}
+
+#[gpui::test]
+fn the_width_of_the_agent_panel_is_held_to_the_window_that_is_there_now(cx: &mut TestAppContext) {
+    let last_run = PanelPlace {
+        shown: true,
+        width: Some(900.),
+    };
+    let mut setup = open_with_panel(cx, core_with_agent(), last_run);
+    // The window of the test is wide enough for it.
+    assert!(window_width(&mut setup) >= px(1800.));
+    assert!(near(panel_width(&mut setup), px(900.)));
+
+    // A smaller window: half of it, and the panes keep the other half
+    // less the sidebar.
+    setup.cx.simulate_resize(size(px(1000.), px(700.)));
+    assert!(near(panel_width(&mut setup), px(500.)));
+    assert!(near(setup.pane_bounds(1).right(), px(500.)));
+    // Half of this one is less than the panel can be read at.
+    setup.cx.simulate_resize(size(px(600.), px(700.)));
+    assert!(near(panel_width(&mut setup), px(workspace::AGENT_LEAST)));
+
+    // What is kept is still what the user chose: the window may grow
+    // again, and then the panel is as wide as they left it.
+    assert_eq!(panel_place(&mut setup), last_run);
+    setup.cx.simulate_resize(size(px(1920.), px(1080.)));
+    assert!(near(panel_width(&mut setup), px(900.)));
+}
+
+#[gpui::test]
+fn a_width_no_panel_can_have_is_not_used_wherever_it_comes_from(cx: &mut TestAppContext) {
+    let mut setup = open_with_panel(cx, core_with_agent(), PanelPlace::default());
+    let window = window_width(&mut setup);
+    let usual = px(workspace::agent_width(f32::from(window)));
+    let restore = |setup: &mut Setup, width: f32| {
+        let place = PanelPlace {
+            shown: true,
+            width: Some(width),
+        };
+        setup
+            .workspace
+            .update_in(setup.cx, |workspace, window, cx| {
+                workspace.restore_agent_panel(place, window, cx)
+            });
+        setup.cx.run_until_parked();
+    };
+
+    // A place that never was in a file is checked like one that was: what
+    // is no width leaves the panel its usual one, and is not kept.
+    for nonsense in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -440., 0.] {
+        restore(&mut setup, nonsense);
+
+        assert!(panel_shown(&mut setup), "{nonsense}");
+        assert!(near(panel_width(&mut setup), usual), "{nonsense}");
+        assert_eq!(panel_place(&mut setup).width, None, "{nonsense}");
+    }
+    // A width that is one, but none the panel can have here, is held to
+    // what it can have.
+    restore(&mut setup, 12.);
+    assert!(near(panel_width(&mut setup), px(workspace::AGENT_LEAST)));
+    restore(&mut setup, 9000.);
+    assert!(near(panel_width(&mut setup), window / 2.));
+}
+
+#[gpui::test]
+fn the_edge_of_the_agent_panel_follows_the_pointer(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let window = window_width(&mut setup);
+    let start = panel_width(&mut setup);
+    assert!(near(start, px(workspace::AGENT_WIDTH)));
+    let edge = panel_edge(&mut setup);
+
+    // To the left the panel grows, and the pane ends where it begins.
+    setup.press(edge);
+    setup.drag_to(point(edge.x - px(60.), edge.y));
+    assert!(near(panel_width(&mut setup), start + px(60.)));
+    let panel = panel_bounds(&mut setup);
+    assert!(near(panel.right(), window), "{panel:?}");
+    assert!(near(setup.pane_bounds(1).right(), panel.left()));
+
+    let narrower = point(edge.x + px(40.), edge.y + px(90.));
+    setup.drag_to(narrower);
+    setup.release(narrower);
+    assert!(near(panel_width(&mut setup), start - px(40.)));
+
+    // Released, it stays where it is.
+    setup.move_to(point(edge.x - px(200.), edge.y));
+    assert!(near(panel_width(&mut setup), start - px(40.)));
+    // The press on the edge was no click into the pane or into the panel:
+    // the keyboard is where it was.
+    assert!(!panel_has_keyboard(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+    // The width the edge was left at is the one to keep.
+    let kept = panel_place(&mut setup);
+    assert!(kept.shown);
+    let width = kept.width.expect("a width the user chose");
+    assert!(near(px(width), start - px(40.)), "{width}");
+}
+
+#[gpui::test]
+fn the_agent_panel_keeps_a_least_width_and_takes_no_more_than_half_the_window(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let window = window_width(&mut setup);
+    let edge = panel_edge(&mut setup);
+
+    setup.press(edge);
+    setup.drag_to(point(window - px(3.), edge.y));
+    assert!(near(panel_width(&mut setup), px(workspace::AGENT_LEAST)));
+
+    // Far to the left, over the sidebar: the drag goes on there, and the
+    // panes keep their half less the sidebar.
+    setup.drag_to(point(px(5.), edge.y));
+    assert!(near(panel_width(&mut setup), window / 2.));
+    assert!(setup.pane_bounds(1).size.width > px(100.));
+    setup.release(point(px(5.), edge.y));
+
+    // What is kept is a width the panel had, not where the pointer went.
+    let width = panel_place(&mut setup).width.expect("a width");
+    assert!(near(px(width), window / 2.), "{width}");
+}
+
+#[gpui::test]
+fn escape_puts_the_edge_of_the_agent_panel_back(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let start = panel_width(&mut setup);
+    let edge = panel_edge(&mut setup);
+    setup.press(edge);
+    setup.drag_to(point(edge.x - px(80.), edge.y));
+    assert!(near(panel_width(&mut setup), start + px(80.)));
+    setup.core.take();
+
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+
+    assert_eq!(panel_width(&mut setup), start);
+    assert!(
+        !typed_into_a_pane(&setup.core.take()),
+        "the key was not input for the program"
+    );
+    // Only the drag is given up: the panel stays out, and nothing is kept
+    // of a width the user did not leave it at.
+    assert!(panel_shown(&mut setup));
+    assert_eq!(panel_place(&mut setup).width, None);
+    setup.drag_to(point(edge.x - px(120.), edge.y));
+    assert_eq!(panel_width(&mut setup), start);
+}
+
+#[gpui::test]
+fn a_drag_of_the_edge_of_the_agent_panel_ends_when_the_release_was_missed(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let start = panel_width(&mut setup);
+    let edge = panel_edge(&mut setup);
+    setup.press(edge);
+    setup.drag_to(point(edge.x - px(100.), edge.y));
+    let dragged = panel_width(&mut setup);
+    assert!(near(dragged, start + px(100.)));
+
+    // A move without a button: it was released outside the window.
+    setup.move_to(point(edge.x - px(150.), edge.y));
+    setup.drag_to(point(edge.x - px(300.), edge.y));
+
+    assert_eq!(
+        panel_width(&mut setup),
+        dragged,
+        "the edge stays where it was"
+    );
+}
+
+/// Moves the pointer with the left button held to one place after the
+/// other with no frame painted between the moves, as a pointer does that
+/// reports more often than the window is drawn.
+fn drag_through(setup: &mut Setup, positions: &[Point<Pixels>]) {
+    setup.cx.update(|window, cx| {
+        for position in positions {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: *position,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+        }
+    });
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_edge_of_the_agent_panel_is_where_the_last_of_several_moves_before_a_frame_put_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let window = window_width(&mut setup);
+    let start = panel_width(&mut setup);
+    let edge = panel_edge(&mut setup);
+    let at = |left: f32| point(edge.x - px(left), edge.y);
+    setup.press(edge);
+
+    // Three moves before the window is drawn again. Each is worked out
+    // from where the pointer is and from what was so when it took hold,
+    // never from where the last frame had the edge: the edge does not run
+    // ahead by the moves the frame has not shown yet.
+    drag_through(&mut setup, &[at(30.), at(90.), at(150.)]);
+    assert!(near(panel_width(&mut setup), start + px(150.)));
+    assert!(near(
+        setup.pane_bounds(1).right(),
+        window - start - px(150.)
+    ));
+
+    // There and back within one frame.
+    drag_through(&mut setup, &[at(-60.), at(20.), at(-40.)]);
+    assert!(near(panel_width(&mut setup), start - px(40.)));
+
+    // At the limits as well: to half the window and beyond it, and from
+    // there to a place within the limits, all before one frame.
+    let far_left = point(px(5.), edge.y);
+    drag_through(&mut setup, &[at(200.), far_left]);
+    assert!(near(panel_width(&mut setup), window / 2.));
+    drag_through(&mut setup, &[far_left, at(300.), at(70.)]);
+    assert!(near(panel_width(&mut setup), start + px(70.)));
+    let far_right = point(window - px(2.), edge.y);
+    drag_through(&mut setup, &[at(-20.), far_right, far_right]);
+    assert!(near(panel_width(&mut setup), px(workspace::AGENT_LEAST)));
+    drag_through(&mut setup, &[far_right, at(10.)]);
+    assert!(near(panel_width(&mut setup), start + px(10.)));
+
+    setup.release(at(10.));
+    let width = panel_place(&mut setup).width.expect("a width");
+    assert!(near(px(width), start + px(10.)), "{width}");
+    // Released is released, however the moves come.
+    drag_through(&mut setup, &[at(100.), at(200.)]);
+    assert!(near(panel_width(&mut setup), start + px(10.)));
+}
+
+#[gpui::test]
+fn an_agent_panel_that_is_put_away_has_no_edge_and_comes_back_as_wide_as_it_was(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let window = window_width(&mut setup);
+    let edge = panel_edge(&mut setup);
+    let wider = point(edge.x - px(50.), edge.y);
+    setup.press(edge);
+    setup.drag_to(wider);
+    setup.release(wider);
+    let wide = panel_width(&mut setup);
+
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    assert!(near(setup.pane_bounds(1).right(), window));
+    // Nothing to take hold of where the edge was.
+    setup.press(wider);
+    setup.drag_to(point(wider.x - px(100.), wider.y));
+    setup.release(point(wider.x - px(100.), wider.y));
+    assert!(!panel_shown(&mut setup));
+    assert!(near(setup.pane_bounds(1).right(), window));
+
+    bring_panel_out(&mut setup);
+    assert_eq!(panel_width(&mut setup), wide);
+}
+
+#[gpui::test]
+fn putting_the_agent_panel_away_gives_up_a_drag_of_its_edge(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    let start = panel_width(&mut setup);
+    let edge = panel_edge(&mut setup);
+    setup.press(edge);
+    setup.drag_to(point(edge.x - px(80.), edge.y));
+
+    // The key puts the panel away while the pointer still holds its edge.
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    // The pointer holds nothing any more: a move does not bring the panel
+    // back or change what is kept of it.
+    setup.drag_to(point(edge.x - px(200.), edge.y));
+    assert!(!panel_shown(&mut setup));
+    assert_eq!(panel_place(&mut setup), PanelPlace::default());
+
+    bring_panel_out(&mut setup);
+    assert_eq!(panel_width(&mut setup), start);
+}
+
+#[gpui::test]
+fn the_header_of_a_pane_has_the_action_for_the_agent_panel_left_of_its_buttons(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let header = setup.header_bounds(1);
+    let action =
+        button(&mut setup, 1, HeaderButton::AgentPanel).expect("a wide header shows the action");
+    let split = button(&mut setup, 1, HeaderButton::SplitRight).expect("and every button");
+
+    // It stands where the buttons begin and is as high as the header.
+    assert!(near(action.right(), split.left()), "{action:?} {split:?}");
+    assert!(near(action.top(), header.top()) && near(action.bottom(), header.bottom()));
+    // It says what it is in a word, in both languages, so it is wider
+    // than a button that is a sign alone: a sign and the word have room.
+    for locale in ["en", "de"] {
+        let word = mimir_ui::text("pane.agent_panel", locale);
+        assert_eq!(word, "Agent", "{locale}");
+        let letters = word.chars().count() as f32;
+        assert!(
+            action.size.width >= split.size.width + px(letters * 8.43),
+            "{locale}: {action:?}"
+        );
+    }
+    // And it leaves the title its room.
+    assert!(action.left() >= header.left() + px(60.), "{action:?}");
+    // A pane that is not there has none.
+    assert_eq!(button(&mut setup, 9, HeaderButton::AgentPanel), None);
+}
+
+/// Whether the action for the agent panel in the header of a pane shows
+/// the panel as out: the column of its sign, which stands for the panel,
+/// is filled, in the colour of text that is read.
+fn shows_panel_out(setup: &mut Setup, pane: u64) -> bool {
+    let action = button(setup, pane, HeaderButton::AgentPanel).expect("the header has the action");
+    let ink: Hsla = gpui::rgb(mimir_ui::theme::TEXT).into();
+    let slack = px(1.);
+    setup.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            let filled = quad.bounds.map(|value| Pixels::from(value.0 / scale));
+            // Wider than a line of the sign, and inside the action.
+            quad.background.as_solid() == Some(ink)
+                && filled.size.width > px(2.)
+                && filled.left() >= action.left() - slack
+                && filled.right() <= action.right() + slack
+                && filled.top() >= action.top() - slack
+                && filled.bottom() <= action.bottom() + slack
+        })
+    })
+}
+
+#[gpui::test]
+fn the_action_in_a_header_brings_the_agent_panel_out_for_its_pane_and_puts_it_away(
+    cx: &mut TestAppContext,
+) {
+    // Panes 1 and 2; pane 2 has the keyboard and no agent, pane 1 has one.
+    let mut setup = open_two(cx);
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    assert!(!shows_panel_out(&mut setup, 1));
+    assert!(!shows_panel_out(&mut setup, 2));
+
+    // Not the pane with the keyboard: the action is for its own pane. That
+    // pane gets the keyboard, and the panel comes out with its agent.
+    click_button(&mut setup, 1, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+    assert!(panel_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("agent-panel").is_some());
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert_eq!(agent_questions(&setup.core.take()), [(1, None)]);
+    assert!(panel_content(&mut setup).is_some());
+    assert!(!panel_has_keyboard(&mut setup));
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+    // The action says that the panel is out, at the pane it is out for and
+    // at no other.
+    assert!(shows_panel_out(&mut setup, 1));
+    assert!(!shows_panel_out(&mut setup, 2));
+
+    // The action of the other pane brings the panel to that pane: it stays
+    // out, and what pane 1 said is not left standing.
+    click_button(&mut setup, 2, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+    assert!(panel_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(agent_questions(&setup.core.take()), [(2, None)]);
+    assert_eq!(panel_content(&mut setup), None);
+    assert!(shows_panel_out(&mut setup, 2));
+    assert!(!shows_panel_out(&mut setup, 1));
+
+    // The action of the pane the panel is out for puts it away, and the
+    // keyboard stays in that pane.
+    click_button(&mut setup, 2, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    assert_eq!(setup.cx.debug_bounds("agent-panel"), None);
+    assert!(!shows_panel_out(&mut setup, 1));
+    assert!(!shows_panel_out(&mut setup, 2));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("y");
+    assert!(setup.core.take().contains(&input(2, b"y")));
+
+    // The key and the action do the same to the same panel.
+    bring_panel_out(&mut setup);
+    assert!(shows_panel_out(&mut setup, 2));
+    click_button(&mut setup, 2, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+}
+
+#[gpui::test]
+fn the_action_in_a_header_puts_the_panel_away_also_while_the_panel_has_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    click_button(&mut setup, 1, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
+
+    click_button(&mut setup, 1, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+
+    // A panel that is put away cannot keep the keyboard: the pane has it.
+    assert!(!panel_shown(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+}
+
+#[gpui::test]
+fn the_focus_keys_lead_into_the_agent_panel_and_back_to_the_pane_they_came_from(
+    cx: &mut TestAppContext,
+) {
+    // Pane 1 on the left, panes 2 and 3 above each other on the right;
+    // pane 3 has the keyboard.
+    let mut setup = open_one_beside_two(cx);
+    bring_panel_out(&mut setup);
+    assert!(!panel_has_keyboard(&mut setup));
+
+    // No pane is further right than pane 3: the panel is what stands
+    // there. The pane stays the one the panel is for.
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(
+        !typed_into_a_pane(&setup.core.take()),
+        "what is typed in the panel is no input for a program"
+    );
+
+    // Right of the panel, above it and below it there is nothing.
+    for key in ["ctrl-shift-right", "ctrl-shift-up", "ctrl-shift-down"] {
+        setup.cx.simulate_keystrokes(key);
+        assert!(panel_has_keyboard(&mut setup), "{key}");
+        assert_eq!(setup.active(), Some(PaneId(3)), "{key}");
+    }
+
+    // The key for the left leads back to the pane the keyboard came from.
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert!(!panel_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("y");
+    assert!(setup.core.take().contains(&input(3, b"y")));
+    assert!(panel_shown(&mut setup), "the panel stays out");
+
+    // From there the keys move between the panes as ever: a pane on the
+    // right comes before the panel.
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(setup.active(), Some(PaneId(2)), "the upper of the two");
+    assert!(!panel_has_keyboard(&mut setup));
+    // And from pane 2 the way leads into the panel and back to pane 2,
+    // not to the pane it led back to before.
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert!(!panel_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("z");
+    assert!(setup.core.take().contains(&input(2, b"z")));
+}
+
+#[gpui::test]
+fn escape_in_the_agent_panel_puts_it_away_after_the_focus_key_led_there(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    bring_panel_out(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
+
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+
+    assert!(!panel_shown(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("y");
+    assert!(setup.core.take().contains(&input(1, b"y")));
+}
+
+#[gpui::test]
+fn the_focus_key_leads_into_no_panel_that_is_put_away_or_behind_a_page(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+
+    // Put away: the key does nothing, as it did before there was a panel.
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(!panel_has_keyboard(&mut setup));
+    assert_eq!(setup.core.take(), [], "nor is the key typed");
+
+    // Out, and a page in the place of the panes and of the panel: nobody
+    // could see where the keyboard went.
+    bring_panel_out(&mut setup);
+    setup.cx.dispatch_action(OpenSettings);
+    setup.cx.run_until_parked();
+    assert_eq!(setup.cx.debug_bounds("agent-panel"), None);
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(!panel_has_keyboard(&mut setup));
+    assert!(settings_shown(&mut setup), "the page stays");
+
+    // Back at the panes the key leads into the panel again.
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert!(!settings_shown(&mut setup));
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
 }
 
 /// What the core says of the agent of a pane.

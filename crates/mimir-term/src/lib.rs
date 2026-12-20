@@ -8,6 +8,7 @@
 
 mod copy;
 mod keys;
+pub mod links;
 mod mouse;
 pub mod palette;
 mod paste;
@@ -17,6 +18,7 @@ mod terminal;
 
 pub use copy::{as_one_line, without_box_frame};
 pub use keys::{encode_key, KeyModifiers};
+pub use links::{link_at, links_in_rows, Link};
 pub use mouse::{encode_mouse, MouseAction, MouseButton, MouseModes, MouseReporting};
 pub use palette::{default_color, Rgb};
 pub use paste::{clean_paste, encode_paste, Paste};

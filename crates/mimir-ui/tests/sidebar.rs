@@ -18,9 +18,10 @@ use gpui::{
 };
 use mimir_proto::PaneId;
 use mimir_ui::sidebar::{
-    self, foot_plan, format_duration, lamp_text, session_tail, visible_lines, waiting_count,
-    without_pane_text, AgentRow, DirectoryGroup, Folded, FootTexts, HostGroup, Line, Overview,
-    PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall, PROFILE_MARK,
+    self, foot_plan, format_duration, lamp_text, lamp_text_in, session_tail, visible_lines,
+    waiting_count, without_pane_text, AgentRow, DirectoryGroup, Folded, FootTexts, HostGroup, Line,
+    Overview, PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall,
+    PROFILE_MARK,
 };
 use mimir_ui::theme::{
     AgentKind, AgentState, FAILED, GAP, LINE, PAD, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
@@ -479,6 +480,137 @@ fn the_lamp_says_how_many_agents_wait() {
     assert_eq!(lamp_text(12), "12 agents wait for you");
 }
 
+/// The room the words of the lamp have in a sidebar this wide: what is
+/// left of the width after the hairline at the edge of the sidebar, the
+/// outline of the cursor and the pixel the tile keeps away from it at both
+/// ends, and the room the tile keeps free around its words.
+fn lamp_room(width: f32) -> f32 {
+    width - GAP - 2. * 2. - 2. * (PAD - 2.)
+}
+
+/// Whether a text is whole in the lamp of a sidebar this wide, as the
+/// terminal's typeface takes it.
+fn whole_in_lamp(text: &str, width: f32) -> bool {
+    text.chars().count() as f32 * ADVANCE <= lamp_room(width)
+}
+
+/// The number a text of the lamp starts with, if it starts with one.
+fn number_in(text: &str) -> Option<usize> {
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+#[test]
+fn at_the_usual_width_the_lamp_says_who_waits_in_words_that_are_whole() {
+    // The long form has no room there in either language: it was cut off
+    // in the middle of "for you".
+    let said = [
+        ("en", 1, "1 agent waits"),
+        ("en", 2, "2 agents wait"),
+        ("en", 12, "12 agents wait"),
+        ("en", 120, "120 agents wait"),
+        ("de", 1, "1 Agent wartet"),
+        ("de", 2, "2 Agenten warten"),
+        ("de", 12, "12 Agenten warten"),
+        ("de", 120, "120 Agenten warten"),
+    ];
+
+    for (locale, waiting, expected) in said {
+        let text = lamp_text_in(waiting, SIDEBAR_WIDTH, locale);
+
+        assert_eq!(text, expected, "{locale}: {waiting}");
+        assert!(whole_in_lamp(&text, SIDEBAR_WIDTH), "{locale}: {text}");
+        assert_eq!(number_in(&text), Some(waiting), "{locale}: {text}");
+    }
+    // While nobody waits the lamp says so in full, as before.
+    assert_eq!(lamp_text_in(0, SIDEBAR_WIDTH, "en"), "Nobody waits");
+    assert_eq!(lamp_text_in(0, SIDEBAR_WIDTH, "de"), "Niemand wartet");
+}
+
+#[test]
+fn where_the_long_form_has_room_the_lamp_says_it_in_full() {
+    let wide = 2. * SIDEBAR_WIDTH;
+
+    assert_eq!(lamp_text_in(1, wide, "en"), "1 agent waits for you");
+    assert_eq!(lamp_text_in(12, wide, "en"), "12 agents wait for you");
+    assert_eq!(lamp_text_in(1, wide, "de"), "1 Agent wartet auf dich");
+    assert_eq!(lamp_text_in(120, wide, "de"), "120 Agenten warten auf dich");
+    for locale in ["en", "de"] {
+        for waiting in [1, 2, 12, 120] {
+            let text = lamp_text_in(waiting, wide, locale);
+            assert!(whole_in_lamp(&text, wide), "{locale}: {text}");
+        }
+    }
+}
+
+#[test]
+fn at_its_least_width_the_lamp_still_says_the_number() {
+    let said = [
+        ("en", 1, "1 waits"),
+        ("en", 2, "2 wait"),
+        ("en", 12, "12 wait"),
+        ("en", 120, "120 wait"),
+        ("de", 1, "1 wartet"),
+        ("de", 2, "2 warten"),
+        ("de", 12, "12 warten"),
+        // Not even the one word has room beside three digits: the number
+        // stands alone, on the lit lamp, and is not cut.
+        ("de", 120, "120"),
+    ];
+
+    for (locale, waiting, expected) in said {
+        let text = lamp_text_in(waiting, SIDEBAR_MIN_WIDTH, locale);
+
+        assert_eq!(text, expected, "{locale}: {waiting}");
+        assert!(whole_in_lamp(&text, SIDEBAR_MIN_WIDTH), "{locale}: {text}");
+        assert_eq!(number_in(&text), Some(waiting), "{locale}: {text}");
+    }
+    // Nobody waits: one word that is whole says more than two that are cut.
+    assert_eq!(lamp_text_in(0, SIDEBAR_MIN_WIDTH, "en"), "Nobody");
+    assert_eq!(lamp_text_in(0, SIDEBAR_MIN_WIDTH, "de"), "Niemand");
+}
+
+#[test]
+fn at_every_width_the_lamp_says_the_number_and_never_fewer_words_than_have_room() {
+    for locale in ["en", "de"] {
+        for waiting in [1usize, 2, 9, 12, 120, 1000] {
+            let mut before = 0;
+            for width in 40..=600u16 {
+                let width = f32::from(width);
+                let text = lamp_text_in(waiting, width, locale);
+
+                // Whatever else gives way, the number is the number of
+                // agents that wait, whole and first.
+                assert_eq!(
+                    number_in(&text),
+                    Some(waiting),
+                    "{locale} at {width}: {text}"
+                );
+                // From the least width the sidebar can be dragged to, what
+                // the lamp says is whole.
+                if width >= SIDEBAR_MIN_WIDTH {
+                    assert!(whole_in_lamp(&text, width), "{locale} at {width}: {text}");
+                }
+                // A wider sidebar never says less.
+                let length = text.chars().count();
+                assert!(length >= before, "{locale} at {width}: {text}");
+                before = length;
+            }
+            // With all the room there is, the long form.
+            let long = mimir_ui::text(
+                if waiting == 1 {
+                    "sidebar.waiting_one"
+                } else {
+                    "sidebar.waiting_many"
+                },
+                locale,
+            )
+            .replace("%{count}", &waiting.to_string());
+            assert_eq!(lamp_text_in(waiting, 600., locale), long, "{locale}");
+        }
+    }
+}
+
 #[test]
 fn the_texts_of_the_sidebar_exist_in_german_and_english() {
     let text = mimir_ui::text;
@@ -495,6 +627,30 @@ fn the_texts_of_the_sidebar_exist_in_german_and_english() {
         text("sidebar.waiting_many", "en"),
         "%{count} agents wait for you"
     );
+    // The same in fewer words, for a lamp that has no room for all of them.
+    let shorter = [
+        ("sidebar.waiting_none_short", "Niemand", "Nobody"),
+        (
+            "sidebar.waiting_one_short",
+            "1 Agent wartet",
+            "1 agent waits",
+        ),
+        (
+            "sidebar.waiting_many_short",
+            "%{count} Agenten warten",
+            "%{count} agents wait",
+        ),
+        ("sidebar.waiting_one_shortest", "1 wartet", "1 waits"),
+        (
+            "sidebar.waiting_many_shortest",
+            "%{count} warten",
+            "%{count} wait",
+        ),
+    ];
+    for (key, in_german, in_english) in shorter {
+        assert_eq!(text(key, "de"), in_german);
+        assert_eq!(text(key, "en"), in_english);
+    }
     // The units of a duration are the same signs in both languages.
     for locale in ["de", "en"] {
         assert_eq!(text("sidebar.duration_seconds", locale), "%{seconds} s");
@@ -710,6 +866,60 @@ fn the_lamp_goes_dark_when_the_last_agent_no_longer_waits(cx: &mut TestAppContex
     assert!(!lit(cx, WAITING, lamp));
     click(cx, lamp);
     assert_eq!(*events.borrow(), []);
+}
+
+/// Where the words of the lamp were painted.
+fn lamp_words(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds("sidebar-lamp-text")
+        .expect("the lamp says something")
+}
+
+/// One directory in which so many agents wait.
+fn waiting_overview(agents: u64) -> Overview {
+    Overview {
+        hosts: vec![HostGroup {
+            host: "pi5".into(),
+            directories: vec![DirectoryGroup {
+                path: "~/mimir".into(),
+                rows: (1..=agents)
+                    .map(|pane| agent(pane, &format!("worktree-{pane}"), AgentState::Waiting))
+                    .collect(),
+            }],
+            without_pane: Vec::new(),
+        }],
+        profiles: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn the_words_of_the_lamp_are_painted_whole_at_the_usual_and_at_the_least_width(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, overview());
+    for agents in [0, 1, 2, 12, 120] {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_overview(waiting_overview(agents), cx)
+        });
+        for width in [SIDEBAR_WIDTH, SIDEBAR_MIN_WIDTH] {
+            set_width(&sidebar, cx, width);
+            let lamp = lamp_row(cx);
+            let words = lamp_words(cx);
+
+            // The words start where the names of the hosts start, and they
+            // stand inside the lamp.
+            assert!(inside(words, lamp), "{words:?} in {lamp:?}");
+            assert!(near(words.left(), lamp.left() + px(PAD)), "{words:?}");
+            // Words that are cut fill their room to its end, where the sign
+            // of the cut stands. These end before it: they are whole.
+            let end = lamp.right() - px(PAD);
+            assert!(
+                words.right() < end - px(2.),
+                "{agents} at {width}: {words:?} in a room that ends at {end:?}"
+            );
+            // And the lamp is lit as before, whatever it says.
+            assert_eq!(lit(cx, WAITING, lamp), agents > 0, "{agents} at {width}");
+        }
+    }
 }
 
 #[gpui::test]
