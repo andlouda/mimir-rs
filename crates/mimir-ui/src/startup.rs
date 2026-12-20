@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::layout::Fixed;
+
 /// Who draws the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +34,23 @@ pub struct Options {
     /// Test mode: the configuration file `ssh` reads in the place of the
     /// user's own, so that a test touches nothing of the user's SSH files.
     pub test_ssh_config: Option<PathBuf>,
+}
+
+impl Options {
+    /// What a test fixes about the window. The switches count in test mode
+    /// only: without the socket of a test the window is the user's, opens
+    /// as it was left and is remembered as it is. In test mode the window
+    /// has a place even if the test names none, because a test has to know
+    /// where the window is; its size may be left to what is remembered.
+    pub fn fixed_window(&self) -> Fixed {
+        if self.test_socket.is_none() {
+            return Fixed::default();
+        }
+        Fixed {
+            size: self.test_size,
+            position: Some(self.test_position.unwrap_or((0, 0))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

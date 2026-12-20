@@ -1,5 +1,6 @@
 //! The Mimir program: one window with a workspace, and the core behind it.
 
+use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    point, px, size, App, AppContext, AsyncApp, Bounds, Focusable, TitlebarOptions, WindowBounds,
-    WindowOptions,
+    point, px, size, App, AppContext, AsyncApp, Bounds, Focusable, TitlebarOptions, Window,
+    WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
 use mimir_core::access::AccessSettings;
@@ -22,7 +23,7 @@ use mimir_proto::{
 use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
-use mimir_ui::layout::{layout_path, Layout};
+use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -42,9 +43,12 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 /// Events of the core handled between two frames at most.
 const EVENT_BATCH: usize = 64;
-/// How long the arrangement of the window has to stay as it is before it
-/// is written to its file.
+/// How long the arrangement of the window, its size and its place have to
+/// stay as they are before they are written to their file.
 const LAYOUT_QUIET: Duration = Duration::from_millis(300);
+/// What GPUI calls the window system that lets a program say where its
+/// window goes, and tells it where the window is. Wayland does neither.
+const X11: &str = "X11";
 /// Requests of the test interface waiting for the window.
 const QUESTION_QUEUE: usize = 16;
 /// How long the test interface waits for the window to answer.
@@ -228,12 +232,12 @@ fn main() -> ExitCode {
         }
         None => None,
     };
-    // Where the panes stood in the last run. Only sessions can be put back,
-    // so without them there is nothing to keep.
-    let layout_file = match settings.persistence {
-        Persistence::Tmux => layout_path(variable),
-        Persistence::None => None,
-    };
+    // The file of this device: where the panes stood in the last run, and
+    // how large the window was and where it stood. The window has nothing
+    // to do with sessions, so the file is there for it also when no
+    // sessions are kept. The arrangement in it is then not used and stays
+    // as it is.
+    let layout_file = layout_path(variable);
     // Every place where this run keeps something, for the settings page:
     // nobody should have to search the disk to know.
     let mut places = Vec::new();
@@ -259,14 +263,17 @@ fn main() -> ExitCode {
         place(PlaceKind::ControlSocket, Some(access.socket.clone()));
         place(PlaceKind::AuditLog, Some(access.log.directory().to_owned()));
     }
-    let layout = match layout_file.as_deref().map(Layout::load) {
-        Some(Ok(layout)) => layout,
-        Some(Err(error)) => {
-            notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
-            None
-        }
-        None => None,
+    // What is wrong in the part about the window is dropped without a
+    // word and never keeps the window from opening. An arrangement that
+    // cannot be read is said, and the window opens where it was all the
+    // same.
+    let (kept, refused) = match layout_file.as_deref() {
+        Some(path) => Kept::load(path),
+        None => (Kept::default(), None),
     };
+    if let Some(error) = &refused {
+        notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
+    }
     let start = Start {
         core: core.clone(),
         events,
@@ -276,10 +283,8 @@ fn main() -> ExitCode {
         access,
         ai_unavailable,
         quit: quit_receiver,
-        test_position: control
-            .as_ref()
-            .map(|_| options.test_position.unwrap_or((0, 0))),
-        test_size: control.as_ref().and(options.test_size),
+        fixed: options.fixed_window(),
+        test_interface: control.is_some(),
         persistence: settings.persistence,
         software,
         settings_info: SettingsInfo {
@@ -290,7 +295,10 @@ fn main() -> ExitCode {
             places,
         },
         layout_file,
-        layout,
+        // A file whose arrangement was refused holds something this run
+        // would not write: it is written anew at the first look.
+        written: refused.is_none().then(|| kept.clone()),
+        kept,
     };
 
     application().run(move |cx: &mut App| {
@@ -328,20 +336,80 @@ struct Start {
     ai_unavailable: String,
     /// Gets a message when a signal asks the program to end.
     quit: Receiver<()>,
-    /// In test mode: where the window opens.
-    test_position: Option<(u32, u32)>,
-    /// In test mode: how large the window opens, if the test says so.
-    test_size: Option<(u32, u32)>,
+    /// What a test fixed about the window: where it opens, and how large
+    /// if the test says so. Nothing outside test mode.
+    fixed: Fixed,
+    /// Whether a test drives this run.
+    test_interface: bool,
     /// What keeps the programs of the panes alive.
     persistence: Persistence,
     /// Whether the window is drawn by the processor.
     software: bool,
     /// What the settings page says about this installation.
     settings_info: SettingsInfo,
-    /// Where the arrangement of the window is kept between runs, if it is.
+    /// Where the arrangement of the panes and the place of the window are
+    /// kept between runs, if anywhere.
     layout_file: Option<PathBuf>,
-    /// The arrangement the last run left.
-    layout: Option<Layout>,
+    /// What the last run left there.
+    kept: Kept,
+    /// What the file holds, as far as this run knows.
+    written: Option<Kept>,
+}
+
+/// What this run keeps in the layout file, and what it knows of the file.
+struct Keeping {
+    /// The file.
+    path: PathBuf,
+    /// Whether the arrangement of the panes is kept. Only sessions can be
+    /// put back, so without them it is not: the arrangement an earlier run
+    /// left in the file then stays there as it is.
+    arrangement: bool,
+    /// What a test fixed about the window. It is not the user's and is
+    /// never written.
+    fixed: Fixed,
+    /// Whether the window system says where the window is.
+    places: bool,
+    /// What the file is to hold, as of the last look.
+    now: Kept,
+    /// What the file holds, as far as this run knows.
+    written: Option<Kept>,
+}
+
+impl Keeping {
+    /// Looks at the workspace and at its window, and says what the file is
+    /// to hold now.
+    fn look(&mut self, workspace: &Workspace, window: &Window, cx: &App) -> Kept {
+        if self.arrangement {
+            self.now.layout = Some(workspace.layout_snapshot(cx));
+        }
+        let seen = seen_now(window, self.places);
+        self.now.window = self.now.window.seen(seen, self.fixed);
+        self.now.clone()
+    }
+}
+
+/// What the window says about itself right now. `places` says whether the
+/// window system tells where a window is.
+fn seen_now(window: &Window, places: bool) -> Seen {
+    let state = if window.is_fullscreen() {
+        WindowState::Fullscreen
+    } else if window.is_maximized() {
+        WindowState::Maximized
+    } else {
+        WindowState::Windowed
+    };
+    // The bounds without what a window may draw around itself. Only those
+    // of a window that is neither maximised nor fullscreen are used: of the
+    // others GPUI says the size to come back to under Wayland and the size
+    // of the display under X11.
+    let bounds = window.inner_window_bounds().get_bounds();
+    Seen {
+        shown: window.is_visible(),
+        state,
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+        position: places.then(|| (f32::from(bounds.origin.x), f32::from(bounds.origin.y))),
+    }
 }
 
 /// `mimir mcp`: serves one agent on standard input and output until its
@@ -452,13 +520,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         access,
         ai_unavailable,
         mut quit,
-        test_position,
-        test_size,
+        fixed,
+        test_interface,
         persistence,
         software,
         settings_info,
         layout_file,
-        layout,
+        kept,
+        written,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -473,24 +542,48 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     })
     .detach();
-    let options = cx.update(|cx| {
-        let extent = match test_size {
-            Some((width, height)) => size(px(width as f32), px(height as f32)),
-            None => size(px(1000.), px(650.)),
-        };
-        let bounds = match test_position {
-            // A test has to know where the window is.
-            Some((x, y)) => Bounds::new(point(px(x as f32), px(y as f32)), extent),
+    let remembered = kept.window;
+    let (options, places) = cx.update(|cx| {
+        // GPUI says which window system this is. Only under X11 does a
+        // program say where its window goes and learn where it is.
+        let places = cx.compositor_name() == X11;
+        let screens: Vec<Screen> = cx
+            .displays()
+            .iter()
+            .map(|display| {
+                let bounds = display.bounds();
+                Screen {
+                    x: f32::from(bounds.origin.x),
+                    y: f32::from(bounds.origin.y),
+                    width: f32::from(bounds.size.width),
+                    height: f32::from(bounds.size.height),
+                }
+            })
+            .collect();
+        // The window opens as it was left, as far as that still fits the
+        // displays that are there now. What a test fixed wins: a test has
+        // to know where the window is and how large.
+        let opening = remembered.opening(fixed, &screens, places);
+        let extent = size(px(opening.width), px(opening.height));
+        let bounds = match opening.position {
+            Some((x, y)) => Bounds::new(point(px(x), px(y)), extent),
             None => Bounds::centered(None, extent, cx),
         };
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+        let window_bounds = match opening.state {
+            WindowState::Windowed => WindowBounds::Windowed(bounds),
+            // The bounds are then the ones the window comes back to.
+            WindowState::Maximized => WindowBounds::Maximized(bounds),
+            WindowState::Fullscreen => WindowBounds::Fullscreen(bounds),
+        };
+        let options = WindowOptions {
+            window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
                 title: Some("Mimir".into()),
                 ..Default::default()
             }),
             ..Default::default()
-        }
+        };
+        (options, places)
     });
     // Asked here and not by the workspace: the core answers at once, while
     // the window is busy with its first frame for a while.
@@ -518,7 +611,26 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         Response::Profiles { profiles, .. } => profiles,
         _ => Vec::new(),
     };
-    let restored = layout.clone();
+    // Only sessions can be put back: without them the arrangement the last
+    // run left is not handed to the window.
+    let restored = match persistence {
+        Persistence::Tmux => kept.layout.clone(),
+        Persistence::None => None,
+    };
+    // What this run keeps in the layout file. Whatever may have changed it
+    // says so through `changed`; the file is written away from here.
+    let (changed, mut changes) = mpsc::channel::<()>(1);
+    let keeping = layout_file.map(|path| {
+        Rc::new(RefCell::new(Keeping {
+            path,
+            arrangement: persistence == Persistence::Tmux,
+            fixed,
+            places,
+            now: kept,
+            written,
+        }))
+    });
+    let at_the_window = keeping.clone().map(|keeping| (keeping, changed.clone()));
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
@@ -535,6 +647,26 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 // profiles alone.
                 workspace.reopen_host_sessions(left, profiles, window, cx);
             });
+            if let Some((keeping, changed)) = at_the_window {
+                // The window says when its size, its state or its place
+                // changes. It is not looked at here, in the middle of a
+                // change, but once things are quiet.
+                workspace.update(cx, |_, cx| {
+                    cx.observe_window_bounds(window, move |_, _, _| {
+                        let _ = changed.try_send(());
+                    })
+                    .detach();
+                });
+                // Closed by the user, the window is gone before the program
+                // ends: this is the last moment to look at it.
+                let workspace = workspace.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let _ = workspace.read_with(cx, |workspace, cx| {
+                        keeping.borrow_mut().look(workspace, window, cx);
+                    });
+                    true
+                });
+            }
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_notice(notices.join(" · "), cx)
@@ -561,7 +693,6 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // (the log is read from the disk, away from the interface) and handed
     // to the window.
     let (refresh, mut refreshes) = mpsc::channel::<()>(1);
-    let test_interface = test_position.is_some();
     let command = std::env::current_exe()
         .ok()
         .map(|program| mcp_command(&program));
@@ -701,62 +832,78 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         .detach();
     });
 
-    // The arrangement of the window is kept for the next run.
-    if let Some(path) = layout_file {
+    // The arrangement of the panes and the place of the window are kept for
+    // the next run.
+    if let Some(keeping) = keeping {
         cx.update(|cx| {
-            let Ok(workspace) = window.entity(cx) else {
-                return;
-            };
-            let (changed, mut changes) = mpsc::channel::<()>(1);
-            cx.observe(&workspace, move |_, _| {
-                let _ = changed.try_send(());
-            })
-            .detach();
+            // Without sessions no arrangement is kept, and the workspace
+            // has nothing to say.
+            let arrangement = keeping.borrow().arrangement;
+            if let (true, Ok(workspace)) = (arrangement, window.entity(cx)) {
+                let changed = changed.clone();
+                cx.observe(&workspace, move |_, _| {
+                    let _ = changed.try_send(());
+                })
+                .detach();
+            }
             // Quitting right after a change must not lose it.
-            let at_the_end = (workspace.downgrade(), path.clone());
+            let at_the_end = keeping.clone();
             cx.on_app_quit(move |cx| {
-                let (workspace, path) = &at_the_end;
-                let layout = workspace
-                    .read_with(cx, |workspace, cx| workspace.layout_snapshot(cx))
-                    .ok();
-                let path = path.clone();
+                let keeping = &at_the_end;
+                // The window is still there unless the user closed it; then
+                // what was seen as it closed stands.
+                let looked = window.update(cx, |workspace, window, cx| {
+                    keeping.borrow_mut().look(workspace, window, cx)
+                });
+                let last = looked.unwrap_or_else(|_| keeping.borrow().now.clone());
+                // What the file holds already is not written again.
+                let saved = keeping.borrow().written.as_ref() == Some(&last);
+                let path = keeping.borrow().path.clone();
                 async move {
-                    if let Some(layout) = layout {
-                        let _ = layout.save(&path);
-                    }
-                }
-            })
-            .detach();
-            let workspace = workspace.downgrade();
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                // What the file holds, as far as this run knows.
-                let mut written = layout;
-                while changes.recv().await.is_some() {
-                    // Dragging an edge changes the arrangement many times a
-                    // second; the file is written when things are quiet.
-                    cx.background_executor().timer(LAYOUT_QUIET).await;
-                    while changes.try_recv().is_ok() {}
-                    let Ok(now) =
-                        workspace.read_with(cx, |workspace, cx| workspace.layout_snapshot(cx))
-                    else {
-                        break;
-                    };
-                    if written.as_ref() == Some(&now) {
-                        continue;
-                    }
-                    let (path, layout) = (path.clone(), now.clone());
-                    let saved = cx.background_spawn(async move { layout.save(&path) }).await;
-                    match saved {
-                        Ok(()) => written = Some(now),
-                        Err(error) => eprintln!(
-                            "mimir: {}",
-                            t!("cli.layout_not_saved", reason = error.to_string())
-                        ),
+                    if !saved {
+                        let _ = last.save(&path);
                     }
                 }
             })
             .detach();
         });
+        // The first look does not wait for a change: a window that is never
+        // touched has a size to remember too.
+        let _ = changed.try_send(());
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while changes.recv().await.is_some() {
+                // Dragging an edge of a pane or of the window changes things
+                // many times a second; the file is written when things are
+                // quiet. By then the window system has also said everything
+                // about a change of state, which comes in several steps.
+                cx.background_executor().timer(LAYOUT_QUIET).await;
+                while changes.try_recv().is_ok() {}
+                let looked = cx.update(|cx| {
+                    window.update(cx, |workspace, window, cx| {
+                        keeping.borrow_mut().look(workspace, window, cx)
+                    })
+                });
+                let Ok(now) = looked else {
+                    break;
+                };
+                let unchanged = keeping.borrow().written.as_ref() == Some(&now);
+                if unchanged {
+                    continue;
+                }
+                let (path, kept) = (keeping.borrow().path.clone(), now.clone());
+                let saved = cx.background_spawn(async move { kept.save(&path) }).await;
+                match saved {
+                    Ok(()) => {
+                        keeping.borrow_mut().written = Some(now);
+                    }
+                    Err(error) => eprintln!(
+                        "mimir: {}",
+                        t!("cli.layout_not_saved", reason = error.to_string())
+                    ),
+                }
+            }
+        })
+        .detach();
     }
 
     // Questions of the test interface; there are none outside test mode.

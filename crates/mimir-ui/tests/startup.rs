@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use mimir_ui::layout::Fixed;
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
     Command, Graphics, Options, Persistence, RenderPath, Rendering, Settings, SettingsError,
@@ -90,6 +91,45 @@ fn a_test_can_say_how_large_the_window_is() {
             "{wrong:?}"
         );
     }
+}
+
+#[test]
+fn what_a_test_says_about_the_window_counts_in_test_mode_only() {
+    let said = Options {
+        test_size: Some((1280, 800)),
+        test_position: Some((0, 240)),
+        ..Options::default()
+    };
+    // Without the socket of a test the window is the user's: it opens as
+    // it was left, and what it is like then is remembered.
+    assert_eq!(said.fixed_window(), Fixed::default());
+
+    let socket = Some(PathBuf::from("/run/user/1000/mimir-test.sock"));
+    let test = Options {
+        test_socket: socket.clone(),
+        ..said
+    };
+    assert_eq!(
+        test.fixed_window(),
+        Fixed {
+            size: Some((1280, 800)),
+            position: Some((0, 240)),
+        }
+    );
+
+    // A test has to know where the window is, also when it does not say
+    // so. How large it is, a test may leave to what is remembered.
+    let silent = Options {
+        test_socket: socket,
+        ..Options::default()
+    };
+    assert_eq!(
+        silent.fixed_window(),
+        Fixed {
+            size: None,
+            position: Some((0, 0)),
+        }
+    );
 }
 
 #[test]
