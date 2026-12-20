@@ -1,6 +1,6 @@
 //! The sidebar: agents by host and directory, the lamp that says who waits,
-//! folding, the keyboard in the list, and the sessions that run without a
-//! pane.
+//! folding, the keyboard in the list, the sessions that run without a pane,
+//! and the SSH profiles nothing of which is open.
 //!
 //! What the sidebar paints is read from the frame: a lit lamp, the picked-out
 //! line and the outline of the cursor are rectangles in a colour of the
@@ -18,8 +18,8 @@ use gpui::{
 use mimir_proto::PaneId;
 use mimir_ui::sidebar::{
     self, format_duration, lamp_text, session_tail, visible_lines, waiting_count,
-    without_pane_text, AgentRow, DirectoryGroup, Folded, HostGroup, Line, Overview, SessionRow,
-    Sidebar, SidebarEvent, Tally, Target, ToolCall,
+    without_pane_text, AgentRow, DirectoryGroup, Folded, HostGroup, Line, Overview, ProfileRow,
+    SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall, PROFILE_MARK,
 };
 use mimir_ui::theme::{AgentKind, AgentState, FAILED, SURFACE_RAISED, TEXT, WAITING};
 
@@ -95,6 +95,7 @@ fn overview() -> Overview {
                 without_pane: Vec::new(),
             },
         ],
+        profiles: Vec::new(),
     }
 }
 
@@ -128,6 +129,7 @@ fn long_overview(panes: u64) -> Overview {
             }],
             without_pane: Vec::new(),
         }],
+        profiles: Vec::new(),
     }
 }
 
@@ -198,6 +200,45 @@ fn end_requested(name: &str) -> SidebarEvent {
     }
 }
 
+/// Two SSH profiles nothing of which is open, each with its id and what it
+/// is called: one by a name, one by its user and host. The order the owner
+/// gives them in is not that of their names.
+const STAGING: (&str, &str) = ("7f3a9c21", "staging");
+const BACKUP: (&str, &str) = ("02b4e6d8", "ops@backup");
+
+/// An SSH profile nothing of which is open.
+fn profile(of: (&str, &str)) -> ProfileRow {
+    ProfileRow {
+        id: of.0.into(),
+        label: of.1.into(),
+    }
+}
+
+// The overview with two such profiles. Their lines follow the last host and
+// everything on it:
+//
+//   6  build
+//   7    /srv/app
+//   8      release           pane 4, works
+//   9  profile staging       nothing of it is open
+//  10  profile ops@backup    nothing of it is open
+fn with_profiles() -> Overview {
+    let mut overview = overview();
+    overview.profiles = vec![profile(STAGING), profile(BACKUP)];
+    overview
+}
+
+/// The line of an SSH profile nothing of which is open.
+fn unopened(of: (&str, &str)) -> Target {
+    Target::Profile(of.0.into())
+}
+
+fn connect_requested(of: (&str, &str)) -> SidebarEvent {
+    SidebarEvent::ConnectRequested {
+        profile: of.0.into(),
+    }
+}
+
 /// The lines of an overview with nothing folded and nothing asked.
 fn open_list(overview: &Overview) -> Vec<String> {
     listing(&visible_lines(overview, &Folded::default()))
@@ -205,8 +246,9 @@ fn open_list(overview: &Overview) -> Vec<String> {
 
 /// The lines as text, indented by their depth, so that a list reads in a
 /// test the way it reads in the sidebar. A session without a pane is
-/// written with the end of its name, as its row shows it, and the answer
-/// that ends a session as "end", or as "end, said" once it is given.
+/// written with the end of its name, as its row shows it, the answer that
+/// ends a session as "end", or as "end, said" once it is given, and an SSH
+/// profile nothing of which is open as "profile" and what it is called.
 fn listing(lines: &[Line]) -> Vec<String> {
     lines
         .iter()
@@ -220,6 +262,7 @@ fn listing(lines: &[Line]) -> Vec<String> {
                     let name = if *answered { "end, said" } else { "end" };
                     (name.to_owned(), false)
                 }
+                Line::Profile { profile, .. } => (format!("profile {}", profile.label), false),
             };
             let indent = "  ".repeat(line.depth());
             let folded = if folded { " [folded]" } else { "" };
@@ -286,6 +329,7 @@ fn panes_whose_directory_is_not_known_stand_under_their_host_without_a_line_for_
             ],
             without_pane: Vec::new(),
         }],
+        profiles: Vec::new(),
     };
 
     let lines = visible_lines(&overview, &Folded::default());
@@ -1195,6 +1239,7 @@ fn a_minimised_pane_is_marked_and_a_click_away(cx: &mut TestAppContext) {
             }],
             without_pane: Vec::new(),
         }],
+        profiles: Vec::new(),
     };
     let (_sidebar, cx, events) = open(cx, overview);
 
@@ -1276,6 +1321,7 @@ fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext
             }],
             without_pane: Vec::new(),
         }],
+        profiles: Vec::new(),
     };
     let (_sidebar, cx, _events) = open(cx, overview);
 
@@ -1393,6 +1439,7 @@ fn such_sessions_follow_panes_without_a_directory_and_stand_on_a_host_without_pa
                 without_pane: vec![session(SECOND)],
             },
         ],
+        profiles: Vec::new(),
     };
 
     assert_eq!(
@@ -2179,4 +2226,704 @@ fn the_answer_comes_into_view_under_a_session_at_the_end_of_the_room(cx: &mut Te
         session_row.top() >= lamp.bottom() - px(1.),
         "and so is its session: {session_row:?}"
     );
+}
+
+// SSH profiles nothing of which is open. In `with_profiles` they are the
+// lines 9 and 10 of the list, after the last host and everything on it. In
+// the frame they are found by their place among such profiles, not by
+// their line.
+
+/// Where the line of such a profile was painted, counted among them from 0.
+fn profile_row(cx: &mut VisualTestContext, place: usize) -> Bounds<Pixels> {
+    named(cx, format!("sidebar-profile-{place}"))
+        .unwrap_or_else(|| panic!("the list has no line for profile {place}"))
+}
+
+/// Where a part of that line was painted, if it was: its "mark", its "name",
+/// or the "words" that say what Enter does. The words are found only where
+/// the keyboard shows them; where they wait for the pointer they have no
+/// name.
+fn profile_part(cx: &mut VisualTestContext, place: usize, part: &str) -> Option<Bounds<Pixels>> {
+    named(cx, format!("sidebar-profile-{place}-{part}"))
+}
+
+fn click_profile(cx: &mut VisualTestContext, place: usize) {
+    let row = profile_row(cx, place);
+    click(cx, row);
+}
+
+fn right_click_profile(cx: &mut VisualTestContext, place: usize) {
+    let position = profile_row(cx, place).center();
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+}
+
+/// Every rectangle of the frame as far as it shows, in logical pixels. GPUI
+/// keeps a rectangle whole and clips it to the element that holds it; what
+/// counts here is the part that is seen.
+fn shown_quads(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            .filter(|shown| shown.size.width.0 > 0. && shown.size.height.0 > 0.)
+            .map(|shown| shown.map(|value| Pixels::from(value.0 / scale)))
+            .collect()
+    })
+}
+
+/// Holds that the line of such a profile and what is in it are inside the
+/// sidebar, and that no rectangle of the frame shows beside the sidebar.
+fn assert_inside(cx: &mut VisualTestContext, place: usize, room: Bounds<Pixels>) {
+    let row = profile_row(cx, place);
+    assert!(inside(row, room), "{row:?} in {room:?}");
+    for part in ["mark", "name", "words"] {
+        let Some(found) = profile_part(cx, place, part) else {
+            continue;
+        };
+        assert!(inside(found, row), "the {part}: {found:?} in {row:?}");
+    }
+    for quad in shown_quads(cx) {
+        assert!(
+            quad.left() >= room.left() - px(1.) && quad.right() <= room.right() + px(1.),
+            "{quad:?} shows beside {room:?}"
+        );
+    }
+}
+
+#[test]
+fn profiles_without_a_pane_are_listed_after_the_hosts_in_the_order_given() {
+    let lines = visible_lines(&with_profiles(), &Folded::default());
+
+    assert_eq!(
+        listing(&lines),
+        [
+            "pi5",
+            "  ~/mimir",
+            "    main",
+            "    fix-paste",
+            "  ~/notes",
+            "    zsh",
+            "build",
+            "  /srv/app",
+            "    release",
+            "profile staging",
+            "profile ops@backup",
+        ]
+    );
+    // As the owner hands them over, not by their names. Each knows its
+    // place among them.
+    assert_eq!(
+        lines[9],
+        Line::Profile {
+            profile: profile(STAGING),
+            place: 0,
+        }
+    );
+    assert_eq!(
+        lines[10],
+        Line::Profile {
+            profile: profile(BACKUP),
+            place: 1,
+        }
+    );
+    // Such a line stands for its profile: not for a host, not for a pane.
+    assert_eq!(lines[9].target(), unopened(STAGING));
+    assert_eq!(lines[10].target(), unopened(BACKUP));
+    // It is under no host.
+    assert_eq!(lines[9].depth(), 0);
+}
+
+#[test]
+fn such_profiles_follow_the_sessions_of_the_last_host_and_no_fold_hides_them() {
+    let mut overview = with_sessions();
+    overview.profiles = vec![profile(STAGING), profile(BACKUP)];
+    assert_eq!(
+        open_list(&overview)[8..],
+        [
+            "    release",
+            "  session 89ab",
+            "  session c3f0",
+            "profile staging",
+            "profile ops@backup",
+        ]
+    );
+
+    // They belong to no host: whatever is folded, they are shown.
+    let mut folded = Folded::default();
+    folded.set_host("pi5", true);
+    folded.set_host("build", true);
+    assert_eq!(
+        listing(&visible_lines(&overview, &folded)),
+        [
+            "pi5 [folded]",
+            "build [folded]",
+            "profile staging",
+            "profile ops@backup",
+        ]
+    );
+}
+
+#[test]
+fn without_such_profiles_no_line_stands_for_them() {
+    for overview in [Overview::default(), overview(), with_sessions()] {
+        let lines = visible_lines(&overview, &Folded::default());
+        let profiles = lines
+            .iter()
+            .filter(|line| matches!(line, Line::Profile { .. }))
+            .count();
+        assert_eq!(profiles, 0, "{:?}", listing(&lines));
+    }
+
+    // With no host at all they are all there is.
+    let alone = Overview {
+        hosts: Vec::new(),
+        profiles: vec![profile(STAGING), profile(BACKUP)],
+    };
+    let listed = open_list(&alone);
+    assert_eq!(listed, ["profile staging", "profile ops@backup"]);
+    // None of them waits for anybody.
+    assert_eq!(waiting_count(&with_profiles()), 0);
+}
+
+#[test]
+fn the_mark_of_such_a_profile_is_none_of_the_other_marks() {
+    let states = [
+        AgentState::Working,
+        AgentState::Waiting,
+        AgentState::Done,
+        AgentState::Failed,
+    ];
+    for state in states {
+        assert_ne!(PROFILE_MARK, state.mark(), "{state:?}");
+    }
+    let sessions = without_pane_text(1).expect("there is one");
+    assert!(!sessions.contains(PROFILE_MARK));
+    // A line in dashes, one cell of the terminal's typeface wide, so that
+    // the name behind it starts on the grid.
+    assert_eq!(PROFILE_MARK, "\u{254c}");
+}
+
+#[test]
+fn the_words_about_such_a_profile_exist_in_german_and_english() {
+    let text = mimir_ui::text;
+
+    // What a click or Enter does.
+    assert_eq!(text("sidebar.connect", "de"), "verbinden");
+    assert_eq!(text("sidebar.connect", "en"), "connect");
+    // It is the word the page "SSH" has on its button for the same thing.
+    for locale in ["de", "en"] {
+        assert_eq!(
+            text("sidebar.connect", locale),
+            text("ssh.connect", locale).to_lowercase()
+        );
+    }
+}
+
+#[gpui::test]
+fn without_such_profiles_nothing_is_painted_for_them(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, with_profiles());
+    assert!(named(cx, "sidebar-profile-0".to_owned()).is_some());
+    assert!(named(cx, "sidebar-profile-1".to_owned()).is_some());
+    let above = line_row(cx, 8);
+
+    // Both have got a pane and are hosts now, or are gone.
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview(), cx));
+
+    assert_eq!(shown(&sidebar, cx), open_list(&overview()));
+    for part in ["", "-mark", "-name", "-words"] {
+        assert!(
+            named(cx, format!("sidebar-profile-0{part}")).is_none(),
+            "sidebar-profile-0{part} is still painted"
+        );
+    }
+    assert_eq!(line_row(cx, 8), above, "and the lines above stay put");
+}
+
+#[gpui::test]
+fn such_a_profile_is_told_from_a_host_by_its_mark_and_by_the_room_above_it(
+    cx: &mut TestAppContext,
+) {
+    let (_sidebar, cx, _events) = open(cx, with_profiles());
+    let host_line = line_row(cx, 6);
+    let above = line_row(cx, 8);
+    let first = profile_row(cx, 0);
+    let second = profile_row(cx, 1);
+    let pad = mimir_ui::theme::PAD;
+    let indent = mimir_ui::theme::INDENT;
+
+    // A line like the others, as high and as wide.
+    assert_eq!(first.size, host_line.size);
+    assert_eq!(second.size, host_line.size);
+
+    // The name of a host starts its line. Here a mark stands in that place,
+    // and the name starts a step further in.
+    for (place, row) in [(0, first), (1, second)] {
+        let mark = profile_part(cx, place, "mark").expect("the mark");
+        let name = profile_part(cx, place, "name").expect("the name");
+        assert!(inside(mark, row), "{mark:?} in {row:?}");
+        assert!(inside(name, row), "{name:?} in {row:?}");
+        assert!(near(mark.left(), row.left() + px(pad)), "{mark:?}");
+        assert!(near(mark.size.width, px(indent)), "{mark:?}");
+        assert!(
+            near(name.left(), row.left() + px(pad + indent)),
+            "{name:?} in {row:?}"
+        );
+    }
+
+    // Room is kept free between the hosts and the first of them, and less
+    // than a line of it: no heading stands there. The next one follows at
+    // once.
+    let free = first.top() - above.bottom();
+    assert!(
+        free > px(pad - 1.) && free < px(mimir_ui::theme::ROW_HEIGHT),
+        "{free:?} between {above:?} and {first:?}"
+    );
+    assert!(near(second.top(), first.bottom()));
+}
+
+#[gpui::test]
+fn with_no_host_above_them_such_profiles_start_the_list(cx: &mut TestAppContext) {
+    let alone = Overview {
+        hosts: Vec::new(),
+        profiles: vec![profile(STAGING), profile(BACKUP)],
+    };
+    let (sidebar, cx, events) = open(cx, alone);
+    let lamp = lamp_row(cx);
+    let first = profile_row(cx, 0);
+
+    assert!(
+        first.top() - lamp.bottom() < px(mimir_ui::theme::PAD),
+        "no room is kept free above the first line of the list: {first:?} under {lamp:?}"
+    );
+
+    // The keyboard starts on the first of them, and its coming connects to
+    // nothing.
+    cx.focus(&sidebar);
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn a_click_on_such_a_profile_asks_for_a_pane_on_its_host_and_for_nothing_else(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+
+    click_profile(cx, 0);
+
+    assert_eq!(*events.borrow(), [connect_requested(STAGING)]);
+    assert!(
+        !has_keyboard(&sidebar, cx),
+        "the owner gives the keyboard to the new pane, it does not stop here"
+    );
+    // The line stays until the owner takes it away, and nothing else in
+    // the list has changed.
+    assert_eq!(shown(&sidebar, cx), open_list(&with_profiles()));
+
+    click_profile(cx, 1);
+    assert_eq!(
+        *events.borrow(),
+        [connect_requested(STAGING), connect_requested(BACKUP)]
+    );
+}
+
+#[gpui::test]
+fn a_double_click_on_such_a_profile_is_one_wish(cx: &mut TestAppContext) {
+    let (_sidebar, cx, events) = open(cx, with_profiles());
+    let row = profile_row(cx, 0);
+
+    click(cx, row);
+    press_again(cx, row);
+
+    assert_eq!(*events.borrow(), [connect_requested(STAGING)]);
+}
+
+#[gpui::test]
+fn enter_on_such_a_profile_asks_for_a_pane_on_its_host(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+
+    go_down(&sidebar, cx, 9);
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+    assert_eq!(*events.borrow(), [], "the cursor on the line is no wish");
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(*events.borrow(), [connect_requested(STAGING)]);
+    // The cursor stays on the line, and the line in the list.
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+    assert_eq!(shown(&sidebar, cx), open_list(&with_profiles()));
+
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        *events.borrow(),
+        [connect_requested(STAGING), connect_requested(BACKUP)]
+    );
+}
+
+#[gpui::test]
+fn the_keyboard_walks_over_such_profiles_in_their_order_and_asks_for_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+
+    // They are stops like the other lines, in the order they are shown.
+    go_down(&sidebar, cx, 8);
+    assert_eq!(cursor(&sidebar, cx), Some(pane(4)));
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+    // The last of them holds the cursor like any last line.
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+    // There is nothing to fold on such a line.
+    cx.simulate_keystrokes("left right");
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+    cx.simulate_keystrokes("up up");
+    assert_eq!(cursor(&sidebar, cx), Some(pane(4)));
+
+    assert_eq!(shown(&sidebar, cx), open_list(&with_profiles()));
+    assert_eq!(*events.borrow(), [], "moving the cursor asks for nothing");
+}
+
+#[gpui::test]
+fn the_pointer_on_such_a_profile_picks_its_line_out_and_asks_for_nothing(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+    let first = profile_row(cx, 0);
+    let second = profile_row(cx, 1);
+    assert!(!covered(cx, SURFACE_RAISED, first));
+
+    cx.simulate_mouse_move(first.center(), None, Modifiers::none());
+    assert!(covered(cx, SURFACE_RAISED, first));
+    assert!(!covered(cx, SURFACE_RAISED, second));
+
+    cx.simulate_mouse_move(second.center(), None, Modifiers::none());
+    assert!(!covered(cx, SURFACE_RAISED, first));
+    assert!(covered(cx, SURFACE_RAISED, second));
+
+    assert_eq!(*events.borrow(), [], "resting on a line asks for nothing");
+    assert!(!has_keyboard(&sidebar, cx));
+    // No lamp is lit for it either: nobody waits, and nothing has failed.
+    for row in [first, second] {
+        assert!(!lit(cx, WAITING, row));
+        assert!(!lit(cx, FAILED, row));
+    }
+}
+
+#[gpui::test]
+fn the_line_with_the_keyboard_says_in_words_what_enter_does(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+    // The words wait for the pointer or for the keyboard.
+    assert!(profile_part(cx, 0, "words").is_none());
+    assert!(profile_part(cx, 1, "words").is_none());
+
+    go_down(&sidebar, cx, 9);
+
+    let row = profile_row(cx, 0);
+    let name = profile_part(cx, 0, "name").expect("the name");
+    let words = profile_part(cx, 0, "words").expect("the words");
+    assert!(inside(words, row), "{words:?} in {row:?}");
+    assert!(
+        words.size.width > px(0.),
+        "they have room behind a short name"
+    );
+    assert!(
+        words.left() >= name.right() - px(1.),
+        "and stand behind the name, not on it: {words:?} and {name:?}"
+    );
+    assert!(covered(cx, TEXT, row), "the cursor is outlined");
+    assert!(profile_part(cx, 1, "words").is_none());
+
+    // They go with the cursor.
+    cx.simulate_keystrokes("down");
+    assert!(profile_part(cx, 0, "words").is_none());
+    assert!(profile_part(cx, 1, "words").is_some());
+
+    // And they are gone when the keyboard is.
+    cx.update(|window, cx| window.blur(cx));
+    assert!(profile_part(cx, 1, "words").is_none());
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn such_a_profile_is_no_pane_and_has_no_digit(cx: &mut TestAppContext) {
+    // Every pane has a digit, as the workspace gives them out.
+    let mut overview = with_profiles();
+    let panes = overview
+        .hosts
+        .iter_mut()
+        .flat_map(|host| &mut host.directories)
+        .flat_map(|directory| &mut directory.rows);
+    for (place, row) in panes.enumerate() {
+        row.digit = u8::try_from(place + 1).ok();
+    }
+    let (sidebar, cx, events) = open(cx, overview.clone());
+    let rows = [profile_row(cx, 0), profile_row(cx, 1)];
+
+    // No digit stands in its line.
+    assert!(
+        named(cx, "sidebar-digit-4".to_owned()).is_some(),
+        "the panes have their digits"
+    );
+    for digit in 1..=9 {
+        let Some(mark) = named(cx, format!("sidebar-digit-{digit}")) else {
+            continue;
+        };
+        for row in rows {
+            assert!(
+                mark.bottom() <= row.top() + px(1.) || mark.top() >= row.bottom() - px(1.),
+                "digit {digit} stands in the line of a profile"
+            );
+        }
+    }
+
+    // It lights no lamp, and it is not counted among the panes of a host.
+    for row in rows {
+        assert!(!lit(cx, WAITING, row));
+        assert!(!lit(cx, FAILED, row));
+    }
+    assert_eq!(waiting_count(&overview), 0);
+    let host_line = sidebar.read_with(cx, |sidebar, _| sidebar.lines()[6].clone());
+    assert_eq!(
+        host_line,
+        Line::Host {
+            host: "build".into(),
+            folded: false,
+            tally: Tally {
+                rows: 1,
+                waiting: 0,
+                failed: 0,
+            },
+        }
+    );
+
+    // It is never the active pane, whichever pane has the keyboard.
+    for pane in 1..=4 {
+        sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(PaneId(pane)), cx));
+        for row in rows {
+            assert!(!covered(cx, SURFACE_RAISED, row));
+        }
+    }
+    assert_eq!(*events.borrow(), []);
+
+    // Chosen with the pointer or with the keyboard, it is never taken for
+    // a pane.
+    click(cx, rows[0]);
+    go_down(&sidebar, cx, 1);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        *events.borrow(),
+        [connect_requested(STAGING), connect_requested(BACKUP)]
+    );
+    let taken_for_a_pane = events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, SidebarEvent::PaneChosen(_)));
+    assert!(!taken_for_a_pane);
+}
+
+#[gpui::test]
+fn delete_and_a_right_click_on_such_a_profile_do_nothing(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+    go_down(&sidebar, cx, 9);
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+
+    // There is nothing on it to end or to delete, however long the key is
+    // held, and nothing for Escape to take back.
+    cx.simulate_keystrokes("delete delete delete escape");
+    assert_eq!(shown(&sidebar, cx), open_list(&with_profiles()));
+    assert!(!offered(&sidebar, cx));
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+
+    // A right click offers nothing either, on neither of them, and moves
+    // no cursor.
+    for place in [0, 1] {
+        right_click_profile(cx, place);
+        assert_eq!(shown(&sidebar, cx), open_list(&with_profiles()));
+        assert!(!offered(&sidebar, cx));
+        assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+    }
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn a_click_on_such_a_profile_takes_an_offer_to_end_a_session_back(cx: &mut TestAppContext) {
+    let mut overview = with_sessions();
+    overview.profiles = vec![profile(STAGING)];
+    let (sidebar, cx, events) = open(cx, overview.clone());
+    right_click_line(cx, 9);
+    assert!(offered(&sidebar, cx));
+
+    click_profile(cx, 0);
+
+    // The profile is asked for, and no session is ended.
+    assert_eq!(shown(&sidebar, cx), open_list(&overview));
+    assert_eq!(*events.borrow(), [connect_requested(STAGING)]);
+}
+
+#[gpui::test]
+fn the_line_stays_while_the_owner_hands_the_profile_over_again(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+    let row = profile_row(cx, 0);
+    click(cx, row);
+    assert_eq!(*events.borrow(), [connect_requested(STAGING)]);
+
+    // The pane is not there yet. The owner says the same again, with
+    // something else changed meanwhile.
+    let later = with_state(with_profiles(), 4, AgentState::Done);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(later.clone(), cx));
+
+    assert_eq!(shown(&sidebar, cx), open_list(&later));
+    assert_eq!(profile_row(cx, 0), row, "the line is where it was");
+    // Nothing on it is switched off: whether a second wish opens a second
+    // pane is up to the owner.
+    click(cx, row);
+    assert_eq!(
+        *events.borrow(),
+        [connect_requested(STAGING), connect_requested(STAGING)]
+    );
+}
+
+#[gpui::test]
+fn the_cursor_stays_with_its_profile_when_the_list_changes_around_it(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+    go_down(&sidebar, cx, 10);
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+
+    // A directory goes away above, the profile before it has got a pane
+    // and is a host now, and its own is called something else: it is
+    // known by its id.
+    let mut next = with_profiles();
+    next.hosts[0].directories.pop();
+    next.profiles.remove(0);
+    next.profiles[0].label = "backup".into();
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(next.clone(), cx));
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+    assert_eq!(shown(&sidebar, cx), open_list(&next));
+    let last = shown(&sidebar, cx).pop();
+    assert_eq!(last.as_deref(), Some("profile backup"));
+
+    // Its profile is gone: the cursor is at the top again.
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview(), cx));
+    assert_eq!(cursor(&sidebar, cx), Some(host("pi5")));
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn the_list_scrolls_to_a_profile_the_cursor_comes_to(cx: &mut TestAppContext) {
+    // The profiles are the last lines of a list longer than the window:
+    // the lines 82 and 83, under the eighty panes.
+    let mut long = long_overview(80);
+    long.profiles = vec![profile(STAGING), profile(BACKUP)];
+    let (sidebar, cx, events) = open(cx, long);
+    let room = room(cx);
+    let last = profile_row(cx, 1);
+    assert!(
+        last.top() >= room.bottom(),
+        "the list is longer than the room: {last:?} in {room:?}"
+    );
+    cx.focus(&sidebar);
+
+    // More presses than there are lines; the last line holds the cursor.
+    let presses = vec!["down"; 90].join(" ");
+    cx.simulate_keystrokes(&presses);
+
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+    let last = profile_row(cx, 1);
+    let lamp = lamp_row(cx);
+    let below = cx
+        .debug_bounds("sidebar-ssh")
+        .expect("the first row under the list");
+    assert!(
+        last.top() >= lamp.bottom() - px(1.) && last.bottom() <= below.top() + px(1.),
+        "the line with the cursor is in view: {last:?} between {lamp:?} and {below:?}"
+    );
+    assert!(covered(cx, TEXT, last));
+    assert_eq!(*events.borrow(), [], "walking there connects to nothing");
+}
+
+#[gpui::test]
+fn a_long_name_is_cut_with_a_sign_and_pushes_nothing_out_of_the_sidebar(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, with_profiles());
+    let room_before = room(cx);
+    let host_before = line_row(cx, 0);
+    let row_before = profile_row(cx, 0);
+    let pages_before = cx
+        .debug_bounds("sidebar-ssh")
+        .expect("the first row under the list");
+
+    let mut long = with_profiles();
+    long.profiles[0].label = "deploy@staging-eu-central-1.cluster-07.example.internal".into();
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(long, cx));
+
+    // Nothing has grown and nothing has moved.
+    assert_eq!(room(cx), room_before);
+    assert_eq!(line_row(cx, 0), host_before);
+    assert_eq!(cx.debug_bounds("sidebar-ssh"), Some(pages_before));
+    let row = profile_row(cx, 0);
+    assert_eq!(row, row_before);
+    assert!(inside(row, room_before), "{row:?} in {room_before:?}");
+
+    // The name ends inside its line. So it is laid out in the room it has
+    // and ends with the sign of a cut; a name that the edge of the line
+    // only clipped would reach past it. It takes the room up to the
+    // padding of the line, and the mark before it keeps its own.
+    let mark = profile_part(cx, 0, "mark").expect("the mark");
+    let name = profile_part(cx, 0, "name").expect("the name");
+    let pad = mimir_ui::theme::PAD;
+    assert!(inside(name, row), "{name:?} in {row:?}");
+    assert!(
+        name.right() <= row.right() - px(pad - 1.) && name.right() > row.right() - px(2. * pad),
+        "{name:?} in {row:?}"
+    );
+    assert!(near(mark.size.width, px(mimir_ui::theme::INDENT)));
+    assert!(near(name.left(), mark.right()));
+
+    // With the keyboard on the line, the words that say what Enter does
+    // have no room left, and the name does not give way to them.
+    go_down(&sidebar, cx, 9);
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(STAGING)));
+    assert_eq!(profile_part(cx, 0, "name"), Some(name));
+    let words = profile_part(cx, 0, "words").expect("the words");
+    assert!(inside(words, row), "{words:?} in {row:?}");
+    assert!(words.left() >= name.right() - px(1.));
+    assert_inside(cx, 0, room_before);
+}
+
+#[gpui::test]
+fn with_the_sidebar_at_its_smallest_such_a_line_still_paints_inside_it(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_profiles());
+    let least = mimir_ui::theme::SIDEBAR_MIN_WIDTH;
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(least, cx));
+    let room = room(cx);
+    assert!(near(room.size.width, px(least)), "{room:?}");
+
+    // At rest. The mark keeps its room, and the name has what is left.
+    assert_inside(cx, 0, room);
+    assert_inside(cx, 1, room);
+    let row = profile_row(cx, 1);
+    let mark = profile_part(cx, 1, "mark").expect("the mark");
+    let name = profile_part(cx, 1, "name").expect("the name");
+    assert!(near(mark.size.width, px(mimir_ui::theme::INDENT)));
+    assert!(name.size.width > px(0.), "{name:?}");
+
+    // Under the pointer.
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    assert!(covered(cx, SURFACE_RAISED, row));
+    assert_inside(cx, 1, room);
+
+    // With the keyboard on it, where the words that say what Enter does
+    // are in the line as well. The name has not given way to them.
+    go_down(&sidebar, cx, 10);
+    assert_eq!(cursor(&sidebar, cx), Some(unopened(BACKUP)));
+    assert!(covered(cx, TEXT, row));
+    assert!(profile_part(cx, 1, "words").is_some());
+    assert_inside(cx, 1, room);
+    assert_eq!(profile_part(cx, 1, "name"), Some(name));
+
+    // And a click on it still connects.
+    click(cx, row);
+    assert_eq!(*events.borrow(), [connect_requested(BACKUP)]);
 }

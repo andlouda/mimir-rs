@@ -3384,6 +3384,180 @@ fn what_was_typed_into_the_vault_page_is_gone_when_the_page_is_left(cx: &mut Tes
     );
 }
 
+/// The names of the SSH profiles the sidebar lists as having no pane.
+fn profiles_without_a_pane(setup: &mut Setup) -> Vec<String> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview();
+        overview
+            .profiles
+            .iter()
+            .map(|profile| profile.label.clone())
+            .collect()
+    })
+}
+
+/// A second profile beside the build box.
+fn staging() -> SshProfile {
+    SshProfile {
+        id: "000000000000000000000000000000bb".to_owned(),
+        name: String::new(),
+        host: "staging.example.org".to_owned(),
+        user: "deploy".to_owned(),
+        ..SshProfile::default()
+    }
+}
+
+/// A window whose core keeps two profiles, as its owner tells it at the
+/// start.
+fn with_two_profiles<'a>(cx: &'a mut TestAppContext) -> Setup<'a> {
+    let setup = open_two(cx);
+    setup
+        .core
+        .profiles
+        .borrow_mut()
+        .extend([build_box(), staging()]);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.core.take();
+    setup
+}
+
+#[gpui::test]
+fn the_sidebar_lists_the_profiles_without_a_pane_and_choosing_one_connects(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = with_two_profiles(cx);
+    // By name, or by user and host where there is no name.
+    assert_eq!(
+        profiles_without_a_pane(&mut setup),
+        ["Build box", "deploy@staging.example.org"]
+    );
+
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::ConnectRequested {
+            profile: build_box().id,
+        },
+    );
+
+    // One step from the sidebar: the page "SSH" is not needed for it.
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: None,
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    assert!(!ssh_shown(&mut setup));
+    setup.announce(3);
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    // The host has a pane now and stands with the hosts; only the other
+    // profile is left among those without one.
+    assert_eq!(
+        profiles_without_a_pane(&mut setup),
+        ["deploy@staging.example.org"]
+    );
+    let hosts: Vec<String> = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview();
+        overview
+            .hosts
+            .iter()
+            .map(|host| host.host.clone())
+            .collect()
+    });
+    assert!(hosts.contains(&"Build box".to_owned()), "{hosts:?}");
+}
+
+#[gpui::test]
+fn a_profile_is_back_among_those_without_a_pane_when_its_last_pane_is_gone(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = with_two_profiles(cx);
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::ConnectRequested {
+            profile: build_box().id,
+        },
+    );
+    setup.announce(3);
+    assert_eq!(
+        profiles_without_a_pane(&mut setup),
+        ["deploy@staging.example.org"]
+    );
+
+    // Its shell ends: the pane closes, and the host has none any more.
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(0),
+    });
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    assert_eq!(
+        profiles_without_a_pane(&mut setup),
+        ["Build box", "deploy@staging.example.org"]
+    );
+}
+
+#[gpui::test]
+fn asking_twice_to_connect_before_the_core_answers_opens_one_pane(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    setup.core.host_pane_hangs.set(true);
+    let ask = SidebarEvent::ConnectRequested {
+        profile: build_box().id,
+    };
+
+    // Enter held down asks again and again.
+    choose_in_sidebar(&mut setup, ask.clone());
+    choose_in_sidebar(&mut setup, ask.clone());
+    choose_in_sidebar(&mut setup, ask);
+
+    let asked = setup.core.take();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    // Another profile is not held up by that.
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::ConnectRequested {
+            profile: staging().id,
+        },
+    );
+    assert_eq!(setup.core.take().len(), 1);
+}
+
+#[gpui::test]
+fn the_sidebar_follows_the_profiles_the_core_keeps(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    // A profile is deleted on the page "SSH": it leaves the sidebar too.
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.profiles.borrow_mut().remove(0);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        profiles_without_a_pane(&mut setup),
+        ["deploy@staging.example.org"]
+    );
+    // A profile that is not there cannot be connected to.
+    setup.core.take();
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::ConnectRequested {
+            profile: build_box().id,
+        },
+    );
+    assert_eq!(setup.core.take(), []);
+}
+
 #[gpui::test]
 fn what_was_typed_into_a_profile_is_still_there_after_another_page(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);

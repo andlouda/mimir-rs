@@ -9,12 +9,54 @@
 //!
 //! The first row is the lamp. It is lit while at least one agent waits and
 //! leads to the inbox; otherwise it is dark and says that nobody waits. Below
-//! it are the hosts, their directories and the agents in them. A group can be
-//! folded away, but nothing that waits can be hidden that way: a folded group
+//! it are the hosts, their directories and the agents in them, and after
+//! them the SSH profiles nothing of which is open. A group can be folded
+//! away, but nothing that waits can be hidden that way: a folded group
 //! lights a small lamp of its own with the number of agents that wait in it.
 //!
 //! Painting and the keyboard walk the same list, [`visible_lines`], so the
 //! cursor can only be on something that is shown.
+//!
+//! # Profiles nothing of which is open
+//!
+//! An SSH profile without a pane and without a session is no host yet: it
+//! is a place one can go to. Such profiles stand after the hosts, in the
+//! order the owner gives them.
+//!
+//! ```text
+//!  build              ⬚ 2     a host: a heading over its rows
+//! 3    zsh
+//!                             room, so that what follows is not read as
+//!                             part of the host above
+//!  ╌ staging                  such a profile: its mark, then its name
+//!  ╌ ops@backup    connect    what a click does, where the pointer rests
+//!                             or the keyboard is
+//! ```
+//!
+//! - **It is told from a host by its shape.** A host is a bare name over
+//!   its rows. Such a profile has a mark where that name would start,
+//!   [`PROFILE_MARK`], a line in dashes. What is not there is drawn in
+//!   dots or dashes here: a pane that is not shown as its outline in dots,
+//!   a line to a host that is not connected in dashes. The name starts a
+//!   step further in. Such a profile has no digit and no state, is never
+//!   the active pane, and no lamp is lit for it. Colour comes second: at
+//!   rest the name is as bright as that of a host, because it is read to
+//!   be chosen; where the pointer rests or the keyboard is it brightens,
+//!   which the name of a host does not.
+//! - **Choosing it connects, and nothing else does.** Enter or a click asks
+//!   the owner for a pane on its host, once per press. The pointer resting
+//!   on it and the keyboard coming to it or passing over it ask for
+//!   nothing. The line says in words what choosing it does, where the
+//!   pointer rests or the keyboard is. Those words are what gives way in a
+//!   narrow sidebar; the name is cut last, and with a sign.
+//! - **Nothing on it can be lost.** There is nothing to end and nothing to
+//!   delete: Delete and a right click do nothing on it. The line stays
+//!   until the owner takes it away, and is never switched off; while the
+//!   pane is on its way the owner may hand the profile over again.
+//! - **Without such profiles nothing stands for them.** They have no
+//!   heading either: the mark and the room above the first of them set
+//!   them apart, and a heading would be one more line that says nothing
+//!   the lines do not say themselves.
 //!
 //! # Sessions without a pane
 //!
@@ -61,7 +103,7 @@ use std::time::Duration;
 use gpui::{
     actions, div, img, prelude::*, px, rgb, transparent_black, App, Context, Div, EventEmitter,
     FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, MouseButton, MouseDownEvent,
-    ScrollHandle, Stateful, Window,
+    ScrollHandle, SharedString, Stateful, Window,
 };
 use mimir_proto::PaneId;
 use rust_i18n::t;
@@ -112,10 +154,23 @@ pub fn init(cx: &mut App) {
 }
 
 /// Everything the sidebar shows, as its owner knows it. A host is in it
-/// once, a directory once per host and a pane once.
+/// once, a directory once per host and a pane once. An SSH profile is in it
+/// either as a host or among [`Overview::profiles`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overview {
     pub hosts: Vec<HostGroup>,
+    /// The SSH profiles that have no pane and no session without a pane,
+    /// in the order they are shown.
+    pub profiles: Vec<ProfileRow>,
+}
+
+/// An SSH profile nothing of which is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRow {
+    /// The id of the profile.
+    pub id: String,
+    /// What the profile is called: its name, or `user@host`.
+    pub label: String,
 }
 
 /// The directories on one host.
@@ -198,6 +253,13 @@ pub fn lamp_text(waiting: usize) -> String {
 const WITHOUT_PANE_MARK: &str = "\u{2b1a}";
 /// How many characters of its name the line of a session shows at least.
 const TAIL: usize = 4;
+/// The mark of an SSH profile nothing of which is open: a line in dashes,
+/// because the line to that host is not drawn through. It stands where the
+/// name of a host starts, which is what tells such a profile from a host.
+/// No state of an agent has that shape, and it is no arrow: nothing moves
+/// until the line is chosen. Like the other marks it is in the terminal's
+/// typeface.
+pub const PROFILE_MARK: &str = "\u{254c}";
 
 /// What the line of a host says about its sessions that run without a
 /// pane: their mark and how many there are. Nothing while there are none.
@@ -383,15 +445,22 @@ pub enum Line {
         /// session is gone or the user turns away.
         answered: bool,
     },
+    /// An SSH profile nothing of which is open: it stands after the hosts.
+    Profile {
+        profile: ProfileRow,
+        /// Its place among such profiles, counted from 0.
+        place: usize,
+    },
 }
 
 impl Line {
-    /// How far the line is indented: a host not at all; a directory, a
-    /// pane without one and a session without a pane a step; a pane in a
-    /// directory and the answer under a session two.
+    /// How far the line is indented: a host and a profile nothing of which
+    /// is open not at all; a directory, a pane without one and a session
+    /// without a pane a step; a pane in a directory and the answer under a
+    /// session two.
     pub fn depth(&self) -> usize {
         match self {
-            Line::Host { .. } => 0,
+            Line::Host { .. } | Line::Profile { .. } => 0,
             Line::Directory { .. } | Line::Pane(_) | Line::Session { .. } => 1,
             Line::Agent(_) | Line::End { .. } => 2,
         }
@@ -408,13 +477,14 @@ impl Line {
             Line::Agent(agent) | Line::Pane(agent) => Target::Pane(agent.pane),
             Line::Session { session, .. } => Target::Session(session.clone()),
             Line::End { session, .. } => Target::End(session.clone()),
+            Line::Profile { profile, .. } => Target::Profile(profile.id.clone()),
         }
     }
 }
 
 /// What the cursor can be on, and what a click or Enter acts on. Groups,
-/// panes and sessions are named, not counted, so that the cursor stays with
-/// its line when the list changes around it.
+/// panes, sessions and profiles are named, not counted, so that the cursor
+/// stays with its line when the list changes around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// The lamp row. Only while it is lit.
@@ -430,12 +500,16 @@ pub enum Target {
     /// The answer under a session the user has asked to end. Choosing it
     /// ends the session.
     End(SessionRow),
+    /// An SSH profile nothing of which is open, by its id: what it is
+    /// called may change. Choosing it asks for a pane on its host.
+    Profile(String),
 }
 
 /// The lines that are shown, top to bottom: every host, under it its
 /// directories unless the host is folded, under each directory its agents
 /// unless the directory is folded, and after the directories of a host its
-/// sessions that run without a pane.
+/// sessions that run without a pane. After the hosts come the SSH profiles
+/// nothing of which is open.
 pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
     let mut lines = Vec::new();
     for host in &overview.hosts {
@@ -474,6 +548,14 @@ pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
             tail: session_tail(&session.session, &host.without_pane),
         }));
     }
+    // After the hosts, whatever is folded: such a profile is under none of
+    // them. The owner gives the order.
+    for (place, profile) in overview.profiles.iter().enumerate() {
+        lines.push(Line::Profile {
+            profile: profile.clone(),
+            place,
+        });
+    }
     lines
 }
 
@@ -509,6 +591,8 @@ pub enum SidebarEvent {
     SessionOpenRequested { profile: String, session: String },
     /// The user wants this session ended, and has said so twice.
     SessionEndRequested { profile: String, session: String },
+    /// The user wants a pane on the host of this profile.
+    ConnectRequested { profile: String },
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
@@ -771,7 +855,8 @@ impl Sidebar {
 
     /// Does what a line is there for: the lamp leads to the inbox, an agent
     /// to its pane, a group folds or unfolds, a session without a pane is
-    /// opened, and the answer under a session ends it.
+    /// opened, the answer under a session ends it, and a profile nothing of
+    /// which is open is connected to.
     fn activate(&mut self, target: Target, cx: &mut Context<Self>) {
         // A click comes from a listener as old as the last frame; what it
         // was on may be gone, and a dark lamp does nothing. An answer is
@@ -807,6 +892,12 @@ impl Sidebar {
                 self.answered = true;
                 cx.notify();
             }
+            // Nothing here remembers that it was asked: the line stays as
+            // it is until the owner takes it away, and whether a second
+            // wish opens a second pane is the owner's to decide.
+            Target::Profile(profile) => cx.emit(SidebarEvent::ConnectRequested {
+                profile: profile.clone(),
+            }),
             Target::Host(_) | Target::Directory { .. } => {
                 let folded = self.is_folded(&target);
                 self.set_folded(&target, !folded, cx);
@@ -818,17 +909,25 @@ impl Sidebar {
         match target {
             Target::Host(host) => self.folded.host(host),
             Target::Directory { host, path } => self.folded.directory(host, path),
-            Target::Lamp | Target::Pane(_) | Target::Session(_) | Target::End(_) => false,
+            Target::Lamp
+            | Target::Pane(_)
+            | Target::Session(_)
+            | Target::End(_)
+            | Target::Profile(_) => false,
         }
     }
 
-    /// Folds or unfolds a group. The lamp, the line of an agent and the
-    /// line of a session have nothing to fold.
+    /// Folds or unfolds a group. The lamp, the line of an agent, the line
+    /// of a session and the line of a profile have nothing to fold.
     fn set_folded(&mut self, target: &Target, folded: bool, cx: &mut Context<Self>) {
         match target {
             Target::Host(host) => self.folded.set_host(host, folded),
             Target::Directory { host, path } => self.folded.set_directory(host, path, folded),
-            Target::Lamp | Target::Pane(_) | Target::Session(_) | Target::End(_) => return,
+            Target::Lamp
+            | Target::Pane(_)
+            | Target::Session(_)
+            | Target::End(_)
+            | Target::Profile(_) => return,
         }
         // The cursor stays on the group, also if it was only there because
         // it had not been put anywhere yet.
@@ -1035,10 +1134,23 @@ impl Sidebar {
         // An answer that is given is not to be chosen again: it does not
         // answer the pointer either.
         let given = matches!(line, Line::End { answered: true, .. });
+        // A profile nothing of which is open is found by its place among
+        // such profiles: the lines above it come and go with the panes.
+        let profile_place = if let Line::Profile { place, .. } = line {
+            Some(*place)
+        } else {
+            None
+        };
+        // A place one can go to answers the pointer as the pages under the
+        // list do: its name brightens as well.
+        let brightens = profile_place.is_some();
         // The id lets the line repaint when the pointer comes or goes.
         let row = div()
             .id(("sidebar-line", index))
-            .debug_selector(move || format!("sidebar-line-{index}"))
+            .debug_selector(move || match profile_place {
+                Some(place) => format!("sidebar-profile-{place}"),
+                None => format!("sidebar-line-{index}"),
+            })
             .flex()
             .items_center()
             .justify_between()
@@ -1048,7 +1160,14 @@ impl Sidebar {
             .border_1()
             .border_color(outline(on_cursor))
             .when(!given, |row| {
-                row.hover(|style| style.bg(rgb(SURFACE_RAISED)))
+                row.hover(move |style| {
+                    let style = style.bg(rgb(SURFACE_RAISED));
+                    if brightens {
+                        style.text_color(rgb(TEXT))
+                    } else {
+                        style
+                    }
+                })
             });
         let row = match line {
             // What ends a program is never cut short: this line is as high
@@ -1060,7 +1179,8 @@ impl Sidebar {
             | Line::Directory { .. }
             | Line::Agent(_)
             | Line::Pane(_)
-            | Line::Session { .. } => row.h(px(ROW_HEIGHT)),
+            | Line::Session { .. }
+            | Line::Profile { .. } => row.h(px(ROW_HEIGHT)),
         };
         match line {
             Line::Host {
@@ -1087,7 +1207,8 @@ impl Sidebar {
                     | Line::Agent(_)
                     | Line::Pane(_)
                     | Line::Session { .. }
-                    | Line::End { .. } => name.text_ellipsis(),
+                    | Line::End { .. }
+                    | Line::Profile { .. } => name.text_ellipsis(),
                 };
                 // Only a host has sessions of its own.
                 let sessions = if let Line::Host { host, .. } = line {
@@ -1226,6 +1347,96 @@ impl Sidebar {
                             // second wish.
                             if event.click_count <= 1 {
                                 this.clicked(answer.clone(), cx);
+                            }
+                        }),
+                    )
+            }
+            Line::Profile { profile, place } => {
+                let place = *place;
+                let chosen = line.target();
+                // Each such line is a group of its own, so that its words
+                // answer the pointer anywhere on it.
+                let group: SharedString = format!("sidebar-profile-{place}").into();
+                // The mark stands where the name of a host starts and is
+                // as wide as a step: the name behind it is on the grid. It
+                // is as bright as the name and brightens with it; its thin
+                // strokes weigh less than letters as it is.
+                let mark = div()
+                    .debug_selector(move || format!("sidebar-profile-{place}-mark"))
+                    .flex_none()
+                    .w(px(INDENT))
+                    .child(PROFILE_MARK);
+                // The name tells such profiles apart. It gives way last,
+                // and then it ends with the sign of a cut.
+                let name = div()
+                    .debug_selector(move || format!("sidebar-profile-{place}-name"))
+                    .min_w_0()
+                    .truncate()
+                    .child(profile.label.clone());
+                // What choosing the line does, in the room the name leaves:
+                // these words are the same in every such line and are what
+                // gives way. The room between them and the name is part of
+                // them, so that it costs a short name nothing while they
+                // are not shown.
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .pl(px(PAD))
+                            .truncate()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(t!("sidebar.connect").into_owned()),
+                    );
+                // They are there where the keyboard is, and wait for the
+                // pointer elsewhere. Hidden, they keep their room, so that
+                // nothing moves when they come. A test finds them only
+                // where they are sure to be painted: an element that is
+                // hidden has bounds as well.
+                let words = if on_cursor {
+                    words.debug_selector(move || format!("sidebar-profile-{place}-words"))
+                } else {
+                    words
+                        .invisible()
+                        .group_hover(group.clone(), |style| style.visible())
+                };
+                row.pl(px(left))
+                    .gap(px(0.))
+                    .group(group)
+                    // Room above the first of them, so that they are not
+                    // read as part of the host above.
+                    .when(place == 0 && index > 0, |row| row.mt(px(PAD)))
+                    // As bright as the name of a host: this name is read to
+                    // be chosen. Brighter where the keyboard is, as under
+                    // the pointer.
+                    .text_color(rgb(if on_cursor { TEXT } else { TEXT_MUTED }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(mark)
+                            .child(name),
+                    )
+                    .child(words)
+                    // Nothing answers the right button here: there is
+                    // nothing on this line to end or to delete.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // The owner opens a pane and gives it the
+                            // keyboard; it does not stop at the sidebar on
+                            // the way.
+                            window.prevent_default();
+                            // The second click of a double click is no
+                            // second wish.
+                            if event.click_count <= 1 {
+                                this.clicked(chosen.clone(), cx);
                             }
                         }),
                     )

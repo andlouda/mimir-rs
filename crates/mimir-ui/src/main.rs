@@ -504,15 +504,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         Response::Host { name, .. } => name,
         _ => String::new(),
     };
-    // The sessions on hosts that the last run left, and the profiles they
-    // belong to: asked here for the same reason. Their panes come back
-    // with the window.
+    // The sessions on hosts that the last run left, and the profiles:
+    // asked here for the same reason. The panes of the sessions come back
+    // with the window, and the sidebar lists the profiles from the start.
     let left = match core.send(Request::ListHostSessions {}).await {
         Response::HostSessions { sessions } => sessions,
         _ => Vec::new(),
     };
     let profiles = match core.send(Request::ListProfiles {}).await {
-        Response::Profiles { profiles, .. } if !left.is_empty() => profiles,
+        Response::Profiles { profiles, .. } => profiles,
         _ => Vec::new(),
     };
     let restored = layout.clone();
@@ -528,10 +528,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     workspace.restore_layout(layout, cx);
                 }
                 // With the layout in place, so that each pane finds its
-                // place in it.
-                if !left.is_empty() {
-                    workspace.reopen_host_sessions(left, profiles, window, cx);
-                }
+                // place in it. Without sessions this hands over the
+                // profiles alone.
+                workspace.reopen_host_sessions(left, profiles, window, cx);
             });
             if !notices.is_empty() {
                 workspace.update(cx, |workspace, cx| {

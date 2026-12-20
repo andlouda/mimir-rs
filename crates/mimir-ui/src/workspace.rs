@@ -33,7 +33,8 @@ use crate::client::CoreClient;
 use crate::layout::{self, Layout};
 use crate::settings_page::{self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent};
 use crate::sidebar::{
-    self, AgentRow, DirectoryGroup, HostGroup, Overview, SessionRow, Sidebar, SidebarEvent,
+    self, AgentRow, DirectoryGroup, HostGroup, Overview, ProfileRow, SessionRow, Sidebar,
+    SidebarEvent,
 };
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
@@ -407,6 +408,8 @@ pub struct Workspace {
     host_sessions: HashMap<String, Vec<String>>,
     /// The sessions for which a pane is being asked for.
     opening: HashSet<String>,
+    /// The profiles for which a new pane is being asked for.
+    connecting: HashSet<String>,
     /// The panes that are kept in a session on their host.
     kept: HashSet<PaneId>,
     /// The panes on a host that are known to have no session: their
@@ -492,6 +495,7 @@ impl Workspace {
             wants_session: HashSet::new(),
             pane_profiles: HashMap::new(),
             coming_back: HashSet::new(),
+            connecting: HashSet::new(),
             host_sessions: HashMap::new(),
             opening: HashSet::new(),
             kept: HashSet::new(),
@@ -1612,8 +1616,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks the core for the profiles and hands them to the page.
-    fn load_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the core for the profiles and hands them to the page "SSH" and
+    /// to the sidebar. The owner calls this at the start; the workspace
+    /// itself after every change to a profile.
+    pub fn load_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let response = self.client.send(Request::ListProfiles {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -1625,6 +1631,8 @@ impl Workspace {
                                 Some(t!("notice.profiles_damaged", count = damaged).into_owned());
                         }
                         this.profiles = profiles.clone();
+                        // The sidebar lists those that have no pane.
+                        this.update_sidebar(cx);
                         this.show_profiles(profiles, window, cx);
                     }
                     Response::Error { message, .. } => {
@@ -1845,15 +1853,24 @@ impl Workspace {
     /// Opens a pane with a shell on the host of a profile. What `ssh` asks
     /// on the way is asked in that pane.
     fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let profile = self.profiles.iter().find(|profile| profile.id == id);
-        let label = profile.map(|profile| profile.label()).unwrap_or_default();
-        // Whether the profile asks for a session that outlives the
-        // connection. If the host cannot keep one, the user is told.
-        let wants_session = profile.is_some_and(|profile| profile.tmux);
-        let Some(page) = self.ssh_page().cloned() else {
+        // Only a profile the core keeps, and one pane for one wish: a key
+        // that is held down asks again before the core has answered.
+        let Some(profile) = self.profiles.iter().find(|profile| profile.id == id) else {
             return;
         };
-        page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
+        if !self.connecting.insert(id.clone()) {
+            return;
+        }
+        let label = profile.label();
+        // Whether the profile asks for a session that outlives the
+        // connection. If the host cannot keep one, the user is told.
+        let wants_session = profile.tmux;
+        // The page "SSH" shows at the profile that a pane is on its way,
+        // if it was ever opened. The sidebar leads here without it.
+        let page = self.ssh_page().cloned();
+        if let Some(page) = &page {
+            page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
+        }
         let response = self.client.send(Request::OpenSshPane {
             profile: id.clone(),
             session: None,
@@ -1865,7 +1882,10 @@ impl Workspace {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
-                page.update(cx, |page, cx| page.set_connecting(&id, false, cx));
+                this.connecting.remove(&id);
+                if let Some(page) = &page {
+                    page.update(cx, |page, cx| page.set_connecting(&id, false, cx));
+                }
                 match response {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
@@ -1918,6 +1938,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.profiles = profiles;
+        // The sidebar lists the profiles from the start, also those for
+        // which nothing comes back.
+        self.update_sidebar(cx);
         let mut without_profile = 0;
         for session in left {
             let profile = self
@@ -2432,7 +2455,23 @@ impl Workspace {
                 }
             })
             .collect();
-        let overview = Overview { hosts };
+        // The profiles nothing of which is open: one step from here to a
+        // pane on their host. A profile with a pane stands with the hosts.
+        let profiles = self
+            .profiles
+            .iter()
+            .filter(|profile| {
+                !self
+                    .pane_profiles
+                    .iter()
+                    .any(|(pane, id)| *id == profile.id && self.panes.contains_key(pane))
+            })
+            .map(|profile| ProfileRow {
+                id: profile.id.clone(),
+                label: profile.label(),
+            })
+            .collect();
+        let overview = Overview { hosts, profiles };
         let active = self.active;
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_overview(overview, cx);
@@ -2464,6 +2503,9 @@ impl Workspace {
             }
             SidebarEvent::SessionEndRequested { profile, session } => {
                 self.end_session(profile.clone(), session.clone(), window, cx);
+            }
+            SidebarEvent::ConnectRequested { profile } => {
+                self.connect(profile.clone(), window, cx);
             }
         }
     }
