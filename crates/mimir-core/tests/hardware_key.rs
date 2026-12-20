@@ -645,6 +645,53 @@ fn one_call_sends_one_pin_once_and_as_it_was_typed() {
 }
 
 #[test]
+fn the_guard_says_that_a_pin_goes_to_the_key_exactly_when_one_does_and_before_it_does() {
+    for way in WAYS {
+        let key = StandIn::new();
+        let mut guard = Guard::new(key.clone());
+        // What the guard told, as the number of PINs the key had been
+        // sent by then: a word that came after the PIN would count it.
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (log, looked_at) = (told.clone(), key.clone());
+        guard.tell_before_sending(Box::new(move || {
+            log.lock().unwrap().push(looked_at.pins().len());
+        }));
+        let told = || told.lock().unwrap().clone();
+
+        // What is held reaches no key: nobody is told to touch one.
+        assert_eq!(
+            attempt(&mut guard, way, "123", false),
+            Outcome::Held(Held::NotAPin)
+        );
+        assert_eq!(told(), Vec::<usize>::new());
+
+        // A PIN that is sent is told once, before the key has it.
+        assert_eq!(attempt(&mut guard, way, RIGHT, false), Outcome::Done);
+        assert_eq!(told(), vec![0]);
+
+        // A wrong one went to the key as well, and is told as well.
+        assert_eq!(attempt(&mut guard, way, WRONG, false), wrong_pin(FULL - 1));
+        assert_eq!(told(), vec![0, 1]);
+        assert_eq!(key.pins().len(), 2);
+    }
+
+    // Held for the reserve, for the yes that is missing, and for the
+    // count that cannot be read: nothing goes, and nothing is told.
+    for (left, confirmed) in [(RESERVE, true), (ASK_BELOW - 1, false)] {
+        let key = StandIn::with_tries(left);
+        let mut guard = Guard::new(key.clone());
+        let told = Arc::new(Mutex::new(0_u32));
+        let log = told.clone();
+        guard.tell_before_sending(Box::new(move || *log.lock().unwrap() += 1));
+        assert!(matches!(
+            attempt(&mut guard, Way::Answer, RIGHT, confirmed),
+            Outcome::Held(_)
+        ));
+        assert_eq!((*told.lock().unwrap(), key.pins().len()), (0, 0));
+    }
+}
+
+#[test]
 fn a_refusal_is_never_followed_by_a_second_try() {
     let refusals = [
         KeyError::NoKey,

@@ -765,6 +765,11 @@ pub enum Event {
     PaneClosed {
         pane: PaneId,
     },
+    /// A PIN goes to the hardware key right now, for the request that is
+    /// at the key: the key blinks and waits to be touched. Said once for
+    /// every time, so a request that asks the key twice says it twice. It
+    /// carries nothing: not the PIN, not the key, not the request.
+    KeyWaits {},
 }
 
 /// A request to the window instead of the core. Only the test interface of
@@ -794,6 +799,10 @@ pub enum UiRequest {
         #[serde(default)]
         primary: bool,
     },
+    /// What the window shows of agents right now: whether the agent panel
+    /// is out and what stands in it, and how many agents the lamp of the
+    /// sidebar says wait. Nothing an agent said.
+    AgentsShown {},
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -823,6 +832,21 @@ pub enum UiResponse {
     },
     Clipboard {
         text: Option<String>,
+    },
+    /// What the window shows of agents.
+    AgentsShown {
+        /// Whether the agent panel is out.
+        panel: bool,
+        /// The agent the panel shows, by the name it shows; `None` if it
+        /// shows none.
+        agent: Option<String>,
+        /// What the panel says that agent does: `working`, `waiting`,
+        /// `done` or `unknown`.
+        state: Option<String>,
+        /// How many turns the panel shows.
+        turns: u32,
+        /// How many agents the lamp of the sidebar says wait.
+        waiting: u32,
     },
 }
 

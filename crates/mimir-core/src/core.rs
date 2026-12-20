@@ -229,10 +229,22 @@ impl Core {
         // One guard for the whole run, made here and nowhere else: it
         // counts the wrong PINs of the run, and a second guard for the
         // same key would start that count anew.
-        let key = options
-            .hardware_key
-            .take()
-            .map(|key| Arc::new(Mutex::new(Guard::new(key))));
+        let key = options.hardware_key.take().map(|key| {
+            let mut guard = Guard::new(key);
+            // The window is told each time a PIN goes to the key, so
+            // that it can say "touch the key now" at the moment the
+            // key blinks, also the second time of a request that asks
+            // it twice. The guard works on a thread of its own and
+            // waits for nobody: the word is passed on from beside it.
+            let (events, runtime) = (events.clone(), tokio::runtime::Handle::current());
+            guard.tell_before_sending(Box::new(move || {
+                let events = events.clone();
+                runtime.spawn(async move {
+                    let _ = events.send(Event::KeyWaits {}).await;
+                });
+            }));
+            Arc::new(Mutex::new(guard))
+        });
         let state = State {
             key,
             back: envelopes.downgrade(),

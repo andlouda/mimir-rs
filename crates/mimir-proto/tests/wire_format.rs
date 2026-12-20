@@ -183,6 +183,8 @@ fn events() {
         as_json(&Event::Bell { pane: PaneId(1) }),
         json!({"type": "bell", "pane": 1})
     );
+    // That the hardware key waits for a touch says nothing but that.
+    assert_eq!(as_json(&Event::KeyWaits {}), json!({"type": "key_waits"}));
     assert_eq!(
         as_json(&Event::PaneExited {
             pane: PaneId(1),
@@ -408,6 +410,10 @@ fn the_test_interface_takes_requests_for_the_core_and_for_the_window() {
     assert_eq!(
         control(json!({"type": "read_clipboard", "primary": true})),
         ControlRequest::Ui(UiRequest::ReadClipboard { primary: true })
+    );
+    assert_eq!(
+        control(json!({"type": "agents_shown"})),
+        ControlRequest::Ui(UiRequest::AgentsShown {})
     );
     let unknown: Result<ControlRequest, _> = serde_json::from_value(json!({"type": "reboot"}));
     assert!(unknown.is_err());

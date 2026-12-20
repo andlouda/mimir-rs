@@ -258,6 +258,9 @@ pub struct Guard<A: Authenticator> {
     wrong: u32,
     /// The wrong PINs this guard sent in a row, since the last right one.
     in_a_row: u32,
+    /// Who is told that a PIN goes to the key now, if anybody. It is told
+    /// that and nothing else, and what it does decides nothing here.
+    before_sending: Option<Box<dyn FnMut() + Send>>,
 }
 
 impl<A: Authenticator> fmt::Debug for Guard<A> {
@@ -281,7 +284,16 @@ impl<A: Authenticator> Guard<A> {
             key,
             wrong: 0,
             in_a_row: 0,
+            before_sending: None,
         }
+    }
+
+    /// Has the guard say so each time a PIN really goes to the key, right
+    /// before it does: from then on the key waits to be touched. Nothing
+    /// is said for an attempt that is held. What is said carries nothing
+    /// of the PIN.
+    pub fn tell_before_sending(&mut self, tell: Box<dyn FnMut() + Send>) {
+        self.before_sending = Some(tell);
     }
 
     /// The tries that are left, read from the key now.
@@ -385,6 +397,11 @@ impl<A: Authenticator> Guard<A> {
         // to this attempt.
         if Self::asks_first(left) && !confirmed {
             return Attempt::Held(Held::Unconfirmed { left });
+        }
+        // Every check is passed: the PIN goes now, and the key will wait
+        // to be touched. Whoever listens is told that and nothing else.
+        if let Some(tell) = &mut self.before_sending {
+            tell();
         }
         // Safeguard 3: sent once. Whatever comes back, nothing is sent
         // again, and the PIN stays with the caller.

@@ -313,6 +313,23 @@ fn key_answers(page: &Entity<VaultPage>, cx: &mut VisualTestContext, status: Key
     set(page, cx, view);
 }
 
+/// Does what the owner does when the core says that a PIN goes to the
+/// key now: the key waits to be touched.
+fn key_waits(page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
+    page.update(cx, |page, cx| page.key_waits(cx));
+}
+
+/// What the page says about touching the key while a request is at it:
+/// which touch of how many, if there are several, and what to do.
+fn touch_says(
+    page: &Entity<VaultPage>,
+    cx: &mut VisualTestContext,
+) -> Option<(Option<String>, String)> {
+    page.read_with(cx, |page, _| {
+        page.touch_says().map(|line| (line.count, line.says))
+    })
+}
+
 /// The page asked this many times what the key says, and for nothing else.
 fn asked_the_key(times: usize) -> Vec<VaultPageEvent> {
     vec![VaultPageEvent::KeyStatusRequested; times]
@@ -3118,6 +3135,16 @@ fn the_texts_of_the_ways_say_what_happens_in_both_languages() {
             "Touch the key now.",
             "Berühre jetzt den Schlüssel.",
         ),
+        (
+            "vault.touch_soon",
+            "Touch the key as soon as it blinks.",
+            "Berühre den Schlüssel, sobald er blinkt.",
+        ),
+        (
+            "vault.touch_again",
+            "Touch the key once more: it blinks again.",
+            "Berühre den Schlüssel noch einmal: Er blinkt wieder.",
+        ),
     ];
     for (key, english, german) in actions {
         assert_eq!(mimir_ui::text(key, "en"), english, "{key}");
@@ -3646,6 +3673,199 @@ fn what_the_key_says_about_itself_is_no_answer_to_a_request(cx: &mut TestAppCont
     assert_eq!(state(&page, cx), "The vault is open.");
     assert!(!shown(cx, "vault-working"));
     assert_eq!(events.borrow().len(), 2);
+}
+
+// Which touch the key waits for, and what becomes of a PIN.
+
+/// Opens the form that adds a key on an open vault with a master password
+/// and sends it filled in.
+fn send_a_new_key(page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
+    click(cx, "vault-add-key");
+    key_answers(page, cx, READY);
+    type_into(cx, "vault-key-name", "Desk key");
+    type_into(cx, "vault-proof-master", MASTER);
+    type_into(cx, "vault-pin", PIN);
+    click(cx, "vault-add-this-key");
+}
+
+#[gpui::test]
+fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    // Nothing is at the key: the page says nothing about touching it, and
+    // a word of the core that belongs to no request of the page counts
+    // for none.
+    assert_eq!(touch_says(&page, cx), None);
+    key_waits(&page, cx);
+    assert_eq!(touch_says(&page, cx), None);
+
+    send_a_new_key(&page, cx);
+    assert!(matches!(
+        events.borrow().last(),
+        Some(VaultPageEvent::AddKeyRequested { .. })
+    ));
+    // The request has left, and the way in is checked first: the key does
+    // not blink yet, and the page does not say that it does.
+    let soon = "Touch the key as soon as it blinks.".to_owned();
+    assert_eq!(touch_says(&page, cx), Some((None, soon.clone())));
+    assert!(shown(cx, "vault-touch") && shown(cx, "vault-touch-steps"));
+    assert!(!shown(cx, "vault-touch-count"));
+
+    // The PIN goes to the key: the first of two touches.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx),
+        Some((
+            Some("Touch 1 of 2".to_owned()),
+            "Touch the key now.".to_owned()
+        ))
+    );
+    let first = bounds(cx, "vault-touch-count");
+    // It goes a second time: the page says so, where the first stood.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx),
+        Some((
+            Some("Touch 2 of 2".to_owned()),
+            "Touch the key once more: it blinks again.".to_owned()
+        ))
+    );
+    assert!(near(bounds(cx, "vault-touch-count").left(), first.left()));
+    // A word too many is not a third touch.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx)
+            .and_then(|(count, _)| count)
+            .as_deref(),
+        Some("Touch 2 of 2")
+    );
+    // Still nothing to press, and nothing typed.
+    assert!(!shown(cx, "vault-add-this-key"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+
+    // The key is added: nothing is said about touching it any more.
+    set(
+        &page,
+        cx,
+        open_with(vec![master_way(), desk_key()], Some(READY)),
+    );
+    assert_eq!(touch_says(&page, cx), None);
+    assert!(!shown(cx, "vault-touch"));
+    assert_eq!(
+        done(&page, cx).as_deref(),
+        Some("The hardware key is a way into the vault now.")
+    );
+
+    // The next request begins before its first touch, not after the last
+    // one of the request before.
+    send_a_new_key(&page, cx);
+    assert_eq!(touch_says(&page, cx), Some((None, soon.clone())));
+    key_waits(&page, cx);
+    // The key refuses: the count is gone with the request.
+    refuse(
+        &page,
+        cx,
+        VaultRefusal::KeyRefused {
+            why: KeyRefusal::NotTouched,
+            tries: Some(8),
+        },
+    );
+    assert_eq!(touch_says(&page, cx), None);
+    assert!(!shown(cx, "vault-touch"));
+}
+
+#[gpui::test]
+fn opening_with_a_key_says_when_to_touch_it_and_counts_nothing(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, _events) = open(cx, locked_with(ways, Some(READY)));
+    click(cx, "vault-way-open-1");
+    key_answers(&page, cx, READY);
+    type_into(cx, "vault-pin", PIN);
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(
+        touch_says(&page, cx),
+        Some((None, "Touch the key as soon as it blinks.".to_owned()))
+    );
+    key_waits(&page, cx);
+    // One touch needs no count and no steps.
+    assert_eq!(
+        touch_says(&page, cx),
+        Some((None, "Touch the key now.".to_owned()))
+    );
+    assert!(shown(cx, "vault-touch"));
+    assert!(!shown(cx, "vault-touch-count") && !shown(cx, "vault-touch-steps"));
+}
+
+#[gpui::test]
+fn the_field_of_a_pin_says_that_the_pin_is_kept_nowhere(cx: &mut TestAppContext) {
+    // Where a key is added.
+    let (page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    let (field, note) = (
+        bounds(cx, "vault-pin"),
+        bounds(cx, "vault-pin-kept-nowhere"),
+    );
+    assert!(above(field, note) && near(note.left(), field.left()));
+    // What is wrong with the field takes that place, as under any field.
+    type_into(cx, "vault-key-name", "Desk key");
+    type_into(cx, "vault-proof-master", MASTER);
+    click(cx, "vault-add-this-key");
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Type the PIN of the key first.")
+    );
+    assert!(!shown(cx, "vault-pin-kept-nowhere"));
+    type_into(cx, "vault-pin", "1");
+    assert!(shown(cx, "vault-pin-kept-nowhere"));
+}
+
+#[gpui::test]
+fn the_field_of_a_pin_says_so_where_a_key_opens_the_vault(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, _events) = open(cx, locked_with(ways, Some(READY)));
+    click(cx, "vault-way-open-1");
+    key_answers(&page, cx, READY);
+    let (field, note) = (
+        bounds(cx, "vault-pin"),
+        bounds(cx, "vault-pin-kept-nowhere"),
+    );
+    assert!(above(field, note) && near(note.left(), field.left()));
+}
+
+#[test]
+fn what_the_page_says_of_a_pin_is_what_mimir_does_with_it() {
+    let english = mimir_ui::text("vault.pin_kept_nowhere", "en");
+    assert_eq!(
+        english,
+        "Mimir hands the PIN to the key once and keeps it nowhere: no file, no log. \
+         This field is emptied as soon as the PIN is sent."
+    );
+    let german = mimir_ui::text("vault.pin_kept_nowhere", "de");
+    assert_eq!(
+        german,
+        "Mimir reicht die PIN einmal an den Schlüssel weiter und bewahrt sie nirgends auf: \
+         keine Datei, kein Protokoll. Dieses Feld wird geleert, sobald die PIN abgeschickt ist."
+    );
+    // No more is promised than is so: the library that talks to the key
+    // copies the PIN while it works and does not wipe those copies, so
+    // the page says nothing about the memory of the machine.
+    for text in [english, german] {
+        let lower = text.to_lowercase();
+        for word in ["memory", "wiped", "speicher", "gelöscht"] {
+            assert!(!lower.contains(word), "{text}");
+        }
+    }
+    // Which touch it is.
+    let count = |locale| {
+        mimir_ui::text("vault.touch_count", locale)
+            .replace("%{touch}", "2")
+            .replace("%{of}", "3")
+    };
+    assert_eq!(count("en"), "Touch 2 of 3");
+    assert_eq!(count("de"), "Berührung 2 von 3");
 }
 
 // Opening with a hardware key.
@@ -4316,13 +4536,9 @@ fn adding_a_hardware_key_takes_a_name_a_proof_and_the_pin_and_says_that_it_asks_
     assert_eq!(events.borrow().len(), 2);
     // Every field is empty as soon as the request has left.
     assert_eq!(typed_all(&page, cx), Typed::default());
-    // The page says to touch the key, and that it asks twice. There is
-    // nothing to press a second time.
+    // The page says what goes on at the key where the action stood. There
+    // is nothing to press a second time.
     assert!(shown(cx, "vault-touch") && !shown(cx, "vault-add-this-key"));
-    assert_eq!(
-        mimir_ui::text("vault.touch_twice", "en"),
-        "Touch the key now, and once more when it asks again."
-    );
     cx.simulate_keystrokes("enter");
     assert_eq!(events.borrow().len(), 2);
     // Nothing was added by the page itself.
@@ -5455,7 +5671,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 62] = [
+const NAMED: [&str; 66] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5512,6 +5728,10 @@ const NAMED: [&str; 62] = [
     "vault-yes",
     "vault-two-touches",
     "vault-touch",
+    "vault-touch-steps",
+    "vault-touch-count",
+    "vault-pin-kept-nowhere",
+    "vault-proof-pin-kept-nowhere",
     "vault-remove-question",
     "vault-delete-loses",
     "vault-delete-name",

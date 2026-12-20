@@ -5,6 +5,8 @@
 use gpui::{px, size, App, Window};
 use mimir_proto::{ControlResponse, ErrorCode, Response, UiRequest, UiResponse};
 
+use crate::agent_panel::PanelState;
+use crate::sidebar::waiting_count;
 use crate::workspace::Workspace;
 
 /// The largest width or height a test may give the window, in pixels.
@@ -72,6 +74,28 @@ pub fn answer(
                 rows: terminal.screen_lines() as u16,
                 display_offset: terminal.display_offset() as u32,
                 history: terminal.history_size() as u32,
+            })
+        }
+        UiRequest::AgentsShown {} => {
+            // How much the panel shows, never what: the words of an agent
+            // are not for this interface.
+            let panel = workspace.agent_panel_shown();
+            let content = workspace.agent_panel().read(cx).content();
+            let state = content.map(|content| match content.state {
+                PanelState::Working => "working",
+                PanelState::Waiting => "waiting",
+                PanelState::Done => "done",
+                PanelState::Unknown => "unknown",
+            });
+            let waiting = waiting_count(workspace.sidebar().read(cx).overview());
+            ControlResponse::Ui(UiResponse::AgentsShown {
+                panel,
+                agent: content.map(|content| content.agent.clone()),
+                state: state.map(str::to_owned),
+                turns: content.map_or(0, |content| {
+                    u32::try_from(content.turns.len()).unwrap_or(u32::MAX)
+                }),
+                waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
             })
         }
         UiRequest::ReadClipboard { primary } => {

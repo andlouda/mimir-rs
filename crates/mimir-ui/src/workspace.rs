@@ -267,11 +267,22 @@ enum Drag {
         target: Option<(PaneId, Edge)>,
     },
     /// The edge between the sidebar and the panes follows the pointer.
+    ///
+    /// Everything the drag needs is taken once, when the pointer takes
+    /// hold, and kept here. A move computes the width from the pointer and
+    /// these numbers alone: the room of the panes is as old as the last
+    /// painted frame, and a pointer reports more often than a frame is
+    /// painted, so a width that the drag itself has just changed must
+    /// never be combined with it.
     Sidebar {
-        /// How far the pointer is right of the edge.
-        grab: f32,
+        /// Where the pointer was when it took hold, from the left of the
+        /// window.
+        pressed: f32,
         /// How wide the sidebar was when the pointer took hold of its edge.
         start: f32,
+        /// The widest the sidebar may get in this drag: half of what it
+        /// and the panes had together.
+        most: f32,
     },
 }
 
@@ -352,6 +363,12 @@ pub struct Workspace {
     note: Option<String>,
     /// The room all panes share, as painted in the last frame. Where each
     /// pane, header and border is follows from it and the tree.
+    ///
+    /// It is as old as the last painted frame. A handler that changes what
+    /// the room depends on (the width of the sidebar, of the agent panel)
+    /// must not compute from it again before the next frame: a pointer
+    /// reports more often than a frame is painted. A drag takes what it
+    /// needs once, when the pointer takes hold (see [`Drag::Sidebar`]).
     room: Option<Bounds<Pixels>>,
     drag: Option<Drag>,
     /// Whether new panes get a tmux session. Falls back to `None` for the
@@ -1090,6 +1107,14 @@ impl Workspace {
                 drop(self.client.send(Request::ClosePane { pane }));
             }
             Event::PaneClosed { pane } => self.remove_pane(pane, window, cx),
+            // A PIN goes to the hardware key: the page that sent it says
+            // which touch the key waits for. Without that page there is
+            // nobody to tell.
+            Event::KeyWaits {} => {
+                if let Some((page, _)) = &self.vault {
+                    page.update(cx, |page, cx| page.key_waits(cx));
+                }
+            }
         }
     }
 
@@ -3287,24 +3312,22 @@ impl Workspace {
         let Some(room) = self.room.filter(|_| self.sidebar_shown) else {
             return;
         };
+        // The room and the width belong to the same frame here: the
+        // press was aimed at what that frame showed.
+        let start = self.sidebar.read(cx).width();
+        let shared = start + f32::from(room.size.width);
         self.drag = Some(Drag::Sidebar {
-            grab: f32::from(position.x - room.left()),
-            start: self.sidebar.read(cx).width(),
+            pressed: f32::from(position.x),
+            start,
+            most: (shared / 2.).max(theme::SIDEBAR_MIN_WIDTH),
         });
         cx.notify();
     }
 
-    /// Puts the edge of the sidebar as near to `edge`, a distance from the
-    /// left of the window, as its limits allow: wide enough to show
-    /// something, and no wider than half the window.
-    fn set_sidebar_width(&mut self, edge: f32, cx: &mut Context<Self>) {
-        let Some(room) = self.room else {
-            return;
-        };
-        let now = self.sidebar.read(cx).width();
-        let window = now + f32::from(room.size.width);
-        let most = (window / 2.).max(theme::SIDEBAR_MIN_WIDTH);
-        let width = edge.clamp(theme::SIDEBAR_MIN_WIDTH, most);
+    /// Makes the sidebar as near to `width` wide as its limits allow: wide
+    /// enough to show something, and no wider than `most`.
+    fn set_sidebar_width(&mut self, width: f32, most: f32, cx: &mut Context<Self>) {
+        let width = width.clamp(theme::SIDEBAR_MIN_WIDTH, most);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_width(width, cx));
         cx.notify();
@@ -3419,13 +3442,15 @@ impl Workspace {
                 }
                 cx.notify();
             }
-            Drag::Sidebar { grab, .. } => {
-                // The room of the panes begins where the sidebar ends.
-                let Some(room) = self.room else {
-                    return;
-                };
-                let window_left = f32::from(room.left()) - self.sidebar.read(cx).width();
-                self.set_sidebar_width(f32::from(position.x) - grab - window_left, cx);
+            Drag::Sidebar {
+                pressed,
+                start,
+                most,
+            } => {
+                // The edge has moved as far as the pointer has since it
+                // took hold. Nothing here is read from the last frame.
+                let moved = f32::from(position.x) - pressed;
+                self.set_sidebar_width(start + moved, most, cx);
             }
             Drag::Pane {
                 pane,

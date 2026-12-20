@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{
     point, px, Bounds, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext,
 };
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply, Role,
@@ -76,6 +76,9 @@ struct FakeCore {
     ending_fails: RefCell<Option<String>>,
     /// Whether the answer to a pane on a host never comes.
     host_pane_hangs: Cell<bool>,
+    /// Whether the answer to a new hardware key never comes: the key
+    /// waits to be touched, and nobody touches it.
+    key_hangs: Cell<bool>,
     /// How the vault of the core stands; one nobody said anything about is
     /// locked.
     vault: Cell<Option<VaultStatus>>,
@@ -166,6 +169,10 @@ impl CoreClient for FakeCore {
             return Box::pin(std::future::pending());
         }
         if matches!(request, Request::OpenSshPane { .. }) && self.host_pane_hangs.get() {
+            self.requests.borrow_mut().push(request);
+            return Box::pin(std::future::pending());
+        }
+        if matches!(request, Request::AddVaultKey { .. }) && self.key_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
         }
@@ -563,6 +570,25 @@ impl Setup<'_> {
     fn drag_to(&mut self, position: Point<Pixels>) {
         self.cx
             .simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+    }
+
+    /// Moves the pointer with the left button held through these places
+    /// without a frame being painted between them. A pointer reports
+    /// faster than a window repaints, most of all on a slow machine; the
+    /// test window repaints after every single event otherwise.
+    fn drag_through_within_a_frame(&mut self, positions: &[Point<Pixels>]) {
+        self.cx.update(|window, cx| {
+            for position in positions {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: *position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    }),
+                    cx,
+                );
+            }
+        });
     }
 
     fn release(&mut self, position: Point<Pixels>) {
@@ -1140,6 +1166,33 @@ fn dragging_a_divider_gives_one_pane_room_from_the_other(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_divider_follows_a_pointer_that_reports_faster_than_the_window_paints(cx: &mut TestAppContext) {
+    // The same as for the edge of the sidebar: several reports of the
+    // pointer between two frames must not add up to more than the way the
+    // pointer went.
+    let mut setup = open_two(cx);
+    let left = setup.pane_bounds(1);
+    let grip = point(left.right() - px(2.), left.center().y);
+    let at = |x: f32| point(grip.x + px(x), grip.y);
+
+    setup.press(grip);
+    setup.drag_through_within_a_frame(&[at(30.), at(60.), at(100.)]);
+    assert!(
+        near(setup.pane_bounds(1).right(), left.right() + px(100.)),
+        "{:?} after three steps to the right from {:?}",
+        setup.pane_bounds(1).right(),
+        left.right()
+    );
+    setup.drag_through_within_a_frame(&[at(50.), at(0.), at(-40.), at(-80.)]);
+    assert!(
+        near(setup.pane_bounds(1).right(), left.right() - px(80.)),
+        "{:?} after four steps to the left",
+        setup.pane_bounds(1).right()
+    );
+    setup.release(at(-80.));
+}
+
+#[gpui::test]
 fn a_divider_between_stacked_panes_moves_up_and_down(cx: &mut TestAppContext) {
     let mut setup = open_one_beside_two(cx);
     let upper = setup.pane_bounds(2);
@@ -1677,6 +1730,55 @@ fn the_edge_of_the_sidebar_follows_the_pointer(cx: &mut TestAppContext) {
             bytes: b"x".to_vec()
         }]
     );
+}
+
+#[gpui::test]
+fn the_edge_of_the_sidebar_follows_a_pointer_that_reports_faster_than_the_window_paints(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    let start = sidebar_width(&mut setup);
+    let edge = sidebar_edge(&mut setup);
+    let window = setup.pane_bounds(1).right();
+    let at = |x: f32| point(edge.x + px(x), edge.y);
+
+    // Three reports between two frames, each a step further right: the
+    // edge is where the last one put it, not a step further for each.
+    setup.press(edge);
+    setup.drag_through_within_a_frame(&[at(20.), at(40.), at(60.)]);
+    assert!(
+        near(sidebar_width(&mut setup), start + px(60.)),
+        "{:?} after three steps to the right from {start:?}",
+        sidebar_width(&mut setup)
+    );
+
+    // Back past where it began, the same way.
+    setup.drag_through_within_a_frame(&[at(30.), at(0.), at(-20.), at(-40.)]);
+    assert!(
+        near(sidebar_width(&mut setup), start - px(40.)),
+        "{:?} after four steps to the left",
+        sidebar_width(&mut setup)
+    );
+
+    // The limits hold within a frame as well: half the window at most,
+    // and the least width, each reached in several reports.
+    let far = |x: Pixels| point(x, edge.y);
+    setup.drag_through_within_a_frame(&[
+        far(window * 0.4),
+        far(window * 0.7),
+        far(window - px(5.)),
+    ]);
+    assert!(
+        near(sidebar_width(&mut setup), window / 2.),
+        "{:?} at the widest, of a window of {window:?}",
+        sidebar_width(&mut setup)
+    );
+    setup.drag_through_within_a_frame(&[far(window * 0.3), far(px(40.)), far(px(3.))]);
+    assert_eq!(
+        sidebar_width(&mut setup),
+        px(mimir_ui::theme::SIDEBAR_MIN_WIDTH)
+    );
+    setup.release(far(px(3.)));
 }
 
 #[gpui::test]
@@ -3827,6 +3929,70 @@ fn a_hardware_key_is_added_with_a_proof_and_the_new_way_is_listed(cx: &mut TestA
     assert!(!painted(&mut setup, "vault-form-add-key"));
     assert!(painted(&mut setup, "vault-done"));
     assert_eq!(vault_problem(&mut setup), None);
+}
+
+/// Which touch of how many the page "Vault" says the key waits for, and
+/// what it says to do; `None` if it says nothing about touching a key.
+fn vault_touch(setup: &mut Setup) -> Option<(Option<String>, String)> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .vault_page()
+            .and_then(|page| page.read(cx).touch_says())
+            .map(|line| (line.count, line.says))
+    })
+}
+
+#[gpui::test]
+fn the_page_vault_says_which_touch_the_key_waits_for_when_the_core_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_vault_with(cx, VaultStatus::Unlocked, vec![master_way()]);
+    press(&mut setup, "vault-add-key");
+    // Nothing is at the key: a word of the core about it changes nothing.
+    setup.event(Event::KeyWaits {});
+    assert_eq!(vault_touch(&mut setup), None);
+
+    // The key is asked, and nobody touches it yet.
+    setup.core.key_hangs.set(true);
+    type_into_vault_field(&mut setup, "vault-key-name", "Desk key");
+    type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
+    type_into_vault_field(&mut setup, "vault-pin", PIN);
+    press(&mut setup, "vault-add-this-key");
+    assert_eq!(
+        vault_touch(&mut setup),
+        Some((None, "Touch the key as soon as it blinks.".to_owned()))
+    );
+    assert!(painted(&mut setup, "vault-touch") && !painted(&mut setup, "vault-touch-count"));
+
+    // The core says each time a PIN goes to the key; the page counts.
+    setup.event(Event::KeyWaits {});
+    assert_eq!(
+        vault_touch(&mut setup)
+            .and_then(|(count, _)| count)
+            .as_deref(),
+        Some("Touch 1 of 2")
+    );
+    setup.event(Event::KeyWaits {});
+    assert_eq!(
+        vault_touch(&mut setup),
+        Some((
+            Some("Touch 2 of 2".to_owned()),
+            "Touch the key once more: it blinks again.".to_owned()
+        ))
+    );
+    assert!(painted(&mut setup, "vault-touch-count"));
+    // Nothing of it is for the program in a pane.
+    assert!(setup
+        .core
+        .take()
+        .iter()
+        .all(|request| !matches!(request, Request::Input { .. })));
+
+    // The page is left: the word of the core goes nowhere and harms
+    // nothing.
+    setup.cx.simulate_keystrokes("escape");
+    setup.event(Event::KeyWaits {});
+    assert_eq!(vault_touch(&mut setup), None);
 }
 
 #[gpui::test]

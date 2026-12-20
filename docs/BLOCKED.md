@@ -210,3 +210,31 @@ Soll Weg 2 bei `russh` bleiben, oder darf die Anmeldung mit gespeichertem Passwo
 ### Bis zur Antwort
 
 Gebaut wird, was beide Wege brauchen: die Schnittstelle für Geheimnisse mit ihren Quellen und das Speichern und Löschen eines Geheimnisses am Profil. Der Anmeldeweg selbst wartet. Meine Empfehlung nach "Sicherheit und Stabilität zuerst": der Passwort-Helfer.
+
+
+## Hardware-Schlüssel: Öffnen mit PIN und Berührung, oder nur mit Berührung
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** Tresor, Zugang "Hardware-Schlüssel".
+
+Der Nutzer nach dem ersten Eintragen seines YubiKey: "ich moechte in Mimir eig nicht den PIN of the new key hardware key eingeben oder ist das nur einmalig zum anmelden? ich haette da gerne was interaktives wo sagt es wirdn icht gespeichert".
+
+Stand: Mimir verlangt die PIN beim Hinzufügen und bei jedem Öffnen mit dem Schlüssel, und bewahrt sie nie auf. Ein USB-Schlüssel hat keine Tasten: Irgendein Programm auf dem Rechner muss die PIN an ihn weiterreichen (ein Browser tut dasselbe); Linux hat dafür keinen Dialog des Systems.
+
+Drei Wege:
+1. Wie gebaut: PIN und Berührung bei jedem Öffnen. Zwei Faktoren (haben und wissen); ein gestohlener Schlüssel samt Tresordateien öffnet nichts.
+2. PIN nur beim Hinzufügen, zum Öffnen genügt die Berührung. Bequemer; wer Schlüssel und Tresordateien hat, öffnet den Tresor.
+3. Der Browser fragt die PIN (WebAuthn mit PRF), Mimir sieht sie nie. Hängt an der Probe für Browser und Handy, die ohnehin geplant ist.
+
+**Entscheidung bis zur Antwort:** Weg 1 bleibt ("Sicherheit und Stabilität zuerst"). Gebaut wurde, was der Nutzer ausdrücklich wollte: Unter dem Feld steht, dass die PIN nicht gespeichert wird.
+
+**Frage an den Nutzer:** Weg 1 behalten, Weg 2 je Schlüssel wählbar machen, oder auf Weg 3 warten?
+
+## Schriftgröße als Einstellung
+
+**Datum:** 20. Dezember 2026
+**Betrifft:** Einstellungen, ganze Oberfläche.
+
+Der Nutzer: "Zudem haette ich gerne, dass man die groesse in den settings einstellen kann. Halt, dass die schrift etwas groesser ist". Ob er nur die Sidebar meint oder die ganze Oberfläche, ist offen.
+
+**Entscheidung:** eine Einstellung für die Schriftgröße der ganzen Oberfläche samt Terminal (die Spezifikation legt fest, dass Terminal und Rahmen eine Größe teilen), aus der Zeilenhöhen und Abstände folgen. Heute sind alle Maße feste Pixel (527 Stellen); der Umbau ist ein eigener Schritt, nachdem die beiden laufenden Agenten übernommen sind, damit sich die Änderungen nicht überkreuzen.

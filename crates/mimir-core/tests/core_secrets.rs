@@ -339,7 +339,10 @@ use std::time::Instant;
 
 use mimir_core::hardware_key::{Authenticator, KeyError, ASK_BELOW, RESERVE};
 use mimir_core::secrets::{Secret, RELYING_PARTY};
-use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
+use mimir_proto::{
+    Event, KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind,
+};
+use tokio::sync::mpsc;
 
 const NEW_MASTER: &str = "not-another-real-master-password";
 const NOT_THE_MASTER: &str = "not-the-master-password";
@@ -611,6 +614,38 @@ fn start_with_key(directory: &Path, key: &StandIn) -> Core {
     core
 }
 
+/// The same, with the events of the core in the hands of the test.
+fn start_with_key_and_events(directory: &Path, key: &StandIn) -> (Core, mpsc::Receiver<Event>) {
+    Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(directory.join("data")),
+        vault: Some(directory.join("vault")),
+        hardware_key: Some(Box::new(key.clone())),
+        ..CoreOptions::default()
+    })
+}
+
+/// How often the core said that the key waits for a touch, since the
+/// last time this was asked. It says so from beside the request, so the
+/// last word may come a moment after the answer.
+async fn touches_asked_for(events: &mut mpsc::Receiver<Event>, expected: usize) -> usize {
+    let mut seen = 0;
+    while seen < expected {
+        match timeout(Duration::from_secs(5), events.recv()).await {
+            Ok(Some(Event::KeyWaits {})) => seen += 1,
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return seen,
+        }
+    }
+    // And no word too many.
+    while let Ok(Some(event)) = timeout(Duration::from_millis(200), events.recv()).await {
+        if event == (Event::KeyWaits {}) {
+            seen += 1;
+        }
+    }
+    seen
+}
+
 fn by_master() -> VaultProof {
     VaultProof::Master {
         master: text(MASTER),
@@ -880,6 +915,53 @@ async fn a_hardware_key_becomes_a_way_in_and_opens_the_vault_alone() {
     }
     assert_eq!(key.pins().len(), sent);
     assert_eq!(vault(&core).await.0, VaultStatus::Locked);
+    timeout(PATIENCE, core.stop()).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_core_says_that_the_key_waits_for_a_touch_each_time_a_pin_goes_to_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let key = StandIn::new(7);
+    let (core, mut events) = start_with_key_and_events(directory.path(), &key);
+
+    // Setting the vault up and reading what the key says touch no key.
+    assert_eq!(ask(&core, set_up()).await, Response::Done);
+    key_status(&core).await;
+    assert_eq!(touches_asked_for(&mut events, 0).await, 0);
+
+    // Adding a key asks it twice, and the core says so twice: once for
+    // the credential, once for the key's part of the vault key.
+    let way = add_the_key(&core).await;
+    assert_eq!(touches_asked_for(&mut events, 2).await, 2);
+    assert_eq!(key.pins().len(), 2);
+
+    // Opening with the key asks it once.
+    lock(&core).await;
+    let opened = ask(&core, unlock_with(&way, PIN, false)).await;
+    assert!(
+        matches!(
+            opened,
+            Response::Vault {
+                status: VaultStatus::Unlocked,
+                ..
+            }
+        ),
+        "{opened:?}"
+    );
+    assert_eq!(touches_asked_for(&mut events, 1).await, 1);
+
+    // A PIN that the guard holds reaches no key: nobody is told to touch.
+    lock(&core).await;
+    let held = ask(&core, unlock_with(&way, "123", false)).await;
+    assert!(matches!(held, Response::KeyHeld { .. }), "{held:?}");
+    assert_eq!(touches_asked_for(&mut events, 0).await, 0);
+    assert_eq!(key.pins().len(), 3);
+
+    // A wrong PIN went to the key, and the key may have blinked for it.
+    let wrong = ask(&core, unlock_with(&way, WRONG_PIN, false)).await;
+    assert!(matches!(wrong, Response::KeyRefused { .. }), "{wrong:?}");
+    assert_eq!(touches_asked_for(&mut events, 1).await, 1);
+
     timeout(PATIENCE, core.stop()).await.unwrap();
 }
 

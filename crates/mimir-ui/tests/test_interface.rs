@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use gpui::{px, size, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use mimir_proto::{
-    ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest, UiResponse,
+    AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn,
+    ControlResponse, ErrorCode, Event, PaneAgent, PaneId, Request, Response, Said, UiRequest,
+    UiResponse,
 };
 use mimir_ui::client::CoreClient;
 use mimir_ui::test_interface::answer;
@@ -19,6 +21,41 @@ impl CoreClient for AgreeingCore {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
         let response = match request {
             Request::OpenPane { .. } => Response::PaneOpened { pane: PaneId(1) },
+            // In pane 1 an agent waits for the user, with two turns said.
+            Request::Agents {} => Response::Agents {
+                agents: vec![PaneAgent {
+                    pane: PaneId(1),
+                    kind: AgentKind::ClaudeCode,
+                    directory: None,
+                    state: AgentState::Waiting,
+                }],
+            },
+            Request::Agent { .. } => Response::Agent {
+                agent: Some(AgentReport {
+                    kind: AgentKind::ClaudeCode,
+                    directory: None,
+                    session: Some(AgentSession {
+                        stamp: AgentStamp {
+                            file: "a.jsonl".to_owned(),
+                            size: 1,
+                            modified_ms: 1,
+                        },
+                        state: AgentState::Waiting,
+                        turns: ["a made-up prompt", "a made-up answer"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, said)| AgentTurn {
+                                from_user: index == 0,
+                                time_ms: None,
+                                parts: vec![AgentPart::Text {
+                                    text: Said::new(said.to_owned()),
+                                }],
+                            })
+                            .collect(),
+                        damaged: 0,
+                    }),
+                }),
+            },
             _ => Response::Done,
         };
         Box::pin(std::future::ready(response))
@@ -210,4 +247,48 @@ fn a_window_size_out_of_range_is_refused(cx: &mut TestAppContext) {
             "{width}x{height}: {response:?}"
         );
     }
+}
+
+#[gpui::test]
+fn the_window_tells_what_it_shows_of_agents_and_nothing_they_said(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    let shown = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| match ask(
+        workspace,
+        cx,
+        UiRequest::AgentsShown {},
+    ) {
+        ControlResponse::Ui(UiResponse::AgentsShown {
+            panel,
+            agent,
+            state,
+            turns,
+            waiting,
+        }) => (panel, agent, state, turns, waiting),
+        other => panic!("{other:?}"),
+    };
+
+    // The panel is put away: nothing stands in it. The lamp of the sidebar
+    // counts all the same, once the core has said what the agents do.
+    cx.executor()
+        .advance_clock(workspace::AGENTS_EVERY + std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), (false, None, None, 0, 1));
+
+    // Brought out, it shows the agent of the pane with the keyboard.
+    cx.simulate_keystrokes("ctrl-shift-p");
+    cx.run_until_parked();
+    assert_eq!(
+        shown(&workspace, cx),
+        (
+            true,
+            Some("Claude Code".to_owned()),
+            Some("waiting".to_owned()),
+            2,
+            1
+        )
+    );
+
+    // The answer names how much the panel shows, never what.
+    let printed = format!("{:?}", ask(&workspace, cx, UiRequest::AgentsShown {}));
+    assert!(!printed.contains("made-up"), "{printed}");
 }

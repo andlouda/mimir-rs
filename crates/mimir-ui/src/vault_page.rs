@@ -267,7 +267,7 @@ use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
-    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, WAITING,
 };
 
 actions!(
@@ -343,6 +343,11 @@ const PROBLEM_BAR: f32 = 2.;
 /// around it.
 const TRIES_SIZE: f32 = 2. * TEXT_SIZE;
 const TRIES_LINE: f32 = 2. * TEXT_LINE;
+/// A step of a request that asks the key more than once: a short bar for
+/// each touch, wide enough to be counted at a glance.
+const TOUCH_STEP_WIDTH: f32 = 18.;
+const TOUCH_STEP_HEIGHT: f32 = 4.;
+const TOUCH_STEP_GAP: f32 = 3.;
 /// How far an arrow key scrolls.
 const SCROLL_STEP: f32 = 3. * ROW_HEIGHT;
 
@@ -1040,6 +1045,10 @@ pub struct VaultPage {
     /// sent follows from the open form, or else from the state of the
     /// vault.
     sent: bool,
+    /// How often the core said that a PIN went to the key since the
+    /// request that is on its way left: each time the key waits to be
+    /// touched. It says which touch the page asks for, and nothing else.
+    touches: u8,
     asked: Option<Asked>,
     /// The focus handles of the stops that are no fields.
     handles: HashMap<Stop, FocusHandle>,
@@ -1098,6 +1107,7 @@ impl VaultPage {
             said: None,
             problem_placed: false,
             sent: false,
+            touches: 0,
             asked: None,
             handles: HashMap::new(),
             order: Vec::new(),
@@ -1274,6 +1284,46 @@ impl VaultPage {
     pub fn problem(&self, cx: &App) -> Option<String> {
         self.current_problem(cx)
             .map(|problem| self.problem_text(problem))
+    }
+
+    /// The core says that a PIN goes to the hardware key now: the key
+    /// blinks and waits to be touched. The page counts these words for the
+    /// request it sent, so that it can say which touch this is. A word
+    /// that belongs to no request of the page counts for none.
+    pub fn key_waits(&mut self, cx: &mut Context<Self>) {
+        if !self.sent {
+            return;
+        }
+        self.touches = self.touches.saturating_add(1);
+        cx.notify();
+    }
+
+    /// What the page says about touching the key while a request of an
+    /// open form is at it; `None` while none is, and for a request that
+    /// no key is asked for.
+    pub fn touch_says(&self) -> Option<TouchLine> {
+        let needed = self.touches_needed().filter(|_| self.sent)?;
+        Some(TouchLine::of(self.touches.min(needed), needed))
+    }
+
+    /// How often the key is touched for the request of the open form:
+    /// once for a proof and once to open the vault, twice to become a way
+    /// in. `None` for a form that asks no key.
+    fn touches_needed(&self) -> Option<u8> {
+        let proof = u8::from(self.proof_by() == Some(ProofBy::Key));
+        match self.shown_form()? {
+            Form::KeyUnlock { .. } => Some(1),
+            Form::AddKey => Some(2 + proof),
+            Form::RemoveWay { .. } | Form::DeleteVault => (proof == 1).then_some(1),
+            Form::ChangePassword => None,
+        }
+    }
+
+    /// What stands where the action of a form stood while its request is
+    /// at the key.
+    fn touch_going_on(&self) -> Div {
+        let needed = self.touches_needed().unwrap_or(1);
+        touch_row(self.touches.min(needed), needed)
     }
 
     /// What the page says was done last, if it still says so.
@@ -1867,6 +1917,7 @@ impl VaultPage {
                 self.said = None;
                 self.done = None;
                 self.sent = true;
+                self.touches = 0;
                 cx.emit(VaultPageEvent::SetUpRequested(master));
                 // The action makes room for what goes on: the keyboard is
                 // not left on it.
@@ -1890,6 +1941,7 @@ impl VaultPage {
             self.said = None;
             self.done = None;
             self.sent = true;
+            self.touches = 0;
             cx.emit(VaultPageEvent::UnlockRequested(master));
         }
         // Either way the next thing is typed: after a master password that
@@ -2057,6 +2109,8 @@ impl VaultPage {
         self.said = None;
         self.done = None;
         self.sent = true;
+        // The key has not been handed anything for this request yet.
+        self.touches = 0;
         cx.emit(event);
         // The action makes room for what goes on: the keyboard is not left
         // on it.
@@ -3098,7 +3152,7 @@ impl VaultPage {
                         blocks,
                         Stop::ProofPin,
                         t!("vault.proof_pin").into_owned(),
-                        None,
+                        Some(pin_kept_nowhere("vault-proof-pin-kept-nowhere")),
                         problem,
                         PAD_SMALL,
                     );
@@ -3173,7 +3227,7 @@ impl VaultPage {
                 blocks,
                 Stop::Pin,
                 t!("vault.pin").into_owned(),
-                None,
+                Some(pin_kept_nowhere("vault-pin-kept-nowhere")),
                 problem,
                 PAD_SMALL,
             );
@@ -3188,7 +3242,7 @@ impl VaultPage {
         });
         let ends = Ends {
             send,
-            going_on: going_on("vault-touch", t!("vault.touch").into_owned()),
+            going_on: self.touch_going_on(),
             leave: Self::cancel_button(),
             above: None,
             marked: false,
@@ -3233,7 +3287,7 @@ impl VaultPage {
                 blocks,
                 Stop::Pin,
                 t!("vault.pin_new").into_owned(),
-                None,
+                Some(pin_kept_nowhere("vault-pin-kept-nowhere")),
                 problem,
                 PAD_SMALL,
             );
@@ -3248,7 +3302,7 @@ impl VaultPage {
         });
         let ends = Ends {
             send,
-            going_on: going_on("vault-touch", t!("vault.touch_twice").into_owned()),
+            going_on: self.touch_going_on(),
             leave: Self::cancel_button(),
             above: None,
             marked: false,
@@ -3300,7 +3354,7 @@ impl VaultPage {
             tone: Tone::Plain,
         });
         let going_on = if by_key {
-            going_on("vault-touch", t!("vault.touch").into_owned())
+            self.touch_going_on()
         } else {
             going_on("vault-working", t!("vault.removing").into_owned())
         };
@@ -3441,7 +3495,7 @@ impl VaultPage {
                 .child(t!("vault.delete_not_yet").into_owned())
         });
         let going_on = if self.proof_by() == Some(ProofBy::Key) {
-            going_on("vault-touch", t!("vault.touch").into_owned())
+            self.touch_going_on()
         } else {
             going_on("vault-working", t!("vault.deleting").into_owned())
         };
@@ -4193,6 +4247,120 @@ fn going_on(selector: &'static str, text: String) -> Div {
         .text_color(rgb(TEXT))
         .child(div().flex_none().child(AgentState::Working.mark()))
         .child(div().min_w_0().child(text))
+}
+
+/// What the page says about touching the key while a request is at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TouchLine {
+    /// Which touch of how many, where a request needs more than one and
+    /// the key waits for one of them.
+    pub count: Option<String>,
+    /// What to do.
+    pub says: String,
+}
+
+impl TouchLine {
+    /// The line for touch `touch` of `of`; `touch` is 0 until the core
+    /// has said that a PIN went to the key.
+    fn of(touch: u8, of: u8) -> Self {
+        let count = (of > 1 && touch > 0).then(|| {
+            t!(
+                "vault.touch_count",
+                touch = touch.to_string(),
+                of = of.to_string()
+            )
+            .into_owned()
+        });
+        let says = match touch {
+            0 => t!("vault.touch_soon"),
+            1 => t!("vault.touch"),
+            _ => t!("vault.touch_again"),
+        };
+        Self {
+            count,
+            says: says.into_owned(),
+        }
+    }
+}
+
+/// What stands where the action of a form stood while its request is at
+/// the hardware key: which touch the key waits for, and what to do.
+///
+/// The key blinks at the moment the page changes this row, and the eye is
+/// on the key then. So the row changes in more than its words: a request
+/// with several touches has a step for each, the one the key waits for
+/// in the colour of what waits for the user, and its count stands heavy
+/// before the sentence. Until the key waits for anything, the row is as
+/// quiet as any other that says "working".
+fn touch_row(touch: u8, of: u8) -> Div {
+    let line = TouchLine::of(touch, of);
+    let waits = touch > 0;
+    let state = if waits {
+        AgentState::Waiting
+    } else {
+        AgentState::Working
+    };
+    let steps = (of > 1).then(|| {
+        let step = |number: u8| {
+            let colour = if number < touch {
+                // Done: as bright as text, and no longer asking.
+                TEXT_MUTED
+            } else if number == touch {
+                WAITING
+            } else {
+                LINE
+            };
+            div()
+                .flex_none()
+                .w(px(TOUCH_STEP_WIDTH))
+                .h(px(TOUCH_STEP_HEIGHT))
+                .rounded(px(TOUCH_STEP_HEIGHT / 2.))
+                .bg(rgb(colour))
+        };
+        div()
+            .debug_selector(|| "vault-touch-steps".into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(TOUCH_STEP_GAP))
+            .children((1..=of).map(step))
+    });
+    let count = line.count.map(|count| {
+        div()
+            .debug_selector(|| "vault-touch-count".into())
+            .flex_none()
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(WAITING))
+            .child(count)
+    });
+    div()
+        .debug_selector(|| "vault-touch".into())
+        .min_h(px(ROW_HEIGHT))
+        .min_w_0()
+        .px(px(PAD + OUTLINE))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(PAD_SMALL))
+        .text_color(rgb(TEXT))
+        .child(
+            div()
+                .flex_none()
+                .text_color(rgb(state.text()))
+                .child(state.mark()),
+        )
+        .children(steps)
+        .children(count)
+        .child(div().min_w_0().child(line.says))
+}
+
+/// Under a field for the PIN of a key: what becomes of what is typed
+/// there. It says what Mimir does and no more.
+fn pin_kept_nowhere(selector: &'static str) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .py(px(ROW_INSET))
+        .child(t!("vault.pin_kept_nowhere").into_owned())
 }
 
 /// The names of the columns, above the list. They stand in cells like
