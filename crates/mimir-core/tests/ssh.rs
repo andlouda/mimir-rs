@@ -75,8 +75,24 @@ impl Server {
         Self::start_with("/usr/local/bin:/usr/bin:/bin")
     }
 
+    /// Starts a server that allows only this many sessions on one
+    /// connection, as a hardened host does.
+    fn start_allowing(sessions: u32) -> Option<Self> {
+        let server = Self::start_configured(
+            "/usr/local/bin:/usr/bin:/bin",
+            &format!("MaxSessions {sessions}\n"),
+        )?;
+        server.know_host_key();
+        Some(server)
+    }
+
     /// Starts the server with this as the `PATH` of its sessions.
     fn start_with(path: &str) -> Option<Self> {
+        Self::start_configured(path, "")
+    }
+
+    /// The same, with more lines for the configuration of the server.
+    fn start_configured(path: &str, more: &str) -> Option<Self> {
         if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
             eprintln!("skipped: sshd or ssh-keygen is not installed");
             return None;
@@ -109,7 +125,7 @@ impl Server {
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
-             PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux PATH={path}\n"
+             PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux PATH={path}\n{more}"
         );
         std::fs::write(at("sshd_config"), config).unwrap();
         let log = std::fs::File::create(at("sshd.log")).unwrap();
@@ -739,6 +755,31 @@ async fn stored(core: &Core, server: &Server, tmux: bool) -> SshProfile {
     }
 }
 
+/// Waits until a pane on a host says that its shell is there, and that it
+/// is a shell and no session: what is typed before goes to the login.
+async fn shell_is_there(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId) {
+    assert!(!kept(events, pane).await, "a shell, not a session");
+}
+
+/// Waits until every one of these panes has said whether it is kept. The
+/// panes may say so in any order.
+async fn all_are_there(events: &mut tokio::sync::mpsc::Receiver<Event>, panes: &[PaneId]) {
+    let mut waiting: Vec<PaneId> = panes.to_vec();
+    while !waiting.is_empty() {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::PaneKept { pane, .. })) => waiting.retain(|other| *other != pane),
+            Ok(Some(Event::PaneExited { pane, exit })) if waiting.contains(&pane) => {
+                panic!("pane {pane:?} ended before it was there: {exit:?}")
+            }
+            Ok(Some(_)) => {}
+            other => panic!(
+                "{} panes never said that they are there: {other:?}",
+                waiting.len()
+            ),
+        }
+    }
+}
+
 /// Reads the events of the core until this pane has printed `needle`.
 async fn printed(events: &mut tokio::sync::mpsc::Receiver<Event>, pane: PaneId, needle: &str) {
     let mut output = Vec::new();
@@ -783,6 +824,7 @@ async fn the_core_opens_panes_on_the_host_of_a_profile_over_one_connection() {
     let Response::PaneOpened { pane: first } = open_on_host(&core, &profile.id).await else {
         panic!("no pane");
     };
+    shell_is_there(&mut events, first).await;
     let typed = Request::Input {
         pane: first,
         bytes: b"echo on-the-$((40 + 2))-host\n".to_vec(),
@@ -796,6 +838,7 @@ async fn the_core_opens_panes_on_the_host_of_a_profile_over_one_connection() {
         panic!("no second pane");
     };
     assert_ne!(first, second);
+    shell_is_there(&mut events, second).await;
     let typed = Request::Input {
         pane: second,
         bytes: b"echo second-$((40 + 2))\n".to_vec(),
@@ -875,6 +918,7 @@ async fn a_profile_that_was_changed_is_not_reached_over_the_old_connection() {
     let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
         panic!("no pane");
     };
+    shell_is_there(&mut events, pane).await;
     core.request(Request::Input {
         pane,
         bytes: b"echo first-$((40 + 2))\n".to_vec(),
@@ -1073,6 +1117,7 @@ async fn pane_on_host(
     let Response::PaneOpened { pane } = open_on_host(core, &profile.id).await else {
         panic!("no pane");
     };
+    shell_is_there(events, pane).await;
     core.request(Request::Input {
         pane,
         bytes: b"echo ready-$((40 + 2))\n".to_vec(),
@@ -1949,6 +1994,7 @@ async fn a_pane_without_a_session_leaves_nothing_to_remember() {
     let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
         panic!("no pane");
     };
+    shell_is_there(&mut events, pane).await;
     core.request(Request::Input {
         pane,
         bytes: b"echo plain-$((40 + 2))\n".to_vec(),
@@ -2357,4 +2403,204 @@ fn values_of_a_jump_host_that_ssh_or_a_shell_would_read_differently_are_refused(
         let refused = SshHost::new(profile, client());
         assert!(matches!(refused, Err(HostError::Invalid(_))), "{what}");
     }
+}
+
+/// Opens this many panes on the host of the profile, one after the other,
+/// and expects each to say whether it is kept as `kept_expected` says.
+async fn panes_on_host(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    profile: &SshProfile,
+    count: usize,
+    kept_expected: bool,
+) -> Vec<PaneId> {
+    let mut panes = Vec::new();
+    for number in 1..=count {
+        let Response::PaneOpened { pane } = open_on_host(core, &profile.id).await else {
+            panic!("no pane {number}");
+        };
+        assert_eq!(kept(events, pane).await, kept_expected, "pane {number}");
+        panes.push(pane);
+    }
+    panes
+}
+
+/// Each of the panes has a shell that answers.
+async fn all_answer(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    panes: &[PaneId],
+) {
+    for (number, pane) in panes.iter().enumerate() {
+        core.request(Request::Input {
+            pane: *pane,
+            bytes: format!("echo alive-$(({number} + 100))\n").into_bytes(),
+        })
+        .await;
+        printed(events, *pane, &format!("alive-{}", number + 100)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_host_carries_more_panes_than_its_server_allows_sessions_on_one_connection() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    // An SSH server allows ten sessions on one connection unless its
+    // owner says otherwise (`MaxSessions`). Twelve panes are more: each
+    // still gets its session in tmux, and a second connection carries
+    // what the first has no room for.
+    let panes = panes_on_host(&core, &mut events, &profile, 12, true).await;
+    all_answer(&core, &mut events, &panes).await;
+    assert_eq!(server.logins(), 2);
+    // Beside the panes there is still room to ask the host something.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    assert_eq!(host.sessions().await.len(), 12);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn panes_without_tmux_share_connections_the_same_way() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, false).await;
+
+    // Such a pane has no session: it is a shell on the host, and says so.
+    let panes = panes_on_host(&core, &mut events, &profile, 12, false).await;
+    all_answer(&core, &mut events, &panes).await;
+    // Not one login for each pane beyond the tenth, and none that failed.
+    assert_eq!(server.logins(), 2);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn panes_that_are_opened_at_the_same_moment_share_connections_too() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, false).await;
+
+    // Nobody waits for one pane before the next is asked for, as when
+    // Mimir starts and brings back what was open.
+    let mut panes = Vec::new();
+    for number in 1..=12 {
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane {number}");
+        };
+        panes.push(pane);
+    }
+    all_are_there(&mut events, &panes).await;
+    all_answer(&core, &mut events, &panes).await;
+    assert_eq!(server.logins(), 2);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_server_that_allows_few_sessions_gets_more_connections_and_keeps_room_beside_them() {
+    let Some(server) = Server::start_allowing(3) else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    // Three sessions on a connection: two panes and room for a question
+    // beside them. Five panes need three connections.
+    let panes = panes_on_host(&core, &mut events, &profile, 5, true).await;
+    all_answer(&core, &mut events, &panes).await;
+    assert_eq!(server.logins(), 3);
+    // The room beside the panes is there: the core can ask the host.
+    match core
+        .request(Request::ListSessionsOnHost {
+            profile: profile.id.clone(),
+        })
+        .await
+    {
+        Response::SessionsOnHost {
+            connected,
+            sessions,
+        } => {
+            assert!(connected);
+            assert_eq!(sessions.len(), 5, "{sessions:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_server_that_allows_one_session_on_a_connection_gets_a_connection_for_each_pane() {
+    let Some(server) = Server::start_allowing(1) else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    // The strictest a server can be. Each pane still gets its session in
+    // tmux: what is asked of the host before the session is opened goes
+    // over the pane's own connection, while that still has its one place.
+    let panes = panes_on_host(&core, &mut events, &profile, 3, true).await;
+    all_answer(&core, &mut events, &panes).await;
+    assert_eq!(server.logins(), 3);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_place_on_a_connection_is_free_again_when_its_pane_is_closed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    let panes = panes_on_host(&core, &mut events, &profile, 8, true).await;
+    assert_eq!(server.logins(), 1);
+    // Three go, three come: the places of those that went are taken, and
+    // nobody logs in again.
+    for pane in &panes[..3] {
+        assert_eq!(
+            core.request(Request::ClosePane { pane: *pane }).await,
+            Response::Done
+        );
+    }
+    // A place is free when the session's own way to the host has ended,
+    // which is a moment after the session is gone from the host.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let gone = async {
+        while host.sessions().await.len() != 5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, gone).await.expect("three sessions end");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let more = panes_on_host(&core, &mut events, &profile, 3, true).await;
+    all_answer(&core, &mut events, &more).await;
+    assert_eq!(server.logins(), 1);
+    // One more than a connection takes goes to a second one.
+    panes_on_host(&core, &mut events, &profile, 1, true).await;
+    assert_eq!(server.logins(), 2);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }

@@ -869,6 +869,7 @@ impl State {
             let pane = self.adopt(opened, size.columns, size.rows);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             let plan = Plan {
+                wants_session: true,
                 session,
                 must_be_there,
                 scrollback: self.options.scrollback,
@@ -877,22 +878,24 @@ impl State {
             tokio::spawn(run_stages(host, stages, to_pane, plan));
             return Response::PaneOpened { pane };
         }
-        let spec = SessionSpec {
-            session: None,
-            command: None,
-            directory: None,
-            size,
+        // A shell on the host goes the same way in the same steps: the
+        // connection first, in the pane, then the shell over it. Panes
+        // that are opened at the same moment share one connection this
+        // way instead of each making its own.
+        let (staged, stages) = Staged::new(size);
+        let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
+        let opened = Session::new(Backend::Staged(staged), from_stages);
+        let pane = self.adopt(opened, size.columns, size.rows);
+        self.pane_hosts.insert(pane, Arc::clone(&host));
+        let plan = Plan {
+            wants_session: false,
+            session: String::new(),
+            must_be_there: false,
             scrollback: self.options.scrollback,
+            remembered: self.host_sessions.clone(),
         };
-        match host.open(spec) {
-            Ok(opened) => {
-                let pane = self.adopt(opened, size.columns, size.rows);
-                self.pane_hosts.insert(pane, host);
-                Response::PaneOpened { pane }
-            }
-            Err(HostError::Spawn(message)) => error(ErrorCode::Spawn, message),
-            Err(refused) => error(ErrorCode::Invalid, refused.to_string()),
-        }
+        tokio::spawn(run_stages(host, stages, to_pane, plan));
+        Response::PaneOpened { pane }
     }
 }
 
@@ -913,8 +916,35 @@ async fn relay(
     events: &mut mpsc::Receiver<PtyEvent>,
     pane: &mpsc::Sender<PtyEvent>,
 ) -> Option<Exit> {
+    relay_after(events, pane, None).await
+}
+
+/// How long the next pane of a host waits for a session that says nothing.
+const SESSION_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The same for a session that was just opened. `turn` is the turn of its
+/// pane on the way to the host: it ends when the session shows that it is
+/// there, by its first sign or by its end, and after [`SESSION_SETTLE`] for
+/// one that says nothing. Only then is the session's own way to the host
+/// open for sure, and the next pane finds the room on the connection as
+/// it is.
+async fn relay_after(
+    events: &mut mpsc::Receiver<PtyEvent>,
+    pane: &mpsc::Sender<PtyEvent>,
+    mut turn: Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> Option<Exit> {
+    let settle = tokio::time::sleep(SESSION_SETTLE);
+    tokio::pin!(settle);
     loop {
-        match events.recv().await {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            () = &mut settle, if turn.is_some() => {
+                turn = None;
+                continue;
+            }
+        };
+        turn = None;
+        match event {
             Some(PtyEvent::Exited(exit)) => return Some(exit),
             Some(event) => pane.send(event).await.ok()?,
             None => return Some(Exit::Unknown),
@@ -1113,6 +1143,10 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
 
 /// What the steps of a pane on a host need to know.
 struct Plan {
+    /// Whether the pane is to get a session in tmux on the host. Without
+    /// one it gets a shell there, and the other fields about the session
+    /// say nothing.
+    wants_session: bool,
     /// The name of the pane's session: a new one, or one that is taken up.
     session: String,
     /// The session is not made if the host does not have it.
@@ -1139,9 +1173,17 @@ async fn on_disk(work: impl FnOnce() + Send + 'static) {
 /// left because the core stops, stays remembered: the next run takes it
 /// up.
 async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEvent>, plan: Plan) {
+    // One pane at a time is on its way to a host.
+    let turn = host.turn().await;
+    // The pane's place on one of the shared connections of the host, kept
+    // until its session has ended.
+    let place = match host.place().await {
+        Ok(place) => place,
+        Err(failure) => return fail(&pane, &failure).await,
+    };
     // A connection that stands is used as it is, without a word.
-    if !host.connected().await {
-        let connecting = match host.connect(stages.size()).await {
+    if !host.stands(&place).await {
+        let connecting = match host.connect_for(&place, stages.size()).await {
             Ok(connecting) => connecting,
             Err(failure) => return fail(&pane, &failure).await,
         };
@@ -1161,12 +1203,13 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         }
     }
     let Plan {
+        wants_session,
         session,
         must_be_there,
         scrollback,
         remembered,
     } = plan;
-    let kept = host.capabilities().await.resume;
+    let kept = wants_session && host.capabilities().await.resume;
     // Whether the pane comes back to a program that ran on, or gets a
     // session that is new: asked before the session is touched.
     let resumed = kept && host.sessions().await.contains(&session);
@@ -1193,7 +1236,7 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         size: stages.size(),
         scrollback,
     };
-    let opened = match host.open(spec) {
+    let opened = match host.open_at(&place, spec) {
         Ok(opened) => opened,
         Err(failure) => return fail(&pane, &failure).await,
     };
@@ -1219,7 +1262,7 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
     });
     let heard = stages.go_on(backend) && pane.send(PtyEvent::Kept(said)).await.is_ok();
     let exit = if heard {
-        relay(&mut events, &pane).await
+        relay_after(&mut events, &pane, Some(turn)).await
     } else {
         // The pane was closed in the meantime; the step was closed the
         // way the pane was.

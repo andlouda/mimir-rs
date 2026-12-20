@@ -858,6 +858,20 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 - Betroffen ist jeder Host mit tmux bis mindestens 3.6. Die Mindestversion 3.2 bleibt; eine Version, ab der die Maßnahmen entfallen können, ist nicht bestimmt.
 - Ein Fehlerbericht an Debian (das Paket 3.3a-3 enthält die Korrektur nicht) wäre sinnvoll; er wartet wie der zu V3D auf das Ja des Nutzers.
 
+## Probe 11: Mehr Panes auf einem Host, als der Server Sitzungen je Verbindung erlaubt (20. Dezember 2026)
+
+**Frage:** Mimir teilt eine SSH-Verbindung für alle Panes eines Hosts. `sshd` erlaubt in der Voreinstellung zehn Sitzungen je Verbindung (`MaxSessions 10`). Was geschieht beim elften und zwölften Pane?
+
+**Befehl:** ein Test gegen den eigenen Test-Server auf 127.0.0.1 (OpenSSH 9.2, Debian 12), der zwölf Panes eines Profils mit tmux nacheinander öffnet: `cargo test -p mimir-core --test ssh a_host_carries_more_panes` (vor der Änderung als Versuch geschrieben).
+
+**Beobachtung:** Das zwölfte Pane bekam keine Sitzung ("pane 12 has no session"). Der Seitenkanal, über den Mimir nach tmux fragt, bekam auf der vollen Verbindung keinen Platz; Mimir hielt das für "kein tmux auf dem Host" und gab dem Pane eine Shell ohne Sitzung auf einer eigenen, nicht geteilten Verbindung. Der Nutzer hätte also eine falsche Auskunft bekommen und ein Pane, dessen Programm einen Abbruch nicht übersteht. Dazu kam beim Nachstellen: Panes ohne tmux, die gleichzeitig verlangt werden, bauten jedes eine eigene Verbindung auf, statt eine zu teilen; bei zwölf auf einmal wies der Server einige ab (`MaxStartups`).
+
+**Entscheidung:** mehrere geteilte Verbindungen je Host, höchstens acht Panes je Verbindung, und vor jedem Pane die Frage an die Verbindung, ob sie Platz für das Pane und eine Frage daneben hat (zwei Sitzungen zugleich als Versuch). So findet Mimir auch einen Server, der weniger erlaubt, ohne dass ein Pane daran scheitert. Panes eines Hosts gehen einzeln nacheinander auf ihren Weg; das nächste erst, wenn die Sitzung des vorigen ihr erstes Zeichen gegeben hat (oder nach drei Sekunden Stille), weil die Sitzung erst dann sicher ihren Platz auf der Verbindung hat. Ohne diese Wartezeit zählte die Frage an die Verbindung in zwei von drei Läufen einen Platz zu viel. Steht in `docs/SPEC.md` ("Mehrere geteilte Verbindungen je Host").
+
+**Nachweis nach der Änderung:** zwölf Panes mit tmux und zwölf ohne, je zwei Anmeldungen; zwölf gleichzeitig verlangte Panes, zwei Anmeldungen; ein Server mit `MaxSessions 3`: fünf Panes, drei Anmeldungen, und der Kern kann den Host daneben noch fragen; ein Server mit `MaxSessions 1`: drei Panes, drei Anmeldungen; ein Platz ist wieder frei, wenn sein Pane geschlossen ist. Die fünf zeitkritischen Tests liefen fünfmal hintereinander ohne Fehler.
+
+**Nicht geprüft:** ein echter Host; ein Server, der seine Grenze ändert, während Mimir läuft; mehr als 100 Verbindungen je Host (Mimir lehnt dann ab); Anmeldung mit Passwort an der zweiten Verbindung (sie fragt im Pane erneut).
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |

@@ -54,6 +54,15 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 pub const MAX_UPLOAD: u64 = 32 << 20;
 /// The exit code of `ssh` when it failed itself, not the command.
 const SSH_FAILED: i32 = 255;
+/// How many sessions that stay Mimir puts on one shared connection. An SSH
+/// server allows ten on a connection unless its owner says otherwise
+/// (`MaxSessions`); two are left for what is asked beside the panes.
+const PANES_PER_CONNECTION: usize = 8;
+/// How many shared connections one host can have.
+const MAX_CONNECTIONS: usize = 100;
+/// A session that says that it is there and then waits to be let go: with
+/// it Mimir finds out how much room a connection has.
+const HOLD: &str = r#"echo held; read rest"#;
 
 /// Starts the words after it with the hangup signal ignored.
 const IGNORE_HANGUP: &str = r#"trap "" HUP; exec "$@""#;
@@ -147,18 +156,57 @@ impl SshClient {
     }
 }
 
+/// The sessions that stay on the shared connections of one host.
+struct Carriers {
+    /// How many each connection carries, the first connection first.
+    taken: Vec<usize>,
+    /// How many one connection may carry: fewer than Mimir starts with
+    /// once the server has refused one.
+    limit: usize,
+}
+
+/// A place on a shared connection, taken for a session that stays. It is
+/// free again when this is dropped.
+pub struct Place {
+    carrier: usize,
+    carriers: Arc<std::sync::Mutex<Carriers>>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Ok(mut carriers) = self.carriers.lock() {
+            if let Some(taken) = carriers.taken.get_mut(self.carrier) {
+                *taken = taken.saturating_sub(1);
+            }
+        }
+    }
+}
+
+/// The count of the places cannot be read: something panicked while it
+/// held it.
+fn broken() -> HostError {
+    HostError::Spawn("the places on the connections of the host are not known".into())
+}
+
 /// A machine reached over SSH.
 pub struct SshHost {
     profile: SshProfile,
     client: SshClient,
-    /// The socket of the shared connection.
+    /// The socket of the first shared connection; those of the others are
+    /// named after it.
     socket: String,
+    /// How many sessions that stay each shared connection carries, and
+    /// how many one may carry.
+    carriers: Arc<std::sync::Mutex<Carriers>>,
     /// The program that carries the connection through the jump host of
     /// the profile, as `ssh` wants it for `ProxyCommand`.
     jump: Option<String>,
     /// Held while a connection is being made, so that two panes do not
     /// make two.
     connecting: Arc<Mutex<()>>,
+    /// Held by the one pane that is on its way to this host: places are
+    /// counted and connections are asked for room by one at a time.
+    turn: Arc<Mutex<()>>,
 }
 
 impl SshHost {
@@ -217,9 +265,11 @@ impl SshHost {
         )
             .hash(&mut how);
         // Short, because `ssh` takes only a short path: the start of the id
-        // for whoever looks into the directory, the rest is in the hash.
-        let start: String = profile.id.chars().take(16).collect();
-        let name = format!("{start}-{:016x}", how.finish());
+        // for whoever looks into the directory, then the number that
+        // tells the connections of one host apart, the rest is in the
+        // hash. The name is as long for every connection.
+        let start: String = profile.id.chars().take(14).collect();
+        let name = format!("{start}00-{:016x}", how.finish());
         let socket = option_path(&client.control_directory.join(name))?;
         if socket.len() > MAX_SOCKET_PATH {
             return Err(invalid(format!(
@@ -232,8 +282,13 @@ impl SshHost {
             profile,
             client,
             socket,
+            carriers: Arc::new(std::sync::Mutex::new(Carriers {
+                taken: Vec::new(),
+                limit: PANES_PER_CONNECTION,
+            })),
             jump,
             connecting: Arc::new(Mutex::new(())),
+            turn: Arc::new(Mutex::new(())),
         })
     }
 
@@ -242,14 +297,34 @@ impl SshHost {
         &self.profile.id
     }
 
-    /// What every call of `ssh` for this host starts with.
+    /// The socket of one of the shared connections of this host: the
+    /// name of the first with the number of this one in it.
+    fn socket_of(&self, carrier: usize) -> String {
+        // The two digits stand before the dash and the sixteen of the hash.
+        let digits = self.socket.len().saturating_sub(19);
+        let (before, rest) = self.socket.split_at(digits);
+        match rest.get(2..) {
+            Some(after) if carrier < MAX_CONNECTIONS => format!("{before}{carrier:02}{after}"),
+            _ => self.socket.clone(),
+        }
+    }
+
+    /// What every call of `ssh` for this host starts with, over its first
+    /// shared connection.
+    #[cfg(test)]
     fn options(&self) -> Vec<OsString> {
+        self.options_on(0)
+    }
+
+    /// What every call of `ssh` for this host starts with, over this one
+    /// of its shared connections.
+    fn options_on(&self, carrier: usize) -> Vec<OsString> {
         let mut options = Vec::new();
         if let Some(config) = &self.client.config {
             options.push("-F".into());
             options.push(config.into());
         }
-        option(&mut options, "ControlPath", &self.socket);
+        option(&mut options, "ControlPath", &self.socket_of(carrier));
         option(&mut options, "ConnectTimeout", CONNECT_TIMEOUT);
         option(&mut options, "ServerAliveInterval", ALIVE_INTERVAL);
         option(&mut options, "ServerAliveCountMax", ALIVE_COUNT);
@@ -316,6 +391,7 @@ impl SshHost {
     /// load, none with the signal ignored).
     fn spawn_in_terminal(
         &self,
+        carrier: usize,
         arguments: Vec<OsString>,
         size: PtySize,
         outlives_terminal: bool,
@@ -333,7 +409,7 @@ impl SshHost {
             PtyCommand::new(&self.client.program)
         };
         let command = self
-            .options()
+            .options_on(carrier)
             .into_iter()
             .chain(arguments)
             .fold(start, |command, word| command.arg(word))
@@ -345,9 +421,14 @@ impl SshHost {
     /// is none of that name, entered if there is. The tmux client runs
     /// over the shared connection and never makes one: without it the
     /// session ends at once, and nobody is asked for anything.
-    fn open_in_tmux(&self, session: &str, spec: SessionSpec) -> Result<Session, HostError> {
+    fn open_in_tmux(
+        &self,
+        carrier: usize,
+        session: &str,
+        spec: SessionSpec,
+    ) -> Result<Session, HostError> {
         let mut transport: Vec<OsString> = vec![(&self.client.program).into()];
-        transport.extend(self.options());
+        transport.extend(self.options_on(carrier));
         transport.extend(
             [
                 "-o",
@@ -383,15 +464,15 @@ impl SshHost {
         Ok(Session::new(Backend::Tmux(tmux), events))
     }
 
-    /// A question to the shared connection (`ssh -O`), answered by its
-    /// exit code.
-    async fn control(&self, what: &str) -> bool {
+    /// A question to one of the shared connections (`ssh -O`), answered
+    /// by its exit code.
+    async fn control(&self, carrier: usize, what: &str) -> bool {
         let mut ssh = tokio::process::Command::new(&self.client.program);
         if let Some(config) = &self.client.config {
             ssh.arg("-F").arg(config);
         }
         ssh.arg("-o")
-            .arg(format!("ControlPath={}", self.socket))
+            .arg(format!("ControlPath={}", self.socket_of(carrier)))
             .args(["-O", what, "--"])
             .arg(&self.profile.host)
             .stdin(Stdio::null())
@@ -404,9 +485,177 @@ impl SshHost {
         )
     }
 
-    /// Whether the shared connection stands.
+    /// Whether the first shared connection stands.
     pub async fn connected(&self) -> bool {
-        self.control("check").await
+        self.control(0, "check").await
+    }
+
+    /// The shared connections this host may have by now: the first, and
+    /// every one a place was taken on.
+    fn carriers(&self) -> usize {
+        self.carriers
+            .lock()
+            .map_or(1, |carriers| carriers.taken.len().max(1))
+    }
+
+    /// The turn of one pane on its way to this host: from taking its
+    /// place to opening its session. The others wait, so that what a
+    /// connection is asked about its room is true when it is used.
+    pub async fn turn(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.turn).lock_owned().await
+    }
+
+    /// Whether the connection of a place stands.
+    pub async fn stands(&self, place: &Place) -> bool {
+        self.control(place.carrier, "check").await
+    }
+
+    /// Takes a place for a session that stays: on the first shared
+    /// connection that has room for it and for a question beside it. A
+    /// connection that does not stand yet has room; whoever takes the
+    /// place makes it.
+    ///
+    /// How much a connection takes is the server's to say. Mimir starts
+    /// from what a server allows unless told otherwise and asks the
+    /// connection itself before it trusts that: a server that allows less
+    /// is found out here, not by a pane that fails.
+    pub async fn place(&self) -> Result<Place, HostError> {
+        for carrier in 0..MAX_CONNECTIONS {
+            let taken = {
+                let mut carriers = self.carriers.lock().map_err(|_| broken())?;
+                if carriers.taken.len() <= carrier {
+                    carriers.taken.resize(carrier + 1, 0);
+                }
+                if carriers.taken[carrier] >= carriers.limit {
+                    continue;
+                }
+                // Taken before the connection is asked, so that nobody
+                // else takes it in the meantime.
+                carriers.taken[carrier] += 1;
+                carriers.taken[carrier]
+            };
+            let place = Place {
+                carrier,
+                carriers: Arc::clone(&self.carriers),
+            };
+            if !self.control(carrier, "check").await {
+                return Ok(place);
+            }
+            let mut room = self.room(carrier).await;
+            if room < 2 {
+                // Something else may have been asked at that moment: only
+                // a second look counts.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                room = self.room(carrier).await;
+            }
+            // Alone on a connection the session takes the one place a
+            // strict server gives; nothing can be asked beside it then.
+            if room >= 2 || (room == 1 && taken == 1) {
+                return Ok(place);
+            }
+            // The server allows less than Mimir thought: what stays on
+            // this connection now is all it takes.
+            drop(place);
+            let mut carriers = self.carriers.lock().map_err(|_| broken())?;
+            carriers.limit = carriers.limit.min((taken - 1).max(1));
+        }
+        Err(HostError::Spawn(
+            "the host has no room for one more session".into(),
+        ))
+    }
+
+    /// Takes a place by Mimir's own count alone, without asking the
+    /// connection.
+    fn place_by_count(&self) -> Result<Place, HostError> {
+        let mut carriers = self.carriers.lock().map_err(|_| broken())?;
+        let limit = carriers.limit;
+        let carrier = match carriers.taken.iter().position(|taken| *taken < limit) {
+            Some(carrier) => carrier,
+            None => {
+                carriers.taken.push(0);
+                carriers.taken.len() - 1
+            }
+        };
+        carriers.taken[carrier] += 1;
+        Ok(Place {
+            carrier,
+            carriers: Arc::clone(&self.carriers),
+        })
+    }
+
+    /// A program in a terminal on the host, at the place that was taken
+    /// for it; the user's shell if none is named. The place is the
+    /// caller's to keep until the session has ended.
+    pub fn open_at(&self, place: &Place, spec: SessionSpec) -> Result<Session, HostError> {
+        if let Some(session) = spec.session.clone() {
+            return self.open_in_tmux(place.carrier, &session, spec);
+        }
+        let directory = match &spec.directory {
+            Some(directory) => directory
+                .to_str()
+                .ok_or_else(|| invalid("the directory is not text"))?,
+            None => "",
+        };
+        let remote = match &spec.command {
+            Some(command) if command.is_empty() => return Err(invalid("the command is empty")),
+            Some(command) => {
+                let mut arguments = vec![directory];
+                arguments.extend(command.iter().map(String::as_str));
+                Some(remote_command(START, &arguments)?)
+            }
+            None if directory.is_empty() => None,
+            None => Some(remote_command(SHELL_IN, &[directory])?),
+        };
+        let mut arguments = self.making();
+        // A terminal on the host, also for a named program.
+        arguments.extend(["-tt".into(), "--".into(), (&self.profile.host).into()]);
+        arguments.extend(remote.map(OsString::from));
+        // This one stays for as long as its program runs and has to end
+        // with its terminal.
+        let (pty, events) = self.spawn_in_terminal(place.carrier, arguments, spec.size, false)?;
+        Ok(Session::new(Backend::Pty(pty), events))
+    }
+
+    /// How many more sessions a shared connection takes right now: none,
+    /// one, or two and more.
+    async fn room(&self, carrier: usize) -> usize {
+        let Ok(remote) = remote_command(HOLD, &[]) else {
+            return 0;
+        };
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        ssh.args(self.options_on(carrier))
+            .args(["-o", "ControlMaster=no", "-o", "BatchMode=yes"])
+            .args(["-o", "ProxyCommand=false", "-T", "--"])
+            .arg(&self.profile.host)
+            .arg(remote)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let Ok(mut holder) = ssh.spawn() else {
+            return 0;
+        };
+        let Some(mut stdout) = holder.stdout.take() else {
+            return 0;
+        };
+        let mut said = [0_u8; 5];
+        let held = matches!(
+            timeout(CHECK_PATIENCE, stdout.read_exact(&mut said)).await,
+            Ok(Ok(_)) if &said == b"held\n"
+        );
+        if !held {
+            return 0;
+        }
+        // While that session is held: is there room for another?
+        let another = self.side_on(carrier, RUN, &["true"], None).await.is_ok();
+        // Letting go of its input ends the held session.
+        drop(holder.stdin.take());
+        let _ = timeout(CHECK_PATIENCE, holder.wait()).await;
+        if another {
+            2
+        } else {
+            1
+        }
     }
 
     /// Makes the shared connection, in a terminal: what `ssh` asks is shown
@@ -417,14 +666,23 @@ impl SshHost {
     /// Two calls at the same time make one connection: the second waits
     /// for the first to end.
     pub async fn connect(&self, size: PtySize) -> Result<Session, HostError> {
+        self.connect_on(0, size).await
+    }
+
+    /// Makes the shared connection of a place, the same way.
+    pub async fn connect_for(&self, place: &Place, size: PtySize) -> Result<Session, HostError> {
+        self.connect_on(place.carrier, size).await
+    }
+
+    async fn connect_on(&self, carrier: usize, size: PtySize) -> Result<Session, HostError> {
         let turn = Arc::clone(&self.connecting).lock_owned().await;
-        let arguments: Vec<OsString> = if self.connected().await {
+        let arguments: Vec<OsString> = if self.control(carrier, "check").await {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
         } else {
             // What a connection that ended badly left behind would keep
             // the new one from being shared.
-            let _ = std::fs::remove_file(&self.socket);
+            let _ = std::fs::remove_file(self.socket_of(carrier));
             let mut arguments = self.making();
             // No program on the host: with `ControlPersist` the
             // connection moves into the background after the login, and
@@ -436,7 +694,7 @@ impl SshHost {
             .into_iter()
             .chain([OsString::from(&self.profile.host)])
             .collect();
-        let (pty, mut events) = self.spawn_in_terminal(arguments, size, true)?;
+        let (pty, mut events) = self.spawn_in_terminal(carrier, arguments, size, true)?;
         // The turn is kept until this attempt has ended, whoever reads it.
         let (forward, forwarded) = mpsc::channel(64);
         tokio::spawn(async move {
@@ -451,15 +709,18 @@ impl SshHost {
         Ok(Session::new(Backend::Pty(pty), forwarded))
     }
 
-    /// Ends the shared connection and with it everything that runs over
-    /// it. Programs in tmux sessions on the host go on.
+    /// Ends the shared connections and with them everything that runs
+    /// over them. Programs in tmux sessions on the host go on.
     pub async fn disconnect(&self) {
-        self.control("exit").await;
-        for _ in 0..40 {
-            if !Path::new(&self.socket).exists() {
-                break;
+        for carrier in 0..self.carriers() {
+            self.control(carrier, "exit").await;
+            let socket = self.socket_of(carrier);
+            for _ in 0..40 {
+                if !Path::new(&socket).exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -486,16 +747,46 @@ impl SshHost {
     }
 
     /// Runs a script with its arguments on the host, beside the sessions,
-    /// over the shared connection only. `input` is what the script reads.
+    /// over a shared connection only: the first one that takes it.
+    /// `input` is what the script reads.
     async fn side(
         &self,
         script: &str,
         arguments: &[&str],
         input: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, HostError> {
+        let mut last = HostError::NotConnected;
+        for carrier in 0..self.carriers() {
+            match self
+                .side_on(carrier, script, arguments, input.clone())
+                .await
+            {
+                // `ssh` failed itself: this connection is not there or
+                // has no room. Another one may.
+                Err(failure @ (HostError::NotConnected | HostError::Failed(SSH_FAILED))) => {
+                    // That a connection stands and has no room says more
+                    // than that another one is not there.
+                    if !matches!(last, HostError::Failed(_)) {
+                        last = failure;
+                    }
+                }
+                other => return other,
+            }
+        }
+        Err(last)
+    }
+
+    /// The same over this one of the shared connections.
+    async fn side_on(
+        &self,
+        carrier: usize,
+        script: &str,
+        arguments: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, HostError> {
         let remote = remote_command(script, arguments)?;
         let mut ssh = tokio::process::Command::new(&self.client.program);
-        ssh.args(self.options())
+        ssh.args(self.options_on(carrier))
             // Never the one that makes a connection, never a question, and
             // if the shared connection is not there, no way around it: the
             // other way to the host is a program that fails.
@@ -549,7 +840,9 @@ impl SshHost {
         match code {
             Some(0) => Ok(output),
             // `ssh` failed itself, unless the command chose this code.
-            Some(SSH_FAILED) if !self.connected().await => Err(HostError::NotConnected),
+            Some(SSH_FAILED) if !self.control(carrier, "check").await => {
+                Err(HostError::NotConnected)
+            }
             Some(code) => Err(HostError::Failed(code)),
             // A signal ended `ssh`.
             None => Err(HostError::Failed(-1)),
@@ -564,7 +857,11 @@ impl Host for SshHost {
 
     fn capabilities(&self) -> Answer<'_, Capabilities> {
         Box::pin(async move {
-            if !self.connected().await {
+            let mut stands = false;
+            for carrier in 0..self.carriers() {
+                stands = stands || self.control(carrier, "check").await;
+            }
+            if !stands {
                 return Capabilities::default();
             }
             Capabilities {
@@ -587,33 +884,22 @@ impl Host for SshHost {
     /// named. The first one logs in in its own terminal and makes the
     /// connection that the later ones share.
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
-        if let Some(session) = spec.session.clone() {
-            return self.open_in_tmux(&session, spec);
-        }
-        let directory = match &spec.directory {
-            Some(directory) => directory
-                .to_str()
-                .ok_or_else(|| invalid("the directory is not text"))?,
-            None => "",
-        };
-        let remote = match &spec.command {
-            Some(command) if command.is_empty() => return Err(invalid("the command is empty")),
-            Some(command) => {
-                let mut arguments = vec![directory];
-                arguments.extend(command.iter().map(String::as_str));
-                Some(remote_command(START, &arguments)?)
+        // Whoever asks this way did not ask the connection first: the
+        // place is the first that is free by Mimir's own count.
+        let place = self.place_by_count()?;
+        let (backend, mut events) = self.open_at(&place, spec)?.into_parts();
+        // The place is kept until the session has ended, whoever reads it.
+        let (forward, forwarded) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let _place = place;
+            while let Some(event) = events.recv().await {
+                let ended = matches!(event, PtyEvent::Exited(_));
+                if forward.send(event).await.is_err() || ended {
+                    break;
+                }
             }
-            None if directory.is_empty() => None,
-            None => Some(remote_command(SHELL_IN, &[directory])?),
-        };
-        let mut arguments = self.making();
-        // A terminal on the host, also for a named program.
-        arguments.extend(["-tt".into(), "--".into(), (&self.profile.host).into()]);
-        arguments.extend(remote.map(OsString::from));
-        // This one stays for as long as its program runs and has to end
-        // with its terminal.
-        let (pty, events) = self.spawn_in_terminal(arguments, spec.size, false)?;
-        Ok(Session::new(Backend::Pty(pty), events))
+        });
+        Ok(Session::new(backend, forwarded))
     }
 
     /// The sessions on Mimir's own tmux server on the host; none without
@@ -936,6 +1222,30 @@ mod tests {
         assert!(jump.contains("'-o' 'PubkeyAuthentication=no'"), "{jump}");
         assert!(jump.ends_with("'-p' '22' '-l' 'ops' '-W' '[%h]:%p' '--' 'bastion.invalid'"));
         assert!(!jump.contains("'-i'"), "{jump}");
+    }
+
+    #[test]
+    fn the_connections_of_one_host_have_sockets_of_one_length_that_differ_by_their_number() {
+        let host = behind_a_jump_host(SshJump {
+            host: "bastion.invalid".to_owned(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            key_path: String::new(),
+        });
+        let (first, second, last) = (host.socket_of(0), host.socket_of(1), host.socket_of(99));
+        assert_eq!(first, host.socket);
+        assert!(
+            first.ends_with(&format!("00-{}", &first[first.len() - 16..])),
+            "{first}"
+        );
+        assert_eq!(second, first.replacen("00-", "01-", 1));
+        assert_eq!(last, first.replacen("00-", "99-", 1));
+        assert_eq!(first.len(), second.len());
+        assert_eq!(first.len(), last.len());
+        // The start of the id is still there for whoever looks into the
+        // directory.
+        assert!(first.contains("/0123456789abcd00-"), "{first}");
     }
 
     #[test]
