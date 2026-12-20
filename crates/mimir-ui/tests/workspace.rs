@@ -4801,6 +4801,92 @@ fn put_picture_into_the_clipboard(setup: &mut Setup, format: gpui::ImageFormat) 
         .write_to_clipboard(ClipboardItem::new_image(&image));
 }
 
+/// Whether what the window says at its bottom edge is about something
+/// that went wrong.
+fn says_a_failure(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.notice_is_failure())
+}
+
+/// The colour behind what the window says at its bottom edge.
+fn notice_background(setup: &mut Setup) -> Hsla {
+    let bar = setup
+        .cx
+        .debug_bounds("notice")
+        .expect("the window says something");
+    setup.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .find(|quad| {
+                let visible = quad.bounds.intersect(&quad.content_mask.bounds);
+                (visible.origin.y.0 / scale - f32::from(bar.origin.y)).abs() < 1.
+                    && (visible.size.height.0 / scale - f32::from(bar.size.height)).abs() < 1.
+                    && visible.size.width.0 / scale > f32::from(bar.size.width) / 2.
+            })
+            .and_then(|quad| quad.background.as_solid())
+            .expect("the bar is painted")
+    })
+}
+
+#[gpui::test]
+fn what_went_well_is_said_without_the_colour_of_a_failure(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.old_profiles.borrow_mut() = Some(Ok(vec![build_box()]));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    press(&mut setup, "ssh-import");
+
+    // The user is told, and not in the colour that means something failed.
+    assert!(notice_of(&mut setup).is_some());
+    assert!(!says_a_failure(&mut setup));
+    let failed: Hsla = gpui::rgb(mimir_ui::theme::FAILED_SURFACE).into();
+    assert_ne!(notice_background(&mut setup), failed);
+}
+
+#[gpui::test]
+fn what_went_wrong_keeps_the_colour_of_a_failure(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.old_profiles.borrow_mut() = Some(Err("no file".to_owned()));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    press(&mut setup, "ssh-import");
+
+    assert!(says_a_failure(&mut setup));
+    let failed: Hsla = gpui::rgb(mimir_ui::theme::FAILED_SURFACE).into();
+    assert_eq!(notice_background(&mut setup), failed);
+}
+
+#[gpui::test]
+fn a_failure_is_not_covered_by_something_that_went_well_after_it(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    // First the import fails, then one works.
+    *setup.core.old_profiles.borrow_mut() = Some(Err("no file".to_owned()));
+    press(&mut setup, "ssh-import");
+    let failure = notice_of(&mut setup).expect("the failure is said");
+    *setup.core.old_profiles.borrow_mut() = Some(Ok(vec![build_box()]));
+    press(&mut setup, "ssh-import");
+
+    // The failure stays until the user has taken it away; then what went
+    // well is read.
+    assert_eq!(notice_of(&mut setup).as_deref(), Some(failure.as_str()));
+    assert!(says_a_failure(&mut setup));
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+    setup.cx.run_until_parked();
+    assert!(!says_a_failure(&mut setup));
+    assert!(notice_of(&mut setup).is_some());
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.dismiss_notice(cx));
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), None);
+}
+
 fn notice_of(setup: &mut Setup) -> Option<String> {
     setup.workspace.read_with(setup.cx, |workspace, _| {
         workspace.notice().map(str::to_owned)

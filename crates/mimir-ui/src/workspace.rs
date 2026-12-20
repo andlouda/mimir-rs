@@ -314,6 +314,10 @@ pub struct Workspace {
     placements: HashMap<PaneId, (PaneId, Edge)>,
     /// Something went wrong that the user has to know about.
     notice: Option<String>,
+    /// Something the user is told that is no failure: what was done at
+    /// their wish, what an AI client did. It is said in the same place and
+    /// without the colour of a failure, and a failure is read first.
+    note: Option<String>,
     /// The room all panes share, as painted in the last frame. Where each
     /// pane, header and border is follows from it and the tree.
     room: Option<Bounds<Pixels>>,
@@ -442,6 +446,7 @@ impl Workspace {
             active: None,
             placements: HashMap::new(),
             notice: None,
+            note: None,
             room: None,
             drag: None,
             persistence,
@@ -711,9 +716,13 @@ impl Workspace {
         panes
     }
 
-    /// Takes the notice away, as a click on it does.
+    /// Takes away what the window says at its bottom edge, as a click on
+    /// it does: the failure if there is one, and what is said besides only
+    /// when no failure stands before it.
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
+        if self.notice.take().is_none() {
+            self.note = None;
+        }
         cx.notify();
     }
 
@@ -855,9 +864,16 @@ impl Workspace {
             .map(|(_, place)| to_bounds(place))
     }
 
-    /// What went wrong last; it stays until the user clicks it away.
+    /// What the window says at its bottom edge: what went wrong last, or,
+    /// if nothing did, what else there is to say. It stays until the user
+    /// clicks it away.
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.notice.as_deref().or(self.note.as_deref())
+    }
+
+    /// Whether what the window says is about something that went wrong.
+    pub fn notice_is_failure(&self) -> bool {
+        self.notice.is_some()
     }
 
     /// Tells the user about something that went wrong.
@@ -1801,25 +1817,28 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.notice = match response {
+                match response {
                     Response::ProfilesImported {
                         added,
                         known,
                         skipped,
-                    } => Some(
-                        t!(
-                            "notice.import_done",
-                            added = added,
-                            known = known,
-                            skipped = skipped
-                        )
-                        .into_owned(),
-                    ),
-                    Response::Error { message, .. } => {
-                        Some(t!("notice.import_failed", reason = message).into_owned())
+                    } => {
+                        this.note = Some(
+                            t!(
+                                "notice.import_done",
+                                added = added,
+                                known = known,
+                                skipped = skipped
+                            )
+                            .into_owned(),
+                        );
                     }
-                    _ => None,
-                };
+                    Response::Error { message, .. } => {
+                        this.notice =
+                            Some(t!("notice.import_failed", reason = message).into_owned());
+                    }
+                    _ => {}
+                }
                 this.load_profiles(window, cx);
                 cx.notify();
             });
@@ -3173,23 +3192,27 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(Self::cancel_on_escape))
             .child(beside)
             .children(self.question_bar(cx))
-            .children(self.notice.clone().map(|notice| {
+            .children(self.notice().map(str::to_owned).map(|notice| {
+                // The colour of a failure is for failures. Anything else is
+                // said on chrome that is picked out.
+                let background = if self.notice_is_failure() {
+                    NOTICE_BACKGROUND
+                } else {
+                    theme::SURFACE_RAISED
+                };
                 div()
                     .debug_selector(|| "notice".into())
                     .flex_shrink_0()
                     .px(px(theme::PAD))
                     .py(px(theme::PAD_SMALL))
-                    .bg(rgb(NOTICE_BACKGROUND))
+                    .bg(rgb(background))
                     .text_color(rgb(NOTICE_TEXT))
                     .font_family(theme::PROSE_FONT)
                     .text_size(px(theme::PROSE_SIZE))
                     .line_height(px(theme::PROSE_LINE))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, _, cx| this.dismiss_notice(cx)),
                     )
                     .child(notice)
             }))

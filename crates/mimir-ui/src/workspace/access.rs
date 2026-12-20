@@ -318,13 +318,13 @@ impl Workspace {
                 self.open_pane_for(placement, Some(reply), window, cx);
             }
             Tool::ClosePane { pane } => {
-                self.notice = Some(t!("notice.ai_closed", pane = pane).into_owned());
+                self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
                 self.send_for(Request::ClosePane { pane: PaneId(pane) }, reply, window, cx);
             }
             Tool::ReadPane { pane, what } => self.read_for(pane, what, reply, window, cx),
             Tool::WriteText { pane, text } => {
                 // The user sees that a client wrote, and where: never what.
-                self.notice = Some(t!("notice.ai_wrote", pane = pane).into_owned());
+                self.note = Some(t!("notice.ai_wrote", pane = pane).into_owned());
                 let pane = PaneId(pane);
                 let request = if has_keys(&text) {
                     // The gate has asked the user for this one: it goes in
@@ -345,7 +345,7 @@ impl Workspace {
                 self.send_for(request, reply, window, cx);
             }
             Tool::SendEnter { pane } => {
-                self.notice = Some(t!("notice.ai_entered", pane = pane).into_owned());
+                self.note = Some(t!("notice.ai_entered", pane = pane).into_owned());
                 let request = Request::Input {
                     pane: PaneId(pane),
                     bytes: b"\r".to_vec(),
