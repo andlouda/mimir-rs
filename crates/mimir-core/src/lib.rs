@@ -4,6 +4,7 @@ pub mod access;
 pub mod access_server;
 mod agent;
 pub mod audit;
+pub mod command;
 pub mod control;
 mod core;
 pub mod forge;

@@ -1,0 +1,1130 @@
+//! Judging a command line before a client of the control interface has it
+//! run (`docs/SPEC.md`, "Befehle prüfen statt Enter erlauben").
+//!
+//! Pure text: no shell, no file, no program is started. The judgment has
+//! three parts, which the gate reads in this order:
+//!
+//! 1. **Refused.** The command names SSH files: a directory `.ssh` (also
+//!    `/etc/ssh`), the name of a private key (`id_rsa`, `id_ed25519`, their
+//!    `_sk` forms, `*.pem`, `*.ppk`, `ssh_host_*_key`), one of the programs
+//!    that read, make or load keys (`ssh-keygen`, `ssh-add`, `ssh-agent`,
+//!    `ssh-keyscan`, `ssh-copy-id`), or a key file for `ssh` and its kin
+//!    (`-i`, `-o IdentityFile=`). Nobody is asked; no rule, no mode and no
+//!    answer changes it.
+//! 2. **Dangers.** Every program `rm`, every command that reaches another
+//!    machine (`ssh`, `scp`, `sftp`, `rsync` with a host, `mosh`, `sshfs`),
+//!    the fixed [`Pattern`]s and the user's own patterns. The user is asked
+//!    with a warning, once or no; no rule lets it through.
+//! 3. **Compound.** A chain, a pipe, a redirection, a substitution, a line
+//!    break, a quote left open, a variable or a glob as the program, an
+//!    assignment in front: asked, and no rule applies, because behind an
+//!    allowed beginning anything could follow.
+//!
+//! What is left is a simple command: its words, which a rule may cover
+//! ([`covers`]).
+//!
+//! # A net, not a wall
+//!
+//! A command can be disguised in countless ways, and a pattern finds only
+//! what it knows. To find more, the text is read twice: once as a shell
+//! splits it into words (quotes taken off, backslashes followed), once
+//! flattened (every quote and backslash dropped, every operator a cut), so
+//! that what stands inside quotes, `$( )` and backticks is looked at as
+//! well. Wrappers (`sudo`, `env`, `timeout`, `xargs`, `bash -c`, `eval`,
+//! `find -exec`, the command `ssh` runs on the host) are looked through.
+//! Both readings can only make the judgment stricter. The tests in
+//! `tests/command.rs` name the disguises that are found and those that are
+//! not. The boundary to rely on stays the levels and the isolated panes.
+
+use std::fmt;
+
+/// The most bytes a command of `run_command` may have.
+pub const MAX_COMMAND: usize = 4096;
+/// The most words a rule for commands may have.
+pub const MAX_RULE_WORDS: usize = 4;
+/// The most bytes one word of a rule may have.
+pub const MAX_RULE_WORD: usize = 128;
+/// How deep wrappers and nested commands are looked into. A command that
+/// nests deeper is taken for compound.
+const MAX_DEPTH: usize = 6;
+/// How many words of a line on the screen are tried as the beginning of a
+/// command. A line is as wide as the pane; this is more than any has.
+const MAX_SHOWN_STARTS: usize = 256;
+/// How many words after a wrapper are tried as the program it runs.
+const WRAPPED_TRIES: usize = 3;
+
+/// What stands in place of a private key in what a client reads.
+pub const KEY_HIDDEN: &str = "[Mimir: a private key stood here; it is not handed out]";
+
+/// A fixed dangerous pattern. The list only grows; the user can add own
+/// patterns, never take one of these away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pattern {
+    /// Recursive change of rights or owner at `/`, `~` or `$HOME`, or
+    /// anything with `--no-preserve-root`.
+    RecursiveRoot,
+    /// Deleting without `rm`: `find -delete`, `shred`, `unlink`.
+    Delete,
+    /// Making or wiping file systems and partitions: `mkfs*`, `wipefs`,
+    /// `fdisk`, `sfdisk`, `parted`, `mkswap`.
+    Disk,
+    /// `dd` onto a device, or a redirection onto a disk device.
+    DdDevice,
+    /// `shutdown`, `reboot`, `poweroff`, `halt`, `init 0`/`6`, `systemctl
+    /// poweroff`/`reboot`/`halt`.
+    Shutdown,
+    /// A function that calls itself twice in the background.
+    ForkBomb,
+    /// Text piped or substituted into a shell (`curl … | sh`).
+    PipeToShell,
+    /// `git push` with `--force`, `-f`, `--force-with-lease`, `--mirror`,
+    /// `--delete` or a refspec with `+`.
+    ForcePush,
+    /// Running as another user: `sudo`, `su`, `doas`, `pkexec`, `run0`.
+    Sudo,
+}
+
+impl Pattern {
+    /// Every fixed pattern, in the order the page "AI" lists them.
+    pub const ALL: [Pattern; 9] = [
+        Pattern::RecursiveRoot,
+        Pattern::Delete,
+        Pattern::Disk,
+        Pattern::DdDevice,
+        Pattern::Shutdown,
+        Pattern::ForkBomb,
+        Pattern::PipeToShell,
+        Pattern::ForcePush,
+        Pattern::Sudo,
+    ];
+
+    /// The pattern as one fixed word, for the page and the translations.
+    pub fn word(self) -> &'static str {
+        match self {
+            Pattern::RecursiveRoot => "recursive_root",
+            Pattern::Delete => "delete",
+            Pattern::Disk => "disk",
+            Pattern::DdDevice => "dd_device",
+            Pattern::Shutdown => "shutdown",
+            Pattern::ForkBomb => "fork_bomb",
+            Pattern::PipeToShell => "pipe_to_shell",
+            Pattern::ForcePush => "force_push",
+            Pattern::Sudo => "sudo",
+        }
+    }
+}
+
+/// Why a command always asks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Danger {
+    /// The program is `rm`. Asks in every mode.
+    Remove,
+    /// The command reaches another machine. The developer mode with its
+    /// switch SSH lets a simple command that has no other danger through.
+    Remote,
+    /// One of the fixed patterns.
+    Pattern(Pattern),
+    /// One of the user's own patterns, by its words.
+    Own(Vec<String>),
+}
+
+impl Danger {
+    /// The danger as one fixed word: `rm`, `remote`, the word of a
+    /// pattern, or `own`.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Danger::Remove => "rm",
+            Danger::Remote => "remote",
+            Danger::Pattern(pattern) => pattern.word(),
+            Danger::Own(_) => "own",
+        }
+    }
+}
+
+/// What the judgment of a command says.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Judgment {
+    /// It names SSH files: refused without a question.
+    pub refused: bool,
+    /// Why it always asks, sorted, each once. Empty if it does not.
+    pub dangers: Vec<Danger>,
+    /// It is no simple command: rules do not apply.
+    pub compound: bool,
+    /// The words of a simple command, quotes taken off. Empty for a
+    /// compound one.
+    pub words: Vec<String>,
+}
+
+impl fmt::Debug for Judgment {
+    /// The classes, not the words: a command may hold what does not belong
+    /// in a log.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Judgment")
+            .field("refused", &self.refused)
+            .field(
+                "dangers",
+                &self.dangers.iter().map(Danger::word).collect::<Vec<_>>(),
+            )
+            .field("compound", &self.compound)
+            .field("words", &self.words.len())
+            .finish()
+    }
+}
+
+impl Judgment {
+    /// Whether it always asks, with a warning.
+    pub fn is_dangerous(&self) -> bool {
+        !self.dangers.is_empty()
+    }
+
+    /// Whether a rule or a permission for a pane may let it through: not
+    /// refused, no danger, not compound.
+    pub fn may_be_ruled(&self) -> bool {
+        !self.refused && self.dangers.is_empty() && !self.compound && !self.words.is_empty()
+    }
+
+    /// Whether reaching another machine is the only reason it asks: a
+    /// simple command, not refused, with no other danger. The developer
+    /// mode with its switch SSH lets such a command through.
+    pub fn only_remote(&self) -> bool {
+        !self.refused && !self.compound && self.dangers == [Danger::Remote]
+    }
+}
+
+/// Judges a command line as `run_command` gets it, or text that is written
+/// into a pane. `own` are the user's own patterns: each is a list of words
+/// a command that begins so is dangerous for.
+pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
+    let mut found = Found::default();
+    let strict = lex(command);
+    let flat = flatten(command);
+    let mut compound = strict.compound;
+    for segment in strict.segments.iter().chain(flat.iter()) {
+        judge_segment(segment, own, 0, &mut found);
+    }
+    found.refused |= names_ssh_file(command);
+    if has_fork_bomb(command) {
+        found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
+    }
+    if (command.contains("<(") || command.contains("<<"))
+        && strict
+            .segments
+            .iter()
+            .chain(flat.iter())
+            .any(|segment| runs_shell(&segment.words))
+    {
+        found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
+    }
+    compound |= found.too_deep;
+
+    // A simple command: one segment, a plain program in front.
+    let mut words = Vec::new();
+    if !compound {
+        match strict.segments.as_slice() {
+            [only] if !only.words.is_empty() => {
+                let program = &only.words[0];
+                if is_assignment(program) || only.loose_program {
+                    compound = true;
+                } else {
+                    words = only.words.clone();
+                }
+            }
+            [] => {}
+            _ => compound = true,
+        }
+    }
+    found.dangers.sort();
+    found.dangers.dedup();
+    Judgment {
+        refused: found.refused,
+        dangers: found.dangers,
+        compound,
+        words,
+    }
+}
+
+/// Judges a line as it stands on the screen at the cursor, before Enter is
+/// sent to it. The prompt of the shell stands in front of the command, and
+/// which part is the prompt cannot be told; so every word of the line is
+/// tried as the beginning of a command. Such a line is never simple: no rule
+/// applies to Enter.
+pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
+    let mut judgment = judge(line, own);
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {
+        let rest = judge(&tokens[start..].join(" "), own);
+        judgment.refused |= rest.refused;
+        judgment.dangers.extend(rest.dangers);
+    }
+    judgment.dangers.sort();
+    judgment.dangers.dedup();
+    judgment.compound = true;
+    judgment.words.clear();
+    judgment
+}
+
+/// Whether a text names SSH files or the programs that handle keys: the
+/// check for text that `write_text` puts into a pane.
+pub fn names_ssh_file(text: &str) -> bool {
+    let strict = lex(text);
+    let flat = flatten(text);
+    strict
+        .segments
+        .iter()
+        .chain(flat.iter())
+        .flat_map(|segment| segment.words.iter().chain(segment.targets.iter()))
+        .any(|word| word_names_ssh_file(word))
+        || text.split_whitespace().any(word_names_ssh_file)
+}
+
+/// How many words of a simple command the question offers for "commands
+/// that begin so": the program, and the next word if it is a plain
+/// subcommand (`git status`, `cargo test`), not an option or a path.
+pub fn suggested_words(words: &[String]) -> usize {
+    match words {
+        [] => 0,
+        [_] => 1,
+        [_, second, ..] if is_subcommand(second) => 2,
+        _ => 1,
+    }
+}
+
+/// Whether these words can be a rule: 1 to [`MAX_RULE_WORDS`] plain words
+/// that make a simple command with no danger, nothing refused.
+pub fn is_rule_words(words: &[String]) -> bool {
+    if words.is_empty() || words.len() > MAX_RULE_WORDS {
+        return false;
+    }
+    if !words.iter().all(|word| is_plain_word(word)) {
+        return false;
+    }
+    let judgment = judge(&words.join(" "), &[]);
+    judgment.may_be_ruled() && judgment.words == words
+}
+
+/// Whether a rule (its words) covers the words of a simple command: the
+/// same first words, compared as whole words.
+pub fn covers(rule: &[String], words: &[String]) -> bool {
+    !rule.is_empty() && words.len() >= rule.len() && words[..rule.len()] == *rule
+}
+
+/// Takes every private key out of a text a client is to read: a block from
+/// a line `-----BEGIN … PRIVATE KEY-----` (or the first line of a PuTTY key
+/// file) to its end line becomes [`KEY_HIDDEN`]. A block without its end
+/// line is hidden up to the end of the text; an end line without its
+/// beginning hides everything before it. Returns the text and whether
+/// anything was hidden.
+pub fn hide_private_keys(text: &str) -> (String, bool) {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // An end line whose beginning is not in the text: hidden from the start.
+    let mut start_hidden = None;
+    let mut open = false;
+    for (index, line) in lines.iter().enumerate() {
+        if begins_key(line) {
+            open = true;
+        } else if ends_key(line) {
+            if !open && start_hidden.is_none() {
+                start_hidden = Some(index);
+            }
+            open = false;
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut hidden = false;
+    let mut inside = false;
+    let mut index = 0;
+    if let Some(end) = start_hidden {
+        out.push_str(KEY_HIDDEN);
+        out.push('\n');
+        hidden = true;
+        index = end + 1;
+    }
+    while index < lines.len() {
+        let line = lines[index];
+        if inside {
+            if ends_key(line) {
+                inside = false;
+            }
+        } else if begins_key(line) {
+            out.push_str(KEY_HIDDEN);
+            out.push('\n');
+            hidden = true;
+            // Begin and end on one line: the key is that line.
+            inside = !ends_key(line);
+        } else {
+            out.push_str(line);
+        }
+        index += 1;
+    }
+    if hidden && !text.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
+    (out, hidden)
+}
+
+fn begins_key(line: &str) -> bool {
+    (line.contains("-----BEGIN ") && line.contains("PRIVATE KEY"))
+        || line.trim_start().starts_with("PuTTY-User-Key-File-")
+}
+
+fn ends_key(line: &str) -> bool {
+    (line.contains("-----END ") && line.contains("PRIVATE KEY"))
+        || line.trim_start().starts_with("Private-MAC:")
+}
+
+/// What one judgment collects on its way.
+#[derive(Default)]
+struct Found {
+    refused: bool,
+    dangers: Vec<Danger>,
+    too_deep: bool,
+}
+
+/// A simple command as it was cut out of a line.
+#[derive(Debug, Default, Clone)]
+struct Segment {
+    words: Vec<String>,
+    /// What stands after `>` or `<`.
+    targets: Vec<String>,
+    /// It reads what a pipe hands it.
+    piped: bool,
+    /// Its program holds a variable or a glob: what runs cannot be told.
+    loose_program: bool,
+}
+
+/// What the shell-like reading gives.
+#[derive(Debug, Default)]
+struct Lexed {
+    segments: Vec<Segment>,
+    compound: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    None,
+    Single,
+    Double,
+}
+
+/// Reads a line the way a shell splits it into words and commands. Every
+/// operator, substitution, line break and open quote makes it compound.
+fn lex(text: &str) -> Lexed {
+    let mut lexed = Lexed::default();
+    let mut segment = Segment::default();
+    let mut word = String::new();
+    let mut has_word = false;
+    let mut loose = false;
+    let mut to_target = false;
+    let mut quote = Quote::None;
+    let mut chars = text.chars().peekable();
+
+    // Ends the word that is being read.
+    let end_word = |segment: &mut Segment,
+                    word: &mut String,
+                    has_word: &mut bool,
+                    loose: &mut bool,
+                    to_target: &mut bool| {
+        if *has_word {
+            if *to_target {
+                segment.targets.push(std::mem::take(word));
+                *to_target = false;
+            } else {
+                if segment.words.is_empty() && *loose {
+                    segment.loose_program = true;
+                }
+                segment.words.push(std::mem::take(word));
+            }
+        }
+        word.clear();
+        *has_word = false;
+        *loose = false;
+    };
+
+    while let Some(character) = chars.next() {
+        match quote {
+            Quote::Single => {
+                if character == '\'' {
+                    quote = Quote::None;
+                } else {
+                    word.push(character);
+                }
+            }
+            Quote::Double => match character {
+                '"' => quote = Quote::None,
+                '\\' => match chars.peek() {
+                    Some(&next @ ('$' | '`' | '"' | '\\')) => {
+                        word.push(next);
+                        chars.next();
+                    }
+                    Some('\n') => {
+                        lexed.compound = true;
+                        chars.next();
+                    }
+                    _ => word.push('\\'),
+                },
+                '`' => lexed.compound = true,
+                '$' => {
+                    if chars.peek() == Some(&'(') {
+                        lexed.compound = true;
+                    }
+                    loose = true;
+                    word.push('$');
+                }
+                other => {
+                    if other.is_control() && other != '\t' {
+                        lexed.compound = true;
+                    }
+                    word.push(other);
+                }
+            },
+            Quote::None => match character {
+                ' ' | '\t' => {
+                    end_word(
+                        &mut segment,
+                        &mut word,
+                        &mut has_word,
+                        &mut loose,
+                        &mut to_target,
+                    );
+                }
+                '\\' => match chars.next() {
+                    Some('\n') | None => lexed.compound = true,
+                    Some(next) => {
+                        word.push(next);
+                        has_word = true;
+                    }
+                },
+                '\'' => {
+                    quote = Quote::Single;
+                    has_word = true;
+                }
+                '"' => {
+                    quote = Quote::Double;
+                    has_word = true;
+                }
+                '$' => {
+                    lexed.compound |= matches!(chars.peek(), Some('(' | '\''));
+                    loose = true;
+                    word.push('$');
+                    has_word = true;
+                }
+                '*' | '?' | '[' => {
+                    loose = true;
+                    word.push(character);
+                    has_word = true;
+                }
+                '!' | '`' => {
+                    // History expansion and command substitution.
+                    lexed.compound = true;
+                    word.push(character);
+                    has_word = true;
+                }
+                '^' if segment.words.is_empty() && !has_word => {
+                    // Quick substitution of the last command.
+                    lexed.compound = true;
+                    word.push(character);
+                    has_word = true;
+                }
+                '>' | '<' => {
+                    lexed.compound = true;
+                    end_word(
+                        &mut segment,
+                        &mut word,
+                        &mut has_word,
+                        &mut loose,
+                        &mut to_target,
+                    );
+                    to_target = true;
+                }
+                ';' | '&' | '|' | '(' | ')' | '\n' | '\r' => {
+                    lexed.compound = true;
+                    end_word(
+                        &mut segment,
+                        &mut word,
+                        &mut has_word,
+                        &mut loose,
+                        &mut to_target,
+                    );
+                    to_target = false;
+                    let piped = character == '|' && chars.peek() != Some(&'|');
+                    if character == '|' && chars.peek() == Some(&'|') {
+                        chars.next();
+                    }
+                    if !segment.words.is_empty() || !segment.targets.is_empty() {
+                        lexed.segments.push(std::mem::take(&mut segment));
+                    }
+                    segment.piped = piped;
+                }
+                other => {
+                    if other.is_control() {
+                        lexed.compound = true;
+                    }
+                    word.push(other);
+                    has_word = true;
+                }
+            },
+        }
+    }
+    if quote != Quote::None {
+        lexed.compound = true;
+    }
+    end_word(
+        &mut segment,
+        &mut word,
+        &mut has_word,
+        &mut loose,
+        &mut to_target,
+    );
+    if !segment.words.is_empty() || !segment.targets.is_empty() {
+        lexed.segments.push(segment);
+    }
+    lexed
+}
+
+/// The second reading: every quote and backslash dropped, every operator,
+/// `$`, bracket and line break a cut. What stood inside quotes,
+/// substitutions and backticks becomes commands of their own.
+fn flatten(text: &str) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    let mut segment = Segment::default();
+    let mut word = String::new();
+    let mut to_target = false;
+    let push_word = |segment: &mut Segment, word: &mut String, to_target: &mut bool| {
+        if !word.is_empty() {
+            if *to_target {
+                segment.targets.push(std::mem::take(word));
+                *to_target = false;
+            } else {
+                segment.words.push(std::mem::take(word));
+            }
+        }
+    };
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' | '\\' => {}
+            '>' | '<' => {
+                push_word(&mut segment, &mut word, &mut to_target);
+                to_target = true;
+            }
+            ';' | '&' | '|' | '(' | ')' | '`' | '$' | '{' | '}' | '!' | '\n' | '\r' => {
+                push_word(&mut segment, &mut word, &mut to_target);
+                to_target = false;
+                let piped = character == '|' && chars.peek() != Some(&'|');
+                if character == '|' && chars.peek() == Some(&'|') {
+                    chars.next();
+                }
+                if !segment.words.is_empty() || !segment.targets.is_empty() {
+                    segments.push(std::mem::take(&mut segment));
+                }
+                segment.piped = piped;
+            }
+            other if other.is_whitespace() => {
+                push_word(&mut segment, &mut word, &mut to_target);
+            }
+            other => word.push(other),
+        }
+    }
+    push_word(&mut segment, &mut word, &mut to_target);
+    if !segment.words.is_empty() || !segment.targets.is_empty() {
+        segments.push(segment);
+    }
+    segments
+}
+
+/// Words that stand in front of a command without being its program.
+const KEYWORDS: [&str; 12] = [
+    "{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "coproc",
+];
+
+/// Programs that run the program named in their arguments.
+const WRAPPERS: [&str; 26] = [
+    "sudo",
+    "doas",
+    "pkexec",
+    "run0",
+    "env",
+    "nice",
+    "ionice",
+    "nohup",
+    "timeout",
+    "command",
+    "builtin",
+    "exec",
+    "time",
+    "xargs",
+    "watch",
+    "stdbuf",
+    "setsid",
+    "flock",
+    "chroot",
+    "strace",
+    "ltrace",
+    "unbuffer",
+    "systemd-run",
+    "nsenter",
+    "unshare",
+    "busybox",
+];
+
+/// Shells: they run what they are handed as a command.
+pub(crate) const SHELLS: [&str; 9] = [
+    "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "tcsh",
+];
+
+/// Programs that run as another user.
+const AS_ANOTHER_USER: [&str; 6] = ["sudo", "su", "doas", "pkexec", "run0", "sg"];
+
+/// The names of private keys. A name that begins with one of these and
+/// goes on with `.`, `-` or `_` is one too (`id_rsa.pub`, `id_ed25519_sk`).
+const KEY_NAMES: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+
+/// The programs that read, make or load SSH keys.
+const KEY_PROGRAMS: [&str; 5] = [
+    "ssh-keygen",
+    "ssh-add",
+    "ssh-agent",
+    "ssh-keyscan",
+    "ssh-copy-id",
+];
+
+/// The options of `ssh` that take a value.
+const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+/// The options of `scp` and `sftp` that take a value.
+const SCP_VALUE_OPTIONS: &str = "BbcDFiJloPRSsX";
+
+/// Looks at one simple command: its program, through wrappers and nested
+/// commands, and every word for SSH files.
+fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &mut Found) {
+    if segment
+        .words
+        .iter()
+        .chain(segment.targets.iter())
+        .any(|word| word_names_ssh_file(word))
+    {
+        found.refused = true;
+    }
+    for target in &segment.targets {
+        if is_disk_device(target) {
+            found.dangers.push(Danger::Pattern(Pattern::DdDevice));
+        }
+    }
+    if segment.piped && runs_shell(&segment.words) {
+        found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
+    }
+    judge_words(&segment.words, own, depth, found);
+}
+
+/// Whether the program of these words (after keywords, assignments and
+/// wrappers) is a shell that reads its commands from its input, or
+/// `source`.
+fn runs_shell(words: &[String]) -> bool {
+    let Some(start) = program_start(words) else {
+        return false;
+    };
+    let program = base_name(&words[start]);
+    if WRAPPERS.contains(&program) {
+        return words[start + 1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| !word.starts_with('-'))
+            .take(WRAPPED_TRIES)
+            .any(|(offset, _)| runs_shell(&words[start + 1 + offset..]));
+    }
+    (SHELLS.contains(&program) && !has_short_option(&words[start + 1..], 'c'))
+        || program == "source"
+        || program == "."
+}
+
+/// Where the program of a command stands: after keywords and assignments.
+fn program_start(words: &[String]) -> Option<usize> {
+    words
+        .iter()
+        .position(|word| !KEYWORDS.contains(&word.as_str()) && !is_assignment(word))
+}
+
+/// Looks at the words of one command for dangers.
+fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut Found) {
+    if depth > MAX_DEPTH {
+        found.too_deep = true;
+        return;
+    }
+    let Some(start) = program_start(words) else {
+        return;
+    };
+    let words = &words[start..];
+    let program = base_name(&words[0]);
+    let arguments = &words[1..];
+
+    // The user's own patterns: a command that begins with their words,
+    // the program compared by its name.
+    for pattern in own {
+        if !pattern.is_empty()
+            && words.len() >= pattern.len()
+            && base_name(&words[0]) == base_name(&pattern[0])
+            && words[1..pattern.len()] == pattern[1..]
+        {
+            found.dangers.push(Danger::Own(pattern.clone()));
+        }
+    }
+    if arguments.iter().any(|word| word == "--no-preserve-root") {
+        found.dangers.push(Danger::Pattern(Pattern::RecursiveRoot));
+    }
+    if AS_ANOTHER_USER.contains(&program) {
+        found.dangers.push(Danger::Pattern(Pattern::Sudo));
+    }
+    if program == "su" || SHELLS.contains(&program) {
+        // `bash -c '…'`, `su -c '…'`: the script is a command line of its
+        // own.
+        if let Some(script) = value_of_short_option(arguments, 'c') {
+            judge_nested(script, own, depth, found);
+        }
+    }
+    if WRAPPERS.contains(&program) {
+        // The program a wrapper runs is one of the next words that is no
+        // option; a value of an option (`-u root`, `timeout 5`) may stand
+        // in front of it.
+        for (offset, _) in arguments
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| !word.starts_with('-'))
+            .take(WRAPPED_TRIES)
+        {
+            judge_words(&arguments[offset..], own, depth + 1, found);
+        }
+    }
+    match program {
+        "rm" => found.dangers.push(Danger::Remove),
+        "eval" => judge_nested(&arguments.join(" "), own, depth, found),
+        "shred" | "unlink" => found.dangers.push(Danger::Pattern(Pattern::Delete)),
+        "find" => {
+            if arguments.iter().any(|word| word == "-delete") {
+                found.dangers.push(Danger::Pattern(Pattern::Delete));
+            }
+            for (index, word) in arguments.iter().enumerate() {
+                if matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                    judge_words(&arguments[index + 1..], own, depth + 1, found);
+                }
+            }
+        }
+        "chmod" | "chown" | "chgrp" => {
+            let recursive = arguments.iter().any(|word| {
+                word == "--recursive"
+                    || (word.starts_with('-') && !word.starts_with("--") && word.contains('R'))
+            });
+            if recursive && arguments.iter().any(|word| is_root_or_home(word)) {
+                found.dangers.push(Danger::Pattern(Pattern::RecursiveRoot));
+            }
+        }
+        "wipefs" | "fdisk" | "sfdisk" | "parted" | "mkswap" | "cfdisk" | "sgdisk" => {
+            found.dangers.push(Danger::Pattern(Pattern::Disk));
+        }
+        name if name.starts_with("mkfs") => found.dangers.push(Danger::Pattern(Pattern::Disk)),
+        "dd" => {
+            if arguments
+                .iter()
+                .any(|word| word.strip_prefix("of=").is_some_and(is_disk_device))
+            {
+                found.dangers.push(Danger::Pattern(Pattern::DdDevice));
+            }
+        }
+        "shutdown" | "reboot" | "poweroff" | "halt" => {
+            found.dangers.push(Danger::Pattern(Pattern::Shutdown));
+        }
+        "init" | "telinit" => {
+            if arguments.iter().any(|word| word == "0" || word == "6") {
+                found.dangers.push(Danger::Pattern(Pattern::Shutdown));
+            }
+        }
+        "systemctl" | "loginctl" => {
+            if arguments.iter().any(|word| {
+                matches!(
+                    word.as_str(),
+                    "poweroff" | "reboot" | "halt" | "kexec" | "soft-reboot"
+                )
+            }) {
+                found.dangers.push(Danger::Pattern(Pattern::Shutdown));
+            }
+        }
+        "git" => {
+            if let Some(push) = arguments.iter().position(|word| word == "push") {
+                let after = &arguments[push + 1..];
+                if after.iter().any(|word| {
+                    matches!(
+                        word.as_str(),
+                        "--force" | "-f" | "--force-with-lease" | "--mirror" | "--delete" | "-d"
+                    ) || word.starts_with("--force-with-lease=")
+                        || word.starts_with("--force-if-includes")
+                        || word.starts_with('+')
+                        || (word.starts_with('-')
+                            && !word.starts_with("--")
+                            && (word.contains('f') || word.contains('d')))
+                }) {
+                    found.dangers.push(Danger::Pattern(Pattern::ForcePush));
+                }
+            }
+        }
+        "ssh" | "slogin" | "autossh" => {
+            found.dangers.push(Danger::Remote);
+            let rest = ssh_options(arguments, SSH_VALUE_OPTIONS, found);
+            // What `ssh` runs on the host is a command line too: the words
+            // after the host.
+            if let Some((_, remote)) = rest.split_first() {
+                if !remote.is_empty() {
+                    judge_nested(&remote.join(" "), own, depth, found);
+                }
+            }
+        }
+        "scp" | "sftp" => {
+            found.dangers.push(Danger::Remote);
+            ssh_options(arguments, SCP_VALUE_OPTIONS, found);
+        }
+        "sshfs" => {
+            found.dangers.push(Danger::Remote);
+            ssh_options(arguments, "op", found);
+        }
+        "mosh" => {
+            found.dangers.push(Danger::Remote);
+            for word in arguments {
+                if let Some(ssh) = word.strip_prefix("--ssh=") {
+                    judge_nested(ssh, own, depth, found);
+                }
+            }
+        }
+        "rsync" => {
+            let mut remote = false;
+            let mut index = 0;
+            while index < arguments.len() {
+                let word = &arguments[index];
+                let shell = if word == "-e" || word == "--rsh" {
+                    index += 1;
+                    arguments.get(index).map(String::as_str)
+                } else {
+                    word.strip_prefix("--rsh=")
+                        .or_else(|| word.strip_prefix("-e").filter(|rest| !rest.is_empty()))
+                };
+                if let Some(shell) = shell {
+                    remote = true;
+                    judge_nested(shell, own, depth, found);
+                } else if !word.starts_with('-') && (word.contains(':') || word.contains("://")) {
+                    remote = true;
+                }
+                index += 1;
+            }
+            if remote {
+                found.dangers.push(Danger::Remote);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Judges a command line that stands inside another one.
+fn judge_nested(script: &str, own: &[Vec<String>], depth: usize, found: &mut Found) {
+    if depth + 1 > MAX_DEPTH {
+        found.too_deep = true;
+        return;
+    }
+    let strict = lex(script);
+    for segment in strict.segments.iter().chain(flatten(script).iter()) {
+        judge_segment(segment, own, depth + 1, found);
+    }
+    if has_fork_bomb(script) {
+        found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
+    }
+}
+
+/// Reads the options of `ssh` and its kin. A key file (`-i`, or `-o` with
+/// `IdentityFile` or `CertificateFile`) is refused. Returns the words after
+/// the options: the host first.
+fn ssh_options<'a>(arguments: &'a [String], with_value: &str, found: &mut Found) -> &'a [String] {
+    let mut index = 0;
+    while index < arguments.len() {
+        let word = &arguments[index];
+        if word == "--" {
+            return &arguments[index + 1..];
+        }
+        let Some(cluster) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+            return &arguments[index..];
+        };
+        for (position, option) in cluster.char_indices() {
+            if option == 'i' {
+                found.refused = true;
+            }
+            if with_value.contains(option) {
+                let inline = &cluster[position + option.len_utf8()..];
+                let value = if inline.is_empty() {
+                    index += 1;
+                    arguments.get(index).map(String::as_str).unwrap_or("")
+                } else {
+                    inline
+                };
+                if option == 'o' && names_key_option(value) {
+                    found.refused = true;
+                }
+                break;
+            }
+        }
+        index += 1;
+    }
+    &[]
+}
+
+/// Whether an option for `ssh -o` names a key file.
+fn names_key_option(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("identityfile") || lower.contains("certificatefile")
+}
+
+/// Whether a word names an SSH directory, a private key or a key program.
+fn word_names_ssh_file(word: &str) -> bool {
+    let components: Vec<&str> = word.split('/').collect();
+    if components.iter().any(|component| {
+        component
+            .rsplit(['=', ':', ',', '~'])
+            .next()
+            .is_some_and(|tail| tail == ".ssh")
+            || *component == ".ssh"
+    }) {
+        return true;
+    }
+    if components
+        .windows(2)
+        .any(|pair| pair[0].ends_with("etc") && pair[1] == "ssh")
+    {
+        return true;
+    }
+    if names_key_option(word) {
+        return true;
+    }
+    components
+        .iter()
+        .flat_map(|component| component.split(['=', ':', ',', '@']))
+        .any(names_key)
+}
+
+/// Whether a name is that of a private key or of a program for keys.
+fn names_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".pem") || lower.ends_with(".ppk") {
+        return true;
+    }
+    if KEY_PROGRAMS.contains(&name) {
+        return true;
+    }
+    if name.starts_with("ssh_host_") && (name.ends_with("_key") || name.contains("_key.")) {
+        return true;
+    }
+    KEY_NAMES.iter().any(|key| {
+        name.strip_prefix(key)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '-', '_']))
+    })
+}
+
+/// Whether a word is `/`, `~` or the home, in one of their forms.
+fn is_root_or_home(word: &str) -> bool {
+    matches!(
+        word,
+        "/" | "/*" | "/." | "//" | "~" | "~/" | "~/*" | "~/." | "$HOME" | "$HOME/" | "$HOME/*"
+    ) || word == "${HOME}"
+        || word == "${HOME}/"
+}
+
+/// Whether a path is a disk device (not `/dev/null` and its like).
+fn is_disk_device(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("/dev/") else {
+        return false;
+    };
+    [
+        "sd", "hd", "vd", "xvd", "nvme", "mmcblk", "md", "dm-", "loop", "disk/", "mapper/",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a function calls itself twice, once in the background: the
+/// fork bomb in its usual forms (`:(){ :|:& };:`).
+fn has_fork_bomb(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut rest = compact.as_str();
+    while let Some(at) = rest.find("(){") {
+        let name: String = rest[..at]
+            .chars()
+            .rev()
+            .take_while(|c| !matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}'))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let body = &rest[at + 3..];
+        let body = body.split('}').next().unwrap_or("");
+        if !name.is_empty() && body.contains(&format!("{name}|{name}")) && body.contains('&') {
+            return true;
+        }
+        rest = &rest[at + 3..];
+    }
+    false
+}
+
+/// Whether a word gives a variable its value (`NAME=value`).
+fn is_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// The name of a program without its directory.
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// Whether a short option (alone or in a cluster like `-lc`) is among the
+/// words.
+fn has_short_option(words: &[String], option: char) -> bool {
+    value_of_short_option(words, option).is_some()
+        || words
+            .iter()
+            .any(|word| is_short_cluster(word) && word.ends_with(option))
+}
+
+/// The word after a short option, alone or at the end of a cluster.
+fn value_of_short_option(words: &[String], option: char) -> Option<&str> {
+    let at = words
+        .iter()
+        .position(|word| is_short_cluster(word) && word[1..].contains(option))?;
+    words.get(at + 1).map(String::as_str)
+}
+
+fn is_short_cluster(word: &str) -> bool {
+    word.len() > 1 && word.starts_with('-') && !word.starts_with("--")
+}
+
+/// Whether a word looks like a subcommand: lower-case letters, digits and
+/// `-`, `_`, beginning with a letter.
+fn is_subcommand(word: &str) -> bool {
+    word.chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Whether a word can stand in a rule as it is: printable ASCII without a
+/// blank and without anything a shell gives a meaning to.
+fn is_plain_word(word: &str) -> bool {
+    (1..=MAX_RULE_WORD).contains(&word.len())
+        && word.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '%' | '+' | ',' | '=')
+        })
+}
