@@ -420,6 +420,12 @@ pub struct Workspace {
     vault: Option<(Entity<VaultPage>, Subscription)>,
     /// How the vault stood when the core last said so, and what it keeps.
     vault_state: Option<(VaultStatus, Vec<mimir_proto::KeptSecret>)>,
+    /// The name of the vault and the ways into it, as the core last named
+    /// them.
+    vault_ways: Option<(String, Vec<mimir_proto::VaultWay>)>,
+    /// What the hardware key that is plugged in said about itself when the
+    /// page "Vault" last asked.
+    vault_key: Option<mimir_proto::KeyStatus>,
     /// What that page shows, as its owner read it last, and the time that
     /// state is of.
     audit_state: AuditState,
@@ -532,6 +538,8 @@ impl Workspace {
             audit_shown: false,
             vault: None,
             vault_state: None,
+            vault_ways: None,
+            vault_key: None,
             audit_state: AuditState::default(),
             audit_now: None,
             profiles: Vec::new(),
@@ -1561,6 +1569,8 @@ impl Workspace {
             // Nothing is taken from an earlier look at the vault: until
             // the core answers, the page says that it does not know.
             self.vault_state = None;
+            self.vault_ways = None;
+            self.vault_key = None;
             let view = self.vault_view();
             let page = cx.new(|cx| VaultPage::new(view, cx));
             let events = cx.subscribe_in(&page, window, Self::handle_vault_event);
@@ -1602,16 +1612,20 @@ impl Workspace {
                 slot: secret.slot,
             })
             .collect();
+        let (name, ways) = self.vault_ways.clone().unwrap_or_default();
         VaultView {
             status,
             kept,
             directory,
+            name,
+            ways,
+            key: self.vault_key,
         }
     }
 
     /// Asks the core for what the user asked of the vault. A master
-    /// password goes from the page's event into the request and nowhere
-    /// else.
+    /// password or a PIN goes from the page's event into the request and
+    /// nowhere else.
     fn handle_vault_event(
         &mut self,
         _page: &Entity<VaultPage>,
@@ -1619,6 +1633,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What a "no" of the core means depends on what was asked. It is
+        // worked out now, so that nothing typed is kept for the answer.
+        let refusals = event.refusals();
         let request = match event {
             VaultPageEvent::Closed => return self.close_settings(window, cx),
             VaultPageEvent::SetUpRequested(master) => Request::SetUpVault {
@@ -1632,29 +1649,82 @@ impl Workspace {
                 profile: profile.clone(),
                 slot: *slot,
             },
+            VaultPageEvent::KeyStatusRequested => {
+                // What the key said before is not what it says now.
+                self.vault_key = None;
+                Request::HardwareKey {}
+            }
+            VaultPageEvent::UnlockWithKeyRequested {
+                way,
+                pin,
+                confirmed,
+            } => Request::UnlockVaultWithKey {
+                way: way.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+            },
+            VaultPageEvent::AddKeyRequested {
+                proof,
+                name,
+                pin,
+                confirmed,
+            } => Request::AddVaultKey {
+                proof: proof.clone(),
+                name: name.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+            },
+            VaultPageEvent::RemoveWayRequested { proof, way } => Request::RemoveVaultWay {
+                proof: proof.clone(),
+                way: way.clone(),
+            },
+            VaultPageEvent::ChangePasswordRequested { old, new } => Request::ChangeMasterPassword {
+                old: old.clone(),
+                new: new.clone(),
+            },
+            VaultPageEvent::DeleteVaultRequested { proof, name } => Request::DeleteVault {
+                proof: proof.clone(),
+                name: name.clone(),
+            },
         };
         let response = self.client.send(request);
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match response {
+                let refusal = match response {
+                    // What the key says about itself: the page shows it.
+                    Response::HardwareKey { status } => {
+                        this.vault_key = Some(status);
+                        if let Some((page, _)) = &this.vault {
+                            let view = this.vault_view();
+                            page.update(cx, |page, cx| page.set_view(view, cx));
+                        }
+                        None
+                    }
                     Response::Error { code, message } => {
-                        let refusal = if code == ErrorCode::WrongSecret {
-                            // The page says this at the field.
-                            VaultRefusal::Wrong
-                        } else {
+                        let refusal = refusals.of(code);
+                        if refusal == VaultRefusal::Failed {
                             // What the core says is the kind of the
-                            // failure, never anything of a secret.
+                            // failure, never anything of a secret. What
+                            // the page has its own words for, it says
+                            // itself, at the place it is about.
                             this.notice =
                                 Some(t!("notice.vault_failed", reason = message).into_owned());
-                            VaultRefusal::Failed
-                        };
-                        if let Some((page, _)) = &this.vault {
-                            page.update(cx, |page, cx| page.refuse(refusal, cx));
                         }
+                        Some(refusal)
+                    }
+                    Response::KeyHeld { why, tries } => Some(VaultRefusal::KeyHeld { why, tries }),
+                    Response::KeyRefused { why, tries } => {
+                        Some(VaultRefusal::KeyRefused { why, tries })
                     }
                     // Done: the page shows how the vault stands now.
-                    _ => this.load_profiles(window, cx),
+                    _ => {
+                        this.load_profiles(window, cx);
+                        None
+                    }
+                };
+                if let (Some(refusal), Some((page, _))) = (refusal, &this.vault) {
+                    page.update(cx, |page, cx| page.refuse(refusal, cx));
                 }
                 cx.notify();
             });
@@ -1764,9 +1834,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let response = self.client.send(Request::Vault {});
+        // The ways into the vault come with its state, for the page that
+        // shows them. Both are handed over together: the page offers
+        // nothing for ways it has not been told of.
+        let ways = self
+            .vault
+            .is_some()
+            .then(|| self.client.send(Request::VaultWays {}));
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
+            let ways = match ways {
+                Some(ways) => Some(ways.await),
+                None => None,
+            };
             let _ = this.update(cx, |this, cx| {
+                this.vault_ways = match ways {
+                    Some(Response::VaultWays { name, ways }) => Some((name, ways)),
+                    _ => None,
+                };
                 let (in_file, kept) = match response {
                     Response::Vault { status, kept } => {
                         this.vault_state = Some((status, kept.clone()));

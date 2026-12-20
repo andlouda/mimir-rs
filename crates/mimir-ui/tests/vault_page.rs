@@ -1,5 +1,7 @@
 //! The page "Vault": what it shows in each state of the vault, how a master
-//! password leaves it, and how a kept secret is deleted.
+//! password leaves it, how a kept secret is deleted, and how the ways into
+//! the vault are shown and managed: opening with a hardware key, adding one,
+//! removing a way, changing the master password, deleting the vault.
 //!
 //! Things are found by the names the page gives them and clicked where it
 //! says they are, never at fixed pixel values. What a row or a sentence says
@@ -19,12 +21,16 @@ use gpui::{
     px, rgb, size, Bounds, Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_proto::{SecretSlot, SecretText, VaultStatus};
+use mimir_proto::{
+    ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultProof,
+    VaultStatus, VaultWay, VaultWayKind,
+};
 use mimir_ui::page::{BAND_HEIGHT, MAIN_MAX_WIDTH, RAIL_WIDTH, WIDE_FROM};
-use mimir_ui::theme::{INDENT, PAD, ROW_HEIGHT, TEXT};
+use mimir_ui::theme::{INDENT, PAD, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT};
 use mimir_ui::vault_page::{
-    self, slot_text, state_text, KeptLine, KeptRow, VaultPage, VaultPageEvent, VaultRefusal,
-    VaultView, MIN_MASTER,
+    self, action_width, held_text, loses_text, refused_text, slot_text, state_text, tries_text,
+    way_kind_text, KeptLine, KeptRow, Typed, VaultPage, VaultPageEvent, VaultRefusal, VaultView,
+    WayLine, LABEL_COLUMN, MIN_MASTER,
 };
 
 type Events = Rc<RefCell<Vec<VaultPageEvent>>>;
@@ -35,6 +41,26 @@ const MASTER: &str = "not-a-real-master-password";
 const OTHER: &str = "not-the-same-as-the-first";
 /// Fewer characters than a master password needs.
 const SHORT: &str = "too-short";
+/// Digits that are plainly no PIN of anyone's key.
+const PIN: &str = "not-a-real-pin";
+/// What the vault of these tests is called: what has to be typed out to
+/// delete it.
+const VAULT: &str = "vault";
+/// The ids the core gave the ways into the vault of these tests. The page
+/// never shows them.
+const MASTER_WAY: &str = "w-master";
+const DESK: &str = "w-key-desk";
+const SPARE: &str = "w-key-spare";
+/// A key that is plugged in and has all its tries: Mimir sends it a PIN.
+const READY: KeyStatus = KeyStatus::Ready {
+    tries: 8,
+    sends: KeySends::Freely,
+};
+/// A key with few tries left: Mimir sends it a PIN only with an extra yes.
+const FEW: KeyStatus = KeyStatus::Ready {
+    tries: 4,
+    sends: KeySends::AfterYes,
+};
 
 const DIRECTORY: &str = "/home/someone/.local/share/mimir-rs/vault";
 
@@ -92,12 +118,60 @@ fn closed(times: usize) -> Vec<VaultPageEvent> {
     vec![VaultPageEvent::Closed; times]
 }
 
+/// A vault in this state whose ways the core has not named: the page as it
+/// was before it showed ways.
 fn in_state(status: VaultStatus, kept: Vec<KeptRow>) -> VaultView {
     VaultView {
         status: Some(status),
         kept,
         directory: Some(PathBuf::from(DIRECTORY)),
+        ..VaultView::default()
     }
+}
+
+fn master_way() -> VaultWay {
+    VaultWay {
+        id: MASTER_WAY.to_owned(),
+        kind: VaultWayKind::MasterPassword,
+        name: String::new(),
+    }
+}
+
+fn key_way(id: &str, name: &str) -> VaultWay {
+    VaultWay {
+        id: id.to_owned(),
+        kind: VaultWayKind::HardwareKey,
+        name: name.to_owned(),
+    }
+}
+
+fn desk_key() -> VaultWay {
+    key_way(DESK, "Desk key")
+}
+
+fn spare_key() -> VaultWay {
+    key_way(SPARE, "Spare key")
+}
+
+/// The same view with these ways into the vault, and with what the key
+/// that is plugged in says.
+fn with_ways(view: VaultView, ways: Vec<VaultWay>, key: Option<KeyStatus>) -> VaultView {
+    VaultView {
+        name: VAULT.to_owned(),
+        ways,
+        key,
+        ..view
+    }
+}
+
+/// A locked vault with four secrets and these ways in.
+fn locked_with(ways: Vec<VaultWay>, key: Option<KeyStatus>) -> VaultView {
+    with_ways(locked(), ways, key)
+}
+
+/// An open vault with four secrets and these ways in.
+fn open_with(ways: Vec<VaultWay>, key: Option<KeyStatus>) -> VaultView {
+    with_ways(unlocked(), ways, key)
 }
 
 /// Nobody chose a master password yet.
@@ -117,8 +191,7 @@ fn unlocked() -> VaultView {
 fn unavailable() -> VaultView {
     VaultView {
         status: Some(VaultStatus::Unavailable),
-        kept: Vec::new(),
-        directory: None,
+        ..VaultView::default()
     }
 }
 
@@ -202,6 +275,61 @@ fn problem(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Option<Strin
 /// same again.
 fn typed(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> [usize; 2] {
     page.read_with(cx, |page, cx| page.typed(cx))
+}
+
+/// How many characters each field of the page holds, shown or not.
+fn typed_all(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Typed {
+    page.read_with(cx, |page, cx| page.typed_all(cx))
+}
+
+/// The rows of the list of ways as the page shows them.
+fn way_lines(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Vec<WayLine> {
+    page.read_with(cx, |page, _| page.way_lines())
+}
+
+/// What the page says about the key that is plugged in, sentence by
+/// sentence.
+fn key_says(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Vec<String> {
+    page.read_with(cx, |page, _| page.key_says())
+}
+
+/// Whether the extra yes for an attempt with few tries left is chosen.
+fn says_yes(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> bool {
+    page.read_with(cx, |page, _| page.says_yes())
+}
+
+/// What the page says was done last, if it says so.
+fn done(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, _| page.done())
+}
+
+/// Does what the owner does when the core has answered what the key that
+/// is plugged in says: the same view, with that answer in it.
+fn key_answers(page: &Entity<VaultPage>, cx: &mut VisualTestContext, status: KeyStatus) {
+    let view = VaultView {
+        key: Some(status),
+        ..view_of(page, cx)
+    };
+    set(page, cx, view);
+}
+
+/// The page asked this many times what the key says, and for nothing else.
+fn asked_the_key(times: usize) -> Vec<VaultPageEvent> {
+    vec![VaultPageEvent::KeyStatusRequested; times]
+}
+
+/// A text of the page with a number in the place of its count.
+fn counted(key: &str, count: u32) -> String {
+    mimir_ui::text(key, "en").replace("%{count}", &count.to_string())
+}
+
+/// Holds that these things stand one under the other in this order, each
+/// wholly above the next.
+fn assert_in_order(cx: &mut VisualTestContext, order: &[&str]) {
+    let painted: Vec<Bounds<Pixels>> = order.iter().map(|part| bounds(cx, part)).collect();
+    for (pair, names) in painted.windows(2).zip(order.windows(2)) {
+        assert!(above(pair[0], pair[1]), "{names:?}: {pair:?}");
+    }
 }
 
 /// A text of the page with the fewest characters of a master password in
@@ -324,7 +452,7 @@ fn near(a: Pixels, b: Pixels) -> bool {
 /// Everything a state of the vault may show under the band, besides the
 /// sentence that says the state and the notes. The first row and its action
 /// stand for the list.
-const PARTS: [&str; 16] = [
+const PARTS: [&str; 33] = [
     "vault-intro",
     "vault-master",
     "vault-rule",
@@ -341,6 +469,26 @@ const PARTS: [&str; 16] = [
     "vault-empty",
     "vault-unavailable",
     "vault-delete-yes-0",
+    // The ways into the vault and what can be done with them. A vault
+    // whose ways the core has not named shows none of these.
+    "vault-ways",
+    "vault-ways-columns",
+    "vault-way-0",
+    "vault-change-password",
+    "vault-way-open-1",
+    "vault-way-remove-0",
+    "vault-add-key",
+    "vault-keys-unavailable",
+    "vault-delete-section",
+    "vault-delete-vault",
+    "vault-done",
+    // The forms.
+    "vault-form-key-unlock",
+    "vault-form-add-key",
+    "vault-form-remove",
+    "vault-form-change",
+    "vault-form-delete",
+    "vault-cancel",
 ];
 
 /// Holds that the page shows these parts and none of the others.
@@ -354,9 +502,11 @@ fn assert_shows(cx: &mut VisualTestContext, expected: &[&str]) {
 }
 
 /// The notes in the order they are read.
-const NOTES: [&str; 5] = [
+const NOTES: [&str; 7] = [
     "vault-note-protection",
     "vault-note-master",
+    "vault-note-ways",
+    "vault-note-keys",
     "vault-directory",
     "vault-files",
     "vault-note-delete",
@@ -574,7 +724,6 @@ fn every_text_of_the_page_exists_in_german_and_english() {
 
 #[test]
 fn a_row_of_the_list_has_room_on_one_line_in_a_narrow_window_in_both_languages() {
-    use mimir_ui::theme::{PAD, SIDEBAR_WIDTH};
     // The narrow window the pages are looked at in, with the sidebar at
     // the width it starts with: what is left for a row of the list.
     let room = 1000. - SIDEBAR_WIDTH - 2. * PAD;
@@ -2626,4 +2775,3002 @@ fn the_page_paints_no_large_area(cx: &mut TestAppContext) {
     assert_no_background(cx);
     set(&page, cx, unlocked());
     assert_no_background(cx);
+}
+
+// The ways into the vault, and what can be done with them. Without a
+// window first.
+
+/// What Mimir can say when it did not send a PIN, each with its text.
+const HELD: [(KeyHeld, &str); 5] = [
+    (KeyHeld::TriesUnknown, "vault.held_tries_unknown"),
+    (KeyHeld::Reserve, "vault.held_reserve"),
+    (KeyHeld::RunLimit, "vault.held_run_limit"),
+    (KeyHeld::NotAPin, "vault.held_not_a_pin"),
+    (KeyHeld::Unconfirmed, "vault.held_unconfirmed"),
+];
+
+/// What a key can say when it refuses, each with its text.
+const REFUSED: [(KeyRefusal, &str); 7] = [
+    (KeyRefusal::NoKey, "vault.refused_no_key"),
+    (KeyRefusal::WrongPin, "vault.refused_wrong_pin"),
+    (KeyRefusal::NeedsReplug, "vault.refused_needs_replug"),
+    (KeyRefusal::Locked, "vault.refused_locked"),
+    (KeyRefusal::NotTouched, "vault.refused_not_touched"),
+    (KeyRefusal::NotSupported, "vault.refused_not_supported"),
+    (KeyRefusal::Other, "vault.refused_other"),
+];
+
+#[test]
+fn printing_an_event_shows_no_pin_no_password_and_nothing_typed_for_a_proof() {
+    let by_master = VaultProof::Master {
+        master: secret(MASTER),
+    };
+    let by_key = VaultProof::Key {
+        way: DESK.to_owned(),
+        pin: secret(PIN),
+        confirmed: true,
+    };
+    let events = [
+        VaultPageEvent::UnlockWithKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        },
+        VaultPageEvent::AddKeyRequested {
+            proof: by_master.clone(),
+            name: "Desk key".to_owned(),
+            pin: secret(PIN),
+            confirmed: true,
+        },
+        VaultPageEvent::AddKeyRequested {
+            proof: by_key.clone(),
+            name: "Spare key".to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        },
+        VaultPageEvent::RemoveWayRequested {
+            proof: by_master.clone(),
+            way: DESK.to_owned(),
+        },
+        VaultPageEvent::RemoveWayRequested {
+            proof: by_key.clone(),
+            way: SPARE.to_owned(),
+        },
+        VaultPageEvent::ChangePasswordRequested {
+            old: secret(MASTER),
+            new: secret(OTHER),
+        },
+        VaultPageEvent::DeleteVaultRequested {
+            proof: by_master,
+            name: VAULT.to_owned(),
+        },
+        VaultPageEvent::DeleteVaultRequested {
+            proof: by_key,
+            name: VAULT.to_owned(),
+        },
+    ];
+    for event in &events {
+        for printed in [format!("{event:?}"), format!("{event:#?}")] {
+            for typed in [MASTER, OTHER, PIN, "not-a-real", "not-the-same", "-pin"] {
+                assert!(!printed.contains(typed), "{typed} in {printed}");
+            }
+            // That there is a request is no secret.
+            assert!(printed.contains("Requested"), "{printed}");
+        }
+    }
+    // A list of events prints as little: that is how a failed test shows
+    // them.
+    let printed = format!("{events:?}");
+    for typed in [MASTER, OTHER, PIN] {
+        assert!(!printed.contains(typed), "{typed} in {printed}");
+    }
+
+    // What is no secret is printed: which way, what the key is to be
+    // called, whether the extra yes was given, and by which way the proof
+    // is made.
+    let printed = format!("{:?}", events[0]);
+    assert!(printed.starts_with("UnlockWithKeyRequested"), "{printed}");
+    assert!(
+        printed.contains(DESK) && printed.contains("confirmed: false"),
+        "{printed}"
+    );
+    let printed = format!("{:?}", events[1]);
+    assert!(
+        printed.contains("Desk key") && printed.contains("confirmed: true"),
+        "{printed}"
+    );
+    assert!(printed.contains("Master"), "{printed}");
+    let printed = format!("{:?}", events[4]);
+    assert!(
+        printed.contains(SPARE) && printed.contains(DESK),
+        "{printed}"
+    );
+    let printed = format!("{:?}", events[6]);
+    assert!(
+        printed.starts_with("DeleteVaultRequested") && printed.contains(VAULT),
+        "{printed}"
+    );
+    assert_eq!(
+        format!("{:?}", VaultPageEvent::KeyStatusRequested),
+        "KeyStatusRequested"
+    );
+
+    // Two requests are the same if they carry the same things.
+    assert_eq!(
+        events[5],
+        VaultPageEvent::ChangePasswordRequested {
+            old: secret(MASTER),
+            new: secret(OTHER),
+        }
+    );
+    assert_ne!(
+        events[5],
+        VaultPageEvent::ChangePasswordRequested {
+            old: secret(MASTER),
+            new: secret(MASTER),
+        }
+    );
+    assert_ne!(events[1], events[2]);
+}
+
+#[test]
+fn what_the_core_refused_is_told_by_what_was_asked_of_it() {
+    let proof = || VaultProof::Master {
+        master: secret(MASTER),
+    };
+    let set_up = VaultPageEvent::SetUpRequested(secret(MASTER));
+    let unlock = VaultPageEvent::UnlockRequested(secret(MASTER));
+    let with_key = VaultPageEvent::UnlockWithKeyRequested {
+        way: DESK.to_owned(),
+        pin: secret(PIN),
+        confirmed: false,
+    };
+    let add = VaultPageEvent::AddKeyRequested {
+        proof: proof(),
+        name: "Desk key".to_owned(),
+        pin: secret(PIN),
+        confirmed: false,
+    };
+    let remove = VaultPageEvent::RemoveWayRequested {
+        proof: proof(),
+        way: DESK.to_owned(),
+    };
+    let change = VaultPageEvent::ChangePasswordRequested {
+        old: secret(MASTER),
+        new: secret(OTHER),
+    };
+    let delete = VaultPageEvent::DeleteVaultRequested {
+        proof: proof(),
+        name: VAULT.to_owned(),
+    };
+    let all = [
+        &set_up,
+        &unlock,
+        &with_key,
+        &add,
+        &remove,
+        &change,
+        &delete,
+        &VaultPageEvent::LockRequested,
+        &VaultPageEvent::KeyStatusRequested,
+    ];
+
+    // "This secret is wrong" is about the master password where that was
+    // typed for itself, about the key where a key was to open the vault,
+    // and about the proof where a way in was asked for once more.
+    let wrong = |event: &VaultPageEvent| event.refusals().of(ErrorCode::WrongSecret);
+    assert_eq!(wrong(&unlock), VaultRefusal::Wrong);
+    assert_eq!(wrong(&change), VaultRefusal::Wrong);
+    assert_eq!(wrong(&with_key), VaultRefusal::NotThisKey);
+    for event in [&add, &remove, &delete] {
+        assert_eq!(wrong(event), VaultRefusal::WrongProof, "{event:?}");
+    }
+
+    // "The request itself is wrong" is the name of the key where one was
+    // to be added and the name of the vault where it was to be deleted.
+    // Elsewhere the page is told no more than that it did not work.
+    let invalid = |event: &VaultPageEvent| event.refusals().of(ErrorCode::Invalid);
+    assert_eq!(invalid(&add), VaultRefusal::NameRefused);
+    assert_eq!(invalid(&delete), VaultRefusal::WrongName);
+    for event in [&set_up, &unlock, &with_key, &remove, &change] {
+        assert_eq!(invalid(event), VaultRefusal::Failed, "{event:?}");
+    }
+
+    // The rest means the same whatever was asked.
+    for event in all {
+        let refusals = event.refusals();
+        assert_eq!(
+            refusals.of(ErrorCode::TooFewWays),
+            VaultRefusal::TooFewWays,
+            "{event:?}"
+        );
+        assert_eq!(
+            refusals.of(ErrorCode::Busy),
+            VaultRefusal::Busy,
+            "{event:?}"
+        );
+        for code in [
+            ErrorCode::Locked,
+            ErrorCode::Unavailable,
+            ErrorCode::Stopped,
+            ErrorCode::UnknownPane,
+        ] {
+            assert_eq!(
+                refusals.of(code),
+                VaultRefusal::Failed,
+                "{event:?}, {code:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_thing_the_key_can_say_has_its_own_words_in_both_languages() {
+    let keys: Vec<&str> = HELD
+        .iter()
+        .map(|(_, key)| *key)
+        .chain(REFUSED.iter().map(|(_, key)| *key))
+        .collect();
+    for locale in ["en", "de"] {
+        let texts: BTreeSet<String> = keys.iter().map(|key| mimir_ui::text(key, locale)).collect();
+        assert_eq!(texts.len(), keys.len(), "{locale}: two say the same");
+        for key in &keys {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.is_empty() && text != *key, "{locale}: {key}");
+        }
+    }
+    // The page says them as the files have them.
+    for (why, key) in HELD {
+        assert_eq!(held_text(why), mimir_ui::text(key, "en"), "{why:?}");
+    }
+    for (why, key) in REFUSED {
+        assert_eq!(refused_text(why), mimir_ui::text(key, "en"), "{why:?}");
+    }
+
+    // Where Mimir held a PIN back, the words say that nothing is lost.
+    for (_, key) in HELD {
+        assert!(
+            mimir_ui::text(key, "en").ends_with("No try is gone."),
+            "{key}"
+        );
+        assert!(
+            mimir_ui::text(key, "de").ends_with("Kein Versuch ist verbraucht."),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        refused_text(KeyRefusal::WrongPin),
+        "The key says that this PIN is wrong."
+    );
+    assert_eq!(
+        mimir_ui::text("vault.refused_wrong_pin", "de"),
+        "Der Schlüssel sagt, dass diese PIN falsch ist."
+    );
+    assert_eq!(
+        refused_text(KeyRefusal::NotTouched),
+        "The key was not touched in time."
+    );
+
+    // The tries that are left are said with a number, or said to be
+    // unknown: never left out as if nothing had been asked.
+    assert_eq!(tries_text(Some(7)), "Tries left on the key: 7.");
+    assert_eq!(tries_text(Some(0)), "Tries left on the key: 0.");
+    assert_eq!(
+        tries_text(None),
+        "How many tries are left on the key could not be read."
+    );
+    assert_eq!(
+        mimir_ui::text("vault.tries_left", "de"),
+        "Versuche übrig auf dem Schlüssel: %{count}."
+    );
+}
+
+#[test]
+fn the_texts_of_the_ways_say_what_happens_in_both_languages() {
+    assert_eq!(
+        way_kind_text(VaultWayKind::MasterPassword),
+        "Master password"
+    );
+    assert_eq!(way_kind_text(VaultWayKind::HardwareKey), "Hardware key");
+    assert_eq!(mimir_ui::text("vault.way_key", "de"), "Hardware-Schlüssel");
+
+    // An action says what happens, and keeps its name through its form.
+    let actions = [
+        ("vault.ways_title", "Ways in", "Zugänge"),
+        (
+            "vault.way_open",
+            "Open with this key",
+            "Mit diesem Schlüssel öffnen",
+        ),
+        ("vault.way_change", "Change", "Ändern"),
+        ("vault.way_remove", "Remove", "Entfernen"),
+        (
+            "vault.add_key",
+            "Add a hardware key",
+            "Hardware-Schlüssel hinzufügen",
+        ),
+        (
+            "vault.add_this_key",
+            "Add this key",
+            "Diesen Schlüssel hinzufügen",
+        ),
+        (
+            "vault.form_change",
+            "Change the master password",
+            "Master-Passwort ändern",
+        ),
+        (
+            "vault.remove_yes",
+            "Remove this way in",
+            "Diesen Zugang entfernen",
+        ),
+        ("vault.delete_vault", "Delete the vault", "Tresor löschen"),
+        (
+            "vault.delete_vault_yes",
+            "Delete the vault for good",
+            "Tresor endgültig löschen",
+        ),
+        ("vault.delete_vault_no", "Keep the vault", "Tresor behalten"),
+        ("vault.cancel", "Cancel", "Abbrechen"),
+        ("vault.key_look", "Look again", "Noch einmal nachsehen"),
+        (
+            "vault.touch",
+            "Touch the key now.",
+            "Berühre jetzt den Schlüssel.",
+        ),
+    ];
+    for (key, english, german) in actions {
+        assert_eq!(mimir_ui::text(key, "en"), english, "{key}");
+        assert_eq!(mimir_ui::text(key, "de"), german, "{key}");
+    }
+
+    // The page says "hardware key", and says once what else such a key is
+    // called: in the note about them, and nowhere else.
+    for locale in ["en", "de"] {
+        let note = mimir_ui::text("vault.note_keys", locale);
+        assert!(note.contains("FIDO2"), "{locale}: {note}");
+        assert!(
+            note.contains("Passkey") || note.contains("passkey"),
+            "{note}"
+        );
+        let path = format!("{}/locales/{locale}.yml", env!("CARGO_MANIFEST_DIR"));
+        let content =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let named: Vec<&str> = content
+            .lines()
+            .filter(|line| line.starts_with("vault."))
+            .filter(|line| line.contains("FIDO") || line.to_lowercase().contains("passkey"))
+            .collect();
+        assert_eq!(named.len(), 1, "{locale}: {named:?}");
+    }
+
+    // Why a way in is asked for once more, in one sentence.
+    let why = mimir_ui::text("vault.why_proof", "en");
+    assert!(
+        why.contains("once more") && why.contains("nobody watches"),
+        "{why}"
+    );
+    assert_eq!(why.matches(". ").count(), 0, "one sentence: {why}");
+    // Two touches, said before the first, and why.
+    let touches = mimir_ui::text("vault.two_touches", "en");
+    for part in ["twice", "make it known to the vault", "ask it"] {
+        assert!(touches.contains(part), "{part}: {touches}");
+    }
+    let touches = mimir_ui::text("vault.two_touches", "de");
+    for part in ["zweimal", "bekannt zu machen", "zu fragen"] {
+        assert!(touches.contains(part), "{part}: {touches}");
+    }
+    // At the reserve: why nothing is sent, how the count comes back, and
+    // that the vault still opens another way.
+    let back = mimir_ui::text("vault.reserve_back", "en");
+    for part in ["right PIN", "once", "maker's tool", "browser"] {
+        assert!(back.contains(part), "{part}: {back}");
+    }
+    let back = mimir_ui::text("vault.reserve_back", "de");
+    for part in [
+        "richtige PIN",
+        "einmal",
+        "Werkzeug des Herstellers",
+        "Browser",
+    ] {
+        assert!(back.contains(part), "{part}: {back}");
+    }
+    assert_eq!(
+        mimir_ui::text("vault.other_way", "en"),
+        "Another way in still opens the vault."
+    );
+    // What is needed where too few ways would be left.
+    let few = mimir_ui::text("vault.too_few_ways", "en");
+    assert!(
+        few.contains("a master password, or at least two other ways in"),
+        "{few}"
+    );
+    let few = mimir_ui::text("vault.too_few_ways", "de");
+    assert!(
+        few.contains("ein Master-Passwort oder mindestens zwei andere Zugänge"),
+        "{few}"
+    );
+
+    // How many secrets are lost with the vault, and that they do not come
+    // back.
+    assert_eq!(
+        loses_text(4),
+        "4 secrets are lost with the vault, and every way into it. They do not come back."
+    );
+    assert!(loses_text(1).starts_with("1 secret is lost"));
+    assert!(loses_text(0).contains("no secret"));
+    for count in [0, 1, 4] {
+        assert!(loses_text(count).contains("not come back"), "{count}");
+    }
+    // Without a way in the vault cannot be deleted here, and can be
+    // removed by hand.
+    let by_hand = mimir_ui::text("vault.delete_by_hand", "en");
+    for part in ["no way into the vault", "cannot delete it", "by hand"] {
+        assert!(by_hand.contains(part), "{part}: {by_hand}");
+    }
+    let by_hand = mimir_ui::text("vault.delete_by_hand", "de");
+    for part in ["keinen Zugang", "nicht löschen", "von Hand"] {
+        assert!(by_hand.contains(part), "{part}: {by_hand}");
+    }
+}
+
+#[test]
+fn nothing_of_the_ways_is_wider_than_the_page_in_either_window_or_language() {
+    // What is left for the main part where the pages are looked at: in the
+    // small window beside the sidebar, and in the large one beside the
+    // sidebar and the rail.
+    let small = 1000. - SIDEBAR_WIDTH;
+    let large = (1700. - SIDEBAR_WIDTH - RAIL_WIDTH).min(MAIN_MAX_WIDTH);
+    for main in [small, large] {
+        let room = main - 2. * PAD;
+        for locale in ["en", "de"] {
+            // A way with its actions stands on one line.
+            let row = vault_page::way_row_width(locale);
+            assert!(row <= room, "{locale}: a way of {row} in {room}");
+            // No name of a field is wider than its column.
+            for key in [
+                "vault.master",
+                "vault.master_again",
+                "vault.old",
+                "vault.new",
+                "vault.key_name",
+                "vault.pin",
+                "vault.pin_new",
+                "vault.proof_with",
+                "vault.proof_pin",
+                "vault.label_way",
+                "vault.tries",
+                "vault.delete_name",
+            ] {
+                let cells = mimir_ui::text(key, locale).chars().count() as f32;
+                assert!(
+                    cells * INDENT / 2. <= LABEL_COLUMN,
+                    "{locale}: {key} is {cells} cells"
+                );
+            }
+            // An action does not wrap: each has room behind the names of
+            // the fields, and the two answers of a form have it together.
+            let fields = room - LABEL_COLUMN - PAD;
+            let width = |key: &str| action_width(&mimir_ui::text(key, locale));
+            for key in [
+                "vault.unlock",
+                "vault.add_key",
+                "vault.add_this_key",
+                "vault.form_change",
+                "vault.key_look",
+                "vault.delete_vault",
+                "vault.way_open",
+            ] {
+                assert!(width(key) <= fields, "{locale}: {key}");
+            }
+            for (yes, no) in [
+                ("vault.remove_yes", "vault.keep"),
+                ("vault.delete_vault_yes", "vault.delete_vault_no"),
+                ("vault.add_this_key", "vault.cancel"),
+                ("vault.form_change", "vault.cancel"),
+                ("vault.unlock", "vault.cancel"),
+            ] {
+                let both = width(yes) + width(no) + PAD;
+                assert!(
+                    both <= fields,
+                    "{locale}: {yes} and {no}: {both} in {fields}"
+                );
+            }
+        }
+    }
+}
+
+// The list of ways.
+
+#[gpui::test]
+fn the_ways_in_are_listed_for_a_locked_and_for_an_open_vault(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key(), spare_key()];
+    let (page, cx, events) = open(cx, locked_with(ways.clone(), Some(READY)));
+
+    // The master password, then each hardware key with the name the user
+    // gave it.
+    let expected = [
+        WayLine {
+            kind: "Master password".to_owned(),
+            name: String::new(),
+        },
+        WayLine {
+            kind: "Hardware key".to_owned(),
+            name: "Desk key".to_owned(),
+        },
+        WayLine {
+            kind: "Hardware key".to_owned(),
+            name: "Spare key".to_owned(),
+        },
+    ];
+    assert_eq!(way_lines(&page, cx), expected);
+    // No id and nothing a way is made of.
+    for line in way_lines(&page, cx) {
+        for id in [MASTER_WAY, DESK, SPARE] {
+            assert!(
+                !line.kind.contains(id) && !line.name.contains(id),
+                "{line:?}"
+            );
+        }
+    }
+
+    // The list stands under the field of the master password and above
+    // what is kept: who can get in, then what is inside.
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-master",
+            "vault-ways",
+            "vault-ways-columns",
+            "vault-way-0",
+            "vault-way-1",
+            "vault-way-2",
+            "vault-kept",
+            "vault-row-0",
+        ],
+    );
+    assert!(!shown(cx, "vault-way-3"));
+    // A table: the names of the columns, and each cell under its name.
+    let main = bounds(cx, "vault-main");
+    let kinds = bounds(cx, "vault-head-kind");
+    let names = bounds(cx, "vault-head-name");
+    assert!(before(kinds, names));
+    for index in 0..3 {
+        let row = bounds(cx, &format!("vault-way-{index}"));
+        let kind = bounds(cx, &format!("vault-way-kind-{index}"));
+        let name = bounds(cx, &format!("vault-way-name-{index}"));
+        assert!(inside(row, main), "row {index}: {row:?}");
+        assert!(inside(kind, row) && inside(name, row), "row {index}");
+        assert!(near(kind.left(), kinds.left()), "row {index}");
+        assert!(near(name.left(), names.left()), "row {index}");
+        assert!(before(kind, name), "row {index}");
+    }
+    // The action of a row stands behind its cells.
+    assert!(before(
+        bounds(cx, "vault-way-name-1"),
+        bounds(cx, "vault-way-open-1")
+    ));
+    assert!(inside(
+        bounds(cx, "vault-way-open-1"),
+        bounds(cx, "vault-way-1")
+    ));
+
+    // The same list while the vault is open, from the first rows on.
+    set(&page, cx, open_with(ways, Some(READY)));
+    assert_eq!(way_lines(&page, cx), expected);
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-ways",
+            "vault-way-0",
+            "vault-way-2",
+            "vault-add-key",
+            "vault-kept",
+            "vault-row-0",
+            "vault-row-3",
+            "vault-delete-section",
+            "vault-delete-vault",
+        ],
+    );
+    let first = bounds(cx, "vault-way-0");
+    assert!(first.top() - main.top() <= px(5. * ROW_HEIGHT), "{first:?}");
+
+    // A name is shown as given and never cut short: it takes more lines
+    // in its cell.
+    let long = "A key with a name that goes on and on ".repeat(3);
+    let named = vec![master_way(), key_way(DESK, &long), spare_key()];
+    set(&page, cx, open_with(named, Some(READY)));
+    assert_eq!(way_lines(&page, cx)[1].name, long);
+    let tall = bounds(cx, "vault-way-1");
+    assert!(tall.size.height > bounds(cx, "vault-way-2").size.height);
+    assert!(inside(tall, bounds(cx, "vault-main")));
+    // A name is data: a character that does not show is written as its
+    // code, so that no name can hide a part of itself.
+    let odd = vec![master_way(), key_way(DESK, "Desk\u{7}key")];
+    set(&page, cx, open_with(odd, Some(READY)));
+    let shown_name = way_lines(&page, cx)[1].name.clone();
+    assert!(!shown_name.contains('\u{7}'), "{shown_name:?}");
+    assert!(shown_name.starts_with("Desk") && shown_name.ends_with("key"));
+
+    // Without a vault, and while its state is not known, there is no list.
+    for view in [not_set_up(), unavailable(), VaultView::default()] {
+        let status = view.status;
+        set(
+            &page,
+            cx,
+            with_ways(view, vec![master_way(), desk_key()], Some(READY)),
+        );
+        assert!(way_lines(&page, cx).is_empty(), "{status:?}");
+        assert!(!shown(cx, "vault-ways") && !shown(cx, "vault-way-0"));
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+/// Everything that opens a form of the ways, and the line that says why
+/// some of it is missing.
+const OFFERS: [&str; 8] = [
+    "vault-change-password",
+    "vault-way-open-0",
+    "vault-way-open-1",
+    "vault-way-remove-0",
+    "vault-way-remove-1",
+    "vault-add-key",
+    "vault-delete-vault",
+    "vault-keys-unavailable",
+];
+
+#[gpui::test]
+fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, VaultView::default());
+    let master = || vec![master_way()];
+    let both = || vec![master_way(), desk_key()];
+    let keys = || vec![desk_key(), spare_key()];
+    let unavailable_keys = Some(KeyStatus::Unavailable);
+
+    let cases: Vec<(&str, VaultView, Vec<&str>)> = vec![
+        // No vault: nothing to manage.
+        (
+            "not set up",
+            with_ways(not_set_up(), master(), Some(READY)),
+            vec![],
+        ),
+        // Locked: a way cannot be added or removed. The master password
+        // can be changed, and the vault can be deleted.
+        (
+            "locked, a master password",
+            locked_with(master(), Some(READY)),
+            vec!["vault-change-password", "vault-delete-vault"],
+        ),
+        // A hardware key that is a way in opens a locked vault.
+        (
+            "locked, a master password and a key",
+            locked_with(both(), Some(READY)),
+            vec![
+                "vault-change-password",
+                "vault-way-open-1",
+                "vault-delete-vault",
+            ],
+        ),
+        // Until the key has said how it stands, nothing is offered that
+        // may not be there.
+        (
+            "locked, the key has not answered",
+            locked_with(both(), None),
+            vec!["vault-change-password", "vault-delete-vault"],
+        ),
+        // A run that cannot talk to hardware keys: no action for them, and
+        // one line says so.
+        (
+            "locked, no hardware keys in this run",
+            locked_with(both(), unavailable_keys),
+            vec![
+                "vault-change-password",
+                "vault-delete-vault",
+                "vault-keys-unavailable",
+            ],
+        ),
+        (
+            "locked, keys only",
+            locked_with(keys(), Some(READY)),
+            vec!["vault-way-open-0", "vault-way-open-1", "vault-delete-vault"],
+        ),
+        // Open: ways are added and removed here.
+        (
+            "open, a master password",
+            open_with(master(), Some(READY)),
+            vec![
+                "vault-change-password",
+                "vault-way-remove-0",
+                "vault-add-key",
+                "vault-delete-vault",
+            ],
+        ),
+        (
+            "open, a master password and a key",
+            open_with(both(), Some(READY)),
+            vec![
+                "vault-change-password",
+                "vault-way-remove-0",
+                "vault-way-remove-1",
+                "vault-add-key",
+                "vault-delete-vault",
+            ],
+        ),
+        // No key is plugged in: it can be plugged in once the form asks.
+        (
+            "open, no key plugged in",
+            open_with(both(), Some(KeyStatus::NoKey)),
+            vec![
+                "vault-change-password",
+                "vault-way-remove-0",
+                "vault-way-remove-1",
+                "vault-add-key",
+                "vault-delete-vault",
+            ],
+        ),
+        // Without a master password there is none to change, and a key
+        // proves what is asked for once more.
+        (
+            "open, keys only",
+            open_with(keys(), Some(READY)),
+            vec![
+                "vault-way-remove-0",
+                "vault-way-remove-1",
+                "vault-add-key",
+                "vault-delete-vault",
+            ],
+        ),
+        // What needs no hardware key stays while this run cannot talk to
+        // them.
+        (
+            "open, no hardware keys in this run",
+            open_with(both(), unavailable_keys),
+            vec![
+                "vault-change-password",
+                "vault-way-remove-0",
+                "vault-way-remove-1",
+                "vault-delete-vault",
+                "vault-keys-unavailable",
+            ],
+        ),
+        // Nothing can be proved without a key where keys are the only
+        // ways: nothing is offered that could not be finished.
+        (
+            "open, keys only, no hardware keys in this run",
+            open_with(keys(), unavailable_keys),
+            vec!["vault-keys-unavailable"],
+        ),
+        // A vault whose ways the core has not named offers none of this.
+        ("open, ways not known", unlocked(), vec![]),
+        ("locked, ways not known", locked(), vec![]),
+        ("no vault in this run", unavailable(), vec![]),
+    ];
+    for (name, view, expected) in cases {
+        // From a state that is not known, so that no case follows from
+        // the one before it.
+        set(&page, cx, VaultView::default());
+        set(&page, cx, view);
+        for part in &expected {
+            assert!(OFFERS.contains(part), "{part} is no offer");
+        }
+        for part in OFFERS {
+            assert_eq!(shown(cx, part), expected.contains(&part), "{name}: {part}");
+        }
+        // No form is open by itself.
+        for form in [
+            "vault-form-key-unlock",
+            "vault-form-add-key",
+            "vault-form-remove",
+            "vault-form-change",
+            "vault-form-delete",
+        ] {
+            assert!(!shown(cx, form), "{name}: {form}");
+        }
+    }
+
+    // Where the vault cannot be deleted here, the page still says where it
+    // is and that it can be removed by hand.
+    set(&page, cx, VaultView::default());
+    set(&page, cx, open_with(keys(), unavailable_keys));
+    assert!(shown(cx, "vault-delete-section") && shown(cx, "vault-delete-by-hand"));
+    assert_eq!(
+        mimir_ui::text("vault.keys_unavailable", "en"),
+        "This run of Mimir cannot talk to hardware keys: none can open the vault here, and none \
+         can be added."
+    );
+}
+
+#[gpui::test]
+fn the_page_asks_what_the_key_says_once_where_a_key_could_do_something(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, VaultView::default());
+
+    // A locked vault with a master password alone: a key has nothing to
+    // do there, and none is asked.
+    set(&page, cx, locked_with(vec![master_way()], None));
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+    // An open vault: a key could be added. The page asks, once.
+    set(&page, cx, open_with(vec![master_way()], None));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert!(!shown(cx, "vault-add-key"), "not before the answer");
+    // The owner looks anew and has no answer yet: not asked again.
+    set(&page, cx, open_with(vec![master_way()], None));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+
+    // The answer: the action for a key is there.
+    key_answers(&page, cx, READY);
+    assert!(shown(cx, "vault-add-key"));
+    assert_eq!(view_of(&page, cx).key, Some(READY));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+
+    // Another state in which a key could do something, and nothing known
+    // of the key: asked again. A state that comes with the answer asks
+    // nothing.
+    set(&page, cx, locked_with(vec![master_way(), desk_key()], None));
+    assert_eq!(*events.borrow(), asked_the_key(2));
+    key_answers(&page, cx, READY);
+    set(
+        &page,
+        cx,
+        open_with(vec![master_way(), desk_key()], Some(READY)),
+    );
+    assert_eq!(*events.borrow(), asked_the_key(2));
+}
+
+#[gpui::test]
+fn what_the_key_says_about_itself_is_no_answer_to_a_request(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, VaultView::default());
+    set(&page, cx, locked_with(vec![master_way(), desk_key()], None));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+
+    // The master password is on its way before the key has answered.
+    type_into(cx, "vault-master", MASTER);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.borrow().len(), 2);
+    assert!(shown(cx, "vault-working") && !shown(cx, "vault-unlock"));
+
+    // The key answers. The vault has not: there is still nothing to press
+    // a second time.
+    key_answers(&page, cx, READY);
+    assert!(shown(cx, "vault-working") && !shown(cx, "vault-unlock"));
+    assert_eq!(state(&page, cx), "The vault is locked.");
+
+    // The vault answers.
+    set(
+        &page,
+        cx,
+        open_with(vec![master_way(), desk_key()], Some(READY)),
+    );
+    assert_eq!(state(&page, cx), "The vault is open.");
+    assert!(!shown(cx, "vault-working"));
+    assert_eq!(events.borrow().len(), 2);
+}
+
+// Opening with a hardware key.
+
+#[gpui::test]
+fn opening_with_a_hardware_key_asks_the_key_before_there_is_a_field_for_its_pin(
+    cx: &mut TestAppContext,
+) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, locked_with(ways.clone(), Some(READY)));
+    // Something is typed for the master password already.
+    type_into(cx, "vault-master", "abc");
+
+    click(cx, "vault-way-open-1");
+
+    // The click asks the key how it stands and sends no PIN: none is
+    // typed.
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert!(shown(cx, "vault-form-key-unlock"));
+    // One form at a time: the field of the master password has made room,
+    // and what it held is gone.
+    assert!(!shown(cx, "vault-master") && !shown(cx, "vault-unlock"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    // The form names the key the way the list does.
+    assert!(shown(cx, "vault-form-way"));
+    // Until the key has answered there is no field and nothing to send.
+    assert!(shown(cx, "vault-key-asking"));
+    assert_eq!(key_says(&page, cx), ["Asking the key\u{2026}"]);
+    assert!(!shown(cx, "vault-pin") && !shown(cx, "vault-open-with-key"));
+    assert!(shown(cx, "vault-cancel"));
+
+    // The key says that it is there and how many tries it has.
+    key_answers(&page, cx, READY);
+    assert!(!shown(cx, "vault-key-asking"));
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-form-key-unlock",
+            "vault-form-way",
+            "vault-tries",
+            "vault-pin",
+            "vault-open-with-key",
+            "vault-ways",
+        ],
+    );
+    assert!(before(
+        bounds(cx, "vault-open-with-key"),
+        bounds(cx, "vault-cancel")
+    ));
+    // The field is like the others: a row high, where the fields start.
+    let field = bounds(cx, "vault-pin");
+    assert!(near(field.size.height, px(ROW_HEIGHT)), "{field:?}");
+    assert!(near(field.left(), bounds(cx, "vault-tries").left()));
+
+    // The keyboard is in the field. An empty field is not sent.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Type the PIN of the key first.")
+    );
+    cx.simulate_input(PIN);
+    assert_eq!(
+        typed_all(&page, cx),
+        Typed {
+            pin: PIN.len(),
+            ..Typed::default()
+        }
+    );
+    assert_eq!(problem(&page, cx), None);
+    // The PIN cannot be copied out of its field.
+    cx.simulate_keystrokes("ctrl-a ctrl-c ctrl-a ctrl-x");
+    assert_eq!(clipboard(cx), None);
+    assert_eq!(typed_all(&page, cx).pin, PIN.len());
+
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::UnlockWithKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        })
+    );
+    assert_eq!(events.borrow().len(), 2);
+    // The field is empty as soon as the PIN is on its way.
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    // While the core waits for the touch, the page says so where the
+    // action stood, and takes no second attempt.
+    assert!(shown(cx, "vault-touch") && !shown(cx, "vault-open-with-key"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input(PIN);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.borrow().len(), 2, "{:?}", events.borrow());
+    // The page did not open anything itself.
+    assert_eq!(state(&page, cx), "The vault is locked.");
+
+    // The owner answers: the vault is open. The form is gone, and so is
+    // what was typed since.
+    set(&page, cx, open_with(ways, Some(READY)));
+    assert_eq!(state(&page, cx), "The vault is open.");
+    assert!(!shown(cx, "vault-form-key-unlock") && !shown(cx, "vault-pin"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert_eq!(events.borrow().len(), 2);
+}
+
+#[gpui::test]
+fn what_the_key_says_decides_whether_there_is_a_field_for_the_pin(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    click(cx, "vault-way-open-1");
+
+    // Everything at the key, and what depends on it.
+    const AT_THE_KEY: [&str; 12] = [
+        "vault-key-asking",
+        "vault-key-unavailable",
+        "vault-key-none",
+        "vault-key-unsupported",
+        "vault-tries",
+        "vault-few-tries",
+        "vault-reserve",
+        "vault-run-limit",
+        "vault-key-look",
+        "vault-yes",
+        "vault-pin",
+        "vault-open-with-key",
+    ];
+    fn holds(cx: &mut VisualTestContext, name: &str, expected: &[&str]) {
+        for part in expected {
+            assert!(AT_THE_KEY.contains(part), "{part} is not at the key");
+        }
+        for part in AT_THE_KEY {
+            assert_eq!(shown(cx, part), expected.contains(&part), "{name}: {part}");
+        }
+        // The form can be left whatever the key says.
+        assert!(shown(cx, "vault-cancel"), "{name}");
+    }
+
+    // Asked, and no answer yet.
+    holds(cx, "asking", &["vault-key-asking"]);
+
+    // No key is plugged in: the page says so and offers to look again.
+    key_answers(&page, cx, KeyStatus::NoKey);
+    holds(cx, "no key", &["vault-key-none", "vault-key-look"]);
+    assert_eq!(
+        key_says(&page, cx),
+        ["No hardware key is plugged in. Plug it in, then look again."]
+    );
+
+    // A key that cannot do this.
+    key_answers(&page, cx, KeyStatus::NotSupported);
+    holds(
+        cx,
+        "not supported",
+        &["vault-key-unsupported", "vault-key-look"],
+    );
+    assert_eq!(
+        key_says(&page, cx),
+        [
+            "This key cannot do what the vault needs, or it does not say how many tries are left. \
+          Mimir sends it no PIN."
+        ]
+    );
+
+    // A key with all its tries: the number, the field and the action.
+    key_answers(&page, cx, READY);
+    holds(
+        cx,
+        "ready",
+        &["vault-tries", "vault-pin", "vault-open-with-key"],
+    );
+    assert!(key_says(&page, cx).is_empty());
+    let small = bounds(cx, "vault-tries");
+    assert!(small.size.height <= px(ROW_HEIGHT), "{small:?}");
+
+    // Few tries: the number is large, and an extra yes is asked for.
+    key_answers(&page, cx, FEW);
+    holds(
+        cx,
+        "few tries",
+        &[
+            "vault-tries",
+            "vault-few-tries",
+            "vault-pin",
+            "vault-yes",
+            "vault-open-with-key",
+        ],
+    );
+    let large = bounds(cx, "vault-tries");
+    assert!(large.size.height > px(ROW_HEIGHT), "{large:?}");
+    assert!(large.size.width > small.size.width, "{large:?}, {small:?}");
+    assert_eq!(
+        key_says(&page, cx),
+        [
+            "A wrong PIN takes one of them, and a key without tries locks for good. Mimir sends \
+          this PIN only with your yes for this very attempt."
+        ]
+    );
+    assert_in_order(
+        cx,
+        &[
+            "vault-tries",
+            "vault-few-tries",
+            "vault-pin",
+            "vault-yes",
+            "vault-open-with-key",
+        ],
+    );
+
+    // Only the reserve is left: no field at all. The page says why, how
+    // the count comes back, and that another way in still opens the vault.
+    key_answers(
+        &page,
+        cx,
+        KeyStatus::Ready {
+            tries: 3,
+            sends: KeySends::NotReserve,
+        },
+    );
+    holds(
+        cx,
+        "the reserve",
+        &["vault-tries", "vault-reserve", "vault-key-look"],
+    );
+    assert_eq!(
+        key_says(&page, cx),
+        [
+            "Mimir sends no PIN to this key: the tries that are left stay on it as a reserve, so \
+             that Mimir is never the reason it locks.",
+            "The count comes back when the right PIN is typed once, with the maker's tool or in \
+             a browser.",
+            "Another way in still opens the vault.",
+        ]
+    );
+    assert!(above(
+        bounds(cx, "vault-tries"),
+        bounds(cx, "vault-reserve")
+    ));
+    // The number is as large there: it is why nothing is sent.
+    assert!(bounds(cx, "vault-tries").size.height > px(ROW_HEIGHT));
+
+    // Too many wrong PINs in this run: no field either.
+    key_answers(
+        &page,
+        cx,
+        KeyStatus::Ready {
+            tries: 6,
+            sends: KeySends::NotThisRun,
+        },
+    );
+    holds(cx, "this run", &["vault-tries", "vault-run-limit"]);
+    assert_eq!(
+        key_says(&page, cx),
+        [
+            "Too many wrong PINs went to this key in this run of Mimir. Mimir sends it no more \
+             until Mimir is started again.",
+            "Another way in still opens the vault.",
+        ]
+    );
+
+    // This run cannot talk to hardware keys after all: one line says so.
+    key_answers(&page, cx, KeyStatus::Unavailable);
+    holds(cx, "unavailable", &["vault-key-unavailable"]);
+
+    // Looking again asks the key and shows nothing of what it said before.
+    key_answers(&page, cx, KeyStatus::NoKey);
+    let asked = events.borrow().len();
+    click(cx, "vault-key-look");
+    assert_eq!(events.borrow().len(), asked + 1);
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::KeyStatusRequested)
+    );
+    holds(cx, "looking again", &["vault-key-asking"]);
+    key_answers(&page, cx, READY);
+    assert!(shown(cx, "vault-pin"));
+
+    // Nothing but questions to the key went out in all of this.
+    assert_eq!(*events.borrow(), asked_the_key(asked + 1));
+}
+
+#[gpui::test]
+fn with_few_tries_left_the_extra_yes_is_needed_for_each_attempt(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(FEW)));
+    click(cx, "vault-way-open-1");
+    key_answers(&page, cx, FEW);
+    let no_yes = mimir_ui::text("vault.problem_no_yes", "en");
+    let unlock = |confirmed: bool| VaultPageEvent::UnlockWithKeyRequested {
+        way: DESK.to_owned(),
+        pin: secret(PIN),
+        confirmed,
+    };
+
+    // The yes names the number, and is never chosen beforehand.
+    assert_eq!(
+        counted("vault.yes", 4),
+        "Yes, send this PIN (tries left: 4)"
+    );
+    assert!(!says_yes(&page, cx));
+
+    // Without it nothing is sent, neither with Enter nor with the action.
+    cx.simulate_input(PIN);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert_eq!(problem(&page, cx), Some(no_yes.clone()));
+    // Nothing was taken from the field, and the keyboard is on the yes,
+    // which says under itself what is missing.
+    assert_eq!(typed_all(&page, cx).pin, PIN.len());
+    assert!(outlined(cx, "vault-yes"));
+    let yes = bounds(cx, "vault-yes");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(yes, said) && near(said.left(), yes.left()));
+    click(cx, "vault-open-with-key");
+    assert_eq!(*events.borrow(), asked_the_key(1));
+
+    // The yes is an action of its own. With it the PIN goes out, and the
+    // request says that the user said yes.
+    click(cx, "vault-yes");
+    assert!(says_yes(&page, cx));
+    assert_eq!(problem(&page, cx), None);
+    // It can be taken back.
+    click(cx, "vault-yes");
+    assert!(!says_yes(&page, cx));
+    cx.simulate_keystrokes("space");
+    assert!(says_yes(&page, cx));
+    click(cx, "vault-open-with-key");
+    assert_eq!(events.borrow().last(), Some(&unlock(true)));
+    assert_eq!(events.borrow().len(), 2);
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    // A yes is for one attempt: it is gone with the request.
+    assert!(!says_yes(&page, cx));
+
+    // The key says that the PIN was wrong. Nothing is sent again by
+    // itself: the page asks the key how it stands, and that is all.
+    refuse(
+        &page,
+        cx,
+        VaultRefusal::KeyRefused {
+            why: KeyRefusal::WrongPin,
+            tries: Some(4),
+        },
+    );
+    assert_eq!(events.borrow().len(), 3);
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::KeyStatusRequested)
+    );
+    assert!(!shown(cx, "vault-pin"), "not before the key has answered");
+    key_answers(&page, cx, FEW);
+    // The yes is not remembered: the next attempt needs its own.
+    assert!(!says_yes(&page, cx));
+    cx.simulate_input(PIN);
+    click(cx, "vault-open-with-key");
+    assert_eq!(events.borrow().len(), 3);
+    assert_eq!(problem(&page, cx), Some(no_yes));
+    click(cx, "vault-yes");
+    click(cx, "vault-open-with-key");
+    assert_eq!(events.borrow().last(), Some(&unlock(true)));
+    assert_eq!(events.borrow().len(), 4);
+
+    // The yes is gone as well when the key says something else about
+    // itself, and when the form is left.
+    refuse(
+        &page,
+        cx,
+        VaultRefusal::KeyRefused {
+            why: KeyRefusal::NotTouched,
+            tries: Some(4),
+        },
+    );
+    key_answers(&page, cx, FEW);
+    click(cx, "vault-yes");
+    assert!(says_yes(&page, cx));
+    click(cx, "vault-cancel");
+    click(cx, "vault-way-open-1");
+    key_answers(&page, cx, FEW);
+    assert!(!says_yes(&page, cx));
+    click(cx, "vault-yes");
+    // The owner looks anew and the key says the same: the yes stands.
+    key_answers(&page, cx, FEW);
+    assert!(says_yes(&page, cx));
+    // Another number is another question.
+    key_answers(
+        &page,
+        cx,
+        KeyStatus::Ready {
+            tries: 5,
+            sends: KeySends::AfterYes,
+        },
+    );
+    assert!(!says_yes(&page, cx));
+    // Two requests with a PIN went out, each with its own yes, and four
+    // questions to the key.
+    assert_eq!(events.borrow().len(), 6, "{:?}", events.borrow());
+}
+
+#[gpui::test]
+fn what_was_said_to_an_attempt_at_the_key_is_shown_in_its_own_words_with_the_tries(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    click(cx, "vault-way-open-1");
+    key_answers(&page, cx, READY);
+
+    let held = |why, tries| VaultRefusal::KeyHeld { why, tries };
+    let refused = |why, tries| VaultRefusal::KeyRefused { why, tries };
+    let cases = [
+        // Mimir did not send the PIN: nothing is lost, and the page says
+        // so each time.
+        (
+            held(KeyHeld::TriesUnknown, None),
+            "Mimir sent no PIN: it could not read how many tries are left on the key. No try is \
+             gone.",
+        ),
+        (
+            held(KeyHeld::Reserve, Some(3)),
+            "Mimir sent no PIN: only the reserve is left on the key. No try is gone. Tries left \
+             on the key: 3.",
+        ),
+        (
+            held(KeyHeld::RunLimit, Some(6)),
+            "Mimir sent no PIN: too many wrong ones went to this key in this run. No try is \
+             gone. Tries left on the key: 6.",
+        ),
+        (
+            held(KeyHeld::NotAPin, Some(8)),
+            "Mimir sent nothing: this cannot be a PIN. A PIN has at least four characters and at \
+             most 63 bytes. No try is gone. Tries left on the key: 8.",
+        ),
+        (
+            held(KeyHeld::Unconfirmed, Some(4)),
+            "Mimir sent no PIN: few tries are left, and the yes for this attempt was missing. No \
+             try is gone. Tries left on the key: 4.",
+        ),
+        // The key refused: what it said, and what is left on it.
+        (
+            refused(KeyRefusal::WrongPin, Some(7)),
+            "The key says that this PIN is wrong. Tries left on the key: 7.",
+        ),
+        (
+            refused(KeyRefusal::WrongPin, None),
+            "The key says that this PIN is wrong. How many tries are left on the key could not \
+             be read.",
+        ),
+        (
+            refused(KeyRefusal::NeedsReplug, Some(5)),
+            "The key takes no PIN until it is unplugged and plugged in again. Tries left on the \
+             key: 5.",
+        ),
+        (
+            refused(KeyRefusal::Locked, Some(0)),
+            "The key is locked: no try is left on it. Only resetting the key helps, and that \
+             deletes everything on it. Tries left on the key: 0. Another way in still opens the \
+             vault.",
+        ),
+        (
+            refused(KeyRefusal::NotTouched, Some(8)),
+            "The key was not touched in time. Tries left on the key: 8.",
+        ),
+        (
+            refused(KeyRefusal::NotSupported, None),
+            "This key cannot do what the vault needs.",
+        ),
+        (
+            refused(KeyRefusal::NoKey, None),
+            "No hardware key answered. Plug the key in and try again.",
+        ),
+        (
+            refused(KeyRefusal::Other, None),
+            "The key refused, for a reason Mimir does not know. How many tries are left on the \
+             key could not be read.",
+        ),
+    ];
+    let mut said_so_far = BTreeSet::new();
+    for (count, (refusal, words)) in cases.into_iter().enumerate() {
+        // One attempt: a PIN typed for it, sent once.
+        type_into(cx, "vault-pin", PIN);
+        click(cx, "vault-open-with-key");
+        let sent = events.borrow().len();
+        assert_eq!(sent, 1 + 2 * count + 1, "{refusal:?}");
+        assert!(shown(cx, "vault-touch"), "{refusal:?}");
+
+        refuse(&page, cx, refusal);
+
+        assert_eq!(problem(&page, cx).as_deref(), Some(words), "{refusal:?}");
+        assert!(said_so_far.insert(words), "{words} was said before");
+        // Nothing was sent again by itself. The page asked the key how it
+        // stands, which costs no try, and shows no field before it knows.
+        assert_eq!(events.borrow().len(), sent + 1, "{refusal:?}");
+        assert_eq!(
+            events.borrow().last(),
+            Some(&VaultPageEvent::KeyStatusRequested),
+            "{refusal:?}"
+        );
+        assert!(!shown(cx, "vault-pin") && !shown(cx, "vault-touch"));
+        // The page keeps no PIN to try again.
+        assert_eq!(typed_all(&page, cx), Typed::default(), "{refusal:?}");
+        // It is said in the form, at the key, and not under the band.
+        let said = bounds(cx, "vault-problem");
+        assert!(inside(said, bounds(cx, "vault-main")), "{refusal:?}");
+        assert!(above(bounds(cx, "vault-form-key-unlock"), said));
+        assert!(above(said, bounds(cx, "vault-cancel")), "{refusal:?}");
+
+        // The key answers, and the field is there again, empty. What was
+        // said stays to be read until the next attempt leaves.
+        key_answers(&page, cx, READY);
+        assert!(shown(cx, "vault-pin"), "{refusal:?}");
+        assert_eq!(problem(&page, cx).as_deref(), Some(words), "{refusal:?}");
+        assert!(above(bounds(cx, "vault-problem"), bounds(cx, "vault-pin")));
+        cx.simulate_input("12");
+        assert_eq!(typed_all(&page, cx).pin, 2, "the keyboard is in the field");
+        assert_eq!(problem(&page, cx).as_deref(), Some(words), "{refusal:?}");
+    }
+
+    // The key answered, but it is no key of this vault; and another
+    // request is at the key. Each in its own words, at the key as well.
+    type_into(cx, "vault-pin", PIN);
+    click(cx, "vault-open-with-key");
+    refuse(&page, cx, VaultRefusal::NotThisKey);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("The key answered, but it is not a key of this vault.")
+    );
+    key_answers(&page, cx, READY);
+    assert!(above(bounds(cx, "vault-problem"), bounds(cx, "vault-pin")));
+    type_into(cx, "vault-pin", PIN);
+    click(cx, "vault-open-with-key");
+    assert_eq!(problem(&page, cx), None, "a new attempt takes it back");
+    refuse(&page, cx, VaultRefusal::Busy);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Another request is at the hardware key. Wait for its answer, then try again.")
+    );
+    // A key that is busy is not asked on top of that.
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::UnlockWithKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        })
+    );
+    assert!(shown(cx, "vault-pin") && shown(cx, "vault-open-with-key"));
+
+    // Once the form is left, a late word of the key is said under the
+    // band: no form is there to say it in.
+    click(cx, "vault-cancel");
+    assert_eq!(problem(&page, cx), None);
+    refuse(
+        &page,
+        cx,
+        VaultRefusal::KeyRefused {
+            why: KeyRefusal::NotTouched,
+            tries: Some(8),
+        },
+    );
+    let said = bounds(cx, "vault-problem");
+    assert!(near(said.top(), bounds(cx, "vault-band").bottom()));
+    assert!(above(said, bounds(cx, "vault-main")));
+}
+
+// Adding a hardware key.
+
+#[gpui::test]
+fn adding_a_hardware_key_takes_a_name_a_proof_and_the_pin_and_says_that_it_asks_twice(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+
+    click(cx, "vault-add-key");
+
+    // The key is asked first. Until it has answered there is nothing to
+    // type.
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert!(shown(cx, "vault-form-add-key") && shown(cx, "vault-key-asking"));
+    for part in [
+        "vault-key-name",
+        "vault-proof-master",
+        "vault-pin",
+        "vault-add-this-key",
+        "vault-add-key",
+    ] {
+        assert!(!shown(cx, part), "{part}");
+    }
+
+    key_answers(&page, cx, READY);
+    // From the top: what the key says, the name, why a way in is asked for
+    // once more and the field for it, that the key asks twice, the PIN,
+    // and the action. The sentence about the two touches stands before the
+    // field whose content starts the first of them.
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-form-add-key",
+            "vault-tries",
+            "vault-key-name",
+            "vault-why-proof",
+            "vault-proof-master",
+            "vault-two-touches",
+            "vault-pin",
+            "vault-add-this-key",
+            "vault-ways",
+        ],
+    );
+    assert!(before(
+        bounds(cx, "vault-add-this-key"),
+        bounds(cx, "vault-cancel")
+    ));
+    // The fields stand one under the other.
+    let name = bounds(cx, "vault-key-name");
+    for field in ["vault-proof-master", "vault-pin"] {
+        let field_bounds = bounds(cx, field);
+        assert!(near(field_bounds.left(), name.left()), "{field}");
+        assert!(near(field_bounds.size.width, name.size.width), "{field}");
+    }
+
+    // The action says what is missing, field by field, and sends nothing.
+    click(cx, "vault-add-this-key");
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Give the key a name first.")
+    );
+    let said = bounds(cx, "vault-problem");
+    assert!(above(name, said) && near(said.left(), name.left()));
+    // The keyboard is in the field that is missing.
+    cx.simulate_input("Desk key");
+    assert_eq!(typed_all(&page, cx).name, "Desk key".len());
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Type the master password first.")
+    );
+    click(cx, "vault-add-this-key");
+    cx.simulate_input(MASTER);
+    assert_eq!(typed_all(&page, cx).master, MASTER.len());
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Type the PIN of the key first.")
+    );
+    let pin = bounds(cx, "vault-pin");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(pin, said) && near(said.left(), pin.left()));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    // A name of spaces is no name.
+    type_into(cx, "vault-key-name", "   ");
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Give the key a name first.")
+    );
+    type_into(cx, "vault-key-name", "Desk key");
+    type_into(cx, "vault-pin", PIN);
+    assert_eq!(problem(&page, cx), None);
+    assert!(!shown(cx, "vault-problem"));
+
+    // Enter in the last field is the action.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::AddKeyRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            name: "Desk key".to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        })
+    );
+    assert_eq!(events.borrow().len(), 2);
+    // Every field is empty as soon as the request has left.
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    // The page says to touch the key, and that it asks twice. There is
+    // nothing to press a second time.
+    assert!(shown(cx, "vault-touch") && !shown(cx, "vault-add-this-key"));
+    assert_eq!(
+        mimir_ui::text("vault.touch_twice", "en"),
+        "Touch the key now, and once more when it asks again."
+    );
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.borrow().len(), 2);
+    // Nothing was added by the page itself.
+    assert_eq!(way_lines(&page, cx).len(), 1);
+
+    // The core refuses the proof: said at its field, and nothing changed.
+    refuse(&page, cx, VaultRefusal::WrongProof);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("This is not the master password of the vault. Nothing was changed.")
+    );
+    let field = bounds(cx, "vault-proof-master");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(field, said) && near(said.left(), field.left()));
+    assert!(shown(cx, "vault-add-this-key") && !shown(cx, "vault-touch"));
+    // A proof that was refused learns nothing from the key: it is not
+    // asked again for that.
+    assert_eq!(events.borrow().len(), 2);
+    // The sentence was about what the field held.
+    type_into(cx, "vault-proof-master", MASTER);
+    assert_eq!(problem(&page, cx), None);
+
+    // The core does not take the name: said at the name.
+    type_into(cx, "vault-key-name", "Desk key");
+    type_into(cx, "vault-pin", PIN);
+    click(cx, "vault-add-this-key");
+    assert_eq!(events.borrow().len(), 3);
+    refuse(&page, cx, VaultRefusal::NameRefused);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some(
+            "The vault did not take this: the name cannot be used, or the vault has as many ways \
+             in as it can hold."
+        )
+    );
+    let name = bounds(cx, "vault-key-name");
+    assert!(above(name, bounds(cx, "vault-problem")));
+
+    // The third time it is taken. The owner answers with the ways as they
+    // are now: the form is gone, the key is in the list, and the page says
+    // what was done.
+    type_into(cx, "vault-key-name", "Desk key");
+    type_into(cx, "vault-proof-master", MASTER);
+    type_into(cx, "vault-pin", PIN);
+    click(cx, "vault-add-this-key");
+    assert_eq!(events.borrow().len(), 4);
+    set(
+        &page,
+        cx,
+        open_with(vec![master_way(), desk_key()], Some(READY)),
+    );
+    assert!(!shown(cx, "vault-form-add-key") && !shown(cx, "vault-pin"));
+    assert_eq!(way_lines(&page, cx).len(), 2);
+    assert_eq!(
+        done(&page, cx).as_deref(),
+        Some("The hardware key is a way into the vault now.")
+    );
+    let said = bounds(cx, "vault-done");
+    assert!(above(bounds(cx, "vault-state"), said));
+    assert!(above(said, bounds(cx, "vault-ways")));
+    assert!(shown(cx, "vault-add-key"), "the actions are back");
+    // It is said until something else is asked for.
+    click(cx, "vault-add-key");
+    assert_eq!(done(&page, cx), None);
+    assert!(!shown(cx, "vault-done"));
+}
+
+#[gpui::test]
+fn enter_in_a_form_goes_on_to_the_next_field_while_that_is_empty(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+
+    // The keyboard starts in the first field of the form. Enter goes on,
+    // and nothing is said to be wrong on the way.
+    cx.simulate_input("Desk key");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input(MASTER);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input(PIN);
+    assert_eq!(
+        typed_all(&page, cx),
+        Typed {
+            name: "Desk key".len(),
+            master: MASTER.len(),
+            pin: PIN.len(),
+            ..Typed::default()
+        }
+    );
+    assert_eq!(problem(&page, cx), None);
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.borrow().len(), 2);
+    assert!(matches!(
+        events.borrow().last(),
+        Some(VaultPageEvent::AddKeyRequested { .. })
+    ));
+}
+
+// Removing a way.
+
+#[gpui::test]
+fn removing_a_way_asks_for_a_proof_and_then_whether_this_way_is_meant(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, open_with(ways.clone(), Some(READY)));
+
+    click(cx, "vault-way-remove-1");
+
+    // The click removes nothing, and asks nobody: the master password is
+    // the proof, and no key is needed for that.
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert!(shown(cx, "vault-form-remove"));
+    // The form names the way, says why a way in is asked for once more,
+    // and asks whether this way is meant. The answer that removes stands
+    // before the one that keeps.
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-form-remove",
+            "vault-form-way",
+            "vault-why-proof",
+            "vault-proof-master",
+            "vault-remove-question",
+            "vault-remove-yes",
+            "vault-ways",
+        ],
+    );
+    assert!(before(
+        bounds(cx, "vault-remove-yes"),
+        bounds(cx, "vault-remove-no")
+    ));
+    assert_eq!(
+        mimir_ui::text("vault.remove_question_key", "en"),
+        "Remove this hardware key as a way into the vault?"
+    );
+    assert_eq!(
+        mimir_ui::text("vault.remove_question_master", "en"),
+        "Remove the master password as a way into the vault?"
+    );
+    // No key is asked about, and none has a say.
+    for part in ["vault-tries", "vault-pin", "vault-proof-pin", "vault-yes"] {
+        assert!(!shown(cx, part), "{part}");
+    }
+
+    // Without a proof nothing is sent.
+    click(cx, "vault-remove-yes");
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Type the master password first.")
+    );
+    // The keyboard is in the field of the proof.
+    cx.simulate_input(MASTER);
+    assert_eq!(typed_all(&page, cx).master, MASTER.len());
+    assert_eq!(problem(&page, cx), None);
+
+    // Enter in the field removes nothing: it goes to the answer that
+    // keeps. Enter twice is no way to remove a way in.
+    cx.simulate_keystrokes("enter");
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert!(outlined(cx, "vault-remove-no") && !outlined(cx, "vault-remove-yes"));
+    // The answer that removes is one step back, and has to be chosen.
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "vault-remove-yes"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        *events.borrow(),
+        [VaultPageEvent::RemoveWayRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            way: DESK.to_owned(),
+        }]
+    );
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert!(shown(cx, "vault-working") && !shown(cx, "vault-remove-yes"));
+    // The way is there until the owner takes it away.
+    assert_eq!(way_lines(&page, cx).len(), 2);
+
+    // The core refuses: too few ways would be left. The page says what
+    // would be left and what a vault needs.
+    refuse(&page, cx, VaultRefusal::TooFewWays);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some(
+            "This way in stays. Without it these would be left: the master password. A vault \
+             needs a master password, or at least two other ways in."
+        )
+    );
+    // It is said at the answers, and the form is as it was.
+    let said = bounds(cx, "vault-problem");
+    assert!(above(bounds(cx, "vault-remove-question"), said));
+    assert!(above(said, bounds(cx, "vault-remove-no")));
+    assert!(shown(cx, "vault-remove-yes") && !shown(cx, "vault-working"));
+
+    // The answer that keeps leaves the form and sends nothing. The
+    // keyboard is back where the form was opened from.
+    click(cx, "vault-remove-no");
+    assert!(!shown(cx, "vault-form-remove"));
+    assert_eq!(problem(&page, cx), None);
+    assert_eq!(events.borrow().len(), 1);
+    assert!(outlined(cx, "vault-way-remove-1"));
+
+    // What would be left is said of the way the form is about: without
+    // the master password, the key alone.
+    click(cx, "vault-way-remove-0");
+    cx.simulate_input(MASTER);
+    click(cx, "vault-remove-yes");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::RemoveWayRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            way: MASTER_WAY.to_owned(),
+        })
+    );
+    refuse(&page, cx, VaultRefusal::TooFewWays);
+    let said = problem(&page, cx).unwrap_or_default();
+    assert!(
+        said.contains("these would be left: the hardware key Desk key."),
+        "{said}"
+    );
+
+    // This time the core removes the way: the owner answers with the ways
+    // that are left, the form is gone, and the page says what was done.
+    cx.simulate_input(MASTER);
+    click(cx, "vault-remove-yes");
+    assert_eq!(events.borrow().len(), 3);
+    set(&page, cx, open_with(vec![desk_key()], Some(READY)));
+    assert!(!shown(cx, "vault-form-remove"));
+    assert_eq!(way_lines(&page, cx).len(), 1);
+    assert_eq!(done(&page, cx).as_deref(), Some("The way in is removed."));
+
+    // A form about a way that is gone is gone with it.
+    set(&page, cx, open_with(ways, Some(READY)));
+    click(cx, "vault-way-remove-1");
+    assert!(shown(cx, "vault-form-remove"));
+    cx.simulate_input("abc");
+    set(&page, cx, open_with(vec![master_way()], Some(READY)));
+    assert!(!shown(cx, "vault-form-remove"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+}
+
+#[gpui::test]
+fn without_a_master_password_a_hardware_key_is_the_proof(cx: &mut TestAppContext) {
+    let ways = vec![desk_key(), spare_key(), key_way("w-key-third", "Third key")];
+    let (page, cx, events) = open(cx, open_with(ways, Some(READY)));
+
+    click(cx, "vault-way-remove-2");
+
+    // A key is the proof here, so the key is asked first.
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert!(shown(cx, "vault-form-remove") && shown(cx, "vault-key-asking"));
+    assert!(!shown(cx, "vault-proof-master") && !shown(cx, "vault-proof-pin"));
+    // Which key proves is chosen among the keys that are ways in. The
+    // first is chosen until the user says otherwise.
+    for index in 0..3 {
+        assert!(shown(cx, &format!("vault-proof-key-{index}")), "{index}");
+    }
+    assert!(!shown(cx, "vault-proof-key-3"));
+    // Without a key that takes a PIN there is nothing to send.
+    assert!(!shown(cx, "vault-remove-yes") && shown(cx, "vault-remove-no"));
+
+    key_answers(&page, cx, FEW);
+    assert_in_order(
+        cx,
+        &[
+            "vault-form-remove",
+            "vault-form-way",
+            "vault-why-proof",
+            "vault-proof-key-0",
+            "vault-tries",
+            "vault-few-tries",
+            "vault-proof-pin",
+            "vault-yes",
+            "vault-remove-question",
+            "vault-remove-yes",
+        ],
+    );
+    // The keyboard is in the field for the PIN of the proving key.
+    cx.simulate_input(PIN);
+    assert_eq!(
+        typed_all(&page, cx),
+        Typed {
+            proof_pin: PIN.len(),
+            ..Typed::default()
+        }
+    );
+
+    // Few tries are left: the proof goes out only with the extra yes.
+    click(cx, "vault-remove-yes");
+    assert_eq!(*events.borrow(), asked_the_key(1));
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_no_yes", "en"))
+    );
+    // The second key is chosen, and the yes is given.
+    click(cx, "vault-proof-key-1");
+    click(cx, "vault-yes");
+    click(cx, "vault-remove-yes");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::RemoveWayRequested {
+            proof: VaultProof::Key {
+                way: SPARE.to_owned(),
+                pin: secret(PIN),
+                confirmed: true,
+            },
+            way: "w-key-third".to_owned(),
+        })
+    );
+    assert_eq!(events.borrow().len(), 2);
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    // The proof needs a touch: the page says so.
+    assert!(shown(cx, "vault-touch") && !shown(cx, "vault-remove-yes"));
+
+    // What the key says to the proof is shown at the key, and the key is
+    // asked before there is a field again.
+    refuse(
+        &page,
+        cx,
+        VaultRefusal::KeyRefused {
+            why: KeyRefusal::WrongPin,
+            tries: Some(3),
+        },
+    );
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("The key says that this PIN is wrong. Tries left on the key: 3.")
+    );
+    assert_eq!(events.borrow().len(), 3);
+    assert!(!shown(cx, "vault-proof-pin"));
+    // Only the reserve is left now: no field, and no action that removes.
+    key_answers(
+        &page,
+        cx,
+        KeyStatus::Ready {
+            tries: 3,
+            sends: KeySends::NotReserve,
+        },
+    );
+    assert!(shown(cx, "vault-reserve"));
+    assert!(!shown(cx, "vault-proof-pin") && !shown(cx, "vault-remove-yes"));
+    assert!(shown(cx, "vault-remove-no"));
+
+    // A proof the core does not accept is said of the key.
+    click(cx, "vault-remove-no");
+    click(cx, "vault-way-remove-2");
+    key_answers(&page, cx, READY);
+    cx.simulate_input(PIN);
+    click(cx, "vault-remove-yes");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::RemoveWayRequested {
+            proof: VaultProof::Key {
+                way: SPARE.to_owned(),
+                pin: secret(PIN),
+                confirmed: false,
+            },
+            way: "w-key-third".to_owned(),
+        }),
+        "the key that was chosen stays chosen, the yes does not"
+    );
+    refuse(&page, cx, VaultRefusal::WrongProof);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("This key did not prove a way into the vault. Nothing was changed.")
+    );
+
+    // Adding a key there asks for the PIN of the key that proves and for
+    // the PIN of the new one, and says once what the key says.
+    click(cx, "vault-remove-no");
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    assert_in_order(
+        cx,
+        &[
+            "vault-form-add-key",
+            "vault-tries",
+            "vault-key-name",
+            "vault-why-proof",
+            "vault-proof-key-0",
+            "vault-proof-pin",
+            "vault-two-touches",
+            "vault-pin",
+            "vault-add-this-key",
+        ],
+    );
+    type_into(cx, "vault-key-name", "Fourth key");
+    type_into(cx, "vault-proof-pin", PIN);
+    type_into(cx, "vault-pin", "another-pin");
+    click(cx, "vault-add-this-key");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::AddKeyRequested {
+            proof: VaultProof::Key {
+                way: SPARE.to_owned(),
+                pin: secret(PIN),
+                confirmed: false,
+            },
+            name: "Fourth key".to_owned(),
+            pin: secret("another-pin"),
+            confirmed: false,
+        })
+    );
+    assert_eq!(typed_all(&page, cx), Typed::default());
+}
+
+// Changing the master password.
+
+#[gpui::test]
+fn the_master_password_is_changed_with_the_old_one_once_and_the_new_one_twice(
+    cx: &mut TestAppContext,
+) {
+    // A locked vault: the vault does not have to be open for this.
+    let view = locked_with(vec![master_way(), desk_key()], Some(READY));
+    let (page, cx, events) = open(cx, view.clone());
+    type_into(cx, "vault-master", "abc");
+
+    click(cx, "vault-change-password");
+
+    // Nothing is asked of anybody yet, and no key has a say.
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert!(shown(cx, "vault-form-change"));
+    // The field that opens the vault has made room, and is empty.
+    assert!(!shown(cx, "vault-master") && !shown(cx, "vault-unlock"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    // The old one once, the new one twice, with the rule under the new
+    // one before anybody fails it.
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-form-change",
+            "vault-old",
+            "vault-new",
+            "vault-rule",
+            "vault-new-again",
+            "vault-change",
+            "vault-ways",
+        ],
+    );
+    assert!(before(
+        bounds(cx, "vault-change"),
+        bounds(cx, "vault-cancel")
+    ));
+    for part in ["vault-tries", "vault-pin", "vault-why-proof", "vault-yes"] {
+        assert!(!shown(cx, part), "{part}");
+    }
+
+    // Nothing typed: the old one is missing.
+    click(cx, "vault-change");
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("Type the old master password first.")
+    );
+    let old = bounds(cx, "vault-old");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(old, said) && near(said.left(), old.left()));
+    // The keyboard is in that field.
+    cx.simulate_input(OTHER);
+    assert_eq!(typed_all(&page, cx).master, OTHER.len());
+
+    // A new one that is too short is told so in the place of the rule.
+    type_into(cx, "vault-new", SHORT);
+    type_into(cx, "vault-new-again", SHORT);
+    click(cx, "vault-change");
+    assert_eq!(problem(&page, cx), Some(with_count("vault.problem_short")));
+    let new = bounds(cx, "vault-new");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(new, said) && above(said, bounds(cx, "vault-new-again")));
+    assert!(!shown(cx, "vault-rule"), "the problem says the rule");
+
+    // The two new ones have to be the same.
+    type_into(cx, "vault-new", MASTER);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("The two entries are not the same.")
+    );
+    let again = bounds(cx, "vault-new-again");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(again, said) && near(said.left(), again.left()));
+    assert!(shown(cx, "vault-rule"));
+    click(cx, "vault-change");
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    // The keyboard is in the second field, with what it holds selected.
+    cx.simulate_input(MASTER);
+    assert_eq!(
+        typed_all(&page, cx),
+        Typed {
+            master: OTHER.len(),
+            new: MASTER.len(),
+            again: MASTER.len(),
+            ..Typed::default()
+        }
+    );
+    assert_eq!(problem(&page, cx), None);
+
+    // Now it is sent: the old one and the new one, once.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        *events.borrow(),
+        [VaultPageEvent::ChangePasswordRequested {
+            old: secret(OTHER),
+            new: secret(MASTER),
+        }]
+    );
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert!(shown(cx, "vault-working") && !shown(cx, "vault-change"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.borrow().len(), 1);
+
+    // The old one was wrong: said at its field, and gone when something
+    // else is typed there.
+    refuse(&page, cx, VaultRefusal::Wrong);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("This is not the master password of the vault.")
+    );
+    let old = bounds(cx, "vault-old");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(old, said) && near(said.left(), old.left()));
+    assert!(shown(cx, "vault-change") && !shown(cx, "vault-working"));
+    type_into(cx, "vault-old", MASTER);
+    assert_eq!(problem(&page, cx), None);
+
+    // With the right one the core changes it. The owner says how the
+    // vault stands, which is as before: the form is gone, and the page
+    // says what was done.
+    type_into(cx, "vault-new", OTHER);
+    type_into(cx, "vault-new-again", OTHER);
+    click(cx, "vault-change");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::ChangePasswordRequested {
+            old: secret(MASTER),
+            new: secret(OTHER),
+        })
+    );
+    set(&page, cx, view);
+    assert!(!shown(cx, "vault-form-change"));
+    assert_eq!(
+        done(&page, cx).as_deref(),
+        Some("The master password is changed. Every other way in opens the vault as before.")
+    );
+    assert!(shown(cx, "vault-done"));
+    // The vault is as locked as it was, with its field back and empty.
+    assert_eq!(state(&page, cx), "The vault is locked.");
+    assert!(shown(cx, "vault-master") && shown(cx, "vault-change-password"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert_eq!(events.borrow().len(), 2);
+
+    // It works the same while the vault is open.
+    set(&page, cx, open_with(vec![master_way()], Some(READY)));
+    click(cx, "vault-change-password");
+    assert!(shown(cx, "vault-form-change") && shown(cx, "vault-old"));
+}
+
+// Deleting the vault.
+
+#[gpui::test]
+fn deleting_the_vault_needs_a_proof_and_its_name_typed_out(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, open_with(ways, Some(READY)));
+
+    // What deletes stands last on the page, under everything that is used
+    // more often, and says there what it does. Who has no way in any more
+    // is told where the vault is and that it can be removed by hand.
+    assert_in_order(
+        cx,
+        &[
+            "vault-ways",
+            "vault-kept",
+            "vault-row-3",
+            "vault-delete-section",
+            "vault-delete-about",
+            "vault-delete-vault",
+            "vault-delete-by-hand",
+        ],
+    );
+    assert!(!inside(
+        bounds(cx, "vault-delete-vault"),
+        bounds(cx, "vault-band")
+    ));
+
+    click(cx, "vault-delete-vault");
+
+    // The click deletes nothing.
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert!(shown(cx, "vault-form-delete"));
+    // The section is the form now.
+    assert!(!shown(cx, "vault-delete-section") && !shown(cx, "vault-delete-vault"));
+    // It says first how many secrets are lost and that they do not come
+    // back. Then: the proof, the name as it has to be typed, and its
+    // field.
+    assert_eq!(view_of(&page, cx).kept.len(), 4);
+    assert_in_order(
+        cx,
+        &[
+            "vault-state",
+            "vault-form-delete",
+            "vault-delete-loses",
+            "vault-why-proof",
+            "vault-proof-master",
+            "vault-delete-name",
+            "vault-delete-name-field",
+            "vault-delete-not-yet",
+            "vault-delete-vault-no",
+            "vault-delete-by-hand",
+            "vault-ways",
+        ],
+    );
+    // The action that deletes is not there.
+    assert!(!shown(cx, "vault-delete-vault-yes"));
+
+    // The keyboard is in the field of the proof. A proof alone is not
+    // enough.
+    cx.simulate_input(MASTER);
+    assert_eq!(typed_all(&page, cx).master, MASTER.len());
+    assert!(!shown(cx, "vault-delete-vault-yes"));
+    // Enter goes on to the name.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("vaul");
+    assert_eq!(typed_all(&page, cx).name, 4);
+    // A name that is not the name: no action, and Enter deletes nothing.
+    // It goes to the answer that keeps.
+    assert!(!shown(cx, "vault-delete-vault-yes"));
+    cx.simulate_keystrokes("enter");
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert!(outlined(cx, "vault-delete-vault-no"));
+    for wrong in ["Vault", "vault ", "vaultt", ""] {
+        type_into(cx, "vault-delete-name-field", wrong);
+        assert!(!shown(cx, "vault-delete-vault-yes"), "{wrong:?}");
+        cx.simulate_keystrokes("enter");
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+    // The name alone is not enough either.
+    type_into(cx, "vault-proof-master", "");
+    type_into(cx, "vault-delete-name-field", VAULT);
+    assert!(!shown(cx, "vault-delete-vault-yes"));
+
+    // With both, and only then, the action that deletes is there to be
+    // chosen. It stands before the answer that keeps, which is where the
+    // keyboard goes.
+    type_into(cx, "vault-proof-master", MASTER);
+    assert!(shown(cx, "vault-delete-vault-yes") && !shown(cx, "vault-delete-not-yet"));
+    assert!(before(
+        bounds(cx, "vault-delete-vault-yes"),
+        bounds(cx, "vault-delete-vault-no")
+    ));
+    // Enter in either field still deletes nothing.
+    cx.simulate_keystrokes("enter");
+    assert!(outlined(cx, "vault-delete-vault-no"));
+    click(cx, "vault-delete-name-field");
+    cx.simulate_keystrokes("enter");
+    assert!(outlined(cx, "vault-delete-vault-no"));
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    // One character less, and the action is gone again.
+    click(cx, "vault-delete-name-field");
+    cx.simulate_keystrokes("end backspace");
+    assert!(!shown(cx, "vault-delete-vault-yes"));
+    cx.simulate_input("t");
+    assert!(shown(cx, "vault-delete-vault-yes"));
+
+    // The action is chosen: it is the stop after the name, and Enter on it
+    // is the choice.
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "vault-delete-vault-yes"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        *events.borrow(),
+        [VaultPageEvent::DeleteVaultRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            name: VAULT.to_owned(),
+        }]
+    );
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert!(shown(cx, "vault-working") && !shown(cx, "vault-delete-vault-yes"));
+    // The page deleted nothing itself.
+    assert_eq!(state(&page, cx), "The vault is open.");
+    assert_eq!(lines(&page, cx).len(), 4);
+
+    // The core does not accept the proof, or says the name is another
+    // one: each said at its field, and nothing deleted.
+    refuse(&page, cx, VaultRefusal::WrongProof);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("This is not the master password of the vault. Nothing was changed.")
+    );
+    let field = bounds(cx, "vault-proof-master");
+    assert!(above(field, bounds(cx, "vault-problem")));
+    assert!(above(
+        bounds(cx, "vault-problem"),
+        bounds(cx, "vault-delete-name")
+    ));
+    refuse(&page, cx, VaultRefusal::WrongName);
+    assert_eq!(
+        problem(&page, cx).as_deref(),
+        Some("The vault has another name than the one typed. Nothing was deleted.")
+    );
+    let field = bounds(cx, "vault-delete-name-field");
+    assert!(above(field, bounds(cx, "vault-problem")));
+    assert!(!shown(cx, "vault-delete-vault-yes"), "the fields are empty");
+
+    // The answer that keeps leaves the form and deletes nothing.
+    click(cx, "vault-delete-vault-no");
+    assert!(!shown(cx, "vault-form-delete") && shown(cx, "vault-delete-section"));
+    assert_eq!(events.borrow().len(), 1);
+    assert!(outlined(cx, "vault-delete-vault"));
+
+    // Once more, and this time the core deletes the vault. The owner says
+    // that there is none any more, and the page says what was done.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input(MASTER);
+    type_into(cx, "vault-delete-name-field", VAULT);
+    click(cx, "vault-delete-vault-yes");
+    assert_eq!(events.borrow().len(), 2);
+    set(&page, cx, not_set_up());
+    assert_eq!(state(&page, cx), "There is no vault yet.");
+    assert_eq!(
+        done(&page, cx).as_deref(),
+        Some("The vault is deleted, with everything that was in it.")
+    );
+    assert!(shown(cx, "vault-done") && shown(cx, "vault-set-up"));
+    assert!(!shown(cx, "vault-form-delete") && !shown(cx, "vault-ways"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+}
+
+#[gpui::test]
+fn the_page_says_how_many_secrets_are_lost_with_the_vault_and_where_it_is(cx: &mut TestAppContext) {
+    // A locked vault can be deleted as well: the proof is what counts.
+    let (page, cx, events) = open(cx, locked_with(vec![master_way()], None));
+    click(cx, "vault-delete-vault");
+    assert!(shown(cx, "vault-form-delete") && !shown(cx, "vault-master"));
+    assert!(shown(cx, "vault-delete-loses"));
+    assert_eq!(view_of(&page, cx).kept.len(), 4);
+
+    // The name is shown as it has to be typed, and the directory as given:
+    // literal, and never cut short.
+    let name = bounds(cx, "vault-delete-name");
+    assert!(above(name, bounds(cx, "vault-delete-name-field")));
+    let by_hand = bounds(cx, "vault-delete-by-hand");
+    assert!(inside(by_hand, bounds(cx, "vault-main")));
+    let long = PathBuf::from(format!("/home/someone/{}/vault", "deep/".repeat(40)));
+    let view = VaultView {
+        directory: Some(long),
+        ..view_of(&page, cx)
+    };
+    set(&page, cx, view);
+    assert!(shown(cx, "vault-form-delete"), "the form stays");
+    assert!(bounds(cx, "vault-delete-by-hand").size.height > by_hand.size.height);
+    assert!(inside(
+        bounds(cx, "vault-delete-by-hand"),
+        bounds(cx, "vault-main")
+    ));
+
+    // A vault that keeps nothing is deleted with the same care.
+    click(cx, "vault-delete-vault-no");
+    set(
+        &page,
+        cx,
+        with_ways(
+            in_state(VaultStatus::Locked, Vec::new()),
+            vec![master_way()],
+            None,
+        ),
+    );
+    click(cx, "vault-delete-vault");
+    assert!(shown(cx, "vault-delete-loses") && !shown(cx, "vault-delete-vault-yes"));
+    type_into(cx, "vault-proof-master", MASTER);
+    type_into(cx, "vault-delete-name-field", VAULT);
+    click(cx, "vault-delete-vault-yes");
+    assert_eq!(
+        *events.borrow(),
+        [VaultPageEvent::DeleteVaultRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            name: VAULT.to_owned(),
+        }]
+    );
+}
+
+// Forms as a whole.
+
+/// The actions that open a form.
+const OPENERS: [&str; 5] = [
+    "vault-change-password",
+    "vault-way-remove-0",
+    "vault-way-remove-1",
+    "vault-add-key",
+    "vault-delete-vault",
+];
+
+#[gpui::test]
+fn the_page_shows_one_form_at_a_time(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, open_with(ways, Some(READY)));
+    for opener in OPENERS {
+        assert!(shown(cx, opener), "{opener}");
+    }
+
+    // While a form is open, nothing else opens one: the lists are there to
+    // be read, and what can be done is in the form.
+    let forms = [
+        ("vault-change-password", "vault-form-change", "vault-cancel"),
+        ("vault-way-remove-1", "vault-form-remove", "vault-remove-no"),
+        ("vault-add-key", "vault-form-add-key", "vault-cancel"),
+        (
+            "vault-delete-vault",
+            "vault-form-delete",
+            "vault-delete-vault-no",
+        ),
+    ];
+    let titles = forms.map(|(_, title, _)| title);
+    for (opener, title, leave) in forms {
+        click(cx, opener);
+        // A form that needs the key asks it first; the key answers.
+        if shown(cx, "vault-key-asking") {
+            key_answers(&page, cx, READY);
+        }
+        for other in titles {
+            assert_eq!(shown(cx, other), other == title, "{opener}: {other}");
+        }
+        for other in OPENERS {
+            assert!(!shown(cx, other), "{opener}: {other}");
+        }
+        for part in ["vault-way-0", "vault-way-1", "vault-row-0", "vault-row-3"] {
+            assert!(shown(cx, part), "{opener}: {part}");
+        }
+        // The form stands right under the state of the vault, at the top
+        // of the main part, wherever it was opened from.
+        let main = bounds(cx, "vault-main");
+        let head = bounds(cx, title);
+        assert!(above(bounds(cx, "vault-state"), head), "{opener}");
+        assert!(
+            head.top() - main.top() <= px(4. * ROW_HEIGHT),
+            "{opener}: {head:?}"
+        );
+        // Leaving it brings the actions back.
+        click(cx, leave);
+        assert!(!shown(cx, title), "{opener}");
+        for other in OPENERS {
+            assert!(shown(cx, other), "{opener}: {other}");
+        }
+    }
+    // The form that adds a key asked the key; nothing else was asked of
+    // anybody.
+    assert_eq!(*events.borrow(), asked_the_key(1));
+
+    // A secret can still be deleted beside an open form, and what is typed
+    // in the form is no part of that.
+    click(cx, "vault-change-password");
+    type_into(cx, "vault-old", "abc");
+    click(cx, "vault-delete-0");
+    click(cx, "vault-delete-yes-0");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::ForgetRequested {
+            profile: "p-build".to_owned(),
+            slot: SecretSlot::Login,
+        })
+    );
+    assert!(shown(cx, "vault-form-change"));
+    assert_eq!(typed_all(&page, cx).master, 3);
+}
+
+#[gpui::test]
+fn what_was_typed_in_a_form_is_gone_when_the_form_is_left(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, open_with(ways.clone(), Some(READY)));
+    let fill = |cx: &mut VisualTestContext| {
+        type_into(cx, "vault-key-name", "Desk key");
+        type_into(cx, "vault-proof-master", MASTER);
+        type_into(cx, "vault-pin", PIN);
+    };
+    let filled = Typed {
+        name: "Desk key".len(),
+        master: MASTER.len(),
+        pin: PIN.len(),
+        ..Typed::default()
+    };
+
+    // Left with its own action.
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    fill(&mut *cx);
+    assert_eq!(typed_all(&page, cx), filled);
+    click(cx, "vault-cancel");
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert!(!shown(cx, "vault-form-add-key"));
+
+    // Left with Escape: the form is left, not the page, and nothing was
+    // sent. The keyboard is back on the action the form was opened from.
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    fill(&mut *cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert!(!shown(cx, "vault-form-add-key") && shown(cx, "vault-page"));
+    assert!(outlined(cx, "vault-add-key"));
+    assert_eq!(*events.borrow(), asked_the_key(2));
+    // Opened again, it starts empty.
+    cx.simulate_keystrokes("enter");
+    key_answers(&page, cx, READY);
+    assert!(shown(cx, "vault-form-add-key"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+
+    // Escape from an action of the form leaves the form as well, and a
+    // second Escape leaves the page.
+    fill(&mut *cx);
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "vault-add-this-key"));
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx, "vault-form-add-key"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert_eq!(*events.borrow(), asked_the_key(3));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(events.borrow().len(), 4);
+    assert_eq!(events.borrow().last(), Some(&VaultPageEvent::Closed));
+
+    // Left with the way back to the panes.
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    fill(&mut *cx);
+    click(cx, "vault-back");
+    assert_eq!(events.borrow().last(), Some(&VaultPageEvent::Closed));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert!(!shown(cx, "vault-form-add-key"), "not there on coming back");
+
+    // Left because the vault is in another state: it was locked under the
+    // form.
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    fill(&mut *cx);
+    set(&page, cx, locked_with(ways.clone(), Some(READY)));
+    assert!(!shown(cx, "vault-form-add-key"));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+    assert_eq!(done(&page, cx), None, "nothing was done");
+
+    // The owner looks anew and nothing is different: the form stays with
+    // what it holds.
+    set(&page, cx, open_with(ways.clone(), Some(READY)));
+    click(cx, "vault-change-password");
+    type_into(cx, "vault-old", MASTER);
+    set(&page, cx, open_with(ways, Some(READY)));
+    assert!(shown(cx, "vault-form-change"));
+    assert_eq!(typed_all(&page, cx).master, MASTER.len());
+    assert_eq!(done(&page, cx), None);
+}
+
+// The keyboard and the ways.
+
+#[gpui::test]
+fn tab_walks_the_ways_of_a_locked_and_of_an_open_vault_in_the_order_they_are_read(
+    cx: &mut TestAppContext,
+) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, locked_with(ways.clone(), Some(READY)));
+
+    // The field first, as ever.
+    cx.focus(&page);
+    cx.simulate_input("abc");
+    assert_eq!(typed(&page, cx), [3, 0]);
+    // Then the action behind it, the actions of the ways, those of the
+    // secrets, the one that deletes the vault, and round to the band.
+    let stops = [
+        "vault-unlock",
+        "vault-change-password",
+        "vault-way-open-1",
+        "vault-delete-0",
+        "vault-delete-1",
+        "vault-delete-2",
+        "vault-delete-3",
+        "vault-delete-vault",
+        "vault-back",
+    ];
+    for stop in stops {
+        cx.simulate_keystrokes("tab");
+        assert!(outlined(cx, stop), "{stop}");
+    }
+    for stop in stops.iter().rev().skip(1) {
+        cx.simulate_keystrokes("shift-tab");
+        assert!(outlined(cx, stop), "{stop}");
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+    // An open vault: the keyboard arrives on the way back, and on nothing
+    // that changes something.
+    set(&page, cx, open_with(ways, Some(READY)));
+    cx.focus(&page);
+    assert!(outlined(cx, "vault-back"));
+    let stops = [
+        "vault-change-password",
+        "vault-way-remove-0",
+        "vault-way-remove-1",
+        "vault-add-key",
+        "vault-delete-0",
+        "vault-delete-1",
+        "vault-delete-2",
+        "vault-delete-3",
+        "vault-delete-vault",
+        "vault-lock",
+        "vault-back",
+    ];
+    for stop in stops {
+        cx.simulate_keystrokes("tab");
+        assert!(outlined(cx, stop), "{stop}");
+        for other in stops {
+            if other != stop {
+                assert!(!outlined(cx, other), "{other} while on {stop}");
+            }
+        }
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
+fn tab_walks_a_form_in_the_order_it_is_read(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, open_with(ways, Some(FEW)));
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, FEW);
+
+    // The keyboard starts in the first field of the form, then goes down
+    // the form: the proof, the PIN, the extra yes, the action, the way
+    // out. What a field holds is selected when Tab comes to it.
+    cx.simulate_input("ab");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("cde");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("fghi");
+    assert_eq!(
+        typed_all(&page, cx),
+        Typed {
+            name: 2,
+            master: 3,
+            pin: 4,
+            ..Typed::default()
+        }
+    );
+    let stops = [
+        "vault-yes",
+        "vault-add-this-key",
+        "vault-cancel",
+        // Under the form the lists: the ways offer nothing while a form
+        // is open, the secrets can be deleted.
+        "vault-delete-0",
+    ];
+    for stop in stops {
+        cx.simulate_keystrokes("tab");
+        assert!(outlined(cx, stop), "{stop}");
+    }
+    for stop in stops.iter().rev().skip(1) {
+        cx.simulate_keystrokes("shift-tab");
+        assert!(outlined(cx, stop), "{stop}");
+    }
+    // Back up the form, and from its first field to the band.
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("z");
+    assert_eq!(typed_all(&page, cx).pin, 1, "what it held was selected");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert!(outlined(cx, "vault-back"));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "vault-lock"));
+    // Nothing was sent on the way, and the yes was not chosen by passing.
+    assert!(!says_yes(&page, cx));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+
+    // The form that deletes: the proof, the name, then the answers. The
+    // action that deletes is a stop only once it is there.
+    click(cx, "vault-cancel");
+    click(cx, "vault-delete-vault");
+    cx.simulate_input(MASTER);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("vaul");
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "vault-delete-vault-no"));
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input(VAULT);
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "vault-delete-vault-yes"));
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "vault-delete-vault-no"));
+    assert_eq!(*events.borrow(), asked_the_key(1));
+}
+
+#[gpui::test]
+fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut TestAppContext) {
+    let view = with_ways(
+        in_state(VaultStatus::Unlocked, many(40)),
+        vec![master_way()],
+        Some(READY),
+    );
+    let (page, cx, _events) = open(cx, view);
+    cx.simulate_resize(size(px(WIDE), px(LOW)));
+    let room = bounds(cx, "vault-main");
+
+    // The action that deletes the vault is the last thing of the main
+    // part, far below the fold.
+    cx.focus(&page);
+    cx.simulate_keystrokes("end");
+    let opener = bounds(cx, "vault-delete-vault");
+    assert!(within(opener, room), "{opener:?} in {room:?}");
+
+    // Its form opens at the top, where the state of the vault is: the
+    // main part is there again, and the keyboard is in the first field.
+    click(cx, "vault-delete-vault");
+    let top = bounds(cx, "vault-state");
+    assert!(within(top, room), "{top:?} in {room:?}");
+    assert!(within(bounds(cx, "vault-form-delete"), room));
+    cx.simulate_input("ab");
+    assert_eq!(typed_all(&page, cx).master, 2);
+    // Nothing moves the page under what is being typed.
+    cx.simulate_keystrokes("down pagedown up pageup");
+    assert_eq!(bounds(cx, "vault-state"), top);
+    // A stop of the form that is out of view is brought into view when
+    // the keyboard comes to it.
+    cx.simulate_keystrokes("tab tab");
+    let keep = bounds(cx, "vault-delete-vault-no");
+    assert!(outlined(cx, "vault-delete-vault-no"));
+    assert!(within(keep, room), "{keep:?} in {room:?}");
+}
+
+// What the forms paint.
+
+/// Everything the page can show that has a name, in every state and form.
+const NAMED: [&str; 62] = [
+    "vault-state",
+    "vault-done",
+    "vault-intro",
+    "vault-master",
+    "vault-rule",
+    "vault-master-again",
+    "vault-set-up",
+    "vault-unlock",
+    "vault-working",
+    "vault-problem",
+    "vault-kept",
+    "vault-columns",
+    "vault-row-0",
+    "vault-delete-0",
+    "vault-empty",
+    "vault-ways",
+    "vault-ways-columns",
+    "vault-way-0",
+    "vault-way-1",
+    "vault-way-2",
+    "vault-way-name-1",
+    "vault-change-password",
+    "vault-way-open-1",
+    "vault-way-remove-0",
+    "vault-way-remove-1",
+    "vault-add-key",
+    "vault-keys-unavailable",
+    "vault-delete-section",
+    "vault-delete-about",
+    "vault-delete-vault",
+    "vault-delete-by-hand",
+    "vault-form-key-unlock",
+    "vault-form-add-key",
+    "vault-form-remove",
+    "vault-form-change",
+    "vault-form-delete",
+    "vault-form-way",
+    "vault-why-proof",
+    "vault-key-name",
+    "vault-proof-master",
+    "vault-proof-key-0",
+    "vault-proof-key-1",
+    "vault-proof-pin",
+    "vault-pin",
+    "vault-old",
+    "vault-new",
+    "vault-new-again",
+    "vault-key-asking",
+    "vault-key-none",
+    "vault-key-look",
+    "vault-tries",
+    "vault-few-tries",
+    "vault-reserve",
+    "vault-yes",
+    "vault-two-touches",
+    "vault-touch",
+    "vault-remove-question",
+    "vault-delete-loses",
+    "vault-delete-name",
+    "vault-delete-name-field",
+    "vault-delete-not-yet",
+    "vault-delete-vault-no",
+];
+
+/// Clicks something that may be outside what the window shows: the wheel
+/// is turned over the main part until the thing stands in its middle. (In
+/// a wide window the action that deletes the vault ends the main part; in
+/// a narrow one the notes follow it, so the end of the page is not where
+/// it stands.)
+fn click_at_the_end(page: &Entity<VaultPage>, cx: &mut VisualTestContext, selector: &str) {
+    cx.focus(page);
+    let main = bounds(cx, "vault-main");
+    let down = bounds(cx, selector).center().y - main.center().y;
+    cx.simulate_event(gpui::ScrollEvent {
+        position: main.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -down)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let now = bounds(cx, selector);
+    assert!(
+        now.top() >= main.top() && now.bottom() <= main.bottom(),
+        "{selector} is not in view: {now:?} in {main:?}"
+    );
+    click(cx, selector);
+}
+
+/// Holds that nothing with a name is painted to the left or to the right
+/// of the main part, and returns how many named things there were. (What
+/// is above or below it is out of view and scrolled to.)
+fn assert_inside_the_main_part(cx: &mut VisualTestContext, what: &str) -> usize {
+    let main = bounds(cx, "vault-main");
+    let page = bounds(cx, "vault-page");
+    assert!(inside(main, page), "{what}: {main:?} in {page:?}");
+    let mut found = 0;
+    for part in NAMED {
+        if let Some(painted) = bounds_if_any(cx, part) {
+            found += 1;
+            assert!(
+                painted.left() >= main.left() && painted.right() <= main.right(),
+                "{what}: {part} at {painted:?} in {main:?}"
+            );
+        }
+    }
+    found
+}
+
+#[gpui::test]
+fn nothing_of_the_ways_is_painted_outside_the_page_in_a_small_and_in_a_large_window(
+    cx: &mut TestAppContext,
+) {
+    let long = "A key with a name that goes on and on and on ".repeat(2);
+    let unbroken = "k".repeat(100);
+    let ways = || {
+        vec![
+            master_way(),
+            key_way(DESK, &long),
+            key_way(SPARE, &unbroken),
+        ]
+    };
+    let keys = || vec![key_way(DESK, &long), key_way(SPARE, &unbroken)];
+    let reserve = KeyStatus::Ready {
+        tries: 3,
+        sends: KeySends::NotReserve,
+    };
+    let (page, cx, _events) = open(cx, VaultView::default());
+
+    for (width, height) in [(1000., 650.), (1700., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        assert_eq!(shown(cx, "vault-rail"), width >= WIDE_FROM, "{width}");
+        let mut seen = 0;
+
+        // A locked vault with its ways, and the form that opens it with a
+        // key: while the key is asked, with few tries, at the reserve,
+        // without a key, and while it waits for the touch.
+        set(&page, cx, VaultView::default());
+        set(&page, cx, locked_with(ways(), Some(FEW)));
+        seen += assert_inside_the_main_part(cx, "locked");
+        click(cx, "vault-way-open-1");
+        seen += assert_inside_the_main_part(cx, "asking the key");
+        key_answers(&page, cx, FEW);
+        seen += assert_inside_the_main_part(cx, "few tries");
+        click(cx, "vault-open-with-key");
+        seen += assert_inside_the_main_part(cx, "no yes");
+        key_answers(&page, cx, reserve);
+        seen += assert_inside_the_main_part(cx, "the reserve");
+        key_answers(&page, cx, KeyStatus::NoKey);
+        seen += assert_inside_the_main_part(cx, "no key");
+        key_answers(&page, cx, READY);
+        type_into(cx, "vault-pin", PIN);
+        click(cx, "vault-open-with-key");
+        seen += assert_inside_the_main_part(cx, "touch");
+        refuse(
+            &page,
+            cx,
+            VaultRefusal::KeyRefused {
+                why: KeyRefusal::Locked,
+                tries: Some(0),
+            },
+        );
+        seen += assert_inside_the_main_part(cx, "the key is locked");
+        click(cx, "vault-cancel");
+
+        // The form that changes the master password, with a problem.
+        click(cx, "vault-change-password");
+        click(cx, "vault-change");
+        seen += assert_inside_the_main_part(cx, "change");
+        click(cx, "vault-cancel");
+
+        // An open vault, and the forms that add, remove and delete.
+        set(&page, cx, open_with(ways(), Some(FEW)));
+        seen += assert_inside_the_main_part(cx, "open");
+        click(cx, "vault-add-key");
+        key_answers(&page, cx, FEW);
+        click(cx, "vault-add-this-key");
+        seen += assert_inside_the_main_part(cx, "add");
+        click(cx, "vault-cancel");
+        click(cx, "vault-way-remove-1");
+        type_into(cx, "vault-proof-master", MASTER);
+        click(cx, "vault-remove-yes");
+        refuse(&page, cx, VaultRefusal::TooFewWays);
+        seen += assert_inside_the_main_part(cx, "remove");
+        click(cx, "vault-remove-no");
+        click_at_the_end(&page, cx, "vault-delete-vault");
+        seen += assert_inside_the_main_part(cx, "delete");
+        type_into(cx, "vault-proof-master", MASTER);
+        type_into(cx, "vault-delete-name-field", VAULT);
+        assert!(shown(cx, "vault-delete-vault-yes"));
+        let yes = bounds(cx, "vault-delete-vault-yes");
+        let main = bounds(cx, "vault-main");
+        assert!(yes.left() >= main.left() && yes.right() <= main.right());
+        seen += assert_inside_the_main_part(cx, "delete, ready");
+        click(cx, "vault-delete-vault-no");
+
+        // A vault with keys only: the proof is a key that is chosen.
+        set(&page, cx, VaultView::default());
+        set(&page, cx, open_with(keys(), Some(READY)));
+        click(cx, "vault-way-remove-0");
+        key_answers(&page, cx, FEW);
+        seen += assert_inside_the_main_part(cx, "proof by a key");
+        click(cx, "vault-remove-no");
+
+        // A run that cannot talk to hardware keys.
+        set(&page, cx, open_with(ways(), Some(KeyStatus::Unavailable)));
+        seen += assert_inside_the_main_part(cx, "no hardware keys");
+        assert!(seen > 150, "{width}: only {seen} things were looked at");
+    }
+}
+
+#[gpui::test]
+fn the_ways_and_the_forms_paint_no_large_area(cx: &mut TestAppContext) {
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, _events) = open(cx, locked_with(ways.clone(), Some(FEW)));
+    assert_no_background(cx);
+
+    // Neither the large number nor the bar beside it is an area.
+    click(cx, "vault-way-open-1");
+    assert_no_background(cx);
+    key_answers(&page, cx, FEW);
+    assert!(shown(cx, "vault-tries") && shown(cx, "vault-yes"));
+    assert_no_background(cx);
+    type_into(cx, "vault-pin", PIN);
+    click(cx, "vault-open-with-key");
+    assert!(shown(cx, "vault-problem"));
+    assert_no_background(cx);
+    click(cx, "vault-yes");
+    click(cx, "vault-open-with-key");
+    assert!(shown(cx, "vault-touch"));
+    assert_no_background(cx);
+
+    set(&page, cx, open_with(ways, Some(READY)));
+    assert_no_background(cx);
+    for (opener, leave) in [
+        ("vault-change-password", "vault-cancel"),
+        ("vault-way-remove-1", "vault-remove-no"),
+        ("vault-delete-vault", "vault-delete-vault-no"),
+    ] {
+        click(cx, opener);
+        assert_no_background(cx);
+        click(cx, leave);
+    }
+
+    // Nor in a narrow window, where the notes follow the content.
+    make_narrow(cx);
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    assert!(shown(cx, "vault-pin") && !shown(cx, "vault-rail"));
+    assert_no_background(cx);
+}
+
+#[gpui::test]
+fn the_notes_say_what_a_way_in_is_and_how_a_hardware_key_is_kept_from_locking(
+    cx: &mut TestAppContext,
+) {
+    let (_page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
+
+    // Two notes more, between what the master password is and where the
+    // vault is kept.
+    let rail = bounds(cx, "vault-rail");
+    for note in ["vault-note-ways", "vault-note-keys"] {
+        assert!(inside(bounds(cx, note), rail), "{note}");
+    }
+    assert_in_order(
+        cx,
+        &[
+            "vault-note-master",
+            "vault-note-ways",
+            "vault-note-keys",
+            "vault-directory",
+        ],
+    );
+
+    // What they promise is what the core does, and no more.
+    let ways = mimir_ui::text("vault.note_ways", "en");
+    for part in [
+        "opens the vault on its own",
+        "removed on its own",
+        "a master password, or at least two other ways in",
+        "asks for a way in once more",
+    ] {
+        assert!(ways.contains(part), "{part}: {ways}");
+    }
+    let ways = mimir_ui::text("vault.note_ways", "de");
+    for part in [
+        "öffnet den Tresor für sich",
+        "für sich entfernen",
+        "ein Master-Passwort oder mindestens zwei andere Zugänge",
+        "noch einmal einen Zugang",
+    ] {
+        assert!(ways.contains(part), "{part}: {ways}");
+    }
+    let keys = mimir_ui::text("vault.note_keys", "en");
+    for part in [
+        "PIN is typed and it is touched",
+        "reads the count before every attempt",
+        "sends no PIN when only a reserve is left",
+        "keeps no PIN",
+        "never tries one a second time",
+    ] {
+        assert!(keys.contains(part), "{part}: {keys}");
+    }
+    let keys = mimir_ui::text("vault.note_keys", "de");
+    for part in [
+        "PIN getippt und er berührt wird",
+        "liest Mimir vor jedem Versuch",
+        "sendet keine PIN, wenn nur noch eine Reserve übrig ist",
+        "merkt sich keine PIN",
+        "versucht keine ein zweites Mal",
+    ] {
+        assert!(keys.contains(part), "{part}: {keys}");
+    }
+    for key in ["vault.note_ways", "vault.note_keys"] {
+        let english = mimir_ui::text(key, "en").to_lowercase();
+        for word in ["wipe", "erase", "guarantee", "unbreakable", "military"] {
+            assert!(!english.contains(word), "{key}, {word}: {english}");
+        }
+    }
 }

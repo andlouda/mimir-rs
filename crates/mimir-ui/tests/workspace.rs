@@ -16,8 +16,9 @@ use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
-    Event, Exit, HostSession, KeptSecret, PaneId, ReadScope, Request, Response, Said, SecretSlot,
-    SecretText, UploadSource, VaultStatus,
+    Event, Exit, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneId,
+    ReadScope, Request, Response, Said, SecretSlot, SecretText, UploadSource, VaultProof,
+    VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::agent_panel::{AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
@@ -33,6 +34,8 @@ use mimir_ui::workspace::{
 
 /// The master password of the fake core's vault. It is nobody's.
 const MASTER: &str = "not-a-real-master-password";
+/// What the fake core's vault is called.
+const VAULT: &str = "vault";
 
 #[derive(Default)]
 struct FakeCore {
@@ -69,6 +72,17 @@ struct FakeCore {
     vault: Cell<Option<VaultStatus>>,
     /// The secrets of profiles the vault keeps.
     kept: RefCell<Vec<KeptSecret>>,
+    /// The ways into the vault, as the core names them.
+    ways: RefCell<Vec<VaultWay>>,
+    /// What the hardware key that is plugged in says about itself; without
+    /// a word none is plugged in.
+    key: Cell<Option<KeyStatus>>,
+    /// What the next request that sends a PIN to the key is answered with,
+    /// in the place of what was asked for.
+    key_answer: RefCell<Option<Response>>,
+    /// Whether the core keeps a way that is to be removed, because too few
+    /// would be left.
+    too_few_ways: Cell<bool>,
     /// What the core finds in the file of the old Mimir: the profiles it
     /// takes over, or why it takes none.
     old_profiles: RefCell<Option<Result<Vec<SshProfile>, String>>>,
@@ -85,6 +99,28 @@ impl FakeCore {
         self.vault.get().unwrap_or(VaultStatus::Locked)
     }
 
+    /// Whether a way in that is given once more is one: the master
+    /// password of this vault.
+    fn proves(&self, proof: &VaultProof) -> bool {
+        matches!(proof, VaultProof::Master { master } if master.expose() == MASTER)
+    }
+
+    /// The answer the core gives where a proof is none.
+    fn wrong_proof() -> Response {
+        Response::Error {
+            code: ErrorCode::WrongSecret,
+            message: "this is no way into the vault".into(),
+        }
+    }
+
+    /// The ways into the vault as the core lists them.
+    fn vault_ways(&self) -> Response {
+        Response::VaultWays {
+            name: VAULT.to_owned(),
+            ways: self.ways.borrow().clone(),
+        }
+    }
+
     fn take(&self) -> Vec<Request> {
         self.requests
             .borrow_mut()
@@ -92,11 +128,14 @@ impl FakeCore {
             .filter(|request| {
                 // Nor the questions about the sessions on a host, which
                 // every change to its panes may add.
-                // Nor the question about the vault that comes with every
-                // list of profiles.
+                // Nor the questions about the vault and the ways into it
+                // that come with every list of profiles.
                 !matches!(
                     request,
-                    Request::Resize { .. } | Request::ListSessionsOnHost { .. } | Request::Vault {}
+                    Request::Resize { .. }
+                        | Request::ListSessionsOnHost { .. }
+                        | Request::Vault {}
+                        | Request::VaultWays {}
                 )
             })
             .collect()
@@ -216,6 +255,61 @@ impl CoreClient for FakeCore {
                     .borrow_mut()
                     .retain(|kept| !(kept.profile == *profile && kept.slot == *slot));
                 Response::Done
+            }
+            Request::VaultWays {} => self.vault_ways(),
+            Request::HardwareKey {} => Response::HardwareKey {
+                status: self.key.get().unwrap_or(KeyStatus::NoKey),
+            },
+            Request::UnlockVaultWithKey { .. } => {
+                let said = self.key_answer.borrow_mut().take();
+                said.unwrap_or_else(|| {
+                    self.vault.set(Some(VaultStatus::Unlocked));
+                    Response::Vault {
+                        status: VaultStatus::Unlocked,
+                        kept: self.kept.borrow().clone(),
+                    }
+                })
+            }
+            Request::AddVaultKey { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
+            Request::AddVaultKey { name, .. } => {
+                let said = self.key_answer.borrow_mut().take();
+                said.unwrap_or_else(|| {
+                    let number = self.ways.borrow().len();
+                    self.ways.borrow_mut().push(VaultWay {
+                        id: format!("w-key-{number}"),
+                        kind: VaultWayKind::HardwareKey,
+                        name: name.clone(),
+                    });
+                    self.vault_ways()
+                })
+            }
+            Request::RemoveVaultWay { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
+            Request::RemoveVaultWay { .. } if self.too_few_ways.get() => Response::Error {
+                code: ErrorCode::TooFewWays,
+                message: "too few ways into the vault would be left".into(),
+            },
+            Request::RemoveVaultWay { way, .. } => {
+                self.ways.borrow_mut().retain(|other| other.id != *way);
+                self.vault_ways()
+            }
+            Request::ChangeMasterPassword { old, .. } if old.expose() == MASTER => Response::Done,
+            Request::ChangeMasterPassword { .. } => Response::Error {
+                code: ErrorCode::WrongSecret,
+                message: "this is not the master password of the vault".into(),
+            },
+            Request::DeleteVault { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
+            Request::DeleteVault { name, .. } if name != VAULT => Response::Error {
+                code: ErrorCode::Invalid,
+                message: "this is not the name of the vault".into(),
+            },
+            Request::DeleteVault { .. } => {
+                self.vault.set(Some(VaultStatus::NotSetUp));
+                self.kept.borrow_mut().clear();
+                self.ways.borrow_mut().clear();
+                Response::Vault {
+                    status: VaultStatus::NotSetUp,
+                    kept: Vec::new(),
+                }
             }
             Request::ImportGoProfiles {} => match self.old_profiles.borrow().clone() {
                 Some(Ok(found)) => {
@@ -3245,6 +3339,11 @@ fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
                 },
             ],
             directory: Some("/home/someone/.local/share/mimir-rs-vault".into()),
+            // The core has named the vault and no way into it, and no key
+            // was asked: there is none that could open this vault.
+            name: VAULT.to_owned(),
+            ways: Vec::new(),
+            key: None,
         })
     );
     // The page stands in the place of the panes; their programs run on
@@ -3406,6 +3505,428 @@ fn what_was_typed_into_the_vault_page_is_gone_when_the_page_is_left(cx: &mut Tes
         vault_view(&mut setup).and_then(|view| view.status),
         Some(VaultStatus::Locked)
     );
+}
+
+// The ways into the vault, on the page "Vault".
+
+/// A PIN that is plainly nobody's.
+const PIN: &str = "not-a-real-pin";
+/// The id the fake core gave the hardware key of these tests.
+const DESK: &str = "w-key-desk";
+/// A key that is plugged in and takes a PIN.
+const READY: KeyStatus = KeyStatus::Ready {
+    tries: 8,
+    sends: KeySends::Freely,
+};
+
+fn master_way() -> VaultWay {
+    VaultWay {
+        id: "w-master".to_owned(),
+        kind: VaultWayKind::MasterPassword,
+        name: String::new(),
+    }
+}
+
+fn desk_key() -> VaultWay {
+    VaultWay {
+        id: DESK.to_owned(),
+        kind: VaultWayKind::HardwareKey,
+        name: "Desk key".to_owned(),
+    }
+}
+
+fn typed(text: &str) -> SecretText {
+    SecretText::new(text.to_owned())
+}
+
+/// The master password of the fake core's vault as a proof.
+fn by_master() -> VaultProof {
+    VaultProof::Master {
+        master: typed(MASTER),
+    }
+}
+
+/// A workspace with the page "Vault" shown, for a vault with these ways in
+/// and a key that is plugged in. What was asked on the way is forgotten.
+fn open_vault_with<'a>(
+    cx: &'a mut TestAppContext,
+    status: VaultStatus,
+    ways: Vec<VaultWay>,
+) -> Setup<'a> {
+    let mut setup = open_two(cx);
+    setup.core.vault.set(Some(status));
+    *setup.core.ways.borrow_mut() = ways;
+    setup.core.key.set(Some(READY));
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.core.take();
+    setup
+}
+
+/// What the page "Vault" says is wrong, if it is shown and says so.
+fn vault_problem(setup: &mut Setup) -> Option<String> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .vault_page()
+            .and_then(|page| page.read(cx).problem(cx))
+    })
+}
+
+fn vault_status(setup: &mut Setup) -> Option<VaultStatus> {
+    vault_view(setup).and_then(|view| view.status)
+}
+
+fn painted(setup: &mut Setup, name: &'static str) -> bool {
+    setup.cx.debug_bounds(name).is_some()
+}
+
+#[gpui::test]
+fn the_page_vault_is_told_the_ways_into_the_vault_and_what_the_key_says(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.ways.borrow_mut() = vec![master_way(), desk_key()];
+    setup.core.key.set(Some(READY));
+
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+
+    // The name of the vault and its ways come with its state.
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.status, Some(VaultStatus::Locked));
+    assert_eq!(view.name, VAULT);
+    assert_eq!(view.ways, [master_way(), desk_key()]);
+    // A locked vault with a key as a way in: the page asked what the key
+    // says, and was told.
+    assert_eq!(view.key, Some(READY));
+    let asked = setup.core.requests.borrow().clone();
+    let times = |wanted: Request| asked.iter().filter(|request| **request == wanted).count();
+    assert!(times(Request::VaultWays {}) >= 1, "{asked:?}");
+    assert_eq!(times(Request::HardwareKey {}), 1, "{asked:?}");
+    // The ways are on the page, with what the key can do.
+    assert!(painted(&mut setup, "vault-way-0") && painted(&mut setup, "vault-way-1"));
+    assert!(painted(&mut setup, "vault-way-open-1"));
+
+    // The ways are asked for again whenever the page is told how the vault
+    // stands: after it was opened, they are those of the open vault.
+    setup.core.requests.borrow_mut().clear();
+    type_into_vault_field(&mut setup, "vault-master", MASTER);
+    press(&mut setup, "vault-unlock");
+    assert_eq!(vault_status(&mut setup), Some(VaultStatus::Unlocked));
+    let asked = setup.core.requests.borrow().clone();
+    assert!(asked.contains(&Request::VaultWays {}), "{asked:?}");
+    assert!(painted(&mut setup, "vault-way-remove-1"));
+    assert!(painted(&mut setup, "vault-add-key"));
+}
+
+#[gpui::test]
+fn a_locked_vault_without_a_key_as_a_way_in_has_no_key_asked(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.ways.borrow_mut() = vec![master_way()];
+    setup.core.key.set(Some(READY));
+
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.ways, [master_way()]);
+    // A key could do nothing there: none is asked, and the page knows
+    // nothing of one.
+    assert_eq!(view.key, None);
+    let asked = setup.core.requests.borrow().clone();
+    assert!(!asked.contains(&Request::HardwareKey {}), "{asked:?}");
+    assert!(painted(&mut setup, "vault-change-password"));
+}
+
+#[gpui::test]
+fn the_vault_is_opened_with_a_hardware_key_and_what_the_key_said_reaches_the_page(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_vault_with(cx, VaultStatus::Locked, vec![master_way(), desk_key()]);
+    let unlock = || Request::UnlockVaultWithKey {
+        way: DESK.to_owned(),
+        pin: typed(PIN),
+        confirmed: false,
+    };
+
+    // The form asks the key how it stands. Nothing with a PIN goes out.
+    press(&mut setup, "vault-way-open-1");
+    assert_eq!(setup.core.take(), [Request::HardwareKey {}]);
+
+    // The key says that the PIN is wrong.
+    *setup.core.key_answer.borrow_mut() = Some(Response::KeyRefused {
+        why: KeyRefusal::WrongPin,
+        tries: Some(7),
+    });
+    type_into_vault_field(&mut setup, "vault-pin", PIN);
+    press(&mut setup, "vault-open-with-key");
+    // The PIN went out once, and after the key's answer the key was asked
+    // how it stands: nothing else, and nothing a second time.
+    let asked = setup.core.take();
+    assert_eq!(asked, [unlock(), Request::HardwareKey {}]);
+    assert!(!format!("{asked:?}").contains(PIN), "{asked:?}");
+    assert_eq!(
+        vault_problem(&mut setup).as_deref(),
+        Some("The key says that this PIN is wrong. Tries left on the key: 7.")
+    );
+    // The page says it at the key; the bar at the bottom has nothing to
+    // add.
+    assert_eq!(notice_of(&mut setup), None);
+    assert_eq!(vault_status(&mut setup), Some(VaultStatus::Locked));
+
+    // The right PIN and a touch: the vault is open, and the form is gone.
+    type_into_vault_field(&mut setup, "vault-pin", PIN);
+    press(&mut setup, "vault-open-with-key");
+    assert_eq!(setup.core.take().first(), Some(&unlock()));
+    assert_eq!(vault_status(&mut setup), Some(VaultStatus::Unlocked));
+    assert!(!painted(&mut setup, "vault-form-key-unlock"));
+    assert_eq!(vault_problem(&mut setup), None);
+}
+
+#[gpui::test]
+fn each_answer_to_an_attempt_at_the_key_reaches_the_page_in_its_own_words(cx: &mut TestAppContext) {
+    let mut setup = open_vault_with(cx, VaultStatus::Locked, vec![master_way(), desk_key()]);
+    press(&mut setup, "vault-way-open-1");
+
+    let error = |code| Response::Error {
+        code,
+        message: "the core's own words".into(),
+    };
+    let cases = [
+        // Mimir held the PIN back.
+        (
+            Response::KeyHeld {
+                why: KeyHeld::Reserve,
+                tries: Some(3),
+            },
+            "Mimir sent no PIN: only the reserve is left on the key. No try is gone. Tries left \
+             on the key: 3.",
+            false,
+        ),
+        // Another request is at the key.
+        (
+            error(ErrorCode::Busy),
+            "Another request is at the hardware key. Wait for its answer, then try again.",
+            false,
+        ),
+        // The key answered, and is no key of this vault.
+        (
+            error(ErrorCode::WrongSecret),
+            "The key answered, but it is not a key of this vault.",
+            false,
+        ),
+        // What the page has no words of its own for: it says that it did
+        // not work, and the bar at the bottom says what the core said.
+        (error(ErrorCode::Invalid), "That did not work.", true),
+    ];
+    for (answer, words, at_the_bottom) in cases {
+        *setup.core.key_answer.borrow_mut() = Some(answer);
+        type_into_vault_field(&mut setup, "vault-pin", PIN);
+        press(&mut setup, "vault-open-with-key");
+
+        assert_eq!(vault_problem(&mut setup).as_deref(), Some(words));
+        let notice = notice_of(&mut setup);
+        assert_eq!(notice.is_some(), at_the_bottom, "{words}: {notice:?}");
+        assert_eq!(vault_status(&mut setup), Some(VaultStatus::Locked));
+        // The PIN went out once.
+        let sent = setup
+            .core
+            .take()
+            .iter()
+            .filter(|request| matches!(request, Request::UnlockVaultWithKey { .. }))
+            .count();
+        assert_eq!(sent, 1, "{words}");
+    }
+    let notice = notice_of(&mut setup).unwrap_or_default();
+    assert!(notice.contains("the core's own words"), "{notice}");
+}
+
+#[gpui::test]
+fn a_hardware_key_is_added_with_a_proof_and_the_new_way_is_listed(cx: &mut TestAppContext) {
+    let mut setup = open_vault_with(cx, VaultStatus::Unlocked, vec![master_way()]);
+
+    // The form asks the key how it stands, and nothing else.
+    press(&mut setup, "vault-add-key");
+    assert_eq!(setup.core.take(), [Request::HardwareKey {}]);
+
+    // A proof that is none: the page says so at its field, and no way is
+    // added.
+    type_into_vault_field(&mut setup, "vault-key-name", "Desk key");
+    type_into_vault_field(&mut setup, "vault-proof-master", "not-the-master-password");
+    type_into_vault_field(&mut setup, "vault-pin", PIN);
+    press(&mut setup, "vault-add-this-key");
+    let asked = setup.core.take();
+    assert!(
+        matches!(asked[..], [Request::AddVaultKey { .. }]),
+        "{asked:?}"
+    );
+    assert!(
+        !format!("{asked:?}").contains("not-the-master"),
+        "{asked:?}"
+    );
+    assert_eq!(
+        vault_problem(&mut setup).as_deref(),
+        Some("This is not the master password of the vault. Nothing was changed.")
+    );
+    assert_eq!(notice_of(&mut setup), None);
+    assert_eq!(setup.core.ways.borrow().len(), 1);
+
+    // With the master password the request carries everything the core
+    // needs, once.
+    type_into_vault_field(&mut setup, "vault-key-name", "Desk key");
+    type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
+    type_into_vault_field(&mut setup, "vault-pin", PIN);
+    press(&mut setup, "vault-add-this-key");
+    let asked = setup.core.take();
+    assert_eq!(
+        asked.first(),
+        Some(&Request::AddVaultKey {
+            proof: by_master(),
+            name: "Desk key".to_owned(),
+            pin: typed(PIN),
+            confirmed: false,
+        }),
+        "{asked:?}"
+    );
+    let added = asked
+        .iter()
+        .filter(|request| matches!(request, Request::AddVaultKey { .. }))
+        .count();
+    assert_eq!(added, 1);
+    // The page lists the ways as the core names them now, and says what
+    // was done.
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.ways.len(), 2);
+    assert_eq!(view.ways[1].name, "Desk key");
+    assert!(painted(&mut setup, "vault-way-1"));
+    assert!(!painted(&mut setup, "vault-form-add-key"));
+    assert!(painted(&mut setup, "vault-done"));
+    assert_eq!(vault_problem(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_way_is_removed_with_a_proof_and_a_way_the_core_keeps_is_said_to_stay(cx: &mut TestAppContext) {
+    let mut setup = open_vault_with(cx, VaultStatus::Unlocked, vec![master_way(), desk_key()]);
+    let remove = || Request::RemoveVaultWay {
+        proof: by_master(),
+        way: DESK.to_owned(),
+    };
+
+    press(&mut setup, "vault-way-remove-1");
+    assert_eq!(setup.core.take(), [], "the first click only asks");
+
+    // The core keeps the way: too few would be left. The page says what
+    // would be left and what a vault needs.
+    setup.core.too_few_ways.set(true);
+    type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
+    press(&mut setup, "vault-remove-yes");
+    assert_eq!(setup.core.take(), [remove()]);
+    let said = vault_problem(&mut setup).unwrap_or_default();
+    assert!(said.contains("the master password"), "{said}");
+    assert!(said.contains("at least two other ways in"), "{said}");
+    assert_eq!(notice_of(&mut setup), None);
+    assert_eq!(setup.core.ways.borrow().len(), 2);
+    assert!(painted(&mut setup, "vault-form-remove"));
+
+    // This time the core removes it, and the page lists what is left.
+    setup.core.too_few_ways.set(false);
+    type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
+    press(&mut setup, "vault-remove-yes");
+    assert_eq!(setup.core.take().first(), Some(&remove()));
+    assert_eq!(*setup.core.ways.borrow(), [master_way()]);
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.ways, [master_way()]);
+    assert!(!painted(&mut setup, "vault-way-1"));
+    assert!(!painted(&mut setup, "vault-form-remove"));
+}
+
+#[gpui::test]
+fn the_master_password_is_changed_with_the_old_one_and_the_new_one(cx: &mut TestAppContext) {
+    // The vault stays locked for this.
+    let mut setup = open_vault_with(cx, VaultStatus::Locked, vec![master_way()]);
+    let new = "another-master-password";
+
+    press(&mut setup, "vault-change-password");
+    assert_eq!(setup.core.take(), [], "the first click only asks");
+
+    // An old one that is wrong is said at its field.
+    type_into_vault_field(&mut setup, "vault-old", "not-the-master-password");
+    type_into_vault_field(&mut setup, "vault-new", new);
+    type_into_vault_field(&mut setup, "vault-new-again", new);
+    press(&mut setup, "vault-change");
+    let asked = setup.core.take();
+    assert!(
+        matches!(asked[..], [Request::ChangeMasterPassword { .. }]),
+        "{asked:?}"
+    );
+    assert!(!format!("{asked:?}").contains(new), "{asked:?}");
+    assert_eq!(
+        vault_problem(&mut setup).as_deref(),
+        Some("This is not the master password of the vault.")
+    );
+    assert_eq!(notice_of(&mut setup), None);
+
+    type_into_vault_field(&mut setup, "vault-old", MASTER);
+    type_into_vault_field(&mut setup, "vault-new", new);
+    type_into_vault_field(&mut setup, "vault-new-again", new);
+    press(&mut setup, "vault-change");
+    assert_eq!(
+        setup.core.take().first(),
+        Some(&Request::ChangeMasterPassword {
+            old: typed(MASTER),
+            new: typed(new),
+        })
+    );
+    // The form is gone, the page says what was done, and the vault is as
+    // locked as it was.
+    assert!(!painted(&mut setup, "vault-form-change"));
+    assert!(painted(&mut setup, "vault-done"));
+    assert_eq!(vault_status(&mut setup), Some(VaultStatus::Locked));
+    assert_eq!(vault_problem(&mut setup), None);
+}
+
+#[gpui::test]
+fn the_vault_is_deleted_only_with_a_proof_and_its_name(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(build_box());
+    setup.core.kept.borrow_mut().push(KeptSecret {
+        profile: build_box().id,
+        slot: SecretSlot::Login,
+    });
+    *setup.core.ways.borrow_mut() = vec![master_way()];
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    setup.core.take();
+    let delete = |proof: &str| Request::DeleteVault {
+        proof: VaultProof::Master {
+            master: typed(proof),
+        },
+        name: VAULT.to_owned(),
+    };
+
+    press(&mut setup, "vault-delete-vault");
+    assert_eq!(setup.core.take(), [], "the first click only asks");
+    // Without the name there is no action that deletes.
+    type_into_vault_field(&mut setup, "vault-proof-master", "not-the-master-password");
+    assert!(!painted(&mut setup, "vault-delete-vault-yes"));
+    type_into_vault_field(&mut setup, "vault-delete-name-field", VAULT);
+
+    // A proof that is none: nothing is deleted, and the page says so.
+    press(&mut setup, "vault-delete-vault-yes");
+    assert_eq!(setup.core.take(), [delete("not-the-master-password")]);
+    assert_eq!(
+        vault_problem(&mut setup).as_deref(),
+        Some("This is not the master password of the vault. Nothing was changed.")
+    );
+    assert_eq!(notice_of(&mut setup), None);
+    assert_eq!(vault_status(&mut setup), Some(VaultStatus::Locked));
+    assert_eq!(setup.core.kept.borrow().len(), 1);
+
+    // With the proof and the name the core deletes the vault, and the
+    // page shows that there is none any more.
+    type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
+    type_into_vault_field(&mut setup, "vault-delete-name-field", VAULT);
+    press(&mut setup, "vault-delete-vault-yes");
+    assert_eq!(setup.core.take().first(), Some(&delete(MASTER)));
+    assert_eq!(vault_status(&mut setup), Some(VaultStatus::NotSetUp));
+    assert_eq!(vault_view(&mut setup).map(|view| view.kept), Some(vec![]));
+    assert_eq!(*setup.core.kept.borrow(), []);
+    assert!(painted(&mut setup, "vault-done"));
+    assert!(!painted(&mut setup, "vault-form-delete"));
 }
 
 /// The names of the SSH profiles the sidebar lists as having no pane.

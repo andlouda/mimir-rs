@@ -1,37 +1,50 @@
 //! The page "Vault", shown in the place of the panes: whether Mimir has a
 //! vault for the passwords and passphrases of SSH profiles, whether it is
-//! open, and which secrets it keeps.
+//! open, which ways lead into it, and which secrets it keeps.
 //!
 //! # What the page is for
 //!
-//! The vault is a directory of sealed files under a key made from a master
-//! password. This page is where the vault is set up, opened and locked,
-//! where the user sees which secrets are kept and deletes one, and it is
-//! the only place where the master password is typed. Four rules hold it
+//! The vault is a directory of sealed files. This page is where the vault
+//! is set up, opened and locked, where the user sees which secrets are kept
+//! and deletes one, and where the ways into the vault are shown and
+//! managed: a hardware key is added, a way is removed, the master password
+//! is changed, the vault is deleted. It is the only place where the master
+//! password or the PIN of a hardware key is typed. Five rules hold it
 //! together.
 //!
 //! - **It says what is, and nothing that is not.** The first row of the
 //!   page says in one sentence whether there is a vault and whether it is
 //!   open. The page changes that sentence only when its owner says the
 //!   state is another one ([`VaultPage::set_view`]): a click on "Open the
-//!   vault" opens nothing here, and a click on "Delete" removes no row.
-//!   Nobody is left believing that something is kept or protected that is
-//!   not.
+//!   vault" opens nothing here, a click on "Delete" removes no row, and no
+//!   way is added to the list before the owner lists it. Nobody is left
+//!   believing that something is kept or protected that is not.
 //! - **It shows what it is given and decides nothing.** The owner hands
 //!   over a [`VaultView`]. What the user wants comes out as a
 //!   [`VaultPageEvent`], and what the core refused comes back through
-//!   [`VaultPage::refuse`].
-//! - **A master password leaves the page in one way.** It is typed into a
-//!   masked field, which shows a bullet for each character and never
-//!   copies. It leaves inside a [`SecretText`] in an event, and the fields
-//!   are empty from that moment on. They are emptied as well when the page
-//!   is left and when the state of the vault changes. Nothing here prints,
-//!   logs or hands out what is typed: [`VaultPage::typed`] says how many
-//!   characters the fields hold, and that is all there is.
-//! - **A secret is never shown.** The list names the profile a secret
-//!   belongs to and which of its secrets it is. That much is not sealed in
-//!   the vault either, which is why the list is there while the vault is
+//!   [`VaultPage::refuse`]. The page judges nothing that is typed beyond
+//!   what saves a round trip: a field that is empty, two new master
+//!   passwords that differ, a name that is not the name shown.
+//! - **What is typed leaves the page in one way.** A master password and a
+//!   PIN are typed into masked fields, which show a bullet for each
+//!   character and never copy. They leave inside a [`SecretText`] in an
+//!   event, and every field is empty from that moment on. The fields are
+//!   emptied as well when a form is left, when the page is left and when
+//!   the state of the vault changes. Nothing here prints, logs or hands
+//!   out what is typed: [`VaultPage::typed_all`] says how many characters
+//!   the fields hold, and that is all there is. The page keeps no PIN and
+//!   no password to try again.
+//! - **A secret is never shown, and neither is what a way is made of.**
+//!   The list of secrets names the profile a secret belongs to and which
+//!   of its secrets it is. The list of ways names what a way is and what
+//!   the user called it, never its id. That much is not sealed in the
+//!   vault either, which is why both lists are there while the vault is
 //!   locked.
+//! - **One thing at a time.** The page has one place where something is
+//!   typed, right under the sentence that says the state: the *slot*. A
+//!   locked vault has the field of its master password there. Whatever
+//!   else is asked for (see "The forms") opens there in its place, and
+//!   while it is open nothing else on the page opens another.
 //!
 //! # The look
 //!
@@ -42,117 +55,192 @@
 //!
 //! ```text
 //! +--------------------------------------------------------------------------------------------+
-//! | Vault                                                                  [Back to the panes] |
+//! | Vault                                                 [Lock the vault] [Back to the panes] |
 //! +------------------------------------------------------------------------+-------------------+
-//! | The vault is locked.                                                   | How the vault is  |
+//! | The vault is open.                                                     | How the vault is  |
 //! |                                                                        | protected         |
-//! | Master password  [************        ] [Open the vault]               | ...               |
-//! |                  This is not the master password of the vault.         |                   |
-//! |                                                                        | The master        |
-//! | Kept secrets --------------------------------------------------------- | password          |
+//! | Ways in -------------------------------------------------------------- | ...               |
+//! | Kind                Name                                               |                   |
+//! | Master password                             [Change] [Remove]          | The master        |
+//! | Hardware key        Desk key                [Remove]                   | password          |
+//! | Hardware key        Spare in the safe       [Remove]                   | ...               |
+//! | [Add a hardware key]                                                   |                   |
+//! |                                                                        | Ways into the     |
+//! | Kept secrets --------------------------------------------------------- | vault             |
 //! | Profile                 Secret                                         | ...               |
 //! | Build server            Login      [Delete]                            |                   |
-//! | Lab                     Login      [Delete]                            | Kept in           |
-//! | Lab                     Jump host  Delete this secret? [Delete] [Keep] | /home/../vault    |
-//! | a profile that is gone  Login      [Delete]                            | ...               |
-//! | p-old                                                                  |                   |
-//! |                                                                        | Deleting a secret |
+//! | Lab                     Jump host  Delete this secret? [Delete] [Keep] | Hardware keys     |
 //! |                                                                        | ...               |
+//! | Delete the vault ----------------------------------------------------- |                   |
+//! | Deleting the vault deletes every secret in it and every way into it.   | Kept in           |
+//! | [Delete the vault]                                                     | /home/../vault    |
+//! | If you have no way into the vault any more, Mimir cannot delete it.    | ...               |
+//! | You can remove its directory by hand:                                  |                   |
+//! | /home/someone/.local/share/mimir-rs-vault                              | Deleting a secret |
 //! +------------------------------------------------------------------------+-------------------+
 //!   main part: it scrolls                                                    rail: it stays
 //! ```
 //!
-//! Without a vault the main part holds the form that makes one:
+//! A locked vault has the field of its master password in the slot, and a
+//! hardware key that is a way in offers to open the vault in its row:
 //!
 //! ```text
-//! +--------------------------------------------------------------------------------------------+
-//! | Vault                                                                  [Back to the panes] |
-//! +------------------------------------------------------------------------+-------------------+
-//! | There is no vault yet.                                                 | How the vault is  |
-//! | A vault keeps passwords and passphrases of your SSH profiles           | protected         |
-//! | on this machine, sealed under a master password that you               | ...               |
-//! | choose here.                                                           |                   |
-//! |                                                                        | The master        |
-//! | Master password  [                    ]                                | password          |
-//! |                  At least 12 characters.                               | ...               |
-//! | The same again   [                    ]                                |                   |
-//! |                                                                        | Kept in           |
-//! |                  [Set up the vault]                                    | /home/../vault    |
-//! |                                                                        | ...               |
-//! +------------------------------------------------------------------------+-------------------+
+//! | The vault is locked.                                                   |
+//! |                                                                        |
+//! | Master password           [************            ] [Open the vault]  |
+//! |                                                                        |
+//! | Ways in -------------------------------------------------------------- |
+//! | Kind                Name                                               |
+//! | Master password                             [Change]                   |
+//! | Hardware key        Desk key                [Open with this key]       |
 //! ```
 //!
 //! - **The band** holds the name of the page and, last, the way back. While
 //!   the vault is open it holds the action that locks it as well: in the
-//!   band it is at hand however far the list is scrolled.
+//!   band it is at hand however far the lists are scrolled.
 //! - **The state** is the first row of the main part, heavier than
-//!   everything around it: it is the one loud thing on the page, because it
-//!   is what the operator has to tell at a glance. It is told by its words
-//!   and their weight. The marks of agents are not used for it: a tick on
-//!   an open vault or a cross on a locked one would say "good" and "bad"
-//!   about two states that are neither.
-//! - **Without a vault** one sentence says what a vault is for, and under
-//!   it stand the two fields for a new master password and the action that
-//!   sets the vault up. The rule for a master password stands under its
-//!   field from the start, before anybody fails it.
-//! - **A locked vault** has one field and the action that opens it behind
-//!   the field, and under them the list.
-//! - **An open vault** has the list and nothing to type.
-//! - **The list** is a table with the names of its columns above it. A row
-//!   ends with the action that deletes its secret. A name is never cut
-//!   short: it takes another line in its cell. Of a profile the owner knows
-//!   nothing of any more the row says so in Mimir's own, dimmer words, and
-//!   names the id the secret is kept under, so that two such rows can be
-//!   told apart.
+//!   everything around it. It is told by its words and their weight. The
+//!   marks of agents are not used for it: a tick on an open vault or a
+//!   cross on a locked one would say "good" and "bad" about two states
+//!   that are neither. What was done last (a key added, a way removed)
+//!   stands under it with the mark of what is done, until something else
+//!   is asked for.
+//! - **The ways in** are a table: what a way is, what the user called it,
+//!   and at the end of the row what can be done with it as the vault
+//!   stands. Who can get in is read before what is inside. A vault whose
+//!   ways the owner has not named shows no such table and offers nothing
+//!   that depends on one.
+//! - **The kept secrets** are a table as before. A name is never cut
+//!   short: it takes another line in its cell.
+//! - **What deletes the vault stands last**, under everything that is used
+//!   more often, with one sentence that says what it does. Distance is
+//!   part of the safeguard. Who has no way in any more cannot delete the
+//!   vault in Mimir: the section names the directory and says that it can
+//!   be removed by hand.
 //! - **What is wrong** is said in a sentence at the field it is about, as
 //!   bright as text that is read, with a bar at the edge of that row. A
 //!   problem is told by its place and its words, not by a colour: red is
-//!   the lamp of an agent that failed. What the core refused for a reason
-//!   the page is not told stands right under the band, with the mark of
-//!   what failed, and says no more than that it did not work.
-//! - **While the owner has not answered** a request to set the vault up or
-//!   to open it, what goes on stands where the action stood, with the mark
-//!   of work that goes on. There is nothing to press a second time.
+//!   the lamp of an agent that failed. What no field of the frame has to
+//!   answer for stands right under the band, with the mark of what failed.
+//! - **While the owner has not answered** a request, what goes on stands
+//!   where the action stood, with the mark of work that goes on. There is
+//!   nothing to press a second time.
 //! - **The notes** stand in the rail, or under the content in a window too
-//!   narrow for both: how the vault is protected, that the master password
-//!   is kept nowhere and cannot be recovered, where the vault is on disk,
-//!   and that deleting needs no open vault. What follows from a forgotten
-//!   master password is as bright as text that is read: it is the one note
-//!   nobody should find out by trying.
+//!   narrow for both.
 //!
-//! # Deleting
+//! # The forms
 //!
-//! Deleting asks in place, where the action of the row was, in room the
-//! row keeps for the question, so that nothing moves. The keyboard goes to
-//! the answer that changes nothing: Enter twice is no way to delete a
-//! secret. The question is about a secret, not about a place in the list,
+//! Five things open a form in the slot: opening the vault with a hardware
+//! key, adding a hardware key, removing a way, changing the master
+//! password, deleting the vault. A form has its name on a rule, the names
+//! of its fields in one column and everything that is typed or read in the
+//! next, and at its end the action that sends it and the action that
+//! leaves it.
+//!
+//! ```text
+//! | The vault is open.                                                     |
+//! |                                                                        |
+//! | Add a hardware key --------------------------------------------------- |
+//! | Tries left                4            <- twice the size, and heavy    |
+//! |                           A wrong PIN takes one of them, and a key     |
+//! |                           without tries locks for good. Mimir sends    |
+//! |                           this PIN only with your yes for this very    |
+//! |                           attempt.                                     |
+//! | Name of the key           [Desk key                ]                   |
+//! |                           What you call this key, to tell it from      |
+//! |                           others.                                      |
+//! |                           Mimir asks for a way in once more: an open   |
+//! |                           vault at a machine nobody watches must not   |
+//! |                           be enough to change who can open it, or to   |
+//! |                           delete it.                                   |
+//! | Master password           [************            ]                   |
+//! |                           The key will ask to be touched twice: once   |
+//! |                           to make it known to the vault, and once to   |
+//! |                           ask it for its part of the key.              |
+//! | PIN of the new key        [******                  ]                   |
+//! |                           [○ Yes, send this PIN (tries left: 4)]       |
+//! |                           [Add this key] [Cancel]                      |
+//! |                                                                        |
+//! | Ways in -------------------------------------------------------------- |
+//! ```
+//!
+//! - **A way in is asked for once more** before a key is added, a way is
+//!   removed or the vault is deleted, also while the vault is open: the
+//!   master password if the vault has one, else a hardware key that is a
+//!   way in, with its PIN. One sentence says why. Changing the master
+//!   password asks for the old one, which is that proof.
+//! - **Removing asks whether this way is meant**, and names it. Enter in
+//!   the field of the proof removes nothing: it goes to the answer that
+//!   keeps. The core may refuse because too few ways would be left; the
+//!   page then says what would be left and what a vault needs.
+//! - **Deleting the vault is never one click and never Enter alone.** The
+//!   form says first how many secrets are lost and that they do not come
+//!   back. It asks for the proof and for the name of the vault, typed out
+//!   as the page shows it. Only while both are there is the action that
+//!   deletes on the page at all, and Enter in a field never presses it.
+//!   The answer that keeps is the one that stands out.
+//!
+//! # At the key
+//!
+//! A hardware key locks for good when its tries run out, so every form
+//! that needs a PIN shows what the key says before it shows a field for
+//! one. The page asks its owner what the key says
+//! ([`VaultPageEvent::KeyStatusRequested`]) when such a form opens and
+//! after every answer of the key, and until the owner has answered there is
+//! no field.
+//!
+//! - **The tries that are left** are a number in the form. While Mimir
+//!   sends a PIN freely it is as large as everything else. With few left
+//!   it is twice the size and heavy, the one loud thing of the form, and
+//!   an extra yes is asked for: a choice of its own that is never made
+//!   beforehand and is gone with the request it was for.
+//! - **Where Mimir sends no PIN** (only the reserve is left on the key, or
+//!   too many wrong PINs went to it in this run) there is no field at all.
+//!   The page says why, for the reserve how the count comes back, and that
+//!   another way in still opens the vault.
+//! - **While the core waits for the touch** the page says "touch the key
+//!   now" where the action stood. The field is empty from the moment the
+//!   request left.
+//! - **What the key said to an attempt** stands at the key in its own
+//!   words, with the tries that are left, until the next attempt leaves.
+//!   Nothing is sent again by itself.
+//! - **A run that cannot talk to hardware keys** has no action for them,
+//!   and one line under the ways says so.
+//!
+//! # Deleting a secret
+//!
+//! Deleting a secret asks in place, where the action of the row was, in
+//! room the row keeps for the question, so that nothing moves. The keyboard
+//! goes to the answer that changes nothing: Enter twice is no way to delete
+//! a secret. The question is about a secret, not about a place in the list,
 //! and it lives as long as the keyboard is on one of its answers.
 //!
 //! # The keyboard
 //!
 //! Every control is a *stop*. Building the page puts the stops into the
 //! order in which they are read, and Tab walks exactly that order: the
-//! band, then the fields and their action, then the actions of the rows.
-//! Enter and Space press the action with the keyboard, which has its frame
-//! in the colour of text; a field has its brighter border. In a field
-//! Enter does what the action beside or under the fields does. In the
-//! first field of a new vault it goes on to the second while that is still
-//! empty.
+//! band, then the slot with its fields and actions, then the actions of
+//! the ways, those of the secrets, and last the one that deletes the
+//! vault. Enter and Space press the action with the keyboard, which has its
+//! frame in the colour of text; a field has its brighter border. In a field
+//! Enter goes on to the next field of its form while that is still empty,
+//! and in the last one it does what the action of the form does, except in
+//! the forms that remove or delete.
 //!
 //! The keyboard is not left on the page itself. When it arrives there, it
-//! goes into the field of the master password where one is shown, because
-//! typing it is what the page is opened for; otherwise it goes to the way
-//! back, never to an action that changes something. If the state of the
-//! vault becomes known or changes while the keyboard is still where the
-//! page put it, the page takes it on to where it would arrive now: whoever
-//! opens the page before the core has answered still ends up in the field.
-//! A keyboard the user has moved is left where it is.
+//! goes into the first field that is shown, because typing is what the page
+//! is opened for; otherwise it goes to the way back or to the action that
+//! leaves the open form, never to an action that changes something. If the
+//! state of the vault becomes known or changes while the keyboard is still
+//! where the page put it, the page takes it on to where it would arrive
+//! now: whoever opens a form before the key has answered still ends up in
+//! its first field. A keyboard the user has moved is left where it is.
 //!
 //! The up and down arrow keys, Page Up, Page Down, Home and End scroll the
 //! main part, and the rail with it where the window is too low for the
 //! notes. They do not scroll while a field has the keyboard. Escape leaves
-//! the page from anywhere, also from an open question, and sends nothing
-//! else.
+//! an open form and sends nothing; without one it leaves the page from
+//! anywhere, also from an open question.
 //!
 //! Like the other pages this one sets no background of its own behind its
 //! content or its notes: a cleared window is black already, and with
@@ -168,21 +256,24 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
     Stateful, Subscription, Window,
 };
-use mimir_proto::{SecretSlot, SecretText, VaultStatus};
+use mimir_proto::{
+    ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultProof,
+    VaultStatus, VaultWay, VaultWayKind,
+};
 use rust_i18n::t;
 
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT,
-    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
+    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
 actions!(
     vault_page,
     [
-        /// Goes back to the panes.
+        /// Goes back to the panes, or leaves the form that is open.
         Close,
         /// Gives the keyboard to the next control.
         FocusNext,
@@ -218,13 +309,14 @@ pub const MIN_MASTER: usize = 12;
 const OUTLINE: f32 = 1.;
 /// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
-/// Above and below a row of the list, so that the frames of the actions of
+/// Above and below a row of a list, so that the frames of the actions of
 /// two rows do not touch.
 const ROW_GAP: f32 = PAD_SMALL / 2.;
 /// One cell of the terminal's type: half a step of indentation.
 const CELL: f32 = INDENT / 2.;
-/// The first column of the form, with the names of the fields: 20 cells.
-const LABEL_COLUMN: f32 = INDENT * 10.;
+/// The first column of a form, with the names of the fields: 26 cells, so
+/// that the longest name of a field stands on one line in either language.
+pub const LABEL_COLUMN: f32 = INDENT * 13.;
 /// How wide a field gets at most: 48 cells. Fields do not stretch across a
 /// wide window.
 const FIELD_WIDTH: f32 = INDENT * 24.;
@@ -238,8 +330,19 @@ const PROSE_WIDTH: f32 = INDENT * 32.;
 const PROFILE_COLUMN: f32 = INDENT * 12.;
 /// The column that says which secret of the profile it is: 16 cells.
 const SECRET_COLUMN: f32 = INDENT * 8.;
-/// The bar beside a field that has a problem.
+/// The column that says what a way into the vault is: 20 cells.
+const WAY_COLUMN: f32 = INDENT * 10.;
+/// The column with what the user called a way: 24 cells. A longer name
+/// takes another line.
+const WAY_NAME_COLUMN: f32 = INDENT * 12.;
+/// The bar beside a row that has a problem.
 const PROBLEM_BAR: f32 = 2.;
+/// The tries that are left on a key while few are left: twice the size of
+/// everything else on the page, and the only thing on it that is. A count
+/// that decides whether a key locks for good is read before anything
+/// around it.
+const TRIES_SIZE: f32 = 2. * TEXT_SIZE;
+const TRIES_LINE: f32 = 2. * TEXT_LINE;
 /// How far an arrow key scrolls.
 const SCROLL_STEP: f32 = 3. * ROW_HEIGHT;
 
@@ -279,6 +382,15 @@ pub struct VaultView {
     pub kept: Vec<KeptRow>,
     /// The directory of the vault, if the program has one.
     pub directory: Option<PathBuf>,
+    /// The name of the vault: what has to be typed out to delete it.
+    pub name: String,
+    /// The ways into the vault, in the order they are shown. Empty while
+    /// the core has not named them: the page then shows no ways and offers
+    /// nothing that depends on them.
+    pub ways: Vec<VaultWay>,
+    /// What the hardware key that is plugged in says about itself. `None`:
+    /// not asked, or no answer yet.
+    pub key: Option<KeyStatus>,
 }
 
 /// A secret that is kept, as the owner knows it. Never the secret.
@@ -300,6 +412,38 @@ pub enum VaultRefusal {
     /// The core refused for another reason; the page says that it did not
     /// work and nothing more specific.
     Failed,
+    /// The way in that was given once more is none: nothing was changed.
+    WrongProof,
+    /// The vault has another name than the one typed out: nothing was
+    /// deleted.
+    WrongName,
+    /// The way stays: too few ways into the vault would be left.
+    TooFewWays,
+    /// The key cannot be added under this name, or the vault holds as many
+    /// ways as it can.
+    NameRefused,
+    /// The key answered, but it is no key of this vault.
+    NotThisKey,
+    /// Another request is at the key.
+    Busy,
+    /// Mimir did not send the PIN to the key. `tries`: what is left on the
+    /// key, where that was read.
+    KeyHeld { why: KeyHeld, tries: Option<u32> },
+    /// The key refused. `tries`: what is left on it afterwards, where that
+    /// could be read.
+    KeyRefused { why: KeyRefusal, tries: Option<u32> },
+}
+
+impl VaultRefusal {
+    /// Whether the key may stand another way after this than before: tries
+    /// are gone or back, or it wants to be plugged in again. The page asks
+    /// the key before it shows a field for a PIN again.
+    fn is_of_the_key(self) -> bool {
+        matches!(
+            self,
+            Self::KeyHeld { .. } | Self::KeyRefused { .. } | Self::NotThisKey
+        )
+    }
 }
 
 /// What the page asks of its owner.
@@ -315,10 +459,63 @@ pub enum VaultPageEvent {
     LockRequested,
     /// Delete this secret. The user was asked and said yes.
     ForgetRequested { profile: String, slot: SecretSlot },
+    /// Ask the hardware key that is plugged in how it stands. Asking costs
+    /// no try. The answer comes back in [`VaultView::key`].
+    KeyStatusRequested,
+    /// Open the vault with this hardware key, which is a way in.
+    /// `confirmed`: the user said yes to this very attempt although few
+    /// tries are left.
+    UnlockWithKeyRequested {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Make the hardware key that is plugged in a way into the vault, under
+    /// this name.
+    AddKeyRequested {
+        proof: VaultProof,
+        name: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Remove this way into the vault. The user was asked and said yes.
+    RemoveWayRequested { proof: VaultProof, way: String },
+    /// Give the vault another master password.
+    ChangePasswordRequested { old: SecretText, new: SecretText },
+    /// Delete the vault. `name` is its name as the user typed it out.
+    DeleteVaultRequested { proof: VaultProof, name: String },
 }
 
-/// An event may carry a master password: printing it says that there is
-/// one and shows nothing of it, whatever the type inside would print.
+/// Stands for something typed where an event is printed.
+struct Hidden;
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("\u{2026}")
+    }
+}
+
+/// A proof as it is printed: by which way it is made, and nothing of what
+/// was typed for it, whatever the types inside would print.
+struct ProofShown<'a>(&'a VaultProof);
+
+impl fmt::Debug for ProofShown<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            VaultProof::Master { .. } => formatter.write_str("Master(\u{2026})"),
+            VaultProof::Key { way, confirmed, .. } => formatter
+                .debug_struct("Key")
+                .field("way", way)
+                .field("pin", &Hidden)
+                .field("confirmed", confirmed)
+                .finish(),
+        }
+    }
+}
+
+/// An event may carry a master password or a PIN: printing it says that
+/// there is one and shows nothing of it, whatever the type inside would
+/// print.
 impl fmt::Debug for VaultPageEvent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -331,11 +528,94 @@ impl fmt::Debug for VaultPageEvent {
                 .field("profile", profile)
                 .field("slot", slot)
                 .finish(),
+            Self::KeyStatusRequested => formatter.write_str("KeyStatusRequested"),
+            Self::UnlockWithKeyRequested { way, confirmed, .. } => formatter
+                .debug_struct("UnlockWithKeyRequested")
+                .field("way", way)
+                .field("pin", &Hidden)
+                .field("confirmed", confirmed)
+                .finish(),
+            Self::AddKeyRequested {
+                proof,
+                name,
+                confirmed,
+                ..
+            } => formatter
+                .debug_struct("AddKeyRequested")
+                .field("proof", &ProofShown(proof))
+                .field("name", name)
+                .field("pin", &Hidden)
+                .field("confirmed", confirmed)
+                .finish(),
+            Self::RemoveWayRequested { proof, way } => formatter
+                .debug_struct("RemoveWayRequested")
+                .field("proof", &ProofShown(proof))
+                .field("way", way)
+                .finish(),
+            Self::ChangePasswordRequested { .. } => formatter
+                .debug_struct("ChangePasswordRequested")
+                .field("old", &Hidden)
+                .field("new", &Hidden)
+                .finish(),
+            Self::DeleteVaultRequested { proof, name } => formatter
+                .debug_struct("DeleteVaultRequested")
+                .field("proof", &ProofShown(proof))
+                .field("name", name)
+                .finish(),
         }
     }
 }
 
-/// A row of the list as it is shown.
+/// What the core's "no" to one request of the page means on the page. The
+/// same code means another thing for another request: "this secret is
+/// wrong" is about the master password where that was typed for itself,
+/// and about the proof where a way in was asked for once more.
+///
+/// It is worked out before the request leaves, so that whoever waits for
+/// the answer does not have to keep the event with what was typed in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusals {
+    wrong_secret: VaultRefusal,
+    invalid: VaultRefusal,
+}
+
+impl Refusals {
+    /// What the page is told when the core answered with this code.
+    pub fn of(self, code: ErrorCode) -> VaultRefusal {
+        match code {
+            ErrorCode::WrongSecret => self.wrong_secret,
+            ErrorCode::Invalid => self.invalid,
+            ErrorCode::TooFewWays => VaultRefusal::TooFewWays,
+            ErrorCode::Busy => VaultRefusal::Busy,
+            // Whatever else the core says: it did not work, and the page
+            // says no more than that.
+            _ => VaultRefusal::Failed,
+        }
+    }
+}
+
+impl VaultPageEvent {
+    /// What a refusal of the request for this event means.
+    pub fn refusals(&self) -> Refusals {
+        use VaultRefusal::{Failed, NameRefused, NotThisKey, Wrong, WrongName, WrongProof};
+        let (wrong_secret, invalid) = match self {
+            // A key was to open the vault: it is the key that is wrong.
+            Self::UnlockWithKeyRequested { .. } => (NotThisKey, Failed),
+            // A way in was asked for once more: the proof is wrong.
+            Self::AddKeyRequested { .. } => (WrongProof, NameRefused),
+            Self::RemoveWayRequested { .. } => (WrongProof, Failed),
+            Self::DeleteVaultRequested { .. } => (WrongProof, WrongName),
+            // The master password was typed for itself.
+            _ => (Wrong, Failed),
+        };
+        Refusals {
+            wrong_secret,
+            invalid,
+        }
+    }
+}
+
+/// A row of the list of secrets as it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptLine {
     /// What stands for the profile: its name as given, or that the profile
@@ -350,6 +630,34 @@ pub struct KeptLine {
     pub known: bool,
     /// Whether the row asks if the secret is really to be deleted.
     pub asks_delete: bool,
+}
+
+/// A row of the list of ways as it is shown: what the way is, in words,
+/// and what the user called it. Never its id and nothing it is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WayLine {
+    pub kind: String,
+    /// Empty for the master password.
+    pub name: String,
+}
+
+/// How many characters each field of the page holds, shown or not. This is
+/// all the page hands out of what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Typed {
+    /// The master password as it is: to open the vault, to set it up, as
+    /// the old one where it is changed, and as the proof.
+    pub master: usize,
+    /// A new master password typed again.
+    pub again: usize,
+    /// The new master password where it is changed.
+    pub new: usize,
+    /// The name of a new key, or the name of the vault typed out.
+    pub name: usize,
+    /// The PIN of the key that opens the vault or is added.
+    pub pin: usize,
+    /// The PIN of the key that is the proof.
+    pub proof_pin: usize,
 }
 
 /// The state of the vault in one sentence: whether there is one, and
@@ -373,6 +681,57 @@ pub fn slot_text(slot: SecretSlot) -> String {
     }
 }
 
+/// What a way into the vault is, in words.
+pub fn way_kind_text(kind: VaultWayKind) -> String {
+    match kind {
+        VaultWayKind::MasterPassword => t!("vault.master").into_owned(),
+        VaultWayKind::HardwareKey => t!("vault.way_key").into_owned(),
+    }
+}
+
+/// The tries that are left on a key, in a sentence: the number, or that it
+/// could not be read.
+pub fn tries_text(tries: Option<u32>) -> String {
+    match tries {
+        Some(count) => t!("vault.tries_left", count = count).into_owned(),
+        None => t!("vault.tries_unknown").into_owned(),
+    }
+}
+
+/// Why Mimir did not send a PIN to the key, each reason in its own words.
+pub fn held_text(why: KeyHeld) -> String {
+    match why {
+        KeyHeld::TriesUnknown => t!("vault.held_tries_unknown").into_owned(),
+        KeyHeld::Reserve => t!("vault.held_reserve").into_owned(),
+        KeyHeld::RunLimit => t!("vault.held_run_limit").into_owned(),
+        KeyHeld::NotAPin => t!("vault.held_not_a_pin").into_owned(),
+        KeyHeld::Unconfirmed => t!("vault.held_unconfirmed").into_owned(),
+    }
+}
+
+/// Why the key refused, each reason in its own words.
+pub fn refused_text(why: KeyRefusal) -> String {
+    match why {
+        KeyRefusal::NoKey => t!("vault.refused_no_key").into_owned(),
+        KeyRefusal::WrongPin => t!("vault.refused_wrong_pin").into_owned(),
+        KeyRefusal::NeedsReplug => t!("vault.refused_needs_replug").into_owned(),
+        KeyRefusal::Locked => t!("vault.refused_locked").into_owned(),
+        KeyRefusal::NotTouched => t!("vault.refused_not_touched").into_owned(),
+        KeyRefusal::NotSupported => t!("vault.refused_not_supported").into_owned(),
+        KeyRefusal::Other => t!("vault.refused_other").into_owned(),
+    }
+}
+
+/// What is lost with the vault that keeps this many secrets, and that it
+/// does not come back.
+pub fn loses_text(count: usize) -> String {
+    match count {
+        0 => t!("vault.delete_loses_none").into_owned(),
+        1 => t!("vault.delete_loses_one").into_owned(),
+        _ => t!("vault.delete_loses_many", count = count).into_owned(),
+    }
+}
+
 /// Where the keyboard can be, in the order of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Stop {
@@ -388,12 +747,50 @@ enum Stop {
     SetUp,
     /// The action that opens the vault.
     Unlock,
-    /// The action of a row, by its place: it asks whether to delete.
+    /// In a form: the field for the name of a new key.
+    Name,
+    /// The field of the master password that is to be changed.
+    Old,
+    /// The field of the master password that takes its place, and the one
+    /// in which that is typed again.
+    New,
+    NewAgain,
+    /// The field of the master password as the proof.
+    Proof,
+    /// A hardware key that can be the proof, by its place among the keys.
+    ProofKey(usize),
+    /// The field for the PIN of the key that is the proof.
+    ProofPin,
+    /// The action that asks the key once more how it stands.
+    Look,
+    /// The field for the PIN of the key that opens the vault or is added.
+    Pin,
+    /// The extra yes for an attempt while few tries are left.
+    Confirm,
+    /// The field in which the name of the vault is typed out.
+    DeleteName,
+    /// The action that sends the open form.
+    Submit,
+    /// The action that leaves the open form and changes nothing.
+    Cancel,
+    /// The action of the master password's row that changes it.
+    Change,
+    /// The action of a key's row that opens the vault with it, by the
+    /// place of the row.
+    WayOpen(usize),
+    /// The action of a row that removes its way.
+    WayRemove(usize),
+    /// The action under the ways that adds a hardware key.
+    AddKey,
+    /// The action of a secret's row, by its place: it asks whether to
+    /// delete.
     Delete(usize),
     /// The answer to the open question that deletes.
     Yes,
     /// The answer that changes nothing.
     No,
+    /// The action at the end of the page that asks to delete the vault.
+    DeleteVault,
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -411,6 +808,38 @@ struct Asked {
     from: Option<Stop>,
 }
 
+/// What can be open in the slot. A way is named by the id the core gave
+/// it, never by its place: the list may change under the form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Form {
+    /// Open the vault with this hardware key.
+    KeyUnlock { way: String },
+    /// Make the key that is plugged in a way into the vault.
+    AddKey,
+    /// Remove this way.
+    RemoveWay { way: String },
+    /// Give the vault another master password.
+    ChangePassword,
+    /// Delete the vault.
+    DeleteVault,
+}
+
+/// The open form, and the action it was opened from: where the keyboard
+/// goes back to when the form is left.
+struct Opened {
+    form: Form,
+    from: Stop,
+}
+
+/// By which way a way in is given once more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProofBy {
+    /// The master password, where the vault has one.
+    Master,
+    /// A hardware key that is a way in, where it has none.
+    Key,
+}
+
 /// What an action does. A click comes from a listener as old as the last
 /// frame: what is done is worked out at the moment of the click.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +849,22 @@ enum Act {
     SetUp,
     Unlock,
     AskDelete(Question),
-    Answer { question: Question, yes: bool },
+    Answer {
+        question: Question,
+        yes: bool,
+    },
+    /// Opens this form in the slot.
+    Open(Form),
+    /// Sends the open form.
+    Submit,
+    /// Leaves the open form.
+    Cancel,
+    /// Asks the key once more how it stands.
+    Look,
+    /// Gives the extra yes for this attempt, or takes it back.
+    Confirm,
+    /// Chooses the key with this id as the proof.
+    ProveWith(String),
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -447,30 +891,66 @@ enum Problem {
     Wrong,
     /// The core refused, and the page is not told why.
     Failed,
+    /// There is no old master password to change.
+    OldEmpty,
+    /// The way in that is asked for once more was not typed.
+    ProofEmpty,
+    /// There is no PIN for the key.
+    PinEmpty,
+    /// The new key has no name.
+    NameEmpty,
+    /// What was typed is not the name of the vault as the page shows it.
+    NameDiffers,
+    /// Few tries are left, and the yes for this attempt is missing.
+    NoYes,
+    /// The core did not accept the proof.
+    WrongProof,
+    /// The core says the vault has another name.
+    WrongName,
+    /// The core keeps the way: too few would be left.
+    TooFewWays,
+    /// The core did not take the name of the key.
+    NameRefused,
+    /// The key is no key of this vault.
+    NotThisKey,
+    /// Another request is at the key.
+    Busy,
+    /// Mimir did not send the PIN.
+    Held(KeyHeld, Option<u32>),
+    /// The key refused.
+    Refused(KeyRefusal, Option<u32>),
 }
 
-impl Problem {
+/// Where a problem is said. A problem whose place the frame does not show
+/// is said under the band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Under the field of this stop.
+    Field(Stop),
+    /// At the key, under what it says about itself.
+    Key,
+    /// Under the extra yes.
+    Yes,
+    /// Above the answers of the form.
+    Answers,
+}
+
+/// What was done last, said until something else is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    Added,
+    Removed,
+    Changed,
+    Deleted,
+}
+
+impl Done {
     fn text(self) -> String {
         match self {
-            Problem::Short => {
-                let count = MIN_MASTER;
-                t!("vault.problem_short", count = count).into_owned()
-            }
-            Problem::Differ => t!("vault.problem_differ").into_owned(),
-            Problem::Empty => t!("vault.problem_empty").into_owned(),
-            Problem::Wrong => t!("vault.wrong").into_owned(),
-            Problem::Failed => t!("vault.failed").into_owned(),
-        }
-    }
-
-    /// The field the problem is about. What the core refused without a
-    /// reason is about none: the page does not know that what was typed is
-    /// at fault.
-    fn field(self) -> Option<Stop> {
-        match self {
-            Problem::Short | Problem::Empty | Problem::Wrong => Some(Stop::Master),
-            Problem::Differ => Some(Stop::Again),
-            Problem::Failed => None,
+            Done::Added => t!("vault.done_added").into_owned(),
+            Done::Removed => t!("vault.done_removed").into_owned(),
+            Done::Changed => t!("vault.done_changed").into_owned(),
+            Done::Deleted => t!("vault.done_deleted").into_owned(),
         }
     }
 }
@@ -485,19 +965,80 @@ struct Button {
     tone: Tone,
 }
 
+/// Something that is chosen, not pressed: a key among keys, or the extra
+/// yes. It has a mark that says whether it is chosen.
+struct Choice {
+    stop: Stop,
+    act: Act,
+    /// Its name for tests.
+    selector: String,
+    on: bool,
+    words: String,
+}
+
+/// How a form ends.
+struct Ends {
+    /// The action that sends the form. `None` where it cannot be sent as
+    /// things stand.
+    send: Option<Button>,
+    /// What stands in its place while the owner has not answered.
+    going_on: Div,
+    /// The action that leaves the form and changes nothing.
+    leave: Button,
+    /// What stands right above the two.
+    above: Option<Div>,
+    /// Whether that is something wrong, which marks the row.
+    marked: bool,
+}
+
 /// The page "Vault". See the module documentation.
 pub struct VaultPage {
     view: VaultView,
-    /// The field of the master password, and the one in which a new master
-    /// password is typed again. The page owns them for as long as it
-    /// lives; what they hold never outlives the state it was typed for.
+    /// The fields. The page owns them for as long as it lives; what they
+    /// hold never outlives the form or the state it was typed for. One
+    /// form is shown at a time, so a field serves every form that asks for
+    /// what it holds.
+    ///
+    /// The master password as it is: to set the vault up, to open it, as
+    /// the old one where it is changed, and as the proof.
     master: Entity<TextField>,
+    /// A new master password typed again.
     again: Entity<TextField>,
+    /// The new master password where the old one is changed.
+    new_master: Entity<TextField>,
+    /// The name of a new key, and the name of the vault typed out. The one
+    /// field that is not masked.
+    name: Entity<TextField>,
+    /// The PIN of the key that opens the vault or is added.
+    pin: Entity<TextField>,
+    /// The PIN of the key that is the proof.
+    proof_pin: Entity<TextField>,
+    /// The form that is open in the slot, if one is.
+    form: Option<Opened>,
+    /// The user's extra yes for the attempt that is being typed, while few
+    /// tries are left. Never set by the page itself, and gone with the
+    /// request, with the form, and with what the key said when it was
+    /// given.
+    yes: bool,
+    /// The key the user chose as the proof, by its id. Without a choice
+    /// the first key is the proof.
+    proves_with: Option<String>,
+    /// The page asked what the key says and the owner has not answered.
+    awaiting_key: bool,
+    /// The page asked for the key by itself since the vault came to the
+    /// state it is in. It asks once: a view without an answer is no reason
+    /// to ask again.
+    key_asked: bool,
+    /// What was done last, if the page still says so.
+    done: Option<Done>,
     /// Why the page says that something is wrong, if it does.
     said: Option<Said>,
-    /// A master password was sent and the owner has not answered: the
-    /// request to set the vault up, or the one to open it. Which of the two
-    /// follows from the state of the vault.
+    /// Whether the frame that is being built has said the problem at its
+    /// place.
+    problem_placed: bool,
+    /// Something typed was sent and the owner has not answered. What was
+    /// sent follows from the open form, or else from the state of the
+    /// vault.
     sent: bool,
     asked: Option<Asked>,
     /// The focus handles of the stops that are no fields.
@@ -526,20 +1067,36 @@ pub struct VaultPage {
     /// for it the notes are blocks of the main part.
     rail_shown: bool,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 6],
 }
 
 impl EventEmitter<VaultPageEvent> for VaultPage {}
 
 impl VaultPage {
     pub fn new(view: VaultView, cx: &mut Context<Self>) -> Self {
-        let (master, master_changes) = masked_field(cx);
-        let (again, again_changes) = masked_field(cx);
+        let (master, master_changes) = typed_field(true, cx);
+        let (again, again_changes) = typed_field(true, cx);
+        let (new_master, new_changes) = typed_field(true, cx);
+        // A name is no secret: it is read while it is typed.
+        let (name, name_changes) = typed_field(false, cx);
+        let (pin, pin_changes) = typed_field(true, cx);
+        let (proof_pin, proof_pin_changes) = typed_field(true, cx);
         Self {
             view,
             master,
             again,
+            new_master,
+            name,
+            pin,
+            proof_pin,
+            form: None,
+            yes: false,
+            proves_with: None,
+            awaiting_key: false,
+            key_asked: false,
+            done: None,
             said: None,
+            problem_placed: false,
             sent: false,
             asked: None,
             handles: HashMap::new(),
@@ -552,7 +1109,14 @@ impl VaultPage {
             rail_scroll: ScrollHandle::new(),
             rail_shown: false,
             focus_handle: cx.focus_handle(),
-            _subscriptions: [master_changes, again_changes],
+            _subscriptions: [
+                master_changes,
+                again_changes,
+                new_changes,
+                name_changes,
+                pin_changes,
+                proof_pin_changes,
+            ],
         }
     }
 
@@ -561,39 +1125,85 @@ impl VaultPage {
     }
 
     /// The owner's answer: the state as it is now. Clears what was typed
-    /// if the status changed, and any refusal.
+    /// and leaves an open form if the status changed, and takes back any
+    /// refusal.
+    ///
+    /// A request with something typed in it that was not refused is done
+    /// when this arrives: its form is gone, and the page says what was
+    /// done. What the key says about itself, which the page asked for, is
+    /// no such answer.
     pub fn set_view(&mut self, view: VaultView, cx: &mut Context<Self>) {
         let another_status = self.view.status != view.status;
+        // The page asked what the key says, and this is what it says.
+        let key_spoke = self.awaiting_key && view.key.is_some();
+        if key_spoke {
+            self.awaiting_key = false;
+        }
+        if self.view.key != view.key {
+            self.forget_what_was_for_the_key();
+        }
         self.view = view;
+        if key_spoke && !another_status {
+            // The key spoke, the vault did not: a request that is on its
+            // way is not answered by this, and what was said about the
+            // last attempt stays to be read.
+            self.forget_what_is_gone(cx);
+            cx.notify();
+            return;
+        }
         // Whatever was asked, this is the answer.
-        self.sent = false;
+        let answered = std::mem::take(&mut self.sent);
         if another_status {
-            // What was typed was typed for a vault in another state.
+            // What was typed was typed for a vault in another state, and
+            // so was the form.
+            let form = self.form.take().map(|opened| opened.form);
             self.clear_typed(cx);
             self.said = None;
+            self.yes = false;
+            self.key_asked = false;
+            // The vault is gone because the page asked for that.
+            let deleted = answered
+                && form == Some(Form::DeleteVault)
+                && self.view.status == Some(VaultStatus::NotSetUp);
+            self.done = deleted.then_some(Done::Deleted);
             // Another state is read from its first row.
             self.scroll.set_offset(point(px(0.), px(0.)));
+        } else if answered {
+            // The request was not refused: it is done, and its form with
+            // it.
+            if let Some(opened) = self.form.take() {
+                self.clear_typed(cx);
+                self.yes = false;
+                self.done = match opened.form {
+                    Form::AddKey => Some(Done::Added),
+                    Form::RemoveWay { .. } => Some(Done::Removed),
+                    Form::ChangePassword => Some(Done::Changed),
+                    // These two end in another state of the vault.
+                    Form::KeyUnlock { .. } | Form::DeleteVault => None,
+                };
+            }
         } else if matches!(self.said, Some(Said::Refused(_))) {
             self.said = None;
         }
-        // A question about a secret that is gone is gone with it.
-        let gone = self
-            .asked
-            .as_ref()
-            .is_some_and(|asked| !self.lists() || self.row_of(&asked.question).is_none());
-        if gone {
-            self.asked = None;
-        }
+        self.forget_what_is_gone(cx);
+        self.ask_the_key_on_arrival(cx);
         cx.notify();
     }
 
     /// The owner's answer to a request that was refused.
     pub fn refuse(&mut self, refusal: VaultRefusal, cx: &mut Context<Self>) {
-        // The request is answered: its action is there again. The field
-        // was emptied when the master password left the page, and the
-        // keyboard was put into it then; what was typed since stays.
+        // The request is answered: its action is there again. The fields
+        // were emptied when the request left; what was typed since stays.
         self.sent = false;
         self.said = Some(Said::Refused(refusal));
+        self.done = None;
+        // After a word of the key the page asks it how it stands before it
+        // shows a field for a PIN again: tries may be gone. That question
+        // costs no try, and nothing else is sent by itself.
+        let at_the_key = self.shown_form().is_some_and(|form| self.uses_key(form));
+        if at_the_key && refusal.is_of_the_key() {
+            self.ask_the_key(cx);
+        }
         cx.notify();
     }
 
@@ -603,8 +1213,9 @@ impl VaultPage {
         state_text(self.view.status)
     }
 
-    /// The rows of the list as they are shown. None where the page shows
-    /// no list: without a vault, and while its state is not known.
+    /// The rows of the list of secrets as they are shown. None where the
+    /// page shows no list: without a vault, and while its state is not
+    /// known.
     pub fn lines(&self) -> Vec<KeptLine> {
         if !self.lists() {
             return Vec::new();
@@ -641,18 +1252,89 @@ impl VaultPage {
             .collect()
     }
 
+    /// The rows of the list of ways as they are shown. None where the page
+    /// shows no list: without a vault, and while its state is not known.
+    pub fn way_lines(&self) -> Vec<WayLine> {
+        if !self.lists() {
+            return Vec::new();
+        }
+        self.view
+            .ways
+            .iter()
+            .map(|way| WayLine {
+                kind: way_kind_text(way.kind),
+                // What the core hands out is data: made fit to be shown,
+                // so that no name hides a part of itself.
+                name: as_data(&way.name),
+            })
+            .collect()
+    }
+
     /// What the page says is wrong, if it says so: the sentence it shows.
     pub fn problem(&self, cx: &App) -> Option<String> {
-        self.current_problem(cx).map(Problem::text)
+        self.current_problem(cx)
+            .map(|problem| self.problem_text(problem))
+    }
+
+    /// What the page says was done last, if it still says so.
+    pub fn done(&self) -> Option<String> {
+        self.done.map(Done::text)
+    }
+
+    /// What the page says about the hardware key that is plugged in, where
+    /// a form shows it: sentence by sentence, in the order they are read.
+    /// The tries that are left stand above them as a number.
+    pub fn key_says(&self) -> Vec<String> {
+        match self.view.key {
+            None => vec![t!("vault.key_asking").into_owned()],
+            Some(KeyStatus::Unavailable) => vec![t!("vault.keys_unavailable").into_owned()],
+            Some(KeyStatus::NoKey) => vec![t!("vault.key_none").into_owned()],
+            Some(KeyStatus::NotSupported) => vec![t!("vault.key_unsupported").into_owned()],
+            Some(KeyStatus::Ready { sends, .. }) => match sends {
+                KeySends::Freely => Vec::new(),
+                KeySends::AfterYes => vec![t!("vault.few_tries").into_owned()],
+                KeySends::NotReserve => vec![
+                    t!("vault.reserve").into_owned(),
+                    t!("vault.reserve_back").into_owned(),
+                    t!("vault.other_way").into_owned(),
+                ],
+                KeySends::NotThisRun => vec![
+                    t!("vault.run_limit").into_owned(),
+                    t!("vault.other_way").into_owned(),
+                ],
+            },
+        }
+    }
+
+    /// Whether the user gave the extra yes for the attempt that is being
+    /// typed.
+    pub fn says_yes(&self) -> bool {
+        self.yes
     }
 
     /// How many characters the two fields hold: the master password, and
-    /// the same again. This is all the page hands out of what is typed.
+    /// the same again.
     pub fn typed(&self, cx: &App) -> [usize; 2] {
-        [&self.master, &self.again].map(|field| field.read(cx).text().chars().count())
+        let typed = self.typed_all(cx);
+        [typed.master, typed.again]
     }
 
-    /// Whether the state of the vault has a list of what is kept.
+    /// How many characters each field holds, shown or not. This is all the
+    /// page hands out of what is typed.
+    pub fn typed_all(&self, cx: &App) -> Typed {
+        let count = |field: &Entity<TextField>| field.read(cx).text().chars().count();
+        Typed {
+            master: count(&self.master),
+            again: count(&self.again),
+            new: count(&self.new_master),
+            name: count(&self.name),
+            pin: count(&self.pin),
+            proof_pin: count(&self.proof_pin),
+        }
+    }
+
+    /// Whether the state of the vault has the lists of what leads into it
+    /// and of what is kept.
     fn lists(&self) -> bool {
         matches!(
             self.view.status,
@@ -668,8 +1350,164 @@ impl VaultPage {
             .position(|row| row.profile == question.profile && row.slot == question.slot)
     }
 
+    /// The way with this id, if the vault has it.
+    fn way(&self, id: &str) -> Option<&VaultWay> {
+        self.view.ways.iter().find(|way| way.id == id)
+    }
+
+    /// The hardware keys that are ways in, in the order of the list.
+    fn key_ways(&self) -> impl Iterator<Item = &VaultWay> {
+        self.view
+            .ways
+            .iter()
+            .filter(|way| way.kind == VaultWayKind::HardwareKey)
+    }
+
+    fn has_master(&self) -> bool {
+        self.view
+            .ways
+            .iter()
+            .any(|way| way.kind == VaultWayKind::MasterPassword)
+    }
+
+    /// By which way a way in is given once more: the master password if
+    /// the vault has one, else a hardware key.
+    fn proof_by(&self) -> Option<ProofBy> {
+        if self.has_master() {
+            Some(ProofBy::Master)
+        } else if self.key_ways().next().is_some() {
+            Some(ProofBy::Key)
+        } else {
+            None
+        }
+    }
+
+    /// The key that is the proof: the one the user chose, if it is still a
+    /// way in, else the first.
+    fn proving_key(&self) -> Option<&VaultWay> {
+        let chosen = self.proves_with.as_deref();
+        self.key_ways()
+            .find(|way| Some(way.id.as_str()) == chosen)
+            .or_else(|| self.key_ways().next())
+    }
+
+    /// Whether this run can talk to hardware keys, as far as the owner has
+    /// said. Until it has said so, nothing is offered that may not be
+    /// there.
+    fn keys_usable(&self) -> bool {
+        matches!(self.view.key, Some(status) if status != KeyStatus::Unavailable)
+    }
+
+    /// Whether a way in can be given once more as things stand.
+    fn can_prove(&self) -> bool {
+        match self.proof_by() {
+            Some(ProofBy::Master) => true,
+            Some(ProofBy::Key) => self.keys_usable(),
+            None => false,
+        }
+    }
+
+    /// Whether the key takes a PIN from Mimir right now, with or without
+    /// an extra yes.
+    fn key_takes_pin(&self) -> bool {
+        matches!(
+            self.view.key,
+            Some(KeyStatus::Ready {
+                sends: KeySends::Freely | KeySends::AfterYes,
+                ..
+            })
+        )
+    }
+
+    /// The form that is open, if one is.
+    fn shown_form(&self) -> Option<&Form> {
+        self.form.as_ref().map(|opened| &opened.form)
+    }
+
+    /// Whether a form sends a PIN to a key.
+    fn uses_key(&self, form: &Form) -> bool {
+        match form {
+            Form::KeyUnlock { .. } | Form::AddKey => true,
+            Form::RemoveWay { .. } | Form::DeleteVault => self.proof_by() == Some(ProofBy::Key),
+            Form::ChangePassword => false,
+        }
+    }
+
+    /// Whether a form needs the extra yes before it is sent: few tries are
+    /// left on the key it sends a PIN to.
+    fn needs_yes(&self, form: &Form) -> bool {
+        let few = matches!(
+            self.view.key,
+            Some(KeyStatus::Ready {
+                sends: KeySends::AfterYes,
+                ..
+            })
+        );
+        few && self.uses_key(form)
+    }
+
+    /// Whether a form can be sent at all as things stand: nothing is sent
+    /// to a key that takes no PIN.
+    fn sendable(&self, form: &Form) -> bool {
+        !self.uses_key(form) || self.key_takes_pin()
+    }
+
+    /// Whether the state of the vault has a place for a form: the vault is
+    /// in the state the form is for, and the way it is about is there.
+    fn has_place_for(&self, form: &Form) -> bool {
+        let open = self.view.status == Some(VaultStatus::Unlocked);
+        match form {
+            Form::KeyUnlock { way } => {
+                self.view.status == Some(VaultStatus::Locked)
+                    && self
+                        .way(way)
+                        .is_some_and(|way| way.kind == VaultWayKind::HardwareKey)
+            }
+            Form::AddKey => open && !self.view.ways.is_empty(),
+            Form::RemoveWay { way } => open && self.way(way).is_some(),
+            Form::ChangePassword => self.lists() && self.has_master(),
+            Form::DeleteVault => self.lists() && !self.view.ways.is_empty(),
+        }
+    }
+
+    /// Whether the action that opens a form is there: the form has a
+    /// place, could be finished as things stand, and nothing else is open
+    /// or on its way.
+    fn can_open(&self, form: &Form) -> bool {
+        if self.form.is_some() || self.sent || !self.has_place_for(form) {
+            return false;
+        }
+        match form {
+            Form::KeyUnlock { .. } => self.keys_usable(),
+            Form::AddKey => self.keys_usable() && self.can_prove(),
+            Form::RemoveWay { .. } | Form::DeleteVault => self.can_prove(),
+            Form::ChangePassword => true,
+        }
+    }
+
+    /// Whether the way in that is asked for once more was not typed.
+    fn proof_missing(&self, cx: &App) -> bool {
+        match self.proof_by() {
+            Some(ProofBy::Master) => self.master.read(cx).text().is_empty(),
+            Some(ProofBy::Key) => self.proof_pin.read(cx).text().is_empty(),
+            None => true,
+        }
+    }
+
+    /// Whether the form that deletes the vault holds what it asks for: a
+    /// way in, and the name of the vault as the page shows it. Only then
+    /// is the action that deletes on the page.
+    fn delete_armed(&self, cx: &App) -> bool {
+        !self.proof_missing(cx)
+            && !self.view.name.is_empty()
+            && self.name.read(cx).text() == self.view.name
+    }
+
     /// What keeps the fields from being sent as they are, if anything.
     fn typed_problem(&self, cx: &App) -> Option<Problem> {
+        if let Some(form) = self.shown_form() {
+            return self.form_problem(form, cx);
+        }
         let master = self.master.read(cx).text();
         match self.view.status {
             Some(VaultStatus::NotSetUp) => {
@@ -688,40 +1526,229 @@ impl VaultPage {
         }
     }
 
+    /// What keeps a form from being sent as it is, if anything: the first
+    /// thing that is missing, in the order the form is read. Nothing about
+    /// a PIN but that there is one: what a PIN can be is the core's to say.
+    fn form_problem(&self, form: &Form, cx: &App) -> Option<Problem> {
+        let pin_missing = self.pin.read(cx).text().is_empty();
+        let problem = match form {
+            Form::KeyUnlock { .. } => pin_missing.then_some(Problem::PinEmpty),
+            Form::AddKey => {
+                if self.name.read(cx).text().trim().is_empty() {
+                    Some(Problem::NameEmpty)
+                } else if self.proof_missing(cx) {
+                    Some(Problem::ProofEmpty)
+                } else {
+                    pin_missing.then_some(Problem::PinEmpty)
+                }
+            }
+            Form::RemoveWay { .. } => self.proof_missing(cx).then_some(Problem::ProofEmpty),
+            Form::ChangePassword => {
+                let new = self.new_master.read(cx).text();
+                if self.master.read(cx).text().is_empty() {
+                    Some(Problem::OldEmpty)
+                } else if new.chars().count() < MIN_MASTER {
+                    Some(Problem::Short)
+                } else if new != self.again.read(cx).text() {
+                    Some(Problem::Differ)
+                } else {
+                    None
+                }
+            }
+            Form::DeleteVault => {
+                if self.proof_missing(cx) {
+                    Some(Problem::ProofEmpty)
+                } else if self.name.read(cx).text() != self.view.name {
+                    Some(Problem::NameDiffers)
+                } else {
+                    None
+                }
+            }
+        };
+        // The yes comes last: it is for an attempt that is ready otherwise.
+        problem.or_else(|| (self.needs_yes(form) && !self.yes).then_some(Problem::NoYes))
+    }
+
     /// What the page says is wrong right now.
     fn current_problem(&self, cx: &App) -> Option<Problem> {
         match self.said? {
             Said::Tried => self.typed_problem(cx),
-            Said::Refused(VaultRefusal::Wrong) => Some(Problem::Wrong),
-            Said::Refused(VaultRefusal::Failed) => Some(Problem::Failed),
+            Said::Refused(refusal) => Some(match refusal {
+                VaultRefusal::Wrong => Problem::Wrong,
+                VaultRefusal::Failed => Problem::Failed,
+                VaultRefusal::WrongProof => Problem::WrongProof,
+                VaultRefusal::WrongName => Problem::WrongName,
+                VaultRefusal::TooFewWays => Problem::TooFewWays,
+                VaultRefusal::NameRefused => Problem::NameRefused,
+                VaultRefusal::NotThisKey => Problem::NotThisKey,
+                VaultRefusal::Busy => Problem::Busy,
+                VaultRefusal::KeyHeld { why, tries } => Problem::Held(why, tries),
+                VaultRefusal::KeyRefused { why, tries } => Problem::Refused(why, tries),
+            }),
         }
     }
 
-    /// The field a problem is said at, if the page shows that field. A
-    /// problem without such a field is said under the band.
-    fn field_of(&self, problem: Problem) -> Option<Stop> {
-        let field = problem.field()?;
-        let shown = match self.view.status {
-            Some(VaultStatus::NotSetUp) => true,
-            Some(VaultStatus::Locked) => field == Stop::Master,
-            _ => false,
+    /// A problem in words.
+    fn problem_text(&self, problem: Problem) -> String {
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        match problem {
+            Problem::Short => {
+                let count = MIN_MASTER;
+                t!("vault.problem_short", count = count).into_owned()
+            }
+            Problem::Differ => t!("vault.problem_differ").into_owned(),
+            Problem::Empty => t!("vault.problem_empty").into_owned(),
+            Problem::Wrong => t!("vault.wrong").into_owned(),
+            Problem::Failed => t!("vault.failed").into_owned(),
+            Problem::OldEmpty => t!("vault.problem_old_empty").into_owned(),
+            Problem::ProofEmpty if by_key => t!("vault.problem_pin_empty").into_owned(),
+            Problem::ProofEmpty => t!("vault.problem_empty").into_owned(),
+            Problem::PinEmpty => t!("vault.problem_pin_empty").into_owned(),
+            Problem::NameEmpty => t!("vault.problem_name_empty").into_owned(),
+            Problem::NameDiffers => t!("vault.problem_name_differs").into_owned(),
+            Problem::NoYes => t!("vault.problem_no_yes").into_owned(),
+            Problem::WrongProof if by_key => t!("vault.wrong_proof_key").into_owned(),
+            Problem::WrongProof => t!("vault.wrong_proof_master").into_owned(),
+            Problem::WrongName => t!("vault.wrong_name").into_owned(),
+            Problem::TooFewWays => {
+                let left = self.left_without();
+                t!("vault.too_few_ways", left = left).into_owned()
+            }
+            Problem::NameRefused => t!("vault.name_refused").into_owned(),
+            Problem::NotThisKey => t!("vault.not_this_key").into_owned(),
+            Problem::Busy => t!("vault.busy").into_owned(),
+            // Nothing was sent, so nothing is said to be unknown: the
+            // count is added where it was read.
+            Problem::Held(why, tries) => {
+                let mut sentences = vec![held_text(why)];
+                if tries.is_some() {
+                    sentences.push(tries_text(tries));
+                }
+                sentences.join(" ")
+            }
+            Problem::Refused(why, tries) => {
+                let mut sentences = vec![refused_text(why)];
+                // Where a PIN went to the key and the count cannot be
+                // read, that is said: a try may be gone.
+                let may_have_cost = matches!(
+                    why,
+                    KeyRefusal::WrongPin
+                        | KeyRefusal::NeedsReplug
+                        | KeyRefusal::NotTouched
+                        | KeyRefusal::Other
+                );
+                if tries.is_some() || may_have_cost {
+                    sentences.push(tries_text(tries));
+                }
+                if why == KeyRefusal::Locked {
+                    sentences.push(t!("vault.other_way").into_owned());
+                }
+                sentences.join(" ")
+            }
+        }
+    }
+
+    /// The ways that would be left without the one the open form removes,
+    /// in words: what the core weighed when it kept the way.
+    fn left_without(&self) -> String {
+        let removed = match self.shown_form() {
+            Some(Form::RemoveWay { way }) => Some(way.as_str()),
+            _ => None,
         };
-        shown.then_some(field)
+        let left: Vec<String> = self
+            .view
+            .ways
+            .iter()
+            .filter(|way| Some(way.id.as_str()) != removed)
+            .map(|way| match way.kind {
+                VaultWayKind::MasterPassword => t!("vault.left_master").into_owned(),
+                VaultWayKind::HardwareKey => {
+                    let name = as_data(&way.name);
+                    t!("vault.left_key", name = name).into_owned()
+                }
+            })
+            .collect();
+        if left.is_empty() {
+            t!("vault.left_nothing").into_owned()
+        } else {
+            left.join(", ")
+        }
+    }
+
+    /// Where a problem is said, if it has a place of its own. Whether the
+    /// frame shows that place is found out while the frame is built.
+    fn place_of(&self, problem: Problem) -> Option<Place> {
+        let changing = matches!(self.shown_form(), Some(Form::ChangePassword));
+        let proof = match self.proof_by() {
+            Some(ProofBy::Key) => Stop::ProofPin,
+            _ => Stop::Proof,
+        };
+        let place = match problem {
+            Problem::Short if changing => Place::Field(Stop::New),
+            Problem::Differ if changing => Place::Field(Stop::NewAgain),
+            Problem::Wrong if changing => Place::Field(Stop::Old),
+            Problem::Short | Problem::Empty | Problem::Wrong => Place::Field(Stop::Master),
+            Problem::Differ => Place::Field(Stop::Again),
+            Problem::OldEmpty => Place::Field(Stop::Old),
+            Problem::ProofEmpty | Problem::WrongProof => Place::Field(proof),
+            Problem::PinEmpty => Place::Field(Stop::Pin),
+            Problem::NameEmpty | Problem::NameRefused => Place::Field(Stop::Name),
+            Problem::NameDiffers | Problem::WrongName => Place::Field(Stop::DeleteName),
+            Problem::NoYes => Place::Yes,
+            Problem::TooFewWays => Place::Answers,
+            Problem::NotThisKey | Problem::Busy | Problem::Held(..) | Problem::Refused(..) => {
+                Place::Key
+            }
+            // What the core refused without a reason is about no field:
+            // the page does not know that what was typed is at fault.
+            Problem::Failed => return None,
+        };
+        Some(place)
+    }
+
+    /// The sentence that says what is wrong, if this is the place it is
+    /// said at. The frame that is being built has then said it.
+    fn said_at(&mut self, place: Place, problem: Option<Problem>) -> Option<Div> {
+        let problem = problem.filter(|problem| self.place_of(*problem) == Some(place))?;
+        self.problem_placed = true;
+        Some(problem_line(self.problem_text(problem)))
     }
 
     /// A field tells that its text is another one.
     fn typed_changed(&mut self, cx: &mut Context<Self>) {
-        // That it is not the master password was said of what the field
-        // held then.
-        if self.said == Some(Said::Refused(VaultRefusal::Wrong)) {
+        // What was said of what a field held then is not said of what it
+        // holds now. What the key said to an attempt stays until the next
+        // one leaves: it is read while the next PIN is typed.
+        if matches!(
+            self.said,
+            Some(Said::Refused(
+                VaultRefusal::Wrong
+                    | VaultRefusal::WrongProof
+                    | VaultRefusal::WrongName
+                    | VaultRefusal::NameRefused
+            ))
+        ) {
             self.said = None;
         }
         cx.notify();
     }
 
-    /// Empties both fields, also the one that is not shown.
+    /// Every field of the page, shown or not.
+    fn fields(&self) -> [&Entity<TextField>; 6] {
+        [
+            &self.master,
+            &self.again,
+            &self.new_master,
+            &self.name,
+            &self.pin,
+            &self.proof_pin,
+        ]
+    }
+
+    /// Empties every field, also those that are not shown. A field wipes
+    /// what it gives up.
     fn clear_typed(&self, cx: &mut Context<Self>) {
-        for field in [&self.master, &self.again] {
+        for field in self.fields() {
             // The fields do not tell of a text they were given.
             field.update(cx, |field, cx| field.set_text("", cx));
         }
@@ -730,9 +1757,87 @@ impl VaultPage {
     /// The master password on its way to the owner. The fields are empty
     /// from here on.
     fn take_master(&self, cx: &mut Context<Self>) -> SecretText {
-        let master = SecretText::new(self.master.read(cx).text().to_owned());
+        let master = secret_in(&self.master, cx);
         self.clear_typed(cx);
         master
+    }
+
+    /// The way in that was typed once more, as it goes to the owner.
+    fn proof(&self, confirmed: bool, cx: &App) -> Option<VaultProof> {
+        match self.proof_by()? {
+            ProofBy::Master => Some(VaultProof::Master {
+                master: secret_in(&self.master, cx),
+            }),
+            ProofBy::Key => Some(VaultProof::Key {
+                way: self.proving_key()?.id.clone(),
+                pin: secret_in(&self.proof_pin, cx),
+                confirmed,
+            }),
+        }
+    }
+
+    /// Asks the owner what the key says. Until it has answered, the page
+    /// knows nothing of the key: what it said before may not hold any
+    /// more.
+    fn ask_the_key(&mut self, cx: &mut Context<Self>) {
+        self.view.key = None;
+        self.awaiting_key = true;
+        self.forget_what_was_for_the_key();
+        cx.emit(VaultPageEvent::KeyStatusRequested);
+    }
+
+    /// The key says something else than it did, or is asked anew: what
+    /// was chosen and tried with its old word before the eyes is gone. A
+    /// yes was for the number that stood there, and what the page said was
+    /// missing in a form at the key was missing in fields that form may
+    /// not show any more. What the core or the key answered to a request
+    /// stays to be read.
+    fn forget_what_was_for_the_key(&mut self) {
+        self.yes = false;
+        let at_the_key = self.shown_form().is_some_and(|form| self.uses_key(form));
+        if at_the_key && self.said == Some(Said::Tried) {
+            self.said = None;
+        }
+    }
+
+    /// Asks for the key by itself, once, when the vault has come to a
+    /// state in which a key could do something and nothing is known of the
+    /// key: whether this run can talk to keys decides what is offered.
+    fn ask_the_key_on_arrival(&mut self, cx: &mut Context<Self>) {
+        let could_do_something = match self.view.status {
+            // A key could be added.
+            Some(VaultStatus::Unlocked) => !self.view.ways.is_empty(),
+            // A key that is a way in could open the vault.
+            Some(VaultStatus::Locked) => self.key_ways().next().is_some(),
+            _ => false,
+        };
+        // Not while a question to the key is on its way already.
+        let unknown = self.view.key.is_none() && !self.awaiting_key;
+        if could_do_something && unknown && !self.key_asked {
+            self.key_asked = true;
+            self.ask_the_key(cx);
+        }
+    }
+
+    /// What is about something that is gone is gone with it: a question
+    /// about a secret, and a form about a way or for another state.
+    fn forget_what_is_gone(&mut self, cx: &mut Context<Self>) {
+        let gone = self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| !self.lists() || self.row_of(&asked.question).is_none());
+        if gone {
+            self.asked = None;
+        }
+        let stale = self
+            .shown_form()
+            .is_some_and(|form| !self.has_place_for(form));
+        if stale {
+            self.form = None;
+            self.clear_typed(cx);
+            self.yes = false;
+            self.said = None;
+        }
     }
 
     /// The action that sets the vault up: sends the master password once
@@ -747,7 +1852,10 @@ impl VaultPage {
         match self.typed_problem(cx) {
             Some(problem) => {
                 self.said = Some(Said::Tried);
-                let at = problem.field().unwrap_or(Stop::Master);
+                let at = match self.place_of(problem) {
+                    Some(Place::Field(stop)) => stop,
+                    _ => Stop::Master,
+                };
                 if at == Stop::Again {
                     // It is typed again as a whole: typing replaces it.
                     self.again.update(cx, |field, cx| field.select_all(cx));
@@ -757,6 +1865,7 @@ impl VaultPage {
             None => {
                 let master = self.take_master(cx);
                 self.said = None;
+                self.done = None;
                 self.sent = true;
                 cx.emit(VaultPageEvent::SetUpRequested(master));
                 // The action makes room for what goes on: the keyboard is
@@ -770,7 +1879,8 @@ impl VaultPage {
     /// The action that opens the vault: sends what the field holds. An
     /// empty field is not sent.
     fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view.status != Some(VaultStatus::Locked) || self.sent {
+        // Not while a form has the slot: the field is not shown then.
+        if self.view.status != Some(VaultStatus::Locked) || self.sent || self.form.is_some() {
             return;
         }
         if self.typed_problem(cx).is_some() {
@@ -778,6 +1888,7 @@ impl VaultPage {
         } else {
             let master = self.take_master(cx);
             self.said = None;
+            self.done = None;
             self.sent = true;
             cx.emit(VaultPageEvent::UnlockRequested(master));
         }
@@ -798,18 +1909,201 @@ impl VaultPage {
     }
 
     /// Leaves the page and sends nothing else. What was typed, an open
-    /// question and what the page said was wrong do not stay behind on a
-    /// page that is not shown.
+    /// form, an open question and what the page said do not stay behind on
+    /// a page that is not shown.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.clear_typed(cx);
+        self.form = None;
+        self.yes = false;
         self.asked = None;
         self.said = None;
+        self.done = None;
         // A request the owner never answered does not keep the action away
         // from whoever comes back.
         self.sent = false;
+        self.awaiting_key = false;
+        self.key_asked = false;
         // Where the keyboard goes from here is up to the owner.
         cx.emit(VaultPageEvent::Closed);
         cx.notify();
+    }
+
+    /// Escape: leaves the open form and sends nothing, or without a form
+    /// the page.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            self.cancel_form(window, cx);
+        } else {
+            self.leave(cx);
+        }
+    }
+
+    /// Opens a form in the slot. What was typed elsewhere was typed for
+    /// something else: it is gone, and so is what the page said.
+    fn open_form(&mut self, form: Form, from: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        // The click may be older than the state.
+        if !self.can_open(&form) {
+            return;
+        }
+        self.clear_typed(cx);
+        self.asked = None;
+        self.said = None;
+        self.yes = false;
+        let uses_key = self.uses_key(&form);
+        self.form = Some(Opened { form, from });
+        if uses_key {
+            // Before there is a field for a PIN, the key says how it
+            // stands.
+            self.ask_the_key(cx);
+        }
+        // The form stands at the top of the main part, and the keyboard
+        // arrives in it as it arrives on the page: in its first field once
+        // that is shown.
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.arrived_at = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Leaves the open form and sends nothing. What was typed in it is
+    /// gone. The keyboard goes back to where the form was opened from.
+    fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opened) = self.form.take() else {
+            return;
+        };
+        self.clear_typed(cx);
+        self.yes = false;
+        self.said = None;
+        // A request the owner has not answered does not keep the actions
+        // away. Its answer is shown when it comes.
+        self.sent = false;
+        self.focus_stop(opened.from, window, cx);
+    }
+
+    /// The action of a form: sends what the form holds, once everything it
+    /// asks for is there. Else nothing is sent, and the page says what is
+    /// missing at the place it is missing.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.shown_form().cloned() else {
+            return;
+        };
+        // A request that is not answered is not sent again, the click may
+        // be older than the state, and nothing is sent to a key that takes
+        // no PIN.
+        if self.sent || !self.has_place_for(&form) || !self.sendable(&form) {
+            return;
+        }
+        if let Some(problem) = self.form_problem(&form, cx) {
+            self.said = Some(Said::Tried);
+            match self.place_of(problem) {
+                Some(Place::Field(stop)) => {
+                    if stop == Stop::NewAgain {
+                        // It is typed again as a whole: typing replaces it.
+                        self.again.update(cx, |field, cx| field.select_all(cx));
+                    }
+                    self.focus_stop(stop, window, cx);
+                }
+                Some(Place::Yes) => self.focus_stop(Stop::Confirm, window, cx),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        // The yes counts only where it was asked for, and it was given for
+        // this attempt.
+        let confirmed = self.needs_yes(&form) && self.yes;
+        let event = match form {
+            Form::KeyUnlock { way } => VaultPageEvent::UnlockWithKeyRequested {
+                way,
+                pin: secret_in(&self.pin, cx),
+                confirmed,
+            },
+            Form::AddKey => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::AddKeyRequested {
+                    proof,
+                    // As typed: whether it is a name is the core's to say.
+                    name: self.name.read(cx).text().to_owned(),
+                    pin: secret_in(&self.pin, cx),
+                    confirmed,
+                }
+            }
+            Form::RemoveWay { way } => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::RemoveWayRequested { proof, way }
+            }
+            Form::ChangePassword => VaultPageEvent::ChangePasswordRequested {
+                old: secret_in(&self.master, cx),
+                new: secret_in(&self.new_master, cx),
+            },
+            Form::DeleteVault => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::DeleteVaultRequested {
+                    proof,
+                    name: self.name.read(cx).text().to_owned(),
+                }
+            }
+        };
+        // Every field is empty from here on, and the page keeps nothing to
+        // try again with. The yes was for this attempt.
+        self.clear_typed(cx);
+        self.yes = false;
+        self.said = None;
+        self.done = None;
+        self.sent = true;
+        cx.emit(event);
+        // The action makes room for what goes on: the keyboard is not left
+        // on it.
+        if let Some(stop) = self.home() {
+            self.focus_stop(stop, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter in a field of a form: on to the next field while that is
+    /// still empty, where nothing is wrong yet and nothing is said to be.
+    /// In the last field it does what the action of the form does, except
+    /// where that removes or deletes: there it goes to the answer that
+    /// keeps, and what removes or deletes has to be chosen.
+    fn form_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // No second attempt while the first is on its way.
+        if self.sent {
+            return;
+        }
+        let fields: Vec<Stop> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|stop| self.field(*stop).is_some())
+            .collect();
+        let at = self
+            .focused_stop(window, cx)
+            .and_then(|stop| fields.iter().position(|other| *other == stop));
+        let next = at
+            .and_then(|at| fields.get(at + 1).copied())
+            .filter(|stop| {
+                self.field(*stop)
+                    .is_some_and(|field| field.read(cx).text().is_empty())
+            });
+        if let Some(next) = next {
+            self.focus_stop(next, window, cx);
+            return;
+        }
+        let careful = matches!(
+            self.shown_form(),
+            Some(Form::RemoveWay { .. } | Form::DeleteVault)
+        );
+        if careful {
+            self.focus_stop(Stop::Cancel, window, cx);
+        } else {
+            self.submit(window, cx);
+        }
     }
 
     /// Asks in place. The keyboard goes to the answer that changes
@@ -844,7 +2138,10 @@ impl VaultPage {
             return;
         };
         let Question { profile, slot } = asked.question;
-        self.said = None;
+        // What the page said of a form stays with the form.
+        if self.form.is_none() {
+            self.said = None;
+        }
         cx.emit(VaultPageEvent::ForgetRequested { profile, slot });
         // The row is there until the owner takes it away.
         self.focus_stop(Stop::Delete(row), window, cx);
@@ -853,8 +2150,12 @@ impl VaultPage {
     /// The field of a stop, if the stop is one.
     fn field(&self, stop: Stop) -> Option<&Entity<TextField>> {
         match stop {
-            Stop::Master => Some(&self.master),
-            Stop::Again => Some(&self.again),
+            Stop::Master | Stop::Old | Stop::Proof => Some(&self.master),
+            Stop::Again | Stop::NewAgain => Some(&self.again),
+            Stop::New => Some(&self.new_master),
+            Stop::Name | Stop::DeleteName => Some(&self.name),
+            Stop::Pin => Some(&self.pin),
+            Stop::ProofPin => Some(&self.proof_pin),
             _ => None,
         }
     }
@@ -897,7 +2198,7 @@ impl VaultPage {
 
     /// Whether a field has the keyboard, shown or not.
     fn types(&self, window: &Window, cx: &App) -> bool {
-        [&self.master, &self.again]
+        self.fields()
             .into_iter()
             .any(|field| field.focus_handle(cx).is_focused(window))
     }
@@ -926,13 +2227,28 @@ impl VaultPage {
         cx.notify();
     }
 
-    /// Where the keyboard goes when it comes to the page: into the field
-    /// of the master password where one is shown, because typing it is
-    /// what the page is opened for. Else to the way back and nowhere else:
-    /// a stray Enter then leaves the page and changes nothing.
+    /// Where the keyboard goes when it comes to the page: into the first
+    /// field that is shown, because typing is what the page is opened for.
+    /// Else to the action that leaves the open form, or to the way back,
+    /// and nowhere else: a stray Enter then leaves and changes nothing.
     fn home(&self) -> Option<Stop> {
-        [Stop::Master, Stop::Back]
-            .into_iter()
+        let wanted: &[Stop] = if self.form.is_some() {
+            &[
+                Stop::Name,
+                Stop::Old,
+                Stop::Proof,
+                Stop::ProofPin,
+                Stop::Pin,
+                Stop::DeleteName,
+                Stop::Cancel,
+                Stop::Back,
+            ]
+        } else {
+            &[Stop::Master, Stop::Back]
+        };
+        wanted
+            .iter()
+            .copied()
             .find(|stop| self.order.contains(stop))
     }
 
@@ -993,6 +2309,8 @@ impl VaultPage {
         if act != Act::Close {
             self.focus_stop(stop, window, cx);
         }
+        // What was done before is not said beside what is asked for now.
+        self.done = None;
         match act {
             Act::Close => self.leave(cx),
             Act::Lock => self.lock(cx),
@@ -1004,24 +2322,31 @@ impl VaultPage {
                 }
             }
             Act::Answer { question, yes } => self.answer(question, yes, window, cx),
+            Act::Open(form) => self.open_form(form, stop, window, cx),
+            Act::Submit => self.submit(window, cx),
+            Act::Cancel => self.cancel_form(window, cx),
+            Act::Look => self.ask_the_key(cx),
+            // A choice of the user's, made and taken back by the user.
+            Act::Confirm => self.yes = !self.yes,
+            Act::ProveWith(id) => self.proves_with = Some(id),
         }
         cx.notify();
     }
 
-    fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
-        self.leave(cx);
+    fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
+        self.escape(window, cx);
     }
 
     /// Escape in a field. The field would tell its owner; the page takes
-    /// the key on its way there and is left, as from anywhere else.
+    /// the key on its way there, as from anywhere else.
     fn field_cancelled(
         &mut self,
         _: &text_field::Cancel,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        self.leave(cx);
+        self.escape(window, cx);
     }
 
     /// Enter in a field does what the action of the fields does, as in any
@@ -1033,6 +2358,10 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        if self.form.is_some() {
+            self.form_enter(window, cx);
+            return;
+        }
         match self.view.status {
             Some(VaultStatus::NotSetUp) => {
                 // From the first field on to the second while that is
@@ -1138,10 +2467,11 @@ impl VaultPage {
         }
         let focused = self.focused_stop(window, cx);
         let home = self.home();
-        // The keyboard is where the page itself put it, and the vault is in
-        // a state with another place for it now: the state was not known
-        // when the keyboard arrived, or it changed under a user who has not
-        // moved since. The page takes the keyboard on, as if it arrived.
+        // The keyboard is where the page itself put it, and the page has
+        // another place for it now: the state was not known when the
+        // keyboard arrived, the key had not answered when a form opened,
+        // or either changed under a user who has not moved since. The page
+        // takes the keyboard on, as if it arrived.
         let follows = focused.is_some() && focused == self.arrived_at && focused != home;
         if focused.is_some() && !follows {
             // On a stop that is shown. Once the user has moved the
@@ -1189,19 +2519,20 @@ impl VaultPage {
         blocks.push(block.into_any_element());
     }
 
-    /// An action. It takes the keyboard and its place in the order of Tab.
-    fn button(&mut self, button: Button, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let Button {
-            stop,
-            act,
-            selector,
-            label,
-            tone,
-        } = button;
+    /// What every control is made of: its name for tests, its place in the
+    /// order of Tab, and what a click or a key on it does. How it looks is
+    /// up to whoever asks for it.
+    fn control(
+        &mut self,
+        stop: Stop,
+        act: Act,
+        selector: String,
+        cx: &mut Context<Self>,
+    ) -> (Stateful<Div>, FocusHandle) {
         let handle = self.stop_handle(stop, cx);
         let name = selector.clone();
         let clicked = act.clone();
-        let action = div()
+        let control = div()
             .id(selector)
             .debug_selector(move || name)
             .track_focus(&handle)
@@ -1213,7 +2544,7 @@ impl VaultPage {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     // The page says where the keyboard goes, and what lies
-                    // under the button does not hear of the click.
+                    // under the control does not hear of the click.
                     window.prevent_default();
                     cx.stop_propagation();
                     // The second click of a double click is no second wish.
@@ -1222,19 +2553,76 @@ impl VaultPage {
                     }
                 }),
             );
+        (control, handle)
+    }
+
+    /// An action. It takes the keyboard and its place in the order of Tab.
+    fn button(&mut self, button: Button, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Button {
+            stop,
+            act,
+            selector,
+            label,
+            tone,
+        } = button;
+        let (action, handle) = self.control(stop, act, selector, cx);
         page::button_look(action, tone, handle.is_focused(window))
             .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .child(label)
+    }
+
+    /// Something that is chosen: a frame like that of an action, and before
+    /// its words the mark that says whether it is chosen, the tick of what
+    /// is done or the ring of what is open. Its words are the user's where
+    /// it names a key, so it takes more lines rather than cut them short.
+    fn option(&mut self, choice: Choice, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Choice {
+            stop,
+            act,
+            selector,
+            on,
+            words,
+        } = choice;
+        let (option, handle) = self.control(stop, act, selector, cx);
+        let mark = if on {
+            AgentState::Done.mark()
+        } else {
+            AgentState::Working.mark()
+        };
+        option
+            .max_w_full()
+            .min_h(px(ROW_HEIGHT))
+            .px(px(PAD))
+            .flex()
+            .items_start()
+            .gap(px(PAD_SMALL))
+            .border_1()
+            .border_color(page::frame(handle.is_focused(window)))
+            .rounded(px(RADIUS))
+            .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
+            .cursor_pointer()
+            .hover(|style| style.text_color(rgb(TEXT)))
+            .child(div().flex_none().py(px(ROW_INSET - OUTLINE)).child(mark))
+            .child(div().min_w_0().py(px(ROW_INSET - OUTLINE)).child(words))
     }
 
     /// The cell of a field: the field in the width it may take. Takes the
     /// field's place in the order of Tab.
     fn field_cell(&mut self, stop: Stop) -> Div {
         self.order.push(stop);
-        let (field, selector) = match stop {
-            Stop::Again => (self.again.clone(), "vault-master-again"),
-            _ => (self.master.clone(), "vault-master"),
+        let selector = match stop {
+            Stop::Again => "vault-master-again",
+            Stop::Name => "vault-key-name",
+            Stop::Old => "vault-old",
+            Stop::New => "vault-new",
+            Stop::NewAgain => "vault-new-again",
+            Stop::Proof => "vault-proof-master",
+            Stop::ProofPin => "vault-proof-pin",
+            Stop::Pin => "vault-pin",
+            Stop::DeleteName => "vault-delete-name-field",
+            _ => "vault-master",
         };
+        let field = self.field(stop).unwrap_or(&self.master).clone();
         div()
             .debug_selector(move || selector.into())
             .flex_1()
@@ -1306,10 +2694,28 @@ impl VaultPage {
         }
     }
 
-    /// The state alone, where there is nothing else to say under it.
+    /// What was done last, under the state: the mark of what is done, and
+    /// words as bright as text that is read.
+    fn done_line(&self) -> Option<Div> {
+        let done = self.done?;
+        let line = div()
+            .debug_selector(|| "vault-done".into())
+            .py(px(ROW_INSET))
+            .flex()
+            .items_start()
+            .gap(px(PAD_SMALL))
+            .text_color(rgb(TEXT))
+            .child(div().flex_none().child(AgentState::Done.mark()))
+            .child(div().min_w_0().child(done.text()));
+        Some(line)
+    }
+
+    /// The state, and under it what was done last, where there is nothing
+    /// else to say in their block.
     fn state_block(&mut self, blocks: &mut Vec<AnyElement>) {
         let state = self.state_line();
-        self.push(blocks, block().child(state));
+        let done = self.done_line();
+        self.push(blocks, block().child(state).children(done));
     }
 
     /// The action of the fields, or what goes on in its place while the
@@ -1361,40 +2767,34 @@ impl VaultPage {
             .flex_col()
             .gap(px(PAD_SMALL))
             .child(self.state_line())
+            .children(self.done_line())
             .child(intro);
         self.push(blocks, head);
 
-        let at = problem.and_then(|problem| self.field_of(problem));
         // The rule is said before anybody fails it. A master password that
         // fails it is told so in the place of the rule, in brighter words.
-        let count = MIN_MASTER;
-        let under_master = match problem.filter(|_| at == Some(Stop::Master)) {
-            Some(problem) => problem_line(problem.text()),
-            None => div()
-                .debug_selector(|| "vault-rule".into())
-                .py(px(ROW_INSET))
-                .child(t!("vault.master_rule", count = count).into_owned()),
-        };
+        let wrong = self.said_at(Place::Field(Stop::Master), problem);
+        let marked = wrong.is_some();
+        let under_master = wrong.unwrap_or_else(rule_line);
         let master = self.field_cell(Stop::Master);
         let row = field_row(
             t!("vault.master").into_owned(),
             master,
             None,
             Some(under_master),
-            at == Some(Stop::Master),
+            marked,
         );
         self.push(blocks, row.mt(px(PAD)));
 
-        let under_again = problem
-            .filter(|_| at == Some(Stop::Again))
-            .map(|problem| problem_line(problem.text()));
+        let wrong = self.said_at(Place::Field(Stop::Again), problem);
+        let marked = wrong.is_some();
         let again = self.field_cell(Stop::Again);
         let row = field_row(
             t!("vault.master_again").into_owned(),
             again,
             None,
-            under_again,
-            at == Some(Stop::Again),
+            wrong,
+            marked,
         );
         self.push(blocks, row.mt(px(PAD_SMALL)));
 
@@ -1412,20 +2812,799 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) {
         self.state_block(blocks);
-        let at = problem.and_then(|problem| self.field_of(problem));
-        let under = problem
-            .filter(|_| at == Some(Stop::Master))
-            .map(|problem| problem_line(problem.text()));
+        let wrong = self.said_at(Place::Field(Stop::Master), problem);
+        let marked = wrong.is_some();
         let master = self.field_cell(Stop::Master);
         let action = self.field_action(Stop::Unlock, window, cx);
         let row = field_row(
             t!("vault.master").into_owned(),
             master,
             Some(action),
-            under,
-            at == Some(Stop::Master),
+            wrong,
+            marked,
         );
         self.push(blocks, row.mt(px(PAD)));
+    }
+
+    /// The form that is open in the slot, if one is.
+    fn form_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.shown_form().cloned() else {
+            return;
+        };
+        match &form {
+            Form::KeyUnlock { way } => self.key_unlock_blocks(blocks, way, problem, window, cx),
+            Form::AddKey => self.add_key_blocks(blocks, problem, window, cx),
+            Form::RemoveWay { way } => self.remove_blocks(blocks, way, problem, window, cx),
+            Form::ChangePassword => self.change_blocks(blocks, problem, window, cx),
+            Form::DeleteVault => self.delete_vault_blocks(blocks, problem, window, cx),
+        }
+    }
+
+    /// The start of a form: its name on a rule.
+    fn form_head(&mut self, blocks: &mut Vec<AnyElement>, selector: &'static str, title: String) {
+        let head = block()
+            .debug_selector(move || selector.into())
+            .child(page::section(title));
+        self.push(blocks, head);
+    }
+
+    /// A field of a form with its name before it. What is wrong with it
+    /// stands right under it, in the place of its hint if it has one.
+    fn typed_row(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        stop: Stop,
+        label: String,
+        hint: Option<Div>,
+        problem: Option<Problem>,
+        gap: f32,
+    ) {
+        let wrong = self.said_at(Place::Field(stop), problem);
+        let marked = wrong.is_some();
+        let field = self.field_cell(stop);
+        let row = field_row(label, field, None, wrong.or(hint), marked);
+        self.push(blocks, row.mt(px(gap)));
+    }
+
+    /// The way a form is about, named as the list names it: what it is,
+    /// and what the user called it.
+    fn way_block(&mut self, blocks: &mut Vec<AnyElement>, id: &str) {
+        let Some(way) = self.way(id) else {
+            return;
+        };
+        let kind = way_kind_text(way.kind);
+        let name = as_data(&way.name);
+        // The name is the user's own word: as bright as text that is read.
+        let name = (!name.is_empty()).then(|| div().min_w_0().text_color(rgb(TEXT)).child(name));
+        let line = div()
+            .debug_selector(|| "vault-form-way".into())
+            .py(px(ROW_INSET))
+            .flex()
+            .flex_wrap()
+            .gap_x(px(PAD))
+            .child(div().flex_none().child(kind))
+            .children(name);
+        let row = form_row(
+            Some(t!("vault.label_way").into_owned()),
+            value_column().child(line),
+            false,
+        );
+        self.push(blocks, row.mt(px(PAD)));
+    }
+
+    /// What the key that is plugged in says about itself, before any field
+    /// for a PIN: the tries that are left as a number, what follows from
+    /// them in sentences, the action that asks the key again where that
+    /// can change something, and what was said to the last attempt.
+    fn key_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let status = self.view.key;
+        if let Some(KeyStatus::Ready { tries, sends }) = status {
+            // Few are left, or so few that nothing is sent: the number is
+            // the one loud thing of the form.
+            let large = matches!(sends, KeySends::AfterYes | KeySends::NotReserve);
+            self.push(blocks, tries_row(tries, large).mt(px(PAD)));
+        }
+
+        let sentences = self.key_says();
+        if !sentences.is_empty() {
+            let selector = match status {
+                None => "vault-key-asking",
+                Some(KeyStatus::Unavailable) => "vault-key-unavailable",
+                Some(KeyStatus::NoKey) => "vault-key-none",
+                Some(KeyStatus::NotSupported) => "vault-key-unsupported",
+                // A key that takes a PIN freely has nothing said about it.
+                Some(KeyStatus::Ready { sends, .. }) => match sends {
+                    KeySends::Freely | KeySends::AfterYes => "vault-few-tries",
+                    KeySends::NotReserve => "vault-reserve",
+                    KeySends::NotThisRun => "vault-run-limit",
+                },
+            };
+            // A state has its mark: work that goes on while the key is
+            // asked, and what failed where there is no key to talk to.
+            let mark = match status {
+                None => Some(AgentState::Working.mark()),
+                Some(KeyStatus::NoKey | KeyStatus::NotSupported) => Some(AgentState::Failed.mark()),
+                _ => None,
+            };
+            // It stands on the first line of the sentence it belongs to.
+            let mark = mark.map(|mark| {
+                div()
+                    .flex_none()
+                    .line_height(px(PROSE_LINE))
+                    .text_color(rgb(TEXT))
+                    .child(mark)
+            });
+            let words = div()
+                .debug_selector(move || selector.into())
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(PAD_SMALL))
+                .children(sentences.into_iter().map(said));
+            let line = div()
+                .flex()
+                .items_start()
+                .gap(px(PAD_SMALL))
+                .children(mark)
+                .child(words);
+            let gap = if matches!(status, Some(KeyStatus::Ready { .. })) {
+                PAD_SMALL
+            } else {
+                PAD
+            };
+            let row = form_row(None, value_column().child(line), false);
+            self.push(blocks, row.mt(px(gap)));
+        }
+
+        // Looking again helps where a key can be plugged in or its count
+        // can come back. It does not help within a run that sends no more.
+        let looks = matches!(
+            status,
+            Some(
+                KeyStatus::NoKey
+                    | KeyStatus::NotSupported
+                    | KeyStatus::Ready {
+                        sends: KeySends::NotReserve,
+                        ..
+                    }
+            )
+        );
+        if looks {
+            let look = self.button(
+                Button {
+                    stop: Stop::Look,
+                    act: Act::Look,
+                    selector: "vault-key-look".into(),
+                    label: t!("vault.key_look").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            let row = form_row(None, value_column().child(div().flex().child(look)), false);
+            self.push(blocks, row.mt(px(PAD_SMALL)));
+        }
+
+        if let Some(wrong) = self.said_at(Place::Key, problem) {
+            let row = form_row(None, value_column().child(wrong), true);
+            self.push(blocks, row.mt(px(PAD_SMALL)));
+        }
+    }
+
+    /// The extra yes for this attempt, where few tries are left: a choice
+    /// of its own, with the number in its words.
+    fn yes_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(KeyStatus::Ready {
+            tries,
+            sends: KeySends::AfterYes,
+        }) = self.view.key
+        else {
+            return;
+        };
+        let yes = self.option(
+            Choice {
+                stop: Stop::Confirm,
+                act: Act::Confirm,
+                selector: "vault-yes".into(),
+                on: self.yes,
+                words: t!("vault.yes", count = tries).into_owned(),
+            },
+            window,
+            cx,
+        );
+        let wrong = self.said_at(Place::Yes, problem);
+        let marked = wrong.is_some();
+        let value = value_column()
+            .child(div().flex().child(yes))
+            .children(wrong);
+        self.push(blocks, form_row(None, value, marked).mt(px(PAD_SMALL)));
+    }
+
+    /// The way in that is asked for once more, with the sentence that says
+    /// why: the field of the master password, or the keys to choose the
+    /// proving one from and the field for its PIN.
+    ///
+    /// `at_the_key`: whether what the key says and the extra yes stand
+    /// here. Not where the form has them in places of its own.
+    fn proof_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        at_the_key: bool,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let why = form_sentence("vault-why-proof", t!("vault.why_proof").into_owned());
+        self.push(blocks, why.mt(px(PAD)));
+        match self.proof_by() {
+            Some(ProofBy::Master) => self.typed_row(
+                blocks,
+                Stop::Proof,
+                t!("vault.master").into_owned(),
+                None,
+                problem,
+                PAD_SMALL,
+            ),
+            Some(ProofBy::Key) => {
+                let chosen = self.proving_key().map(|way| way.id.clone());
+                let keys: Vec<VaultWay> = self.key_ways().cloned().collect();
+                let mut options = div().flex().flex_wrap().items_start().gap(px(PAD_SMALL));
+                for (index, way) in keys.into_iter().enumerate() {
+                    let on = chosen.as_deref() == Some(way.id.as_str());
+                    let option = self.option(
+                        Choice {
+                            stop: Stop::ProofKey(index),
+                            act: Act::ProveWith(way.id),
+                            selector: format!("vault-proof-key-{index}"),
+                            on,
+                            words: as_data(&way.name),
+                        },
+                        window,
+                        cx,
+                    );
+                    options = options.child(option);
+                }
+                let row = form_row(
+                    Some(t!("vault.proof_with").into_owned()),
+                    value_column().child(options),
+                    false,
+                );
+                self.push(blocks, row.mt(px(PAD_SMALL)));
+                if at_the_key {
+                    self.key_blocks(blocks, problem, window, cx);
+                }
+                // No field for a PIN the key would not get.
+                if self.key_takes_pin() {
+                    self.typed_row(
+                        blocks,
+                        Stop::ProofPin,
+                        t!("vault.proof_pin").into_owned(),
+                        None,
+                        problem,
+                        PAD_SMALL,
+                    );
+                    if at_the_key {
+                        self.yes_block(blocks, problem, window, cx);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The end of a form: the action that sends it, or what goes on in its
+    /// place while the owner has not answered, and the action that leaves
+    /// it.
+    fn form_ends(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        ends: Ends,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ends {
+            send,
+            going_on,
+            leave,
+            above,
+            marked,
+        } = ends;
+        let mut row = div().flex().flex_wrap().items_center().gap(px(PAD_SMALL));
+        if self.sent {
+            row = row.child(going_on);
+        } else if let Some(send) = send {
+            row = row.child(self.button(send, window, cx));
+        }
+        let row = row.child(self.button(leave, window, cx));
+        let value = value_column().children(above).child(row);
+        self.push(blocks, form_row(None, value, marked).mt(px(PAD)));
+    }
+
+    /// The action that leaves a form which neither removes nor deletes.
+    fn cancel_button() -> Button {
+        Button {
+            stop: Stop::Cancel,
+            act: Act::Cancel,
+            selector: "vault-cancel".into(),
+            label: t!("vault.cancel").into_owned(),
+            tone: Tone::Plain,
+        }
+    }
+
+    /// Opening the vault with a hardware key: which key, what it says, its
+    /// PIN.
+    fn key_unlock_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        way: &str,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-key-unlock",
+            t!("vault.form_key_unlock").into_owned(),
+        );
+        self.way_block(blocks, way);
+        self.key_blocks(blocks, problem, window, cx);
+        let ready = self.key_takes_pin();
+        if ready {
+            self.typed_row(
+                blocks,
+                Stop::Pin,
+                t!("vault.pin").into_owned(),
+                None,
+                problem,
+                PAD_SMALL,
+            );
+            self.yes_block(blocks, problem, window, cx);
+        }
+        let send = ready.then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-open-with-key".into(),
+            label: t!("vault.unlock").into_owned(),
+            tone: Tone::Primary,
+        });
+        let ends = Ends {
+            send,
+            going_on: going_on("vault-touch", t!("vault.touch").into_owned()),
+            leave: Self::cancel_button(),
+            above: None,
+            marked: false,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Adding a hardware key: what the key says, its name, the way in once
+    /// more, that the key asks twice, and its PIN. Nothing is typed for a
+    /// key that takes no PIN.
+    fn add_key_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-add-key",
+            t!("vault.add_key").into_owned(),
+        );
+        self.key_blocks(blocks, problem, window, cx);
+        let ready = self.key_takes_pin();
+        if ready {
+            let hint = div()
+                .py(px(ROW_INSET))
+                .child(t!("vault.key_name_hint").into_owned());
+            self.typed_row(
+                blocks,
+                Stop::Name,
+                t!("vault.key_name").into_owned(),
+                Some(hint),
+                problem,
+                PAD,
+            );
+            self.proof_blocks(blocks, false, problem, window, cx);
+            // Said before the first touch: there will be two, and why.
+            let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
+            self.push(blocks, touches.mt(px(PAD)));
+            self.typed_row(
+                blocks,
+                Stop::Pin,
+                t!("vault.pin_new").into_owned(),
+                None,
+                problem,
+                PAD_SMALL,
+            );
+            self.yes_block(blocks, problem, window, cx);
+        }
+        let send = ready.then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-add-this-key".into(),
+            label: t!("vault.add_this_key").into_owned(),
+            tone: Tone::Primary,
+        });
+        let ends = Ends {
+            send,
+            going_on: going_on("vault-touch", t!("vault.touch_twice").into_owned()),
+            leave: Self::cancel_button(),
+            above: None,
+            marked: false,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Removing a way: which one, the way in once more, and the question
+    /// whether this way is meant. The answer that keeps is the one that
+    /// stands out.
+    fn remove_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        way: &str,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-remove",
+            t!("vault.form_remove").into_owned(),
+        );
+        self.way_block(blocks, way);
+        self.proof_blocks(blocks, true, problem, window, cx);
+
+        let master = self
+            .way(way)
+            .is_some_and(|way| way.kind == VaultWayKind::MasterPassword);
+        let question = if master {
+            t!("vault.remove_question_master").into_owned()
+        } else {
+            t!("vault.remove_question_key").into_owned()
+        };
+        let question = div()
+            .debug_selector(|| "vault-remove-question".into())
+            .py(px(ROW_INSET))
+            .text_color(rgb(TEXT))
+            .child(question);
+        let row = form_row(None, value_column().child(question), false);
+        self.push(blocks, row.mt(px(PAD)));
+
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-remove-yes".into(),
+            label: t!("vault.remove_yes").into_owned(),
+            tone: Tone::Plain,
+        });
+        let going_on = if by_key {
+            going_on("vault-touch", t!("vault.touch").into_owned())
+        } else {
+            going_on("vault-working", t!("vault.removing").into_owned())
+        };
+        let above = self.said_at(Place::Answers, problem);
+        let marked = above.is_some();
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Button {
+                stop: Stop::Cancel,
+                act: Act::Cancel,
+                selector: "vault-remove-no".into(),
+                label: t!("vault.keep").into_owned(),
+                tone: Tone::Primary,
+            },
+            above,
+            marked,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Changing the master password: the old one once, the new one twice,
+    /// with the rule for a new one under its field.
+    fn change_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-change",
+            t!("vault.form_change").into_owned(),
+        );
+        self.typed_row(
+            blocks,
+            Stop::Old,
+            t!("vault.old").into_owned(),
+            None,
+            problem,
+            PAD,
+        );
+        self.typed_row(
+            blocks,
+            Stop::New,
+            t!("vault.new").into_owned(),
+            Some(rule_line()),
+            problem,
+            PAD_SMALL,
+        );
+        self.typed_row(
+            blocks,
+            Stop::NewAgain,
+            t!("vault.master_again").into_owned(),
+            None,
+            problem,
+            PAD_SMALL,
+        );
+        let ends = Ends {
+            send: Some(Button {
+                stop: Stop::Submit,
+                act: Act::Submit,
+                selector: "vault-change".into(),
+                label: t!("vault.form_change").into_owned(),
+                tone: Tone::Primary,
+            }),
+            going_on: going_on("vault-working", t!("vault.changing").into_owned()),
+            leave: Self::cancel_button(),
+            above: None,
+            marked: false,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Deleting the vault: what is lost, the way in once more, the name of
+    /// the vault typed out, and only then the action that deletes. The
+    /// answer that keeps is the one that stands out.
+    fn delete_vault_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-delete",
+            t!("vault.delete_vault").into_owned(),
+        );
+        // What is lost, before anything is typed: as bright as text that
+        // is read.
+        let loses = said(loses_text(self.view.kept.len()))
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-delete-loses".into());
+        let row = form_row(None, value_column().child(loses), false);
+        self.push(blocks, row.mt(px(PAD)));
+
+        self.proof_blocks(blocks, true, problem, window, cx);
+
+        // The name as it has to be typed: literal, in the terminal's
+        // typeface, and made fit to be shown like everything the core
+        // hands out. A name that cannot be shown as it is cannot be typed
+        // out either; such a vault is removed by hand.
+        let name = div()
+            .debug_selector(|| "vault-delete-name".into())
+            .py(px(ROW_INSET))
+            .text_color(rgb(TEXT))
+            .child(as_data(&self.view.name));
+        let ask = value_column()
+            .child(said(t!("vault.delete_name_ask").into_owned()))
+            .child(name);
+        self.push(blocks, form_row(None, ask, false).mt(px(PAD)));
+        self.typed_row(
+            blocks,
+            Stop::DeleteName,
+            t!("vault.delete_name").into_owned(),
+            None,
+            problem,
+            PAD_SMALL,
+        );
+
+        // The action that deletes is there only while the way in and the
+        // name are. Until then its place says what is missing.
+        let armed = self.delete_armed(cx) && self.sendable(&Form::DeleteVault);
+        let send = armed.then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-delete-vault-yes".into(),
+            label: t!("vault.delete_vault_yes").into_owned(),
+            tone: Tone::Plain,
+        });
+        let not_yet = (!armed && !self.sent).then(|| {
+            div()
+                .debug_selector(|| "vault-delete-not-yet".into())
+                .py(px(ROW_INSET))
+                .text_color(rgb(TEXT_FAINT))
+                .child(t!("vault.delete_not_yet").into_owned())
+        });
+        let going_on = if self.proof_by() == Some(ProofBy::Key) {
+            going_on("vault-touch", t!("vault.touch").into_owned())
+        } else {
+            going_on("vault-working", t!("vault.deleting").into_owned())
+        };
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Button {
+                stop: Stop::Cancel,
+                act: Act::Cancel,
+                selector: "vault-delete-vault-no".into(),
+                label: t!("vault.delete_vault_no").into_owned(),
+                tone: Tone::Primary,
+            },
+            above: not_yet,
+            marked: false,
+        };
+        self.form_ends(blocks, ends, window, cx);
+
+        let by_hand = self.by_hand();
+        let row = form_row(None, value_column().child(by_hand), false);
+        self.push(blocks, row.mt(px(PAD)));
+    }
+
+    /// What is left to whoever has no way in any more: Mimir cannot delete
+    /// the vault then, and says where it is. The path is literal: it
+    /// stands in the terminal's typeface, on as many lines as it takes,
+    /// and is never cut short.
+    fn by_hand(&self) -> Div {
+        let (path, colour) = match &self.view.directory {
+            Some(path) => (path.display().to_string(), TEXT),
+            None => (t!("vault.directory_none").into_owned(), TEXT_FAINT),
+        };
+        div()
+            .debug_selector(|| "vault-delete-by-hand".into())
+            .flex()
+            .flex_col()
+            .gap(px(PAD_SMALL))
+            .child(said(t!("vault.delete_by_hand").into_owned()))
+            .child(div().text_color(rgb(colour)).child(path))
+    }
+
+    /// The ways into the vault: the name of the list on a rule, the names
+    /// of the columns, a row for each way, and under them the action that
+    /// adds a hardware key. Nothing where the core has named no way.
+    fn ways_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view.ways.is_empty() {
+            return;
+        }
+        let title = page::section(t!("vault.ways_title").into_owned());
+        let head = block().debug_selector(|| "vault-ways".into()).child(title);
+        self.push(blocks, head);
+        self.push(blocks, way_heads());
+
+        let ways = self.view.ways.clone();
+        let lines = self.way_lines();
+        for (index, (way, line)) in ways.iter().zip(&lines).enumerate() {
+            let row = self.way_row(index, way, line, window, cx);
+            self.push(blocks, row);
+        }
+
+        if self.can_open(&Form::AddKey) {
+            let add = self.button(
+                Button {
+                    stop: Stop::AddKey,
+                    act: Act::Open(Form::AddKey),
+                    selector: "vault-add-key".into(),
+                    label: t!("vault.add_key").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, block().mt(px(PAD_SMALL)).flex().child(add));
+        }
+        // Why there is no action for a hardware key, in one line.
+        if self.view.key == Some(KeyStatus::Unavailable) {
+            let line = said(t!("vault.keys_unavailable").into_owned())
+                .debug_selector(|| "vault-keys-unavailable".into());
+            self.push(blocks, block().mt(px(PAD_SMALL)).child(line));
+        }
+    }
+
+    /// One row of the list of ways: what the way is, what the user called
+    /// it, and what can be done with it as the vault stands. While a form
+    /// is open or a request is on its way that is nothing.
+    fn way_row(
+        &mut self,
+        index: usize,
+        way: &VaultWay,
+        line: &WayLine,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let own = match way.kind {
+            VaultWayKind::MasterPassword => (
+                Form::ChangePassword,
+                Stop::Change,
+                "vault-change-password".to_owned(),
+                t!("vault.way_change").into_owned(),
+            ),
+            VaultWayKind::HardwareKey => (
+                Form::KeyUnlock {
+                    way: way.id.clone(),
+                },
+                Stop::WayOpen(index),
+                format!("vault-way-open-{index}"),
+                t!("vault.way_open").into_owned(),
+            ),
+        };
+        let remove = (
+            Form::RemoveWay {
+                way: way.id.clone(),
+            },
+            Stop::WayRemove(index),
+            format!("vault-way-remove-{index}"),
+            t!("vault.way_remove").into_owned(),
+        );
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(PAD_SMALL));
+        for (form, stop, selector, label) in [own, remove] {
+            if self.can_open(&form) {
+                let action = self.button(
+                    Button {
+                        stop,
+                        act: Act::Open(form),
+                        selector,
+                        label,
+                        tone: Tone::Plain,
+                    },
+                    window,
+                    cx,
+                );
+                actions = actions.child(action);
+            }
+        }
+
+        let kind = page::cell(WAY_COLUMN)
+            .debug_selector(move || format!("vault-way-kind-{index}"))
+            .py(px(ROW_INSET))
+            .child(line.kind.clone());
+        // A name is the user's own and as bright as text that is read. A
+        // cell takes another line rather than cut a name short.
+        let name = page::cell(WAY_NAME_COLUMN)
+            .debug_selector(move || format!("vault-way-name-{index}"))
+            .py(px(ROW_INSET))
+            .text_color(rgb(TEXT))
+            .children((!line.name.is_empty()).then(|| line.name.clone()));
+        // Where the main part is too narrow for all of it, the actions go
+        // to another line, the way a word does.
+        block()
+            .debug_selector(move || format!("vault-way-{index}"))
+            .py(px(ROW_GAP))
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_x(px(PAD))
+            .child(kind)
+            .child(name)
+            .child(actions)
     }
 
     /// The list of what is kept: its name on a rule, the names of the
@@ -1594,6 +3773,49 @@ impl VaultPage {
             .child(no)
     }
 
+    /// What deletes the vault, last on the page: one sentence that says
+    /// what it does, the action that asks for it, and what is left to
+    /// whoever has no way in any more. While the form that deletes is open
+    /// the section is that form, in the slot.
+    fn delete_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_the_slot = matches!(self.shown_form(), Some(Form::DeleteVault));
+        if self.view.ways.is_empty() || in_the_slot {
+            return;
+        }
+        let title = page::section(t!("vault.delete_vault").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-delete-section".into())
+            .child(title);
+        self.push(blocks, head);
+
+        let about = said(t!("vault.delete_vault_about").into_owned())
+            .debug_selector(|| "vault-delete-about".into());
+        self.push(blocks, block().mt(px(PAD_SMALL)).child(about));
+
+        if self.can_open(&Form::DeleteVault) {
+            let open = self.button(
+                Button {
+                    stop: Stop::DeleteVault,
+                    act: Act::Open(Form::DeleteVault),
+                    selector: "vault-delete-vault".into(),
+                    label: t!("vault.delete_vault").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, block().mt(px(PAD_SMALL)).flex().child(open));
+        }
+
+        let by_hand = self.by_hand().max_w(px(PROSE_WIDTH));
+        self.push(blocks, block().mt(px(PAD)).child(by_hand));
+    }
+
     /// Why there is no vault in this run. There is nothing to type and no
     /// list.
     fn unavailable_block(&mut self, blocks: &mut Vec<AnyElement>) {
@@ -1609,9 +3831,11 @@ impl VaultPage {
     }
 
     /// The notes of the page in the order they are read: how the vault is
-    /// protected, what a forgotten master password means, where the vault
-    /// is on disk, and that deleting needs no open vault. They stand in the
-    /// rail, or under the content in a window too narrow for both.
+    /// protected, what a forgotten master password means, what a way in
+    /// is, what a hardware key is and how Mimir keeps it from locking,
+    /// where the vault is on disk, and that deleting a secret needs no
+    /// open vault. They stand in the rail, or under the content in a window
+    /// too narrow for both.
     fn notes(&self) -> Vec<Div> {
         let protection = note_block()
             .debug_selector(|| "vault-note-protection".into())
@@ -1626,6 +3850,17 @@ impl VaultPage {
             .debug_selector(|| "vault-note-master".into())
             .child(page::note_title(t!("vault.note_master_title").into_owned()))
             .child(page::note(t!("vault.note_master").into_owned()).text_color(rgb(TEXT)));
+
+        let ways = note_block()
+            .debug_selector(|| "vault-note-ways".into())
+            .child(page::note_title(t!("vault.note_ways_title").into_owned()))
+            .child(page::note(t!("vault.note_ways").into_owned()));
+
+        // The one place that says what else a hardware key is called.
+        let keys = note_block()
+            .debug_selector(|| "vault-note-keys".into())
+            .child(page::note_title(t!("vault.note_keys_title").into_owned()))
+            .child(page::note(t!("vault.note_keys").into_owned()));
 
         // A run without a place for a vault says so, the way an empty list
         // says that it is empty.
@@ -1650,7 +3885,7 @@ impl VaultPage {
             .child(page::note_title(t!("vault.note_delete_title").into_owned()))
             .child(page::note(t!("vault.note_delete").into_owned()));
 
-        vec![protection, master, disk, delete]
+        vec![protection, master, ways, keys, disk, delete]
     }
 
     /// The notes as the last blocks of the main part, behind a rule: where
@@ -1681,14 +3916,13 @@ impl VaultPage {
     }
 }
 
-/// A masked field, and the subscription that tells the page of every key
-/// typed into it.
-fn masked_field(cx: &mut Context<VaultPage>) -> (Entity<TextField>, Subscription) {
+/// A field, and the subscription that tells the page of every key typed
+/// into it. A masked field shows one bullet for each character, never
+/// copies, never cuts, and hands nothing to the input method.
+fn typed_field(masked: bool, cx: &mut Context<VaultPage>) -> (Entity<TextField>, Subscription) {
     let field = cx.new(|cx| {
         let mut field = TextField::new(cx);
-        // One bullet for each character, never copied, never cut, never
-        // handed to the input method.
-        field.set_masked(true, cx);
+        field.set_masked(masked, cx);
         field
     });
     let changes = cx.subscribe(
@@ -1703,6 +3937,12 @@ fn masked_field(cx: &mut Context<VaultPage>) -> (Entity<TextField>, Subscription
     (field, changes)
 }
 
+/// What a field holds, on its way to the owner: in a form that shows
+/// nothing of itself when printed and is wiped when it is dropped.
+fn secret_in(field: &Entity<TextField>, cx: &App) -> SecretText {
+    SecretText::new(field.read(cx).text().to_owned())
+}
+
 /// How many cells of the terminal's type a text takes.
 fn cells(text: &str) -> usize {
     text.chars().count()
@@ -1710,7 +3950,7 @@ fn cells(text: &str) -> usize {
 
 /// How wide an action with these words is: the words, the room beside them
 /// and the frame, as [`page::button_look`] sets them.
-fn action_width(label: &str) -> f32 {
+pub fn action_width(label: &str) -> f32 {
     cells(label) as f32 * CELL + 2. * (PAD + OUTLINE)
 }
 
@@ -1739,6 +3979,18 @@ pub fn row_width(locale: &str) -> f32 {
     PROFILE_COLUMN + SECRET_COLUMN + actions_width_in(locale) + 2. * PAD
 }
 
+/// How wide a row of the list of ways is at most in a language: its two
+/// columns, the widest actions a row can have, and the gaps between them.
+/// A main part that is narrower puts the actions on a line of their own.
+pub fn way_row_width(locale: &str) -> f32 {
+    let width = |key: &str| action_width(&crate::text(key, locale));
+    // A key that opens the vault, or the master password that can be
+    // changed and removed.
+    let open = width("vault.way_open");
+    let change = width("vault.way_change") + PAD_SMALL + width("vault.way_remove");
+    WAY_COLUMN + WAY_NAME_COLUMN + open.max(change) + 2. * PAD
+}
+
 /// A part of the main part that lies directly in it: as wide as the main
 /// part, with its content kept away from the edges, and never squeezed when
 /// the content is taller than the window. The main part scrolls to such
@@ -1758,13 +4010,47 @@ fn note_block() -> Div {
     div().flex_none().flex().flex_col().gap(px(PAD_SMALL))
 }
 
-/// The name of a field, in the first column of the form.
-fn label_cell(label: String) -> Div {
+/// The name of a field, in the first column of a form. A row without a
+/// name keeps the column.
+fn label_cell(label: Option<String>) -> Div {
     div()
         .w(px(LABEL_COLUMN))
         .flex_none()
         .py(px(ROW_INSET))
-        .child(label)
+        .children(label)
+}
+
+/// The second column of a form: what stands in it is one under the other
+/// and no wider than the column.
+fn value_column() -> Div {
+    div().flex_1().min_w_0().flex().flex_col()
+}
+
+/// A row of a form: the name of what it holds in the first column, and in
+/// the second what is typed or read. A row that says what is wrong is
+/// `marked`.
+fn form_row(label: Option<String>, value: Div, marked: bool) -> Div {
+    block()
+        .relative()
+        .flex()
+        .items_start()
+        .gap(px(PAD))
+        .child(label_cell(label))
+        .child(value)
+        // A bar at the edge marks the row: a problem is told by its place
+        // and its words, not by a colour. Red is the lamp of an agent that
+        // failed.
+        .when(marked, |block| {
+            block.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(PROBLEM_BAR))
+                    .bg(rgb(TEXT)),
+            )
+        })
 }
 
 /// A field with its name before it. `beside` stands behind the field,
@@ -1777,11 +4063,7 @@ fn field_row(
     under: Option<Div>,
     marked: bool,
 ) -> Div {
-    let value = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
+    let value = value_column()
         .child(
             div()
                 .flex()
@@ -1791,27 +4073,50 @@ fn field_row(
                 .children(beside),
         )
         .children(under);
+    form_row(Some(label), value, marked)
+}
+
+/// A sentence of a form, in the column of the fields: everything of a form
+/// that is read or typed starts at one edge.
+fn form_sentence(selector: &'static str, text: String) -> Div {
+    let sentence = said(text).debug_selector(move || selector.into());
+    form_row(None, value_column().child(sentence), false)
+}
+
+/// The tries that are left on the key, as a row of the form: a number
+/// beside its name. While few are left it is `large` and heavy, and that
+/// is all that marks it: the one loud thing of a form needs no bar beside
+/// it, and a bar stays the sign of something wrong.
+fn tries_row(tries: u32, large: bool) -> Div {
+    let number = div()
+        .debug_selector(|| "vault-tries".into())
+        .flex_none()
+        .text_color(rgb(TEXT))
+        .child(tries.to_string());
+    let number = if large {
+        number
+            .text_size(px(TRIES_SIZE))
+            .line_height(px(TRIES_LINE))
+            .font_weight(FontWeight::BOLD)
+    } else {
+        number.py(px(ROW_INSET))
+    };
+    // The name stands at the middle of the number, however large that is.
     block()
-        .relative()
         .flex()
-        .items_start()
+        .items_center()
         .gap(px(PAD))
-        .child(label_cell(label))
-        .child(value)
-        // A bar at the edge marks the field: a problem is told by its
-        // place and its words, not by a colour. Red is the lamp of an
-        // agent that failed.
-        .when(marked, |block| {
-            block.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(PROBLEM_BAR))
-                    .bg(rgb(TEXT)),
-            )
-        })
+        .child(label_cell(Some(t!("vault.tries").into_owned())))
+        .child(value_column().child(div().flex().child(number)))
+}
+
+/// The rule for a new master password, under its field from the start.
+fn rule_line() -> Div {
+    let count = MIN_MASTER;
+    div()
+        .debug_selector(|| "vault-rule".into())
+        .py(px(ROW_INSET))
+        .child(t!("vault.master_rule", count = count).into_owned())
 }
 
 /// A block with something in the second column of the form, where the
@@ -1873,6 +4178,23 @@ fn working(text: String) -> Div {
         .child(text)
 }
 
+/// The same where the action of a form stood. Its words can be a whole
+/// sentence ("touch the key now, and once more when it asks again"), so
+/// they take another line where the form is narrow.
+fn going_on(selector: &'static str, text: String) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .min_h(px(ROW_HEIGHT))
+        .min_w_0()
+        .px(px(PAD + OUTLINE))
+        .flex()
+        .items_center()
+        .gap(px(PAD_SMALL))
+        .text_color(rgb(TEXT))
+        .child(div().flex_none().child(AgentState::Working.mark()))
+        .child(div().min_w_0().child(text))
+}
+
 /// The names of the columns, above the list. They stand in cells like
 /// those of a row, so that each stands above its column.
 fn column_heads() -> Div {
@@ -1898,6 +4220,30 @@ fn column_heads() -> Div {
         ))
 }
 
+/// The same above the list of ways.
+fn way_heads() -> Div {
+    let head = |selector: &'static str, width: f32, name: String| {
+        page::cell(width)
+            .debug_selector(move || selector.into())
+            .child(page::column_head(name))
+    };
+    block()
+        .debug_selector(|| "vault-ways-columns".into())
+        .mt(px(PAD_SMALL))
+        .flex()
+        .gap_x(px(PAD))
+        .child(head(
+            "vault-head-kind",
+            WAY_COLUMN,
+            t!("vault.column_kind").into_owned(),
+        ))
+        .child(head(
+            "vault-head-name",
+            WAY_NAME_COLUMN,
+            t!("vault.column_name").into_owned(),
+        ))
+}
+
 impl Focusable for VaultPage {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1910,6 +4256,7 @@ impl Render for VaultPage {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.problem_placed = false;
 
         // The order of building is the order of reading, and so the order
         // of Tab: the band, then the main part.
@@ -1919,13 +4266,26 @@ impl Render for VaultPage {
         match self.view.status {
             Some(VaultStatus::NotSetUp) => self.set_up_blocks(&mut blocks, problem, window, cx),
             Some(VaultStatus::Locked) => {
-                self.unlock_blocks(&mut blocks, problem, window, cx);
-                // What is kept can be read while the vault is locked.
+                // The slot: the field of the master password, or the form
+                // that is open in its place.
+                if self.form.is_some() {
+                    self.state_block(&mut blocks);
+                    self.form_blocks(&mut blocks, problem, window, cx);
+                } else {
+                    self.unlock_blocks(&mut blocks, problem, window, cx);
+                }
+                // Who can get in and what is kept can be read while the
+                // vault is locked.
+                self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
+                self.delete_blocks(&mut blocks, window, cx);
             }
             Some(VaultStatus::Unlocked) => {
                 self.state_block(&mut blocks);
+                self.form_blocks(&mut blocks, problem, window, cx);
+                self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
+                self.delete_blocks(&mut blocks, window, cx);
             }
             Some(VaultStatus::Unavailable) => self.unavailable_block(&mut blocks),
             // Asked, and no answer yet: nothing is offered that may not be
@@ -1941,11 +4301,11 @@ impl Render for VaultPage {
             None
         };
         self.settle_keyboard(window, cx);
-        // A problem that no field of this frame shows is said under the
+        // A problem that no place of this frame has said is said under the
         // band.
         let under_band = problem
-            .filter(|problem| self.field_of(*problem).is_none())
-            .map(|problem| notice(problem.text()));
+            .filter(|_| !self.problem_placed)
+            .map(|problem| notice(self.problem_text(problem)));
 
         // Only the main part scrolls, and its blocks are its only children:
         // the scroll handle counts them the way `place` does. Neither it nor
