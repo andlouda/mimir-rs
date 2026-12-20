@@ -107,7 +107,7 @@ Abbruch und Wiederverbinden:
 tmux auf dem Host:
 
 - [x] Erkennen, ob tmux da ist (mit Version, verlangt ist 3.2); ohne tmux läuft das Pane mit einer Shell ohne Sitzung weiter, und Mimir sagt das mit dem Namen des Hosts.
-- [ ] Am Pane selbst sichtbar, ob es in einer Sitzung gehalten wird (in der Go-Version "tx" und "no tx").
+- [x] Am Pane selbst sichtbar, ob es in einer Sitzung gehalten wird: Ein Pane auf einem Host ohne Sitzung heißt in Kopfzeile und Sidebar "ohne Sitzung" (in der Go-Version "tx" und "no tx"; im Neubau sagt nur der Fall etwas, auf den man sich nicht verlassen darf).
 - [x] Sitzungsnamen nach festem Muster je Profil (`mimir-<Profil>-<zufällig>`), beendet wird immer mit genauem Ziel (`=name`). Anders als in der Go-Version liegen Mimirs Sitzungen auf einem eigenen tmux-Server des Hosts (`tmux -L mimir`): Die Sitzungen des Nutzers sind dort gar nicht, also auch nicht zu verwechseln.
 - [x] Pane schließen beendet die Sitzung; Mimir beenden, Abbruch und Minimieren lassen sie laufen.
 - [x] Nach einem Neustart von Mimir sind die Panes der Hosts wieder da, am alten Platz und in ihrer Sitzung (in der Go-Version über die Sitzungsliste des Fensters; im Neubau merkt sich der Kern jede Sitzung als einzelnen Eintrag). Eine Sitzung, die der Host inzwischen verloren hat, kommt als "neu gestartet" zurück.

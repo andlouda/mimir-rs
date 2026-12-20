@@ -392,6 +392,10 @@ pub struct Workspace {
     opening: HashSet<String>,
     /// The panes that are kept in a session on their host.
     kept: HashSet<PaneId>,
+    /// The panes on a host that are known to have no session: their
+    /// profile asks for none, or the host keeps none. What runs in them
+    /// ends with the connection, and they say so where they are named.
+    no_session: HashSet<PaneId>,
     /// The panes that take up a session an earlier run left, until the
     /// core says what they found there.
     taken_up: HashSet<PaneId>,
@@ -471,6 +475,7 @@ impl Workspace {
             host_sessions: HashMap::new(),
             opening: HashSet::new(),
             kept: HashSet::new(),
+            no_session: HashSet::new(),
             taken_up: HashSet::new(),
             restarted: HashSet::new(),
             not_kept: HashSet::new(),
@@ -672,6 +677,11 @@ impl Workspace {
             Some(Exit::Lost) => t!("pane.unreachable", title = label).into_owned(),
             None if self.restarted.contains(&pane) => {
                 t!("pane.restarted", title = label).into_owned()
+            }
+            // A program on a host that nothing keeps ends with the
+            // connection: said at the pane, so that nobody relies on it.
+            None if self.no_session.contains(&pane) => {
+                t!("pane.no_session", title = label).into_owned()
             }
             None => label,
         })
@@ -918,6 +928,9 @@ impl Workspace {
                 session: None,
                 ..
             } => {
+                self.no_session.insert(pane);
+                self.update_sidebar(cx);
+                cx.notify();
                 if self.wants_session.contains(&pane) {
                     self.say_not_kept(pane);
                     cx.notify();
@@ -1161,6 +1174,7 @@ impl Workspace {
         }
         self.coming_back.remove(&id);
         self.kept.remove(&id);
+        self.no_session.remove(&id);
         self.taken_up.remove(&id);
         self.restarted.remove(&id);
         self.ended.remove(&id);
@@ -1513,6 +1527,11 @@ impl Workspace {
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, id.clone());
                         let not_kept = this.not_kept.remove(&pane);
+                        if !wants_session {
+                            // Known from the profile, before the host
+                            // says anything.
+                            this.no_session.insert(pane);
+                        }
                         if wants_session {
                             this.wants_session.insert(pane);
                             if not_kept {

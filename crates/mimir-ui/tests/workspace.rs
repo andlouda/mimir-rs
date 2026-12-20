@@ -3901,6 +3901,84 @@ fn the_sessions_of_a_host_are_looked_at_again_when_one_of_its_panes_goes(cx: &mu
     assert!(setup.core.host_questions.get() > asked_before);
 }
 
+/// Connects to a build box whose profile asks for no session: pane 3.
+fn connect_without_a_session(setup: &mut Setup) {
+    setup.core.profiles.borrow_mut().push(SshProfile {
+        tmux: false,
+        ..build_box()
+    });
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-connect-0");
+    setup.announce(3);
+    setup.core.take();
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_without_a_session_says_so_where_it_is_named(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let local = label_of(&mut setup, 1);
+
+    // The profile asks for none: known from the first moment.
+    connect_without_a_session(&mut setup);
+
+    let label = label_of(&mut setup, 3);
+    assert!(label.contains("no session"), "{label}");
+    // The header of the pane says the same as the sidebar.
+    let header = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_label(PaneId(3)));
+    assert_eq!(header.as_deref(), Some(label.as_str()));
+    // A pane of this machine is no such pane.
+    assert_eq!(label_of(&mut setup, 1), local);
+    assert!(!local.contains("no session"));
+}
+
+#[gpui::test]
+fn a_pane_says_that_it_has_no_session_once_its_host_has_said_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    // The profile asks for a session; whether the host keeps one is not
+    // known while the pane connects, and nothing is claimed.
+    assert!(!label_of(&mut setup, 3).contains("no session"));
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: None,
+        resumed: false,
+    });
+
+    assert!(label_of(&mut setup, 3).contains("no session"));
+}
+
+#[gpui::test]
+fn a_pane_that_is_kept_in_a_session_does_not_say_that_it_has_none(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+
+    assert!(!label_of(&mut setup, 3).contains("no session"));
+}
+
+#[gpui::test]
+fn a_pane_without_a_session_that_has_ended_says_how_it_ended_instead(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_without_a_session(&mut setup);
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(255),
+    });
+
+    let label = label_of(&mut setup, 3);
+    assert!(label.contains("255"), "{label}");
+    assert!(!label.contains("no session"), "{label}");
+}
+
 // ---------------------------------------------------------------------------
 // The window as the gate of the control interface sees it. The gate has
 // decided already; the window carries out and never widens.
