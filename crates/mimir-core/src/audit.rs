@@ -14,10 +14,19 @@
 //! ```text
 //! {"time":1766160000000,"role":"mcp","client":"claude-code","tool":"read_pane","level":1,"pane":3,"outcome":"done"}
 //! {"time":1766160000001,"role":"built_in","client":"mimir","tool":"hello","outcome":"refused","code":"disabled"}
+//! {"time":1766160000002,"role":"mcp","client":"claude-code","tool":"open_link","level":2,"address":"https://example.org/a","outcome":"done"}
 //! ```
 //!
-//! `level` and `pane` are left out when there is none. `code` stands behind
-//! a refusal and nowhere else, as `RefusalCode` is written on the wire.
+//! `level`, `pane`, `profile`, `address` and `allowed_by` are left out when
+//! there is none. `allowed_by` is `"pane"` or the id of the rule that let a
+//! call of level 4 through without a question. `code` stands behind a refusal and nowhere else, as `RefusalCode`
+//! is written on the wire.
+//!
+//! `address` is the one place where the text of a call stands, because the
+//! user has to be able to check which address an AI client had opened: the
+//! address that was opened, or the address that was refused (then cleaned
+//! and cut by the gate). It is one line of at most 2048 bytes without a
+//! control character; an entry with anything else there is not written.
 //!
 //! **Terminal content never gets here.** An entry has no field for it, and
 //! `AuditSink::record` checks every field again, although the gate that
@@ -68,6 +77,10 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
 pub const MAX_CLIENT_CHARS: usize = 64;
+/// The most bytes the address of a call that opens one may have in the
+/// log: what the rule for links allows, so that no address that was opened
+/// is cut.
+pub const MAX_ADDRESS_BYTES: usize = mimir_term::links::MAX_ADDRESS_BYTES;
 /// The most entries one `AuditLog::recent` returns.
 pub const MAX_READ: usize = 1000;
 
@@ -88,9 +101,10 @@ const CURRENT_FILE: &str = "audit.log";
 /// while it is being opened.
 const OPEN_ATTEMPTS: usize = 8;
 
-/// One line of the log. Every field is a number, a fixed word or the name a
-/// client gave itself (cut and cleaned by the gate): there is no field that
-/// could hold terminal content or the text of a call.
+/// One line of the log. Every field is a number, a fixed word, the name a
+/// client gave itself (cut and cleaned by the gate) or the address of a call
+/// that opens one: there is no field that could hold terminal content or the
+/// text of any other call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     /// Milliseconds since the Unix epoch.
@@ -111,6 +125,16 @@ pub struct AuditEntry {
     /// The key a `send_key` call sends, by its name on the wire. The list of
     /// keys is closed: an entry with another name here is not written.
     pub key: Option<&'static str>,
+    /// The address a call opened or was refused to open: of `open_link`
+    /// the one the client named (cleaned and cut if the call was refused
+    /// for it), of `open_reference` the one Mimir made. One line of at
+    /// most [`MAX_ADDRESS_BYTES`] bytes without a control character, or
+    /// the entry is not written. Nothing else has a place here.
+    pub address: Option<String>,
+    /// What let a call of level 4 through without a question: `"pane"` (the
+    /// user allowed the tool for that pane) or the id of the rule, in the
+    /// form of an id. Anything else and the entry is not written.
+    pub allowed_by: Option<String>,
     pub outcome: AuditOutcome,
 }
 
@@ -181,6 +205,11 @@ pub struct ReadEntry {
     pub profile: Option<String>,
     /// The name of a key, one of the closed list of `NamedKey`.
     pub key: Option<String>,
+    /// The address of a call that opens one, in the form `AuditEntry`
+    /// takes.
+    pub address: Option<String>,
+    /// `"pane"` or the id of a rule, as `AuditEntry` takes it.
+    pub allowed_by: Option<String>,
     pub outcome: ReadOutcome,
 }
 
@@ -580,6 +609,21 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         Some(_) => return None,
         None => String::new(),
     };
+    // The second text of free form, again as a JSON string. It has the form
+    // of one line, and a line that its escapes would make too long is not
+    // written (checked below).
+    let address = match &entry.address {
+        Some(address) if is_address(address) => {
+            format!(r#","address":{}"#, serde_json::to_string(address).ok()?)
+        }
+        Some(_) => return None,
+        None => String::new(),
+    };
+    let allowed_by = match &entry.allowed_by {
+        Some(by) if is_allowed_by(by) => format!(r#","allowed_by":"{by}""#),
+        Some(_) => return None,
+        None => String::new(),
+    };
     let (outcome, code) = match entry.outcome {
         AuditOutcome::Allowed => ("allowed", String::new()),
         AuditOutcome::Done => ("done", String::new()),
@@ -589,7 +633,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{address}{allowed_by},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -643,6 +687,17 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         Some(_) => return None,
         None => None,
     };
+
+    let address = match fields.remove("address") {
+        Some(Value::String(address)) if is_address(&address) => Some(address),
+        Some(_) => return None,
+        None => None,
+    };
+    let allowed_by = match fields.remove("allowed_by") {
+        Some(Value::String(by)) if is_allowed_by(&by) => Some(by),
+        Some(_) => return None,
+        None => None,
+    };
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -663,6 +718,8 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         pane,
         profile,
         key,
+        address,
+        allowed_by,
         outcome,
     })
 }
@@ -674,6 +731,19 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// What `allowed_by` may be: the word for a permission for a pane, or the id
+/// of a rule.
+fn is_allowed_by(by: &str) -> bool {
+    by == "pane" || is_profile_id(by)
+}
+
+/// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes
+/// without a control character, so that it stays on its line.
+fn is_address(address: &str) -> bool {
+    (1..=MAX_ADDRESS_BYTES).contains(&address.len())
+        && address.chars().all(|character| !character.is_control())
 }
 
 /// The text of a JSON value if it has the form of a fixed word.

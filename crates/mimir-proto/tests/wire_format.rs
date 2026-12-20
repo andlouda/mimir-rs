@@ -631,6 +631,9 @@ fn a_request_says_which_pane_it_touches() {
             pane,
             scope: ReadScope::Screen,
         },
+        // Whoever lets requests in from outside refuses it for an isolated
+        // pane: its directory and its remote are not for a client either.
+        Request::PaneRemote { pane },
     ];
     for request in touching {
         assert_eq!(request.pane(), Some(pane), "{request:?}");
@@ -1260,4 +1263,32 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "{name} is taken in a call"
         );
     }
+}
+
+#[test]
+fn the_question_about_the_remote_of_a_pane_and_its_answer() {
+    let asked = Request::PaneRemote { pane: PaneId(3) };
+    assert_eq!(as_json(&asked), json!({"type": "pane_remote", "pane": 3}));
+    assert_eq!(request(json!({"type": "pane_remote", "pane": 3})), asked);
+    for more in ["known", "directory", "remote"] {
+        let mut with_more = json!({"type": "pane_remote", "pane": 3});
+        with_more[more] = json!("x");
+        assert!(
+            serde_json::from_value::<Request>(with_more).is_err(),
+            "{more}"
+        );
+    }
+
+    let found = Response::PaneRemote {
+        remote: Some("https://example.org/a/b".to_owned()),
+    };
+    assert_eq!(
+        as_json(&found),
+        json!({"type": "pane_remote", "remote": "https://example.org/a/b"})
+    );
+    let none = Response::PaneRemote { remote: None };
+    assert_eq!(
+        as_json(&none),
+        json!({"type": "pane_remote", "remote": null})
+    );
 }

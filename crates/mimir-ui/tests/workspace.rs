@@ -6613,6 +6613,8 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             profile: None,
             key: None,
             outcome: mimir_ui::ai_page::LogOutcome::Done,
+            address: None,
+            allowed_by: None,
         }],
         ..Default::default()
     }
@@ -6632,6 +6634,8 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
         profile: Some(profile.to_owned()),
         key: None,
         outcome: LogOutcome::Done,
+        address: None,
+        allowed_by: None,
     };
     // The log holds ids: one of a profile that is there, one of a profile
     // that was deleted since.

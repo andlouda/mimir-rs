@@ -239,6 +239,36 @@ impl NamedKey {
     }
 }
 
+/// What kind of reference `Tool::OpenReference` opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceKind {
+    /// A merge request (GitLab).
+    MergeRequest,
+    /// A pull request (GitHub).
+    PullRequest,
+    /// An issue (both).
+    Issue,
+}
+
+impl ReferenceKind {
+    /// The kinds, in the order of the variants.
+    pub const ALL: [ReferenceKind; 3] = [
+        ReferenceKind::MergeRequest,
+        ReferenceKind::PullRequest,
+        ReferenceKind::Issue,
+    ];
+
+    /// The kind as it stands on the wire.
+    pub fn word(self) -> &'static str {
+        match self {
+            ReferenceKind::MergeRequest => "merge_request",
+            ReferenceKind::PullRequest => "pull_request",
+            ReferenceKind::Issue => "issue",
+        }
+    }
+}
+
 /// A tool call. `Tool::level` is the one place that says which level each
 /// tool needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,12 +323,25 @@ pub enum Tool {
     /// pane's program, encoded for the mode its terminal is in. For
     /// dialogs that are chosen with arrow keys.
     SendKey { pane: u64, key: NamedKey },
+    /// Opens a merge request, pull request or issue in the user's browser.
+    /// The client names the pane, the kind and the number; the address is
+    /// made by Mimir from the Git remote of the directory the pane works
+    /// in, so the client cannot put anything of its own into it.
+    OpenReference {
+        pane: u64,
+        kind: ReferenceKind,
+        number: u64,
+    },
+    /// Opens a written-out address in the user's browser. Without a
+    /// question only if its host is known; otherwise the user is asked,
+    /// with the whole address.
+    OpenLink { url: String },
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 17] = [
+    pub const NAMES: [&'static str; 19] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -316,6 +359,8 @@ impl Tool {
         "end_host_session",
         "read_agent",
         "send_key",
+        "open_reference",
+        "open_link",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -338,6 +383,8 @@ impl Tool {
             Tool::EndHostSession { .. } => "end_host_session",
             Tool::ReadAgent { .. } => "read_agent",
             Tool::SendKey { .. } => "send_key",
+            Tool::OpenReference { .. } => "open_reference",
+            Tool::OpenLink { .. } => "open_link",
         }
     }
 
@@ -353,6 +400,11 @@ impl Tool {
     ///
     /// `ReadAgent` needs what `ReadPane` needs: which agent runs in a pane
     /// and where it works is told to whoever may read the pane.
+    ///
+    /// `OpenReference` and `OpenLink` need `Level::Navigate`. That an
+    /// address can carry data out is not met by a higher level but by the
+    /// rules of the gate: the address of a reference is made by Mimir, and
+    /// a link to a host that is not known is confirmed by the user.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -364,7 +416,9 @@ impl Tool {
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
             | Tool::RestorePane { .. }
-            | Tool::ZoomPane { .. } => Level::Navigate,
+            | Tool::ZoomPane { .. }
+            | Tool::OpenReference { .. }
+            | Tool::OpenLink { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -386,7 +440,8 @@ impl Tool {
             | Tool::ConnectProfile { .. }
             | Tool::ListHostSessions { .. }
             | Tool::OpenHostSession { .. }
-            | Tool::EndHostSession { .. } => None,
+            | Tool::EndHostSession { .. }
+            | Tool::OpenLink { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -397,7 +452,8 @@ impl Tool {
             | Tool::SendEnter { pane }
             | Tool::ClosePane { pane }
             | Tool::ReadAgent { pane }
-            | Tool::SendKey { pane, .. } => Some(*pane),
+            | Tool::SendKey { pane, .. }
+            | Tool::OpenReference { pane, .. } => Some(*pane),
         }
     }
 }

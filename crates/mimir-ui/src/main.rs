@@ -217,6 +217,15 @@ fn main() -> ExitCode {
         Err(reason) => (None, reason),
     };
 
+    // The approval rules are entries in the same store as the profiles. If
+    // it cannot be opened, nothing is allowed for good in this run: every
+    // call asks.
+    if let (Some(access), Some(directory)) = (&access, &data_directory) {
+        if let Ok(store) = mimir_core::store::Store::open(directory) {
+            access.gate.use_store(Arc::new(store), directory.clone());
+        }
+    }
+
     let access_at_the_end = access.clone();
 
     // Test mode: a socket on which a test drives the program.
@@ -832,6 +841,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     });
                                 }
                                 AiPageEvent::DisconnectRequested => access.disconnect_all(),
+                                // A rule the user removed holds no longer
+                                // from the next call on.
+                                AiPageEvent::RuleRemoved(id) => {
+                                    access.gate.remove_rule(id);
+                                }
                                 // The page was opened and may show what
                                 // is old: it is told what is true below.
                                 // The other three are the window's own.

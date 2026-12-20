@@ -72,7 +72,8 @@ impl Request {
             | Request::Paste { pane, .. }
             | Request::Resize { pane, .. }
             | Request::ReadPane { pane, .. }
-            | Request::Agent { pane, .. } => Some(*pane),
+            | Request::Agent { pane, .. }
+            | Request::PaneRemote { pane } => Some(*pane),
             Request::OpenPane { .. }
             | Request::Agents {}
             | Request::ListSessions {}
@@ -464,6 +465,12 @@ pub enum Request {
     /// Which panes have an agent, and what each of them does right now.
     /// Without what the agents said.
     Agents {},
+    /// The Git remote `origin` of the directory a pane works in: the
+    /// agent's directory if one runs there, else the first process's. It is
+    /// asked of the pane's host with a fixed command; a host without Git,
+    /// a directory outside a repository and a repository without that
+    /// remote have no answer.
+    PaneRemote { pane: PaneId },
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
@@ -626,6 +633,13 @@ pub enum Response {
     },
     /// The session of the pane's agent is as the asker knows it.
     AgentUnchanged,
+    /// The answer to `Request::PaneRemote`: the remote as an address on
+    /// the web without a user or a password in it (`https://host/a/b`), or
+    /// nothing if it is not known or not of a form Mimir reads. It comes
+    /// from a host: data.
+    PaneRemote {
+        remote: Option<String>,
+    },
     /// The panes in which an agent Mimir knows runs, in the order of their
     /// numbers. A pane without one is not in the list.
     Agents {

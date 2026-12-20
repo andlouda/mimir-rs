@@ -61,6 +61,8 @@ fn done(time: u64) -> AuditEntry {
         profile: None,
         key: None,
         outcome: AuditOutcome::Done,
+        address: None,
+        allowed_by: None,
     }
 }
 
@@ -97,6 +99,8 @@ fn read_done(time: u64) -> ReadEntry {
         profile: None,
         key: None,
         outcome: ReadOutcome::Done,
+        address: None,
+        allowed_by: None,
     }
 }
 
@@ -251,6 +255,8 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         profile: None,
         key: None,
         outcome: AuditOutcome::Refused(RefusalCode::Disabled),
+        address: None,
+        allowed_by: None,
     };
 
     setup.log.record(&hello).unwrap();
@@ -277,6 +283,8 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         profile: None,
         key: None,
         outcome: AuditOutcome::Allowed,
+        address: None,
+        allowed_by: None,
     };
     let without_both = AuditEntry {
         role: "test",
@@ -407,6 +415,8 @@ fn what_is_read_back_is_what_was_written() {
         profile: None,
         key: None,
         outcome: AuditOutcome::Allowed,
+        address: None,
+        allowed_by: None,
     };
     let refused = AuditEntry {
         time: u64::MAX,
@@ -418,6 +428,8 @@ fn what_is_read_back_is_what_was_written() {
         profile: None,
         key: None,
         outcome: AuditOutcome::Refused(RefusalCode::Isolated),
+        address: None,
+        allowed_by: None,
     };
     let hello = AuditEntry {
         time: START,
@@ -429,6 +441,8 @@ fn what_is_read_back_is_what_was_written() {
         profile: None,
         key: None,
         outcome: AuditOutcome::Done,
+        address: None,
+        allowed_by: None,
     };
 
     for entry in [&allowed, &refused, &hello] {
@@ -449,6 +463,8 @@ fn what_is_read_back_is_what_was_written() {
                     profile: None,
                     key: None,
                     outcome: ReadOutcome::Allowed,
+                    address: None,
+                    allowed_by: None,
                 },
                 ReadEntry {
                     time: u64::MAX,
@@ -460,6 +476,8 @@ fn what_is_read_back_is_what_was_written() {
                     profile: None,
                     key: None,
                     outcome: ReadOutcome::Refused("isolated".to_owned()),
+                    address: None,
+                    allowed_by: None,
                 },
                 ReadEntry {
                     time: START,
@@ -471,6 +489,8 @@ fn what_is_read_back_is_what_was_written() {
                     profile: None,
                     key: None,
                     outcome: ReadOutcome::Done,
+                    address: None,
+                    allowed_by: None,
                 },
             ],
             damaged: 0,
@@ -1815,6 +1835,19 @@ fn key_sent(time: u64, key: &'static str) -> AuditEntry {
     }
 }
 
+// The address of a call that opens one.
+
+/// A call that opened an address.
+fn opened(time: u64, address: &str) -> AuditEntry {
+    AuditEntry {
+        tool: "open_link",
+        level: Some(2),
+        pane: None,
+        address: Some(address.to_owned()),
+        ..done(time)
+    }
+}
+
 #[test]
 fn a_key_is_written_with_its_name_beside_the_tool_and_the_pane_and_read_back() {
     let setup = setup();
@@ -1871,6 +1904,79 @@ fn every_key_of_the_list_is_taken_and_nothing_else_is_written_as_a_key() {
 }
 
 #[test]
+fn an_opened_address_is_written_in_its_place_in_the_line_and_read_back() {
+    let setup = setup();
+
+    setup
+        .log
+        .record(&opened(START, "https://example.org/a?b=1&c=\"2\"#d"))
+        .unwrap();
+    setup.log.record(&done(START + 1)).unwrap();
+
+    let written = text(&setup.root.join(CURRENT));
+    let first = written.lines().next().unwrap();
+    assert_eq!(
+        first,
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\"tool\":\"open_link\",\
+             \"level\":2,\"address\":\"https://example.org/a?b=1&c=\\\"2\\\"#d\",\"outcome\":\"done\"}}"
+        )
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(
+        recent.entries[0].address.as_deref(),
+        Some("https://example.org/a?b=1&c=\"2\"#d")
+    );
+    // An entry without one has none when it is read.
+    assert_eq!(recent.entries[1].address, None);
+}
+
+#[test]
+fn the_address_of_a_refused_call_is_written_too() {
+    let setup = setup();
+    let refused = AuditEntry {
+        outcome: AuditOutcome::Refused(RefusalCode::NotConfirmed),
+        ..opened(START, "https://example.org/secret-path")
+    };
+
+    setup.log.record(&refused).unwrap();
+
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(
+        recent.entries[0].address.as_deref(),
+        Some("https://example.org/secret-path")
+    );
+    assert_eq!(
+        recent.entries[0].outcome,
+        ReadOutcome::Refused("not_confirmed".to_owned())
+    );
+}
+
+#[test]
+fn what_is_no_line_of_text_is_not_written_as_an_address() {
+    // The field is a place for one line of the address and for nothing
+    // that could start a second one.
+    let too_long = format!("https://example.org/{}", "a".repeat(2048));
+    for no_address in [
+        "",
+        "https://example.org/a\nb",
+        "https://example.org/a\rb",
+        "https://example.org/a\u{1b}[31mb",
+        "https://example.org/a\u{0}b",
+        too_long.as_str(),
+    ] {
+        let setup = setup();
+        assert!(
+            setup.log.record(&opened(START, no_address)).is_err(),
+            "{no_address:?}"
+        );
+        let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
+        assert_eq!(written, "", "{no_address:?}");
+    }
+}
+
+#[test]
 fn a_line_whose_key_is_none_of_the_list_is_damaged() {
     let setup = setup();
     setup.log.record(&key_sent(START, "left")).unwrap();
@@ -1889,4 +1995,66 @@ fn a_line_whose_key_is_none_of_the_list_is_damaged() {
     let bad = good.replace("\"key\":\"left\"", "\"key\":7");
     std::fs::write(&file, format!("{good}{bad}")).unwrap();
     assert_eq!(setup.log.recent(10).unwrap().damaged, 1);
+}
+
+#[test]
+fn the_longest_address_a_link_may_have_still_fits_in_a_line() {
+    let setup = setup();
+    let longest = format!(
+        "https://example.org/{}",
+        "a".repeat(2048 - "https://example.org/".len())
+    );
+    assert_eq!(longest.len(), 2048);
+
+    setup.log.record(&opened(START, &longest)).unwrap();
+
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(recent.entries[0].address.as_deref(), Some(longest.as_str()));
+}
+
+#[test]
+fn an_address_whose_escapes_would_make_the_line_too_long_is_not_written() {
+    // Quotation marks are doubled in a line. 2048 of them do not fit in one
+    // line of 4 KiB with the rest of the entry: then nothing is written,
+    // and the call is refused by whoever asked.
+    let setup = setup();
+    let quotes = format!(
+        "https://e.org/{}",
+        "\"".repeat(2048 - "https://e.org/".len())
+    );
+
+    assert!(setup.log.record(&opened(START, &quotes)).is_err());
+    assert_eq!(
+        std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default(),
+        ""
+    );
+}
+
+#[test]
+fn a_line_whose_address_is_no_line_of_text_is_damaged() {
+    let setup = setup();
+    setup
+        .log
+        .record(&opened(START, "https://example.org/a"))
+        .unwrap();
+    let file = setup.root.join(CURRENT);
+    let good = text(&file);
+    let bad_ones = [
+        good.replace("\"https://example.org/a\"", "\"https://example.org/a\\nb\""),
+        good.replace("\"https://example.org/a\"", "\"\""),
+        good.replace("\"https://example.org/a\"", "7"),
+        good.replace("\"https://example.org/a\"", "null"),
+        good.replace(
+            "\"https://example.org/a\"",
+            &format!("\"{}\"", "a".repeat(2049)),
+        ),
+    ];
+
+    for bad in bad_ones {
+        std::fs::write(&file, format!("{good}{bad}")).unwrap();
+        let recent = setup.log.recent(10).unwrap();
+        assert_eq!(recent.entries.len(), 1, "{bad}");
+        assert_eq!(recent.damaged, 1, "{bad}");
+    }
 }

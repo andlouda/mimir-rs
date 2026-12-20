@@ -102,6 +102,47 @@ pub(crate) async fn report(host: &dyn Host, root: Root, known: Option<AgentStamp
     }
 }
 
+/// How long the whole question for the remote of a pane may take, over
+/// every process and Git. A host that does not answer in that time makes
+/// nothing known.
+const REMOTE_PATIENCE: Duration = Duration::from_secs(8);
+
+/// Answers [`mimir_proto::Request::PaneRemote`] for a pane whose first
+/// process is `root`: the Git remote `origin` of the directory the pane
+/// works in, as an address on the web without a user or a password. No
+/// answer (no host that tells, no Git, no repository, no remote, a remote
+/// of a form that is not read, a host that is too slow) is
+/// `remote: None`, never a failure.
+pub(crate) async fn remote(host: &dyn Host, root: Root) -> Response {
+    let told = timeout(REMOTE_PATIENCE, remote_of(host, root))
+        .await
+        .ok()
+        .flatten();
+    // What the host printed may hold a user and a password. Only the
+    // address without them leaves here.
+    let remote = told
+        .and_then(|text| crate::forge::parse_remote(&text))
+        .map(|remote| remote.canonical());
+    Response::PaneRemote { remote }
+}
+
+/// The remote as the host printed it. The directory is where the agent of
+/// the pane works if one runs there, else where the first process works.
+async fn remote_of(host: &dyn Host, root: Root) -> Option<String> {
+    let first = first_of(host, root).await.ok().flatten()?;
+    let agent_directory = async {
+        let listing = host.processes().await.ok()?;
+        let agent = find_agent(&parse_ps(&listing), first)?;
+        host.working_directory(agent.pid).await.ok().flatten()
+    }
+    .await;
+    let directory = match agent_directory {
+        Some(directory) => directory,
+        None => host.working_directory(first).await.ok().flatten()?,
+    };
+    host.remote_origin(&directory).await.ok().flatten()
+}
+
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
 /// asked about its panes, the hosts side by side, and the agents that were
 /// found come back in no order.

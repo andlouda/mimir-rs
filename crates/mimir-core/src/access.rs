@@ -24,6 +24,45 @@
 //!    that was isolated while it was read, nor which agent runs in it.
 //! 8. A second audit entry says what became of the call.
 //!
+//! # Permissions that stay
+//!
+//! A call of level 4 is confirmed by the user. The question has up to four
+//! answers ([`Verdict`]): once, for this pane (this tool in this pane, in
+//! memory only, until the pane is closed or the gate ends), always (a
+//! stored [`Rule`] for this tool in every pane that is not isolated) and
+//! no. Which are offered ([`Offer`]) is decided in one place,
+//! [`offer_for`], next to the levels: a tool that reaches another machine
+//! (`connect_profile`, `open_host_session`, `end_host_session`) offers
+//! once and no, and no rule or pane permission ever applies to it, whatever
+//! a file says. The order of the gate: level; isolated pane (no rule
+//! reaches one); a rule or a pane permission that covers the call lets it
+//! through without a question, and the audit entry says by which; else the
+//! user is asked. No answer is no. Rules are entries in the store
+//! ([`RULE_KIND`]); no tool reads, adds or removes a rule or a permission.
+//!
+//! # Tools that open an address
+//!
+//! `Tool::OpenReference` and `Tool::OpenLink` (level 2) hand an address to
+//! the browser of the user, which is logged in; an address can carry data
+//! out. So, between steps 4 and 5:
+//!
+//! - at most [`MAX_OPENED_PER_MINUTE`] calls a minute for each client
+//!   (and [`MAX_OPENED_ALL_CLIENTS_PER_MINUTE`] for all together, so that
+//!   a client that renames itself gains nothing); the next is refused
+//!   (`RefusalCode::Busy`);
+//! - a reference is made by the gate from the Git remote of the directory
+//!   of the pane, which the executor asks the host for
+//!   ([`Executor::remotes`]); the client names no address. A link has to
+//!   pass `mimir_term::links::is_web_link`, else it is refused before
+//!   anybody is asked;
+//! - a link to a host that is not known is confirmed by the user (once,
+//!   always for this host, or no). A host is known if a rule allows it or
+//!   it is the host of the remote of a pane that is not isolated;
+//! - the audit entries of the call carry the address.
+//!
+//! The executor is only ever handed `Tool::OpenLink`, with an address that
+//! passed all of this.
+//!
 //! # Isolated panes
 //!
 //! A client learns that isolated panes exist, from the count in the answer
@@ -43,7 +82,7 @@
 //! the text of a call, the content of a pane or where an agent works, and
 //! neither do the `Debug` forms of [`Confirmation`] and [`Carried`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -54,10 +93,14 @@ use mimir_proto::control::{
     AgentInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool,
     MAX_AGENT_DIRECTORY, PROTOCOL,
 };
+use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
+use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
 use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
+use crate::forge;
 use crate::host_sessions;
+use crate::store::Store;
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -65,6 +108,22 @@ pub const MAX_TEXT: usize = 64 << 10;
 /// How long the user gets to answer the question before a call of
 /// `Level::Run`. No answer in that time is a no.
 pub const CONFIRM_PATIENCE: Duration = Duration::from_secs(120);
+
+/// The most addresses one client has opened (or tried to) in a minute.
+pub const MAX_OPENED_PER_MINUTE: usize = 5;
+/// The most addresses all clients together have opened in a minute. A
+/// client that gives itself a new name for every connection is held by
+/// this.
+pub const MAX_OPENED_ALL_CLIENTS_PER_MINUTE: usize = 15;
+/// How long the gate counts opened addresses back.
+const OPEN_WINDOW_MS: u64 = 60_000;
+/// How long the executor gets to ask the hosts for the remotes of panes.
+pub const REMOTES_PATIENCE: Duration = Duration::from_secs(10);
+/// What the audit entry says of a call that a permission for the pane let
+/// through. A rule is named by its id.
+pub const PANE_PERMISSION: &str = "pane";
+/// The kind of the entries that hold the approval rules in the store.
+pub const RULE_KIND: &str = "approval_rule";
 
 /// The most characters that are kept of the name a client gives itself.
 const MAX_NAME: usize = 64;
@@ -94,7 +153,156 @@ const WRONG_PROTOCOL: &str = "The client speaks another version of the control i
 const WRONG_ROLE: &str = "The role is not one of mcp, built_in, voice and test.";
 const EMPTY_TEXT: &str = "The text is empty.";
 const LONG_TEXT: &str = "The text is longer than 64 KiB.";
+const BAD_NUMBER: &str = "A reference number is a whole number from 1 to 999999999.";
+const NOT_A_LINK: &str = "Only an address in the plain form is opened: http or https, a host in \
+     ASCII, no blanks or control characters, at most 2048 bytes.";
+const NO_REMOTE: &str = "Mimir found no Git remote for the directory this pane works in.";
+const UNKNOWN_FORGE: &str =
+    "The Git remote of this pane is not on github.com or on a host with the \
+     label gitlab; Mimir does not know how addresses look there.";
+const NO_SUCH_KIND: &str = "The forge of this pane's remote has no such kind of reference: GitLab \
+     has merge requests and issues, GitHub pull requests and issues.";
+const UNREADABLE_REMOTE: &str = "The Git remote of this pane is not of a form Mimir reads.";
+const TOO_MANY_OPENED: &str = "At most five addresses a minute are opened for a client; try again \
+     later.";
 const SIDE_WITHOUT_PANE: &str = "A side needs the pane to open beside.";
+
+/// What the user answers to a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// This call only.
+    Once,
+    /// This tool in this pane, until the pane is closed. Not stored.
+    ForPane,
+    /// A rule: this tool in every pane that is not isolated, or, for a
+    /// link, this host. Stored.
+    Always,
+    /// Nothing. Also what no answer is.
+    Refuse,
+}
+
+/// Which answers a question offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    /// Once and no: a tool that reaches another machine.
+    Once,
+    /// Once, always for this host, and no: a link to a host not known.
+    Host,
+    /// Once, for this pane, always for this tool, and no.
+    Tool,
+}
+
+impl Offer {
+    /// Whether an answer is one this question offers. "No" always is.
+    pub fn offers(self, verdict: Verdict) -> bool {
+        match (self, verdict) {
+            (_, Verdict::Once | Verdict::Refuse) => true,
+            (Offer::Once, _) => false,
+            (Offer::Host, Verdict::Always) => true,
+            (Offer::Host, Verdict::ForPane) => false,
+            (Offer::Tool, _) => true,
+        }
+    }
+}
+
+/// Which answers the question before this call offers. The one place that
+/// says which tools never get more than once and no.
+pub fn offer_for(tool: &Tool) -> Offer {
+    if reaches_machine(tool) || is_enter(tool) {
+        Offer::Once
+    } else if matches!(tool, Tool::OpenLink { .. }) {
+        Offer::Host
+    } else {
+        Offer::Tool
+    }
+}
+
+/// Whether a tool triggers what stands in the input of a pane: Enter, or
+/// text that holds a line break or a control character (`write_text` of
+/// level `Run`). Such a call is asked once, every time, and nothing
+/// lasting covers it.
+pub fn is_enter(tool: &Tool) -> bool {
+    matches!(tool, Tool::SendEnter { .. })
+        || (matches!(tool, Tool::WriteText { .. }) && tool.level() == Level::Run)
+}
+
+/// Whether a tool reaches another machine.
+pub fn reaches_machine(tool: &Tool) -> bool {
+    matches!(
+        tool,
+        Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } | Tool::EndHostSession { .. }
+    )
+}
+
+/// What a rule allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Allows {
+    /// This tool, by its name, in every pane that is not isolated.
+    Tool(String),
+    /// Links to this host (lower case, with `:port` if it has one).
+    Host(String),
+}
+
+/// An approval rule as it is kept: the id of its entry and what it allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub id: String,
+    pub allows: Allows,
+}
+
+/// What an entry of kind [`RULE_KIND`] holds: exactly one of the two. No
+/// secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleValue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+}
+
+impl RuleValue {
+    fn of(allows: &Allows) -> Self {
+        match allows {
+            Allows::Tool(name) => Self {
+                tool: Some(name.clone()),
+                host: None,
+            },
+            Allows::Host(host) => Self {
+                tool: None,
+                host: Some(host.clone()),
+            },
+        }
+    }
+
+    /// What it allows, if it is a rule that can be: one thing, a tool that
+    /// asks and may be allowed for good, or a host in the form of one.
+    fn allows(&self) -> Option<Allows> {
+        match (&self.tool, &self.host) {
+            (Some(name), None) if is_ruleable(name) => Some(Allows::Tool(name.clone())),
+            (None, Some(host)) if is_open_host(host) => Some(Allows::Host(host.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a tool of this name may be allowed by a rule: a tool there is,
+/// that is neither one that reaches another machine, nor one that triggers
+/// the input of a pane (Enter, text with a control character), nor one that
+/// never asks about a tool (the links have their own rule, by host).
+fn is_ruleable(name: &str) -> bool {
+    Tool::NAMES.contains(&name)
+        && !matches!(
+            name,
+            "connect_profile"
+                | "open_host_session"
+                | "end_host_session"
+                | "open_link"
+                | "open_reference"
+                | "send_enter"
+                | "write_text"
+        )
+}
 
 /// A future of the gate or of what it asks.
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -304,6 +512,28 @@ pub trait Executor: Send + Sync + 'static {
     /// question has to go from the window with it: a yes that comes later
     /// carries nothing out.
     fn confirm(&self, question: Confirmation) -> Reply<'_, bool>;
+
+    /// The same question with the answers `offer` says. The default knows
+    /// no more than yes and no: a yes is "once".
+    fn confirm_offer(&self, question: Confirmation, _offer: Offer) -> Reply<'_, Verdict> {
+        Box::pin(async move {
+            if self.confirm(question).await {
+                Verdict::Once
+            } else {
+                Verdict::Refuse
+            }
+        })
+    }
+
+    /// The Git remote `origin` of the directory each of these panes works
+    /// in, as an address on the web without a user or a password
+    /// (`mimir_proto::Response::PaneRemote`), for the panes whose remote
+    /// is known. The hosts are asked side by side; a pane whose host does
+    /// not answer is left out. The gate never names an isolated pane. The
+    /// default knows none.
+    fn remotes(&self, _panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
+        Box::pin(async { Vec::new() })
+    }
 }
 
 /// What the window can change at any moment.
@@ -311,6 +541,14 @@ struct State {
     settings: AccessSettings,
     isolated: BTreeSet<u64>,
     patience: Duration,
+    remotes_patience: Duration,
+    /// Where the rules are kept, and where that is.
+    hosts: Option<(Arc<Store>, std::path::PathBuf)>,
+    /// What the user allowed for a pane: this tool in this pane.
+    pane_allowed: BTreeSet<(u64, &'static str)>,
+    /// When each client had an address opened, within the last minute.
+    opened: HashMap<(&'static str, String), VecDeque<u64>>,
+    opened_all: VecDeque<u64>,
 }
 
 /// Decides about every call of every client. See the description of this
@@ -351,6 +589,11 @@ impl Gate {
                 settings: AccessSettings::default(),
                 isolated: BTreeSet::new(),
                 patience: CONFIRM_PATIENCE,
+                remotes_patience: REMOTES_PATIENCE,
+                hosts: None,
+                pane_allowed: BTreeSet::new(),
+                opened: HashMap::new(),
+                opened_all: VecDeque::new(),
             }),
         }
     }
@@ -374,6 +617,8 @@ impl Gate {
     pub fn set_isolated(&self, pane: u64, isolated: bool) {
         let mut state = self.state();
         if isolated {
+            // Nothing that was allowed for it stays.
+            state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
             state.isolated.insert(pane);
         } else {
             state.isolated.remove(&pane);
@@ -386,7 +631,9 @@ impl Gate {
 
     /// A pane was closed: nothing about it is kept.
     pub fn forget_pane(&self, pane: u64) {
-        self.state().isolated.remove(&pane);
+        let mut state = self.state();
+        state.isolated.remove(&pane);
+        state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
     }
 
     /// How long the user gets to answer a question; `CONFIRM_PATIENCE`
@@ -399,6 +646,106 @@ impl Gate {
     /// Tests set it so that they need not wait.
     pub fn set_confirm_patience(&self, patience: Duration) {
         self.state().patience = patience;
+    }
+
+    /// Gives the gate the store the allowed hosts are kept in, and says
+    /// where on disk they are (for the page that shows it). Without a
+    /// store no host is allowed and "always" cannot be kept.
+    pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
+        self.state().hosts = Some((store, directory));
+    }
+
+    /// Where the rules are kept on disk, if they are kept.
+    pub fn rules_place(&self) -> Option<std::path::PathBuf> {
+        self.state()
+            .hosts
+            .as_ref()
+            .map(|(_, directory)| directory.join(RULE_KIND))
+    }
+
+    /// The rules, sorted. Read from the disk every time, so that a rule
+    /// that was removed holds no longer at once. An entry that is no rule
+    /// that can be (nonsense, a tool that may not be allowed for good, a
+    /// host not in the form of one) is left out and allows nothing.
+    pub fn rules(&self) -> Vec<Rule> {
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return Vec::new();
+        };
+        let Ok(listing) = store.list::<RuleValue>(RULE_KIND) else {
+            return Vec::new();
+        };
+        let mut rules: Vec<Rule> = listing
+            .live()
+            .filter_map(|entry| {
+                let allows = entry.value.as_ref()?.allows()?;
+                Some(Rule {
+                    id: entry.id.clone(),
+                    allows,
+                })
+            })
+            .collect();
+        rules.sort_by(|a, b| {
+            let key = |rule: &Rule| match &rule.allows {
+                Allows::Tool(name) => (0, name.clone(), rule.id.clone()),
+                Allows::Host(host) => (1, host.clone(), rule.id.clone()),
+            };
+            key(a).cmp(&key(b))
+        });
+        rules
+    }
+
+    /// The allowed hosts: the rules that allow a host.
+    pub fn open_hosts(&self) -> Vec<Rule> {
+        self.rules()
+            .into_iter()
+            .filter(|rule| matches!(rule.allows, Allows::Host(_)))
+            .collect()
+    }
+
+    /// Adds a rule as an entry of its own. `true` if it holds afterwards.
+    /// A host is written in lower case here, whatever the caller wrote.
+    /// Only the window calls this, and the gate after the user's answer
+    /// "always": there is no tool for it, and there must never be one.
+    pub fn add_rule(&self, allows: &Allows) -> bool {
+        let allows = match allows {
+            Allows::Host(host) => Allows::Host(host.to_ascii_lowercase()),
+            other => other.clone(),
+        };
+        let value = RuleValue::of(&allows);
+        if value.allows().as_ref() != Some(&allows) {
+            return false;
+        }
+        if self.rules().iter().any(|rule| rule.allows == allows) {
+            return true;
+        }
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return false;
+        };
+        let Ok(id) = Store::new_id() else {
+            return false;
+        };
+        store.put(RULE_KIND, &id, &value).is_ok()
+    }
+
+    /// Allows links to a host for good: [`Gate::add_rule`].
+    pub fn allow_open_host(&self, host: &str) -> bool {
+        self.add_rule(&Allows::Host(host.to_owned()))
+    }
+
+    /// Removes a rule by the id of its entry; the entry stays as a mark that
+    /// it was deleted. Takes effect at once. `true` if a rule was removed.
+    /// Only the window calls this.
+    pub fn remove_rule(&self, id: &str) -> bool {
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return false;
+        };
+        store.delete(RULE_KIND, id).unwrap_or(false)
+    }
+
+    /// Gives the hosts this long to say their remotes; tests set it so that
+    /// they need not wait.
+    pub fn set_remotes_patience(&self, patience: Duration) {
+        self.state().remotes_patience = patience;
     }
 
     /// The guide every client gets in `Welcome`. It belongs to this version
@@ -429,6 +776,8 @@ impl Gate {
             pane: record.pane,
             profile: record.profile.clone(),
             key: record.key,
+            address: record.address.clone(),
+            allowed_by: record.allowed_by.clone(),
             outcome,
         }
     }
@@ -446,7 +795,7 @@ impl Gate {
         id: u64,
         tool: Tool,
     ) -> Result<ServerMessage, Refusal> {
-        let record = Record::of(client, &tool);
+        let mut record = Record::of(client, &tool);
 
         // Steps 1 to 4.
         let checked = self.check(&tool).await.and_then(|()| valid(&tool));
@@ -454,6 +803,35 @@ impl Gate {
             self.note(&record, AuditOutcome::Refused(refusal.code));
             return Err(refusal);
         }
+
+        // Step 4b: an address is made and judged before anything is
+        // recorded as allowed or asked.
+        let opening = if opens_address(&tool) {
+            match self.count_opening(&record.client) {
+                Ok(()) => self.plan_opening(&tool).await,
+                Err(refusal) => Err(refusal),
+            }
+        } else {
+            Ok(None)
+        };
+        let opening = match opening {
+            Ok(opening) => opening,
+            Err(refusal) => {
+                self.note(&record, AuditOutcome::Refused(refusal.code));
+                return Err(refusal);
+            }
+        };
+        if let Some(opening) = &opening {
+            record.address = Some(opening.url.clone());
+        }
+        // A rule or a permission for the pane that lets the call through
+        // without a question is named in its entries.
+        let permission = self.permission_for(&tool);
+        record.allowed_by = permission.clone().or_else(|| {
+            opening
+                .as_ref()
+                .and_then(|opening| opening.allowed_by.clone())
+        });
 
         // Step 5. Nothing is asked of the user and nothing is carried out
         // without this entry.
@@ -465,7 +843,9 @@ impl Gate {
         }
 
         // Steps 6 and 7.
-        let outcome = self.perform(&record.client, id, tool).await;
+        let outcome = self
+            .perform(&record.client, id, tool, opening, permission.is_some())
+            .await;
 
         // Step 8.
         let became = match &outcome {
@@ -513,21 +893,56 @@ impl Gate {
         client: &ClientInfo,
         id: u64,
         tool: Tool,
+        opening: Option<Opening>,
+        covered: bool,
     ) -> Result<ServerMessage, Refusal> {
-        if tool.level() == Level::Run {
+        let asks_for_host = opening.as_ref().is_some_and(|opening| opening.ask);
+        if (tool.level() == Level::Run && !covered) || asks_for_host {
+            let offer = offer_for(&tool);
             let question = Confirmation {
                 client: client.clone(),
                 tool: tool.clone(),
             };
             let patience = self.confirm_patience();
-            let answer = timeout(patience, self.executor.confirm(question)).await;
-            if !matches!(answer, Ok(true)) {
+            let verdict = timeout(patience, self.executor.confirm_offer(question, offer))
+                .await
+                .unwrap_or(Verdict::Refuse);
+            // An answer the question did not offer is no.
+            let verdict = if offer.offers(verdict) {
+                verdict
+            } else {
+                Verdict::Refuse
+            };
+            if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
             // While the question stood the user may have switched access or
             // the level off, isolated the pane or closed it.
-            self.check(&tool).await?;
+            match (verdict, tool.pane(), &opening) {
+                (Verdict::ForPane, Some(pane), _) => {
+                    self.state().pane_allowed.insert((pane, tool.name()));
+                }
+                // If it cannot be kept the call is still carried out, as
+                // the user said yes; the page shows what is kept.
+                (Verdict::Always, _, Some(opening)) if asks_for_host => {
+                    let _ = self.add_rule(&Allows::Host(opening.host.clone()));
+                }
+                (Verdict::Always, _, _) => {
+                    let _ = self.add_rule(&Allows::Tool(tool.name().to_owned()));
+                }
+                _ => {}
+            }
         }
+        // Right before the call is carried out, on every path: access, the
+        // level and the pane are looked at once more. The user may have
+        // switched them off, isolated the pane or closed it while a
+        // question stood or the remotes were looked up.
+        self.check(&tool).await?;
+        let tool = if let Some(opening) = opening {
+            Tool::OpenLink { url: opening.url }
+        } else {
+            tool
+        };
 
         let expected = match &tool {
             Tool::ListPanes {} => return self.list(id).await,
@@ -540,6 +955,8 @@ impl Gate {
             Tool::ReadAgent { pane } => Expected::Agent(*pane),
             Tool::EndHostSession { .. } => Expected::Done,
             Tool::FocusPane { .. }
+            | Tool::OpenReference { .. }
+            | Tool::OpenLink { .. }
             | Tool::MinimizePane { .. }
             | Tool::RestorePane { .. }
             | Tool::ZoomPane { .. }
@@ -621,6 +1038,146 @@ impl Gate {
         }
     }
 
+    /// What lets a call of level 4 through without a question: `"pane"` if
+    /// the user allowed this tool for the pane, or the id of a rule for the
+    /// tool. Never for a tool that reaches another machine. The pane is not
+    /// isolated: step 3 saw to that.
+    fn permission_for(&self, tool: &Tool) -> Option<String> {
+        if tool.level() != Level::Run || reaches_machine(tool) || is_enter(tool) {
+            return None;
+        }
+        if let Some(pane) = tool.pane() {
+            if self.state().pane_allowed.contains(&(pane, tool.name())) {
+                return Some(PANE_PERMISSION.to_owned());
+            }
+        }
+        self.rules()
+            .into_iter()
+            .find(|rule| matches!(&rule.allows, Allows::Tool(name) if name == tool.name()))
+            .map(|rule| rule.id)
+    }
+
+    /// Counts an attempt to open an address for this client. Refused if the
+    /// client or all clients together had enough in the last minute.
+    fn count_opening(&self, client: &ClientInfo) -> Result<(), Refusal> {
+        let now = (self.clock)();
+        let cutoff = now.saturating_sub(OPEN_WINDOW_MS);
+        let mut state = self.state();
+        state.opened_all.retain(|time| *time > cutoff);
+        state.opened.retain(|_, times| {
+            times.retain(|time| *time > cutoff);
+            !times.is_empty()
+        });
+        let key = (client.role.name(), client.name.clone());
+        let mine = state.opened.get(&key).map_or(0, VecDeque::len);
+        if mine >= MAX_OPENED_PER_MINUTE
+            || state.opened_all.len() >= MAX_OPENED_ALL_CLIENTS_PER_MINUTE
+        {
+            return Err(fixed(RefusalCode::Busy, TOO_MANY_OPENED));
+        }
+        state.opened.entry(key).or_default().push_back(now);
+        state.opened_all.push_back(now);
+        Ok(())
+    }
+
+    /// Step 4b: the address of a call that opens one, and whether the user
+    /// has to be asked. `None` for every other tool.
+    async fn plan_opening(&self, tool: &Tool) -> Result<Option<Opening>, Refusal> {
+        match tool {
+            Tool::OpenLink { url } => {
+                // The rule was checked in step 4; the host is read from
+                // what passes it only.
+                let host = forge::address_host(url)
+                    .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
+                // A rule lets it through and is named; the host of a pane's
+                // remote lets it through without a mark.
+                let rule = self
+                    .open_hosts()
+                    .into_iter()
+                    .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
+                    .map(|rule| rule.id);
+                let ask = rule.is_none() && !self.is_known_host(&host).await;
+                Ok(Some(Opening {
+                    url: url.clone(),
+                    host,
+                    ask,
+                    allowed_by: rule,
+                }))
+            }
+            Tool::OpenReference { pane, kind, number } => {
+                let remotes = self.remotes_of(&[*pane]).await;
+                let Some((_, remote)) = remotes.into_iter().find(|(asked, _)| asked == pane) else {
+                    // A pane isolated or closed while its remote was asked
+                    // for is refused like one that is not there, before
+                    // "no remote" can tell the client otherwise.
+                    self.check(tool).await?;
+                    return Err(fixed(RefusalCode::Invalid, NO_REMOTE));
+                };
+                let url = forge::reference_address(&remote, *kind, *number).map_err(|error| {
+                    fixed(
+                        RefusalCode::Invalid,
+                        match error {
+                            forge::ReferenceError::Unreadable => UNREADABLE_REMOTE,
+                            forge::ReferenceError::UnknownForge => UNKNOWN_FORGE,
+                            forge::ReferenceError::NoSuchKind => NO_SUCH_KIND,
+                            forge::ReferenceError::Unusable => BAD_NUMBER,
+                        },
+                    )
+                })?;
+                let host = forge::address_host(&url)
+                    .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
+                // The address was made by Mimir from a remote on the pane's
+                // own directory: no question.
+                Ok(Some(Opening {
+                    url,
+                    host,
+                    ask: false,
+                    allowed_by: None,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether a host (lower case, with `:port` if the address has one) is
+    /// one an address may be opened on without a question: an allowed host,
+    /// or the host of the remote of a pane that is not isolated. A host
+    /// that does not answer makes nothing known.
+    async fn is_known_host(&self, host: &str) -> bool {
+        let Ok(panes) = self.executor.panes().await else {
+            return false;
+        };
+        let open: Vec<u64> = panes
+            .iter()
+            .map(|info| info.pane)
+            .filter(|pane| !self.is_isolated(*pane))
+            .collect();
+        if open.is_empty() {
+            return false;
+        }
+        self.remotes_of(&open).await.iter().any(|(_, remote)| {
+            forge::parse_remote(remote).is_some_and(|remote| remote.host() == host)
+        })
+    }
+
+    /// The remotes of these panes, as far as the hosts say them in time.
+    /// What comes back is held to the panes asked and to panes that are
+    /// not isolated now: one that was isolated while its host was asked
+    /// lends nothing.
+    async fn remotes_of(&self, panes: &[u64]) -> Vec<(u64, String)> {
+        let patience = self.state().remotes_patience;
+        let told = timeout(patience, self.executor.remotes(panes.to_vec()))
+            .await
+            .unwrap_or_default();
+        told.into_iter()
+            .filter(|(pane, remote)| {
+                panes.contains(pane)
+                    && !self.is_isolated(*pane)
+                    && remote.len() <= forge::MAX_REMOTE_BYTES
+            })
+            .collect()
+    }
+
     /// `Tool::ListPanes`: the panes without the isolated ones, and how many
     /// of those there are.
     async fn list(&self, id: u64) -> Result<ServerMessage, Refusal> {
@@ -668,6 +1225,8 @@ impl Service for Gate {
             pane: None,
             profile: None,
             key: None,
+            address: None,
+            allowed_by: None,
             outcome,
         };
         match admitted {
@@ -721,6 +1280,73 @@ struct Record {
     /// The key a `Tool::SendKey` sends. A key is no secret and no content:
     /// the list of keys is closed, so the log names it.
     key: Option<&'static str>,
+    /// The address the call opens or was refused to open.
+    address: Option<String>,
+    /// `"pane"` or the id of the rule that let the call through.
+    allowed_by: Option<String>,
+}
+
+/// What is known of an address before it is opened.
+struct Opening {
+    url: String,
+    /// Its host in lower case, with the port if it has one.
+    host: String,
+    /// The user has to be asked.
+    ask: bool,
+    /// The id of the rule that lets it through, if one does.
+    allowed_by: Option<String>,
+}
+
+/// Whether a tool hands an address to the browser.
+fn opens_address(tool: &Tool) -> bool {
+    matches!(tool, Tool::OpenReference { .. } | Tool::OpenLink { .. })
+}
+
+/// Whether this is a host as an allowed host is written: in lower case,
+/// labels of a-z, 0-9 and `-`, with `:port` at most. Nothing else is kept
+/// or read as one.
+fn is_open_host(host: &str) -> bool {
+    let (name, port) = host
+        .split_once(':')
+        .map_or((host, None), |(n, p)| (n, Some(p)));
+    let name_fits = !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        });
+    let port_fits = port.is_none_or(|port| {
+        !port.is_empty()
+            && port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port
+                .parse::<u32>()
+                .is_ok_and(|number| (1..=65535).contains(&number))
+    });
+    name_fits && port_fits
+}
+
+/// An address as the log may hold it: its first line without control
+/// characters and without characters that hide, cut to
+/// `MAX_ADDRESS_BYTES` bytes. `None` if nothing is left.
+fn clean_address(address: &str) -> Option<String> {
+    let mut clean = String::new();
+    for character in address
+        .chars()
+        .take_while(|character| !breaks_line(*character))
+        .filter(|character| !character.is_control() && !is_hidden(*character))
+    {
+        if clean.len() + character.len_utf8() > MAX_ADDRESS_BYTES {
+            break;
+        }
+        clean.push(character);
+    }
+    (!clean.is_empty()).then_some(clean)
 }
 
 impl Record {
@@ -748,6 +1374,11 @@ impl Record {
                 Tool::SendKey { key, .. } => Some(key.name()),
                 _ => None,
             },
+            address: match tool {
+                Tool::OpenLink { url } => clean_address(url),
+                _ => None,
+            },
+            allowed_by: None,
         }
     }
 }
@@ -813,6 +1444,14 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             beside: None,
             side: Some(_),
         } => SIDE_WITHOUT_PANE,
+        Tool::OpenReference { number, .. }
+            if !(1..=forge::MAX_REFERENCE_NUMBER).contains(number) =>
+        {
+            BAD_NUMBER
+        }
+        // The one rule for what may be opened, the same as for links in a
+        // pane and in the agent panel.
+        Tool::OpenLink { url } if !is_web_link(url) => NOT_A_LINK,
         Tool::ConnectProfile { profile } | Tool::ListHostSessions { profile }
             if !is_profile_id(profile) =>
         {

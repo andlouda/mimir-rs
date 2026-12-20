@@ -885,6 +885,29 @@ impl State {
                 });
                 return;
             }
+            Request::PaneRemote { pane } => {
+                if !self.panes.contains_key(&pane) {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                }
+                // The host of the pane, as for the agent: asked beside
+                // the sessions, with a connection that stands and never
+                // with a new one.
+                let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
+                    Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
+                    None => (Arc::clone(&self.host), self.root_here(pane)),
+                };
+                tokio::spawn(async move {
+                    let response = match root {
+                        Some(root) => agent::remote(host.as_ref(), root).await,
+                        // No first process that Mimir knows: no directory,
+                        // no remote.
+                        None => Response::PaneRemote { remote: None },
+                    };
+                    let _ = reply.send(response);
+                });
+                return;
+            }
             Request::Agents {} => {
                 self.ask_about_agents(reply);
                 return;

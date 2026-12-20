@@ -12,8 +12,8 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
-    AgentInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode,
-    ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, PROTOCOL,
+    AgentInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
+    RefusalCode, ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use tokio::sync::{mpsc, oneshot};
@@ -265,6 +265,21 @@ impl Window {
 }
 
 impl Executor for Window {
+    /// Every pane works in a directory with a remote on GitLab, which makes
+    /// that host known. Not remembered among what the window was asked.
+    fn remotes(&self, panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
+        let told = panes
+            .into_iter()
+            .map(|pane| {
+                (
+                    pane,
+                    "https://gitlab.example.org/group/project.git".to_owned(),
+                )
+            })
+            .collect();
+        Box::pin(async move { told })
+    }
+
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
         self.remember(Asked::Panes);
         let panes = self.panes.lock().unwrap().clone();
@@ -502,6 +517,11 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             key: NamedKey::Escape,
         },
         Tool::ClosePane { pane },
+        Tool::OpenReference {
+            pane,
+            kind: ReferenceKind::MergeRequest,
+            number: 1,
+        },
     ]
 }
 
@@ -529,6 +549,9 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             profile: PROFILE.to_owned(),
             session: SESSION.to_owned(),
         },
+        Tool::OpenLink {
+            url: "https://gitlab.example.org/a".to_owned(),
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -548,8 +571,8 @@ fn the_calls_of_these_tests_cover_every_tool() {
     on_a_pane.sort_unstable();
     on_a_pane.dedup();
     // The lists, the connection to a host and the sessions there name
-    // none.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 6);
+    // none, nor does `open_link`.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 7);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -622,6 +645,8 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             profile: None,
             key: None,
             outcome: AuditOutcome::Refused(RefusalCode::Disabled),
+            address: None,
+            allowed_by: None,
         }]
     );
 }
@@ -803,6 +828,8 @@ fn every_hello_is_one_entry_in_the_log() {
                 profile: None,
                 key: None,
                 outcome: AuditOutcome::Allowed,
+                address: None,
+                allowed_by: None,
             },
             AuditEntry {
                 time: 2_000,
@@ -814,6 +841,8 @@ fn every_hello_is_one_entry_in_the_log() {
                 profile: None,
                 key: None,
                 outcome: AuditOutcome::Refused(RefusalCode::Protocol),
+                address: None,
+                allowed_by: None,
             },
         ]
     );
@@ -1219,6 +1248,8 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
         profile: None,
         key: Some(key),
         outcome,
+        address: None,
+        allowed_by: None,
     };
 
     call(&setup, key_on(3, NamedKey::ShiftTab)).await;
@@ -1467,6 +1498,8 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         profile: None,
         key: None,
         outcome,
+        address: None,
+        allowed_by: None,
     };
 
     // A call that is carried out: allowed, then done.
@@ -1893,6 +1926,11 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "the directory `read_agent` names",
         "`read_agent` says whether an agent runs in a pane, which one and in which directory",
         "not what it said or does: the user sees that in the agent panel",
+        // Opening a page is the user's logged-in browser: by reference, and
+        // never an address read in a pane.
+        "open a page in the user's browser, which is logged in",
+        "Prefer `open_reference` (pane, kind, number): Mimir makes the address",
+        "never one you read in a pane",
     ] {
         assert!(guide.contains(phrase), "{phrase:?}");
     }
@@ -2452,6 +2490,8 @@ async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
         profile: None,
         key: None,
         outcome,
+        address: None,
+        allowed_by: None,
     };
     let entries = setup.log.entries();
     assert_eq!(

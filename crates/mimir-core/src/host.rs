@@ -265,6 +265,28 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say where a process works")) })
     }
 
+    /// The Git remote `origin` of a directory on the host, as
+    /// `git -C <directory> remote get-url origin` prints it, without the
+    /// line break. `None` if the host has no Git, the directory is no
+    /// repository or has no such remote, or the directory is not an
+    /// absolute path of plain text: none of that is a failure. The
+    /// directory is data and never part of a script's text. At most
+    /// [`crate::forge::MAX_REMOTE_BYTES`]; a longer answer is no remote.
+    ///
+    /// The text may hold a user and a password of the remote. It is handed
+    /// to [`crate::forge::parse_remote`] and to nothing else: it is not
+    /// logged, shown or sent on.
+    fn remote_origin<'a>(
+        &'a self,
+        _directory: &'a str,
+    ) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async {
+            Err(HostError::NotSupported(
+                "say where a directory has its remote",
+            ))
+        })
+    }
+
     /// The regular files in a directory below the home of the user, in no
     /// order; none if there is no such directory. No link is followed and
     /// none is listed. At most [`MAX_LISTED_FILES`].
@@ -581,6 +603,75 @@ impl Host for LocalHost {
         })
     }
 
+    /// Runs `git` itself, without a shell: the directory is one argument
+    /// of its own. It is given a few seconds and never asks a question.
+    fn remote_origin<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            let Some(directory) = directory_text(directory.as_bytes()) else {
+                return Ok(None);
+            };
+            let mut git = tokio::process::Command::new("git");
+            git.arg("-C")
+                .arg(&directory)
+                .args(["remote", "get-url", "origin"])
+                // The same words whatever language the user reads, and no
+                // question on a terminal that is not there.
+                .env("LC_ALL", "C")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                // Where Git looks is the directory, not what Mimir's own
+                // environment says.
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let mut child = match git.spawn() {
+                Ok(child) => child,
+                // Without Git there is no remote to tell.
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => {
+                    return Err(HostError::Spawn(format!("cannot start git: {failure}")))
+                }
+            };
+            let Some(mut stdout) = child.stdout.take() else {
+                return Err(HostError::Spawn("git has no output to read".to_owned()));
+            };
+            let reading = async {
+                let mut told = Vec::new();
+                // One byte more than a remote has says that there is more.
+                let limit = crate::forge::MAX_REMOTE_BYTES as u64 + 2;
+                let _ = (&mut stdout).take(limit).read_to_end(&mut told).await;
+                let ended = if told.len() > crate::forge::MAX_REMOTE_BYTES + 1 {
+                    None
+                } else {
+                    Some(child.wait().await)
+                };
+                (told, ended)
+            };
+            let Ok((told, ended)) = timeout(REMOTE_PATIENCE, reading).await else {
+                // It is not left running behind the answer.
+                let _ = child.kill().await;
+                return Err(HostError::Spawn("git did not answer in time".to_owned()));
+            };
+            match ended {
+                // More than a remote: it is none.
+                None => {
+                    let _ = child.kill().await;
+                    Ok(None)
+                }
+                // No repository, no such remote: no remote.
+                Some(Ok(status)) if status.success() => Ok(remote_text(&told)),
+                Some(_) => Ok(None),
+            }
+        })
+    }
+
     fn list_files<'a>(
         &'a self,
         directory: &'a HomePath,
@@ -609,6 +700,8 @@ impl Host for LocalHost {
     }
 }
 
+/// How long `git` gets to say where a directory has its remote.
+const REMOTE_PATIENCE: Duration = Duration::from_secs(5);
 /// How long `ps` gets to list the processes of this machine.
 const LISTING_PATIENCE: Duration = Duration::from_secs(10);
 /// The most entries of a directory that one listing looks at. Only regular
@@ -655,6 +748,18 @@ pub(crate) fn process_number(answer: &[u8]) -> Option<u32> {
 pub(crate) fn directory_text(told: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(told).ok()?;
     let fits = text.starts_with('/') && text.len() <= MAX_DIRECTORY_BYTES;
+    (fits && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+/// The remote of a repository as a host told it, if that can be handed on
+/// as text: one line (a line break at its end is dropped) of at most
+/// [`crate::forge::MAX_REMOTE_BYTES`] bytes without a control character. A
+/// host is not taken at its word: anything else is no remote, and nothing
+/// of it is passed on changed.
+pub(crate) fn remote_text(told: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(told).ok()?;
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let fits = !text.is_empty() && text.len() <= crate::forge::MAX_REMOTE_BYTES;
     (fits && !text.chars().any(char::is_control)).then(|| text.to_owned())
 }
 

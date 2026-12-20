@@ -6,6 +6,7 @@ mod agent;
 pub mod audit;
 pub mod control;
 mod core;
+pub mod forge;
 pub mod hardware_key;
 pub mod host;
 mod host_sessions;

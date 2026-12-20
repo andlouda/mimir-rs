@@ -16,7 +16,7 @@
 //! certain, what an agent said and does is for the user's own eyes, in
 //! the agent panel.
 
-use mimir_core::access::{Carried, Confirmation, Refusal, Role};
+use mimir_core::access::{Carried, Confirmation, Offer, Refusal, Role, Verdict};
 use mimir_proto::control::{
     AgentInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
     MAX_AGENT_DIRECTORY,
@@ -86,6 +86,20 @@ pub enum Ask {
     Panes(oneshot::Sender<Vec<PaneInfo>>),
     /// Carry out a tool that passed every check of the gate.
     CarryOut(Tool, Answer),
+    /// The Git remote of the directory each of these panes works in, for the
+    /// panes whose remote is known. Panes that are isolated or gone are
+    /// not asked and not answered.
+    Remotes {
+        panes: Vec<u64>,
+        answer: oneshot::Sender<Vec<(u64, String)>>,
+    },
+    /// The same question as `Confirm`, with the answers `offer` says.
+    ConfirmOffer {
+        id: u64,
+        question: Confirmation,
+        offer: Offer,
+        answer: oneshot::Sender<Verdict>,
+    },
     /// Ask the user whether a client may do this. `id` names the question
     /// for taking it back.
     Confirm {
@@ -103,7 +117,44 @@ pub enum Ask {
 pub(super) struct Question {
     id: u64,
     question: Confirmation,
-    answer: oneshot::Sender<bool>,
+    answer: Responder,
+}
+
+/// Where the user's answer goes, and which answers are offered.
+enum Responder {
+    /// Yes or no.
+    Plain(oneshot::Sender<bool>),
+    /// The answers the offer names.
+    Offered(Offer, oneshot::Sender<Verdict>),
+}
+
+impl Responder {
+    /// Hands the answer on. A plain question takes every answer but no for
+    /// a yes; an offered one takes only what it offered, and no for the
+    /// rest.
+    fn send(self, verdict: Verdict) {
+        match self {
+            Responder::Plain(answer) => {
+                let _ = answer.send(verdict != Verdict::Refuse);
+            }
+            Responder::Offered(offer, answer) => {
+                let verdict = if offer.offers(verdict) {
+                    verdict
+                } else {
+                    Verdict::Refuse
+                };
+                let _ = answer.send(verdict);
+            }
+        }
+    }
+
+    /// What the question offers; a plain one offers once and no.
+    fn offer(&self) -> Offer {
+        match self {
+            Responder::Plain(_) => Offer::Once,
+            Responder::Offered(offer, _) => *offer,
+        }
+    }
 }
 
 /// The most characters of a client's text the question shows.
@@ -185,32 +236,93 @@ impl Workspace {
                 let _ = reply.send(self.pane_infos());
             }
             Ask::CarryOut(tool, reply) => self.carry_out(tool, reply, window, cx),
+            Ask::Remotes { panes, answer } => self.remotes_for(panes, answer, window, cx),
             Ask::Confirm {
                 id,
                 question,
                 answer,
-            } => {
-                // The user is not asked about a pane no client may reach.
-                let reachable = question.tool.pane().map(PaneId).is_none_or(|pane| {
-                    self.panes.contains_key(&pane) && !self.isolated.contains(&pane)
-                });
-                if reachable {
-                    self.questions.push_back(Question {
-                        id,
-                        question,
-                        answer,
-                    });
-                } else {
-                    let _ = answer.send(false);
-                }
-                cx.notify();
-            }
+            } => self.put_question(id, question, Responder::Plain(answer), cx),
+            Ask::ConfirmOffer {
+                id,
+                question,
+                offer,
+                answer,
+            } => self.put_question(id, question, Responder::Offered(offer, answer), cx),
             Ask::Withdraw { id } => {
                 // Dropping the question tells whoever asked that it is gone.
                 self.questions.retain(|question| question.id != id);
                 cx.notify();
             }
         }
+    }
+
+    /// Puts a question before the user, unless it is about a pane no client
+    /// may reach: then the answer is no.
+    fn put_question(
+        &mut self,
+        id: u64,
+        question: Confirmation,
+        answer: Responder,
+        cx: &mut Context<Self>,
+    ) {
+        let reachable =
+            question.tool.pane().map(PaneId).is_none_or(|pane| {
+                self.panes.contains_key(&pane) && !self.isolated.contains(&pane)
+            });
+        if reachable {
+            self.questions.push_back(Question {
+                id,
+                question,
+                answer,
+            });
+        } else {
+            answer.send(Verdict::Refuse);
+        }
+        cx.notify();
+    }
+
+    /// `Ask::Remotes`: every pane that may be asked is asked at once, so
+    /// the hosts answer side by side; what comes back is held to panes that
+    /// are still there and not isolated.
+    fn remotes_for(
+        &mut self,
+        panes: Vec<u64>,
+        answer: oneshot::Sender<Vec<(u64, String)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked: Vec<_> = panes
+            .into_iter()
+            .filter(|pane| {
+                let id = PaneId(*pane);
+                self.panes.contains_key(&id) && !self.isolated.contains(&id)
+            })
+            .map(|pane| {
+                (
+                    pane,
+                    self.client.send(Request::PaneRemote { pane: PaneId(pane) }),
+                )
+            })
+            .collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut told = Vec::new();
+            for (pane, response) in asked {
+                if let Response::PaneRemote {
+                    remote: Some(remote),
+                } = response.await
+                {
+                    told.push((pane, remote));
+                }
+            }
+            let _ = this.update(cx, |this, _| {
+                told.retain(|(pane, _)| {
+                    let id = PaneId(*pane);
+                    this.panes.contains_key(&id) && !this.isolated.contains(&id)
+                });
+                let _ = answer.send(told);
+            });
+        })
+        .detach();
     }
 
     /// What the window asks the user right now, in words; `None` if it
@@ -266,6 +378,12 @@ impl Workspace {
                 profile = self.profile_name(profile)
             )
             .into_owned(),
+            Tool::OpenLink { url } => {
+                // The whole address: it is what the user decides about.
+                // It passed the rule for links, so no character in it
+                // hides or breaks the line.
+                t!("question.open_link", client = client, url = url).into_owned()
+            }
             Tool::WriteText { text, .. } => {
                 let (keys, count) = visible_keys(text);
                 t!(
@@ -285,6 +403,11 @@ impl Workspace {
             )
             .into_owned(),
         };
+        // Said where the answer is offered: what "for this pane" is.
+        if first.answer.offer() == Offer::Tool {
+            text.push(' ');
+            text.push_str(&t!("question.pane_note"));
+        }
         let waiting = self.questions.len() - 1;
         if waiting > 0 {
             text.push(' ');
@@ -296,19 +419,19 @@ impl Workspace {
     /// Answers the question that stands. Only a click on one of its two
     /// answers or the key for one of them gets here: the question never
     /// takes the keyboard, so nothing typed for a program can answer it.
-    fn answer_question(&mut self, allowed: bool, cx: &mut Context<Self>) {
+    fn answer_question(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
         if let Some(question) = self.questions.pop_front() {
-            let _ = question.answer.send(allowed);
+            question.answer.send(verdict);
             cx.notify();
         }
     }
 
     pub(super) fn allow_ai(&mut self, _: &AllowAi, _: &mut Window, cx: &mut Context<Self>) {
-        self.answer_question(true, cx);
+        self.answer_question(Verdict::Once, cx);
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, _: &mut Window, cx: &mut Context<Self>) {
-        self.answer_question(false, cx);
+        self.answer_question(Verdict::Refuse, cx);
     }
 
     /// The bar with the question and its two answers.
@@ -326,15 +449,41 @@ impl Workspace {
                 .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
                 .child(label)
         };
-        let allow = answer("ai-question-allow", t!("question.allow").into_owned()).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| this.answer_question(true, cx)),
-        );
-        let refuse = answer("ai-question-refuse", t!("question.refuse").into_owned())
-            .on_mouse_down(
+        // Only the answers the question offers have a button. The
+        // question never takes the keyboard: a click or Ctrl+Shift+Y (once)
+        // and Ctrl+Shift+N (no) answer it.
+        let offer = self.questions.front()?.answer.offer();
+        let button = |name: &'static str, label: String, verdict: Verdict| {
+            answer(name, label).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.answer_question(false, cx)),
-            );
+                cx.listener(move |this, _, _, cx| this.answer_question(verdict, cx)),
+            )
+        };
+        let refuse = button(
+            "ai-question-refuse",
+            t!("question.refuse").into_owned(),
+            Verdict::Refuse,
+        );
+        let allow = button(
+            "ai-question-allow",
+            t!("question.allow").into_owned(),
+            Verdict::Once,
+        );
+        let for_pane = offer.offers(Verdict::ForPane).then(|| {
+            button(
+                "ai-question-pane",
+                t!("question.allow_pane").into_owned(),
+                Verdict::ForPane,
+            )
+        });
+        let always = offer.offers(Verdict::Always).then(|| {
+            let label = if offer == Offer::Host {
+                t!("question.allow_host")
+            } else {
+                t!("question.allow_always")
+            };
+            button("ai-question-always", label.into_owned(), Verdict::Always)
+        });
         Some(
             div()
                 .debug_selector(|| "ai-question".into())
@@ -353,6 +502,8 @@ impl Workspace {
                 .line_height(px(theme::PROSE_LINE))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(refuse)
+                .children(always)
+                .children(for_pane)
                 .child(allow),
         )
     }
@@ -468,6 +619,30 @@ impl Workspace {
             }
             Tool::ReadPane { pane, what } => self.read_for(pane, what, reply, window, cx),
             Tool::ReadAgent { pane } => self.agent_for(pane, reply, window, cx),
+            Tool::OpenLink { url } => {
+                // The gate has judged the address; the window looks at the
+                // rule for links once more before it hands it to the system.
+                let host = mimir_core::forge::address_host(&url);
+                match host {
+                    Some(host) => {
+                        self.note = Some(t!("notice.ai_opened_link", host = host).into_owned());
+                        cx.open_url(&url);
+                        let _ = reply.send(Ok(Carried::Done));
+                    }
+                    None => {
+                        let _ = reply.send(Err(refusal(
+                            RefusalCode::Invalid,
+                            "This address is not one that may be opened.",
+                        )));
+                    }
+                }
+            }
+            Tool::OpenReference { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "A reference is made by the gate and reaches the window as a link.",
+                )));
+            }
             Tool::WriteText { pane, text } => {
                 // The user sees that a client wrote, and where: never what.
                 self.note = Some(t!("notice.ai_wrote", pane = pane).into_owned());

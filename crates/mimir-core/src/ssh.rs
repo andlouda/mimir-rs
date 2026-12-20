@@ -27,9 +27,9 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
 use crate::host::{
-    directory_text, listing, plain_name, process_number, Answer, Capabilities, FileInfo, HomePath,
-    Host, HostError, Session, SessionSpec, MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES,
-    MAX_LISTED_FILES, MAX_LISTING_BYTES,
+    directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
+    FileInfo, HomePath, Host, HostError, Session, SessionSpec, MAX_DIRECTORY_BYTES,
+    MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::pane::Backend;
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
@@ -198,6 +198,13 @@ const FIRST_PROCESS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null
 const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args="#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
+/// The remote `origin` of the repository in the directory `$1`, which is an
+/// absolute path that was checked to be plain text: Git is given it as the
+/// value of `-C`, never as part of a script. Without Git the script says
+/// that the host lacks it (45); Git itself says no (2, 128) for a
+/// directory without that remote or outside a repository. It never asks a
+/// question.
+const REMOTE_ORIGIN: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; exec git -C "$1" remote get-url origin 2>/dev/null"##;
 /// Lists the regular files of a directory below the home. The words are
 /// the names of the path, one below the other. Each of them is looked at
 /// before it is entered: a name that is a link, or no directory, leads
@@ -1275,6 +1282,32 @@ impl Host for SshHost {
         })
     }
 
+    /// What `git` on the host says of the directory. Whatever keeps it
+    /// from saying a remote (no Git, no repository, no such remote, an
+    /// answer that is too long or too slow) is the answer that there is
+    /// none; only a connection that is not there is said as such.
+    fn remote_origin<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            let Some(directory) = directory_text(directory.as_bytes()) else {
+                return Ok(None);
+            };
+            // A remote and the line break after it. A host that sends more
+            // is not telling a remote.
+            let most = Most::Whole(crate::forge::MAX_REMOTE_BYTES + 1);
+            match self
+                .side_within(REMOTE_ORIGIN, &[&directory], None, most)
+                .await
+            {
+                Ok(told) => Ok(remote_text(&told)),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
     fn list_files<'a>(
         &'a self,
         directory: &'a HomePath,
@@ -1875,6 +1908,7 @@ mod tests {
             FIRST_PROCESS,
             PROCESSES,
             WORKING_DIRECTORY,
+            REMOTE_ORIGIN,
             LIST_FILES,
             READ_END,
         ] {

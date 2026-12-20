@@ -811,3 +811,216 @@ async fn the_core_reaches_the_machine_only_through_its_host() {
 
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+// The remote of a directory.
+
+/// Whether `git` is installed. Without it the tests that need a repository
+/// say so and do nothing; the one about a missing Git does not need it.
+fn git_is_installed() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Runs `git` in `directory` for a test: no configuration of the user's or
+/// of the system is read, and nothing leaves the machine.
+fn git(directory: &Path, arguments: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(arguments)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("git starts");
+    assert!(status.success(), "git {arguments:?}");
+}
+
+/// A throwaway repository in a directory called `name` below the
+/// directory of the test, with the remote `origin` if `remote` says one.
+fn repository(place: &Place, name: &str, remote: Option<&str>) -> PathBuf {
+    let directory = place.directory.path().join(name);
+    std::fs::create_dir_all(&directory).expect("a directory");
+    git(&directory, &["init", "--quiet"]);
+    if let Some(remote) = remote {
+        git(&directory, &["remote", "add", "origin", remote]);
+    }
+    directory
+}
+
+#[tokio::test]
+async fn the_remote_origin_of_a_repository_is_told_as_git_prints_it() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let directory = repository(
+        &place,
+        "project",
+        Some("git@gitlab.example.org:group/project.git"),
+    );
+
+    let told = host
+        .remote_origin(directory.to_str().unwrap())
+        .await
+        .expect("it is asked");
+
+    assert_eq!(
+        told.as_deref(),
+        Some("git@gitlab.example.org:group/project.git")
+    );
+}
+
+#[tokio::test]
+async fn a_subdirectory_of_a_repository_tells_the_remote_of_the_repository() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let directory = repository(
+        &place,
+        "project",
+        Some("https://gitlab.example.org/group/project.git"),
+    );
+    let inside = directory.join("src").join("deeper");
+    std::fs::create_dir_all(&inside).unwrap();
+
+    let told = host.remote_origin(inside.to_str().unwrap()).await.unwrap();
+
+    assert_eq!(
+        told.as_deref(),
+        Some("https://gitlab.example.org/group/project.git")
+    );
+}
+
+#[tokio::test]
+async fn no_repository_and_no_remote_are_no_answer_and_no_failure() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    // A repository that has no remote, a repository whose only remote has
+    // another name, and a directory that is no repository at all.
+    let without = repository(&place, "without", None);
+    let other = repository(&place, "other", None);
+    git(
+        &other,
+        &["remote", "add", "upstream", "https://x.example/a/b.git"],
+    );
+    let plain = place.directory.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    for directory in [&without, &other, &plain] {
+        let told = host.remote_origin(directory.to_str().unwrap()).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+    // A directory that is not there.
+    let told = host
+        .remote_origin(place.directory.path().join("gone").to_str().unwrap())
+        .await;
+    assert!(matches!(told, Ok(None)), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_directory_that_is_no_plain_absolute_path_is_asked_nothing_about() {
+    let place = Place::new();
+    let host = place.host();
+    for directory in [
+        "",
+        "relative/directory",
+        "-C",
+        "/tmp/with\nline break",
+        "/tmp/with\u{1b}[31mescape",
+        &format!("/{}", "a".repeat(5000)),
+    ] {
+        let told = host.remote_origin(directory).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_directory_name_with_blanks_and_quotes_is_one_argument_and_nothing_else() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    // Every one of these would be something else to a shell. Here none is
+    // read by one.
+    for name in [
+        "with blank",
+        "it's",
+        "say \"hi\"",
+        "dollar$HOME and `id`",
+        "semi;colon && more",
+        "star*",
+        "-dash",
+    ] {
+        let directory = repository(
+            &place,
+            name,
+            Some("https://gitlab.example.org/group/project.git"),
+        );
+        let told = host.remote_origin(directory.to_str().unwrap()).await;
+        assert_eq!(
+            told.expect("it is asked").as_deref(),
+            Some("https://gitlab.example.org/group/project.git"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_remote_that_is_too_long_is_no_remote() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let long = format!(
+        "https://gitlab.example.org/group/{}.git",
+        "p".repeat(mimir_core::forge::MAX_REMOTE_BYTES)
+    );
+    let directory = repository(&place, "long", Some(&long));
+
+    let told = host.remote_origin(directory.to_str().unwrap()).await;
+
+    assert!(matches!(told, Ok(None)), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_say_where_a_directory_has_its_remote_says_so() {
+    // The default of the interface: what is not built is refused, not
+    // pretended.
+    struct Silent;
+    impl Host for Silent {
+        fn name(&self) -> String {
+            "silent".to_owned()
+        }
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+        fn open(&self, _spec: SessionSpec) -> Result<Session, HostError> {
+            Err(HostError::NotSupported("open sessions"))
+        }
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let told = Silent.remote_origin("/tmp").await;
+
+    assert!(matches!(told, Err(HostError::NotSupported(_))), "{told:?}");
+}

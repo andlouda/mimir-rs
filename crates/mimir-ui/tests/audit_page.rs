@@ -62,6 +62,8 @@ fn entry(
         pane,
         profile: None,
         key: None,
+        address: None,
+        allowed_by: None,
         outcome,
     }
 }

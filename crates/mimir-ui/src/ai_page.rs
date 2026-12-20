@@ -96,7 +96,8 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Window,
 };
-use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, Tool};
+use mimir_core::access::{Allows, Rule};
+use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, ReferenceKind, Tool};
 use rust_i18n::t;
 
 use crate::page;
@@ -208,6 +209,12 @@ pub struct AiState {
     /// The control interface of the test mode is open in this run (a start
     /// switch opens it; it is not this access and has no levels).
     pub test_interface: bool,
+    /// The approval rules the user gave ("always"): every one, with what it
+    /// allows. Permissions for a pane are not rules and not in it: they end
+    /// with the pane.
+    pub rules: Vec<Rule>,
+    /// Where the rules are kept on disk, if they are kept.
+    pub rules_place: Option<PathBuf>,
 }
 
 /// A client that is connected.
@@ -241,6 +248,12 @@ pub struct LogRow {
     pub profile: Option<String>,
     /// The key a `send_key` call sent, by its name in the log.
     pub key: Option<String>,
+    /// The address a call opened or was refused to open, if it was about
+    /// one. It was written by a client or made from a remote: data.
+    pub address: Option<String>,
+    /// `"pane"` or the id of the rule that let the call through without a
+    /// question.
+    pub allowed_by: Option<String>,
     pub outcome: LogOutcome,
 }
 
@@ -274,6 +287,9 @@ pub enum AiPageEvent {
     StateRequested,
     /// The user wants the command line in the clipboard.
     CommandCopied,
+    /// The user removed an approval rule, named by the id of its entry.
+    /// The owner removes it and answers with a new state.
+    RuleRemoved(String),
 }
 
 /// A tool as the page lists it under its level.
@@ -423,6 +439,12 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::MinimizePane { pane: 0 },
         Tool::RestorePane { pane: 0 },
         Tool::ZoomPane { pane: 0 },
+        Tool::OpenReference {
+            pane: 0,
+            kind: ReferenceKind::MergeRequest,
+            number: 1,
+        },
+        Tool::OpenLink { url: String::new() },
         Tool::WriteText {
             pane: 0,
             text: String::new(),
@@ -498,6 +520,8 @@ fn tool_words(name: &str) -> String {
         "minimize_pane" => t!("ai.tool_minimize_pane").into_owned(),
         "restore_pane" => t!("ai.tool_restore_pane").into_owned(),
         "zoom_pane" => t!("ai.tool_zoom_pane").into_owned(),
+        "open_reference" => t!("ai.tool_open_reference").into_owned(),
+        "open_link" => t!("ai.tool_open_link").into_owned(),
         "write_text" => t!("ai.tool_write_text").into_owned(),
         "send_enter" => t!("ai.tool_send_enter").into_owned(),
         "send_key" => t!("ai.tool_send_key").into_owned(),
@@ -678,6 +702,8 @@ enum Stop {
     No,
     /// The way to the page "Log".
     OpenLog,
+    /// The action that removes the rule shown in this row.
+    Rule(usize),
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -692,6 +718,7 @@ enum Act {
     AskDisconnect,
     Answer { yes: bool },
     OpenLog,
+    RemoveRule(usize),
 }
 
 impl Act {
@@ -743,6 +770,9 @@ pub struct AiPage {
     /// The moment durations are counted up to, once the owner has said it.
     now: Option<u64>,
     asked: Option<Asked>,
+    /// The ids of the rules as the frame that is shown lists them, so that
+    /// a click removes the rule the user saw in that row and no other.
+    shown_rules: Vec<String>,
     /// The focus handles of the stops.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -769,6 +799,7 @@ impl AiPage {
             state,
             now: None,
             asked: None,
+            shown_rules: Vec::new(),
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -1016,6 +1047,11 @@ impl AiPage {
             // Which page stands in the place of the panes is the owner's
             // to say.
             Act::OpenLog => cx.emit(AiPageEvent::LogRequested),
+            Act::RemoveRule(row) => {
+                if let Some(id) = self.shown_rules.get(row).cloned() {
+                    cx.emit(AiPageEvent::RuleRemoved(id));
+                }
+            }
         }
         cx.notify();
     }
@@ -1094,7 +1130,13 @@ impl AiPage {
         let lasting = focused.filter(|stop| {
             !matches!(
                 stop,
-                Stop::Back | Stop::OpenLog | Stop::Yes | Stop::No | Stop::Access | Stop::Level(_)
+                Stop::Back
+                    | Stop::OpenLog
+                    | Stop::Yes
+                    | Stop::No
+                    | Stop::Access
+                    | Stop::Level(_)
+                    | Stop::Rule(_)
             )
         });
         if let Some(stop) = lasting {
@@ -1471,6 +1513,76 @@ impl AiPage {
         self.push(blocks, rules);
     }
 
+    /// The approval rules: what the user allowed for good, each with the
+    /// action that removes it, and where they are kept. Removing takes
+    /// effect at the next call.
+    fn permission_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shown_rules = self
+            .state
+            .rules
+            .iter()
+            .map(|rule| rule.id.clone())
+            .collect();
+        self.section(blocks, t!("ai.permissions_title").into_owned());
+        self.push(
+            blocks,
+            block().child(prose(t!("ai.permissions_what").into_owned())),
+        );
+        if self.state.rules.is_empty() {
+            let none = prose(t!("ai.permissions_none").into_owned())
+                .debug_selector(|| "ai-permissions-none".into());
+            self.push(blocks, block().mt(px(PAD_SMALL)).child(none));
+        }
+        let rules = self.state.rules.clone();
+        for (row, rule) in rules.iter().enumerate() {
+            // A tool is a name from the list of tools; a host is data.
+            let words = match &rule.allows {
+                Allows::Tool(name) => t!("ai.permission_tool", tool = as_data(name)).into_owned(),
+                Allows::Host(host) => t!("ai.permission_host", host = as_data(host)).into_owned(),
+            };
+            let remove = self.button(
+                Button {
+                    stop: Stop::Rule(row),
+                    act: Act::RemoveRule(row),
+                    selector: "ai-permission-remove",
+                    label: t!("ai.permission_remove").into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            let line = block()
+                .mt(px(PAD_SMALL))
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(PAD))
+                .debug_selector(|| "ai-permission".into())
+                .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(words))
+                .child(remove);
+            self.push(blocks, line);
+        }
+        let place = match &self.state.rules_place {
+            Some(place) => t!(
+                "ai.permissions_place",
+                place = as_data(&place.to_string_lossy())
+            )
+            .into_owned(),
+            None => t!("ai.permissions_unkept").into_owned(),
+        };
+        self.push(
+            blocks,
+            block()
+                .mt(px(PAD_SMALL))
+                .child(prose(place).debug_selector(|| "ai-permissions-place".into())),
+        );
+    }
+
     /// How an agent gets connected: the command line, to be read and
     /// copied, and the socket.
     fn connect_blocks(
@@ -1827,6 +1939,7 @@ impl Render for AiPage {
         self.access_block(&mut blocks, window, cx);
         self.level_blocks(&mut blocks, window, cx);
         self.rule_blocks(&mut blocks);
+        self.permission_blocks(&mut blocks, window, cx);
         self.connect_blocks(&mut blocks, window, cx);
         self.client_blocks(&mut blocks, window, cx);
         self.log_blocks(&mut blocks, window, cx);

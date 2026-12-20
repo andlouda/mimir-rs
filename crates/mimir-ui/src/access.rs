@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use mimir_core::access::{Carried, Confirmation, Executor, Gate, Refusal, Reply};
+use mimir_core::access::{Carried, Confirmation, Executor, Gate, Offer, Refusal, Reply, Verdict};
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
@@ -92,6 +92,47 @@ impl Executor for WindowExecutor {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();
             self.ask(Ask::CarryOut(tool, reply), answer).await?
+        })
+    }
+
+    fn confirm_offer(&self, question: Confirmation, offer: Offer) -> Reply<'_, Verdict> {
+        Box::pin(async move {
+            let id = self.next_question.fetch_add(1, Ordering::Relaxed);
+            let (answer, verdict) = oneshot::channel();
+            let ask = Ask::ConfirmOffer {
+                id,
+                question,
+                offer,
+                answer,
+            };
+            if self.asks.send(ask).await.is_err() {
+                return Verdict::Refuse;
+            }
+            let mut asked = Asked {
+                asks: &self.asks,
+                id,
+                answered: false,
+            };
+            // The gate bounds this wait. Whatever is not an answer of the
+            // user, also a window that went away, is no.
+            let verdict = verdict.await;
+            asked.answered = verdict.is_ok();
+            verdict.unwrap_or(Verdict::Refuse)
+        })
+    }
+
+    fn remotes(&self, panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(
+                Ask::Remotes {
+                    panes,
+                    answer: reply,
+                },
+                answer,
+            )
+            .await
+            .unwrap_or_default()
         })
     }
 
@@ -267,6 +308,8 @@ pub fn ai_state(
         clients,
         isolated,
         test_interface,
+        rules: access.gate.rules(),
+        rules_place: access.gate.rules_place(),
     }
 }
 
@@ -319,6 +362,8 @@ fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
                     pane: entry.pane,
                     profile: entry.profile,
                     key: entry.key,
+                    address: entry.address,
+                    allowed_by: entry.allowed_by,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,

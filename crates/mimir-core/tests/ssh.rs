@@ -3354,3 +3354,156 @@ async fn without_the_connection_nothing_is_asked_about_agents_and_nobody_logs_in
     }
     assert_eq!(server.logins(), 0);
 }
+
+// The remote of a directory on the host.
+
+/// Whether `git` is installed here. The "host" of these tests is this
+/// machine, so it has the same programs.
+fn git_is_installed() -> bool {
+    let installed = Command::new("git").arg("--version").output().is_ok();
+    if !installed {
+        eprintln!("skipped: git is not installed");
+    }
+    installed
+}
+
+/// A throwaway repository below the home of the "host" of a test, with the
+/// remote `origin` if one is named. No configuration of the user's is read.
+fn repository_on_host(server: &Server, name: &str, remote: Option<&str>) -> PathBuf {
+    let directory = server.path("home").join(name);
+    std::fs::create_dir_all(&directory).unwrap();
+    let git = |arguments: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&directory)
+            .args(arguments)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "git {arguments:?}");
+    };
+    git(&["init", "--quiet"]);
+    if let Some(remote) = remote {
+        git(&["remote", "add", "origin", remote]);
+    }
+    directory
+}
+
+#[tokio::test]
+async fn the_remote_of_a_directory_on_the_host_is_asked_over_the_shared_connection() {
+    if !git_is_installed() {
+        return;
+    }
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // With and without sessions in tmux: the question is the same.
+    for tmux in [false, true] {
+        let profile = SshProfile {
+            tmux,
+            ..server.profile()
+        };
+        let host = SshHost::new(profile, server.client()).expect("a good profile");
+        connect(&host).await;
+        let logins = server.logins();
+        let directory = repository_on_host(
+            &server,
+            &format!("project-{tmux}"),
+            Some("git@gitlab.example.org:group/project.git"),
+        );
+
+        let told = host
+            .remote_origin(directory.to_str().unwrap())
+            .await
+            .expect("it is asked");
+
+        assert_eq!(
+            told.as_deref(),
+            Some("git@gitlab.example.org:group/project.git"),
+            "tmux {tmux}"
+        );
+        assert_eq!(server.logins(), logins, "it logged in nowhere");
+    }
+}
+
+#[tokio::test]
+async fn on_the_host_no_repository_and_no_remote_are_no_answer_and_no_failure() {
+    if !git_is_installed() {
+        return;
+    }
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let without = repository_on_host(&server, "without", None);
+    let plain = server.path("home/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    for directory in [
+        without,
+        plain,
+        server.path("home/not-there"),
+        PathBuf::from("/"),
+    ] {
+        let told = host.remote_origin(directory.to_str().unwrap()).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+    // Not an absolute path of plain text: not even asked.
+    for directory in ["", "relative", "/tmp/a\nb"] {
+        let told = host.remote_origin(directory).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_directory_name_with_blanks_and_quotes_reaches_the_host_as_one_word() {
+    if !git_is_installed() {
+        return;
+    }
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    for name in [
+        "with blank",
+        "it's",
+        "say \"hi\"",
+        "dollar$HOME and `id`",
+        "semi;colon && more",
+    ] {
+        let directory = repository_on_host(
+            &server,
+            name,
+            Some("https://gitlab.example.org/group/project.git"),
+        );
+
+        let told = host.remote_origin(directory.to_str().unwrap()).await;
+
+        assert_eq!(
+            told.expect("it is asked").as_deref(),
+            Some("https://gitlab.example.org/group/project.git"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn without_the_connection_the_remote_is_not_asked_for_and_nobody_logs_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    let told = timeout(Duration::from_secs(5), host.remote_origin("/tmp"))
+        .await
+        .expect("it answers at once");
+
+    assert!(matches!(told, Err(HostError::NotConnected)), "{told:?}");
+    assert_eq!(server.logins(), 0);
+}

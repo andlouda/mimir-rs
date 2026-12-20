@@ -5,8 +5,8 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Level, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode,
-    ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Level, Levels, NamedKey, PaneInfo, ReadWhat, ReferenceKind,
+    RefusalCode, ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde::de::DeserializeOwned;
@@ -50,6 +50,8 @@ fn place(tool: &Tool) -> usize {
         Tool::EndHostSession { .. } => 14,
         Tool::ReadAgent { .. } => 15,
         Tool::SendKey { .. } => 16,
+        Tool::OpenReference { .. } => 17,
+        Tool::OpenLink { .. } => 18,
     }
 }
 
@@ -139,6 +141,20 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 key: NamedKey::Down,
             },
             r#"{"type":"send_key","pane":3,"key":"down"}"#,
+        ),
+        (
+            Tool::OpenReference {
+                pane: 3,
+                kind: ReferenceKind::MergeRequest,
+                number: 482,
+            },
+            r#"{"type":"open_reference","pane":3,"kind":"merge_request","number":482}"#,
+        ),
+        (
+            Tool::OpenLink {
+                url: "https://example.org/a".to_owned(),
+            },
+            r#"{"type":"open_link","url":"https://example.org/a"}"#,
         ),
     ]
 }
@@ -339,6 +355,22 @@ fn the_level_of_every_tool() {
         (key(NamedKey::Escape), Level::Run),
         (key(NamedKey::CtrlC), Level::Run),
         (key(NamedKey::CtrlD), Level::Run),
+        // Opening an address in the browser navigates. What an address can
+        // carry out is met by the rules of the gate, not by a higher level.
+        (
+            Tool::OpenReference {
+                pane: 1,
+                kind: ReferenceKind::Issue,
+                number: 1,
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::OpenLink {
+                url: "https://example.org/".to_owned(),
+            },
+            Level::Navigate,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -380,7 +412,8 @@ fn the_pane_a_tool_touches() {
             | Tool::ConnectProfile { .. }
             | Tool::ListHostSessions { .. }
             | Tool::OpenHostSession { .. }
-            | Tool::EndHostSession { .. } => {
+            | Tool::EndHostSession { .. }
+            | Tool::OpenLink { .. } => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -1075,4 +1108,65 @@ fn a_key_names_its_pane_and_its_level_follows_from_it() {
         .map(NamedKey::name)
         .collect();
     assert_eq!(running, ["escape", "ctrl_c", "ctrl_d"]);
+}
+
+#[test]
+fn a_reference_is_named_by_pane_kind_and_number_and_by_nothing_else() {
+    for (kind, word) in [
+        (ReferenceKind::MergeRequest, "merge_request"),
+        (ReferenceKind::PullRequest, "pull_request"),
+        (ReferenceKind::Issue, "issue"),
+    ] {
+        let tool = Tool::OpenReference {
+            pane: 3,
+            kind,
+            number: 17,
+        };
+        pinned(
+            &tool,
+            &format!(r#"{{"type":"open_reference","pane":3,"kind":"{word}","number":17}}"#),
+        );
+        assert_eq!(kind.word(), word);
+        assert_eq!(tool.name(), "open_reference");
+        // It names a pane, so the core refuses it for an isolated one.
+        assert_eq!(tool.pane(), Some(3));
+        assert_eq!(tool.level(), Level::Navigate);
+    }
+    assert_eq!(ReferenceKind::ALL.len(), 3);
+
+    // No address of the client's own can ride along, and nothing may be
+    // missing or of another form.
+    refused::<Tool>(r#"{"type":"open_reference","pane":3,"kind":"issue"}"#);
+    refused::<Tool>(r#"{"type":"open_reference","pane":3,"number":1}"#);
+    refused::<Tool>(r#"{"type":"open_reference","kind":"issue","number":1}"#);
+    refused::<Tool>(r#"{"type":"open_reference","pane":3,"kind":"commit","number":1}"#);
+    refused::<Tool>(r#"{"type":"open_reference","pane":3,"kind":"issue","number":"1"}"#);
+    refused::<Tool>(r#"{"type":"open_reference","pane":3,"kind":"issue","number":-1}"#);
+    refused::<Tool>(
+        r#"{"type":"open_reference","pane":3,"kind":"issue","number":1,"url":"https://x.example/"}"#,
+    );
+    refused::<Tool>(
+        r#"{"type":"open_reference","pane":3,"kind":"issue","number":1,"host":"x.example"}"#,
+    );
+}
+
+#[test]
+fn a_link_is_named_by_its_address_and_by_nothing_else() {
+    let tool = Tool::OpenLink {
+        url: "https://example.org/a?b=1#c".to_owned(),
+    };
+    pinned(
+        &tool,
+        r#"{"type":"open_link","url":"https://example.org/a?b=1#c"}"#,
+    );
+    assert_eq!(tool.name(), "open_link");
+    // It names no pane: the gate looks at the address.
+    assert_eq!(tool.pane(), None);
+    assert_eq!(tool.level(), Level::Navigate);
+
+    refused::<Tool>(r#"{"type":"open_link"}"#);
+    refused::<Tool>(r#"{"type":"open_link","url":3}"#);
+    refused::<Tool>(r#"{"type":"open_link","url":null}"#);
+    refused::<Tool>(r#"{"type":"open_link","url":"https://example.org/","pane":3}"#);
+    refused::<Tool>(r#"{"type":"open_link","url":"https://example.org/","confirmed":true}"#);
 }

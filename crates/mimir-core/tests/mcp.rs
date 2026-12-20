@@ -457,8 +457,13 @@ fn fits(schema: &Value, value: &Value) -> Result<(), String> {
             }
         }
         Some("string") => {
-            if !value.is_string() {
+            let Some(text) = value.as_str() else {
                 return Err(format!("{value} is no string"));
+            };
+            if let Some(longest) = schema.get("maxLength").and_then(Value::as_u64) {
+                if text.chars().count() as u64 > longest {
+                    return Err(format!("the text is longer than {longest}"));
+                }
             }
         }
         Some("boolean") => {
@@ -474,6 +479,13 @@ fn fits(schema: &Value, value: &Value) -> Result<(), String> {
             if let (Some(minimum), Some(number)) = (minimum, value.as_i64()) {
                 if number < minimum {
                     return Err(format!("{value} is less than {minimum}"));
+                }
+            }
+            if let Some(maximum) = schema.get("maximum").and_then(Value::as_i64) {
+                // A number that does not fit an i64 is above any maximum.
+                let above = value.as_i64().is_none_or(|number| number > maximum);
+                if above {
+                    return Err(format!("{value} is more than {maximum}"));
                 }
             }
         }
@@ -494,6 +506,8 @@ fn only_known_keywords(schema: &Value) {
             | "enum"
             | "const"
             | "minimum"
+            | "maximum"
+            | "maxLength"
             | "description" => {}
             "properties" => {
                 for member in value.as_object().expect("properties").values() {
@@ -609,6 +623,22 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::SendKey {
                 pane: 3,
                 key: NamedKey::PageDown,
+            },
+        ),
+        (
+            "open_reference",
+            json!({"pane": 3, "kind": "merge_request", "number": 482}),
+            Tool::OpenReference {
+                pane: 3,
+                kind: mimir_proto::control::ReferenceKind::MergeRequest,
+                number: 482,
+            },
+        ),
+        (
+            "open_link",
+            json!({"url": "https://example.org/a"}),
+            Tool::OpenLink {
+                url: "https://example.org/a".into(),
             },
         ),
     ]
@@ -1081,6 +1111,9 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 | "open_host_session"
                 | "end_host_session"
                 | "read_agent"
+                // The browser of the user is beyond Mimir.
+                | "open_reference"
+                | "open_link"
         );
         assert_eq!(hints["openWorldHint"], reaches_out, "{name}");
         assert!(hints["idempotentHint"].is_boolean(), "{name}");
@@ -1301,6 +1334,11 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             "connect_profile" | "open_host_session" => {
                 // The pane that was opened on the host.
                 assert_eq!(structured, &json!({"done": name, "pane": 9}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "open_reference" | "open_link" => {
+                // Nothing is told back: not the address, not the host.
+                assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "end_host_session" => {

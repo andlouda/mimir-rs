@@ -462,11 +462,30 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
             .or_else(|| {
                 let profile = as_data(entry.profile.as_deref()?);
                 Some(t!("audit.profile", profile = profile).into_owned())
+            })
+            // A call that opened an address names it, as data: one a
+            // client wrote or one that was made from a remote.
+            .or_else(|| {
+                let address = as_data(entry.address.as_deref()?);
+                Some(t!("audit.address", address = address).into_owned())
             }),
         level: entry
             .level
             .map(|level| t!("audit.level", level = level).into_owned()),
-        outcome: outcome_text(&entry.outcome),
+        outcome: match entry.allowed_by.as_deref() {
+            // Let through without a question: by what.
+            Some("pane") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_pane")
+            ),
+            Some(rule) => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_rule", rule = as_data(rule))
+            ),
+            None => outcome_text(&entry.outcome),
+        },
         refused: is_refused(entry),
     }
 }

@@ -364,7 +364,9 @@ fn each_level_names_the_tools_it_covers() {
             "open_pane",
             "minimize_pane",
             "restore_pane",
-            "zoom_pane"
+            "zoom_pane",
+            "open_reference",
+            "open_link"
         ]
     );
     // `send_key` stands at both levels it has: the keys that only move
@@ -741,6 +743,8 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         clients: two_clients(),
         isolated: 0,
         test_interface: false,
+        rules: Vec::new(),
+        rules_place: None,
     };
     assert_eq!(state, busy());
 }
