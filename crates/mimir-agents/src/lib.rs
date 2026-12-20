@@ -56,6 +56,7 @@
 
 pub mod claude;
 pub mod files;
+pub mod process;
 pub mod registry;
 pub mod state;
 pub mod transcript;
@@ -69,6 +70,10 @@ pub use claude::{
     SESSION_ENDING,
 };
 pub use files::{read_current_session, CurrentSession, FilesError};
+pub use process::{
+    agent_for_command, find_agent, parse_ps, FoundAgent, Process, MAX_PROCESSES, MAX_PS_BYTES,
+    PS_COMMAND,
+};
 pub use registry::{agent_for_program, AgentKind};
 pub use state::{state, AgentState, Ending, TOOLS_THAT_ASK};
 pub use transcript::{
