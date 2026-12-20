@@ -42,6 +42,8 @@ fn place(tool: &Tool) -> usize {
         Tool::WriteText { .. } => 7,
         Tool::SendEnter { .. } => 8,
         Tool::ClosePane { .. } => 9,
+        Tool::ListProfiles {} => 10,
+        Tool::ConnectProfile { .. } => 11,
     }
 }
 
@@ -93,6 +95,13 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
         (
             Tool::ClosePane { pane: 3 },
             r#"{"type":"close_pane","pane":3}"#,
+        ),
+        (Tool::ListProfiles {}, r#"{"type":"list_profiles"}"#),
+        (
+            Tool::ConnectProfile {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+            r#"{"type":"connect_profile","profile":"0123456789abcdef0123456789abcdef"}"#,
         ),
     ]
 }
@@ -236,6 +245,16 @@ fn the_level_of_every_tool() {
         (write("\u{0}"), Level::Run),
         (Tool::SendEnter { pane: 1 }, Level::Run),
         (Tool::ClosePane { pane: 1 }, Level::Run),
+        // Which profiles there are can be read like the list of panes.
+        (Tool::ListProfiles {}, Level::Read),
+        // A connection to another machine is never made without the
+        // user's yes: the highest level, which asks every time.
+        (
+            Tool::ConnectProfile {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+            Level::Run,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -270,7 +289,10 @@ fn the_pane_a_tool_touches() {
     );
     for (tool, _) in every_tool() {
         match tool {
-            Tool::ListPanes {} => {}
+            // The lists touch no pane, and a connection makes a new one.
+            Tool::ListPanes {} | Tool::ListProfiles {} | Tool::ConnectProfile { .. } => {
+                assert_eq!(tool.pane(), None, "{tool:?}")
+            }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
         }
     }
@@ -645,4 +667,38 @@ fn a_message_is_one_line_whatever_its_text() {
         serde_json::from_str::<ClientMessage>(&call_line).unwrap(),
         call
     );
+}
+
+#[test]
+fn the_tools_for_ssh_touch_no_pane_and_answer_with_profiles_or_a_pane() {
+    use mimir_proto::control::ProfileInfo;
+    let connect = Tool::ConnectProfile {
+        profile: "0123456789abcdef0123456789abcdef".to_owned(),
+    };
+    assert_eq!(Tool::ListProfiles {}.pane(), None);
+    assert_eq!(connect.pane(), None);
+    // The list names each profile by its id and by what it is called.
+    // Nothing of how it logs in is in it.
+    let answer = ServerMessage::Profiles {
+        id: 7,
+        profiles: vec![ProfileInfo {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            name: "Build box".to_owned(),
+        }],
+    };
+    let line = serde_json::to_string(&answer).unwrap();
+    assert_eq!(
+        line,
+        r#"{"type":"profiles","id":7,"profiles":[{"profile":"0123456789abcdef0123456789abcdef","name":"Build box"}]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&line).unwrap(),
+        answer
+    );
+    // A field that does not belong is refused, here as everywhere.
+    assert!(serde_json::from_str::<Tool>(
+        r#"{"type":"connect_profile","profile":"x","password":"y"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<Tool>(r#"{"type":"list_profiles","all":true}"#).is_err());
 }

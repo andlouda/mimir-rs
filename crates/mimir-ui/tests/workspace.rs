@@ -5816,3 +5816,103 @@ fn of_all_pages_one_stands_in_the_place_of_the_panes(cx: &mut TestAppContext) {
     assert_eq!(shown(&mut setup), (false, false, false, false));
     assert_eq!(setup.active(), Some(PaneId(1)));
 }
+
+// The tools for SSH, as the window carries them out for the gate.
+
+#[gpui::test]
+fn the_window_tells_the_gate_which_profiles_there_are_by_id_and_name(cx: &mut TestAppContext) {
+    use mimir_proto::control::ProfileInfo;
+    let mut setup = with_two_profiles(cx);
+
+    let carried = carry(&mut setup, Tool::ListProfiles {});
+
+    assert_eq!(
+        carried,
+        Ok(Carried::Profiles(vec![
+            ProfileInfo {
+                profile: build_box().id,
+                name: "Build box".to_owned(),
+            },
+            ProfileInfo {
+                profile: staging().id,
+                name: "deploy@staging.example.org".to_owned(),
+            },
+        ]))
+    );
+    // A look: nothing is asked of the core for it.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_client_that_connects_gets_the_pane_and_the_user_sees_that_it_did(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::ConnectProfile {
+        profile: build_box().id,
+    };
+
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    // The pane is asked for as if the user had chosen the profile ...
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: None,
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(3);
+    // ... and the client is told its number.
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 3 })
+    );
+    // The window says that a client did this, and where.
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("Build box"), "{notice}");
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_client_cannot_connect_to_a_profile_that_is_not_there(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    let carried = carry(
+        &mut setup,
+        Tool::ConnectProfile {
+            profile: "000000000000000000000000000000ff".to_owned(),
+        },
+    );
+
+    assert_eq!(
+        carried.map_err(|refusal| refusal.code),
+        Err(RefusalCode::Invalid)
+    );
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_question_about_a_connection_names_the_profile(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    let _verdict = ask_the_user(
+        &mut setup,
+        7,
+        Tool::ConnectProfile {
+            profile: build_box().id,
+        },
+    );
+
+    let asked = question(&mut setup).expect("the window asks");
+    // By what the user calls it, and that it leads to another machine.
+    assert!(asked.contains("Build box"), "{asked}");
+    assert!(asked.contains("another machine"), "{asked}");
+    assert!(!asked.contains(&build_box().id), "{asked}");
+}

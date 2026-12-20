@@ -157,12 +157,18 @@ pub enum Tool {
     SendEnter { pane: u64 },
     /// Closes a pane. That ends its program.
     ClosePane { pane: u64 },
+    /// Returns the SSH profiles: their ids and what they are called.
+    ListProfiles {},
+    /// Opens a pane on the host of an SSH profile. That reaches another
+    /// machine: the user confirms it every time. What `ssh` asks on the
+    /// way is asked in the pane and answered by the user there.
+    ConnectProfile { profile: String },
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 12] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -173,6 +179,8 @@ impl Tool {
         "write_text",
         "send_enter",
         "close_pane",
+        "list_profiles",
+        "connect_profile",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -188,6 +196,8 @@ impl Tool {
             Tool::WriteText { .. } => "write_text",
             Tool::SendEnter { .. } => "send_enter",
             Tool::ClosePane { .. } => "close_pane",
+            Tool::ListProfiles {} => "list_profiles",
+            Tool::ConnectProfile { .. } => "connect_profile",
         }
     }
 
@@ -200,7 +210,7 @@ impl Tool {
     /// or end something just as Enter does.
     pub fn level(&self) -> Level {
         match self {
-            Tool::ListPanes {} | Tool::ReadPane { .. } => Level::Read,
+            Tool::ListPanes {} | Tool::ReadPane { .. } | Tool::ListProfiles {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -208,7 +218,9 @@ impl Tool {
             | Tool::ZoomPane { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
-            Tool::SendEnter { .. } | Tool::ClosePane { .. } => Level::Run,
+            Tool::SendEnter { .. } | Tool::ClosePane { .. } | Tool::ConnectProfile { .. } => {
+                Level::Run
+            }
         }
     }
 
@@ -217,7 +229,7 @@ impl Tool {
     /// pane is isolated.
     pub fn pane(&self) -> Option<u64> {
         match self {
-            Tool::ListPanes {} => None,
+            Tool::ListPanes {} | Tool::ListProfiles {} | Tool::ConnectProfile { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -275,6 +287,18 @@ pub struct PaneInfo {
     pub zoomed: bool,
 }
 
+/// An SSH profile as a client is told about it: which one, and what the
+/// user calls it. How it logs in, its keys and its secrets are not in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileInfo {
+    /// The id of the profile, as `Tool::ConnectProfile` takes it.
+    pub profile: String,
+    /// Its name, or user and host where it has none. The user's words:
+    /// data.
+    pub name: String,
+}
+
 /// Why a call was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -325,8 +349,11 @@ pub enum ServerMessage {
         text: String,
         complete: bool,
     },
-    /// The answer to `Tool::OpenPane`: the new pane.
+    /// The answer to `Tool::OpenPane` and to `Tool::ConnectProfile`: the
+    /// new pane.
     Opened { id: u64, pane: u64 },
+    /// The answer to `Tool::ListProfiles`.
+    Profiles { id: u64, profiles: Vec<ProfileInfo> },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     Refused {

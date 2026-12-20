@@ -359,7 +359,10 @@ fn each_level_names_the_tools_it_covers() {
     let names = |level: Level| -> Vec<&'static str> {
         level_tools(level).iter().map(|tool| tool.name).collect()
     };
-    assert_eq!(names(Level::Read), ["list_panes", "read_pane"]);
+    assert_eq!(
+        names(Level::Read),
+        ["list_panes", "read_pane", "list_profiles"]
+    );
     assert_eq!(
         names(Level::Navigate),
         [
@@ -373,13 +376,20 @@ fn each_level_names_the_tools_it_covers() {
     assert_eq!(names(Level::Write), ["write_text"]);
     // Text with a line break in it is a key press: `write_text` stands
     // under running as well, with words of its own.
+    // A connection to a host stands under running too: it reaches another
+    // machine and is asked about every time.
     assert_eq!(
         names(Level::Run),
-        ["send_enter", "close_pane", "write_text"]
+        ["send_enter", "close_pane", "connect_profile", "write_text"]
     );
     let writing = level_tools(Level::Write);
     let running = level_tools(Level::Run);
-    let (plain, with_keys) = (&writing[0], &running[2]);
+    let (plain, with_keys) = (&writing[0], &running[3]);
+    assert!(
+        running[2].words.contains("another machine"),
+        "{:?}",
+        running[2]
+    );
     assert_ne!(plain.words, with_keys.words);
     assert!(with_keys.words.contains("line break"), "{with_keys:?}");
 

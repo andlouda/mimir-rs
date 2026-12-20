@@ -787,7 +787,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         ServerMessage::Done { id }
         | ServerMessage::Panes { id, .. }
         | ServerMessage::Content { id, .. }
-        | ServerMessage::Opened { id, .. } => Some(*id),
+        | ServerMessage::Opened { id, .. }
+        | ServerMessage::Profiles { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }
 }

@@ -8,7 +8,7 @@
 //! through.
 
 use mimir_core::access::{Carried, Confirmation, Refusal, Role};
-use mimir_proto::control::{PaneInfo, ReadWhat, RefusalCode, Side, Tool};
+use mimir_proto::control::{PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool};
 use mimir_proto::{PaneId, ReadScope, Request, Response};
 use rust_i18n::t;
 use tokio::sync::oneshot;
@@ -147,6 +147,18 @@ impl Workspace {
             }
             Tool::ClosePane { .. } => {
                 t!("question.close", client = client, pane = pane).into_owned()
+            }
+            Tool::ConnectProfile { profile } => {
+                // By what the user calls the profile. One that is not
+                // there has no name: the call is refused when it is
+                // carried out.
+                let name = self
+                    .profiles
+                    .iter()
+                    .find(|known| known.id == *profile)
+                    .map(|known| known.label())
+                    .unwrap_or_default();
+                t!("question.connect", client = client, profile = name).into_owned()
             }
             Tool::WriteText { text, .. } => {
                 let (keys, count) = visible_keys(text);
@@ -316,6 +328,24 @@ impl Workspace {
                 };
                 let placement = beside.map(PaneId).or(self.active).map(|pane| (pane, edge));
                 self.open_pane_for(placement, Some(reply), window, cx);
+            }
+            Tool::ListProfiles {} => {
+                // Which profile, and what the user calls it. Nothing of
+                // how it logs in.
+                let profiles = self
+                    .profiles
+                    .iter()
+                    .map(|profile| ProfileInfo {
+                        profile: profile.id.clone(),
+                        name: profile.label(),
+                    })
+                    .collect();
+                let _ = reply.send(Ok(Carried::Profiles(profiles)));
+            }
+            Tool::ConnectProfile { profile } => {
+                // As if the user had chosen the profile: the pane opens,
+                // and what `ssh` asks is asked in it.
+                self.connect_for(profile, Some(reply), window, cx);
             }
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());

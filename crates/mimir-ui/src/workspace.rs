@@ -1872,14 +1872,44 @@ impl Workspace {
     /// Opens a pane with a shell on the host of a profile. What `ssh` asks
     /// on the way is asked in that pane.
     fn connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect_for(id, None, window, cx);
+    }
+
+    /// The same, for the user or for a client of the control interface:
+    /// `asked` is the client's call, which is answered with the new pane or
+    /// with why there is none.
+    fn connect_for(
+        &mut self,
+        id: String,
+        asked: Option<access::Answer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let refuse = |asked: Option<access::Answer>, code, words: &str| {
+            if let Some(asked) = asked {
+                let _ = asked.send(Err(mimir_core::access::Refusal {
+                    code,
+                    message: words.to_owned(),
+                }));
+            }
+        };
         // Only a profile the core keeps, and one pane for one wish: a key
         // that is held down asks again before the core has answered.
         let Some(profile) = self.profiles.iter().find(|profile| profile.id == id) else {
-            return;
+            return refuse(
+                asked,
+                RefusalCode::Invalid,
+                "There is no profile with this id.",
+            );
         };
         if !self.connecting.insert(id.clone()) {
-            return;
+            return refuse(
+                asked,
+                RefusalCode::Busy,
+                "A pane for this profile is on its way already.",
+            );
         }
+        let by_client = asked.is_some();
         let label = profile.label();
         // Whether the profile asks for a session that outlives the
         // connection. If the host cannot keep one, the user is told.
@@ -1907,6 +1937,15 @@ impl Workspace {
                 }
                 match response {
                     Response::PaneOpened { pane } => {
+                        if by_client {
+                            // The user sees that a client did this, and
+                            // where it leads.
+                            this.note =
+                                Some(t!("notice.ai_connected", profile = label).into_owned());
+                        }
+                        if let Some(asked) = asked {
+                            let _ = asked.send(Ok(Carried::Opened { pane: pane.0 }));
+                        }
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, id.clone());
                         let not_kept = this.not_kept.remove(&pane);
@@ -1931,6 +1970,14 @@ impl Workspace {
                         this.update_sidebar(cx);
                     }
                     Response::Error { message, .. } => {
+                        if let Some(asked) = asked {
+                            // The client hears that there is no pane; the
+                            // gate makes one plain line of the reason.
+                            let _ = asked.send(Err(mimir_core::access::Refusal {
+                                code: RefusalCode::Busy,
+                                message: message.clone(),
+                            }));
+                        }
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                     }
                     _ => {}

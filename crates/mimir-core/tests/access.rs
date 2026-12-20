@@ -12,7 +12,8 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
-    Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool, PROTOCOL,
+    Level, Levels, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, ServerMessage, Side, Tool,
+    PROTOCOL,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -23,6 +24,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const ID: u64 = 7;
 /// The pane the window says it opened.
 const OPENED: u64 = 9;
+/// The id of the profile the window knows, and what the user calls it.
+const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+const PROFILE_NAME: &str = "Build box";
 /// What the window says a pane shows.
 const SHOWN: &str = "shown-in-the-pane";
 /// What a client writes into a pane.
@@ -269,7 +273,11 @@ impl Executor for Window {
                 text: SHOWN.to_owned(),
                 complete: true,
             },
-            Tool::OpenPane { .. } => Carried::Opened { pane: OPENED },
+            Tool::OpenPane { .. } | Tool::ConnectProfile { .. } => Carried::Opened { pane: OPENED },
+            Tool::ListProfiles {} => Carried::Profiles(vec![ProfileInfo {
+                profile: PROFILE.to_owned(),
+                name: PROFILE_NAME.to_owned(),
+            }]),
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -443,7 +451,7 @@ fn tools_on(pane: u64) -> Vec<Tool> {
     ]
 }
 
-/// A call of every tool: the two that name no pane, and the others on this
+/// A call of every tool: those that name no pane, and the others on this
 /// pane.
 fn every_tool(pane: u64) -> Vec<Tool> {
     let mut tools = vec![
@@ -451,6 +459,10 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::OpenPane {
             beside: None,
             side: None,
+        },
+        Tool::ListProfiles {},
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
         },
     ];
     tools.extend(tools_on(pane));
@@ -470,7 +482,8 @@ fn the_calls_of_these_tests_cover_every_tool() {
     let mut on_a_pane: Vec<&str> = tools_on(1).iter().map(Tool::name).collect();
     on_a_pane.sort_unstable();
     on_a_pane.dedup();
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 1);
+    // The two lists and the connection to a host name none.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 3);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -1036,12 +1049,13 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
         );
     }
 
-    // Enter, closing a pane, and text with a line break.
-    assert_eq!(expected.len(), 3);
+    // Enter, closing a pane, text with a line break, and a connection to
+    // a host.
+    assert_eq!(expected.len(), 4);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
-    assert_eq!(setup.window.questions().len(), 4);
+    assert_eq!(setup.window.questions().len(), expected.len() + 1);
 }
 
 #[tokio::test]
@@ -1684,6 +1698,7 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "Read before you write",
         "Prefer `read_pane` with `last_output` over `scrollback`",
         "name the pane and the purpose",
+        "is the user's to answer",
     ] {
         assert!(guide.contains(phrase), "{phrase:?}");
     }
@@ -1694,4 +1709,111 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // Short, and plain text.
     assert!(Gate::guide().lines().count() <= 60);
     assert!(Gate::guide().is_ascii());
+}
+
+// The tools for SSH.
+
+#[tokio::test]
+async fn the_profiles_are_listed_with_their_ids_and_names_and_nothing_else() {
+    let setup = setup(ALL);
+
+    let answer = call(&setup, Tool::ListProfiles {}).await;
+
+    match answer {
+        ServerMessage::Profiles { profiles, .. } => assert_eq!(
+            profiles,
+            [ProfileInfo {
+                profile: PROFILE.to_owned(),
+                name: PROFILE_NAME.to_owned(),
+            }]
+        ),
+        other => panic!("{other:?}"),
+    }
+    // Reading the list asks nobody: it is a look, like the list of panes.
+    let confirmed = setup
+        .window
+        .asked()
+        .iter()
+        .any(|asked| matches!(asked, Asked::Confirm(_)));
+    assert!(!confirmed);
+}
+
+#[tokio::test]
+async fn a_connection_to_a_host_is_made_only_with_the_users_yes_and_returns_the_new_pane() {
+    let connect = || Tool::ConnectProfile {
+        profile: PROFILE.to_owned(),
+    };
+    // The user says no: nothing reaches the window to be carried out.
+    let refusing = setup(ALL);
+    refusing.window.user_says(false);
+    let answer = call(&refusing, connect()).await;
+    assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed);
+    let carried = refusing
+        .window
+        .asked()
+        .iter()
+        .any(|asked| matches!(asked, Asked::CarryOut(_)));
+    assert!(!carried);
+
+    // The user says yes: the pane is opened and named.
+    let agreeing = setup(ALL);
+    agreeing.window.user_says(true);
+    let answer = call(&agreeing, connect()).await;
+    assert!(
+        matches!(answer, ServerMessage::Opened { pane: OPENED, .. }),
+        "{answer:?}"
+    );
+    // The user was asked about exactly this call.
+    let question = agreeing
+        .window
+        .asked()
+        .iter()
+        .find_map(|asked| match asked {
+            Asked::Confirm(question) => Some(question.tool.clone()),
+            _ => None,
+        })
+        .expect("the user was asked");
+    assert_eq!(question, connect());
+}
+
+#[tokio::test]
+async fn a_profile_is_named_by_its_id_and_nothing_else_goes_on_to_the_window() {
+    for no_id in [
+        "",
+        "Build box",
+        "dev@10.0.0.5",
+        "../../etc/passwd",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0",
+        "-oProxyCommand=id",
+    ] {
+        let setup = setup(ALL);
+        setup.window.user_says(true);
+        let answer = call(
+            &setup,
+            Tool::ConnectProfile {
+                profile: no_id.to_owned(),
+            },
+        )
+        .await;
+        assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{no_id:?}");
+        // Neither the user nor the window hears of it.
+        assert_eq!(setup.window.asked(), [], "{no_id:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_list_of_profiles_is_not_passed_on_as_one() {
+    let setup = setup(ALL);
+    setup.window.answers(Ok(Carried::Content {
+        pane: 1,
+        text: SHOWN.to_owned(),
+        complete: true,
+    }));
+
+    let answer = call(&setup, Tool::ListProfiles {}).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Busy);
+    assert!(!format!("{answer:?}").contains(SHOWN));
 }

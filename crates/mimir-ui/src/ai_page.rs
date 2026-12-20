@@ -393,6 +393,10 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         },
         Tool::SendEnter { pane: 0 },
         Tool::ClosePane { pane: 0 },
+        Tool::ListProfiles {},
+        Tool::ConnectProfile {
+            profile: String::new(),
+        },
     ];
     let mut lines: Vec<ToolLine> = calls
         .iter()
@@ -431,6 +435,8 @@ fn tool_words(name: &str) -> String {
         "write_text" => t!("ai.tool_write_text").into_owned(),
         "send_enter" => t!("ai.tool_send_enter").into_owned(),
         "close_pane" => t!("ai.tool_close_pane").into_owned(),
+        "list_profiles" => t!("ai.tool_list_profiles").into_owned(),
+        "connect_profile" => t!("ai.tool_connect_profile").into_owned(),
         _ => String::new(),
     }
 }

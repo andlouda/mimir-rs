@@ -50,7 +50,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, PROTOCOL};
+use mimir_proto::control::{
+    Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool, PROTOCOL,
+};
 use tokio::time::timeout;
 
 use crate::audit::{AuditEntry, AuditOutcome, AuditSink};
@@ -195,6 +197,8 @@ pub enum Carried {
     },
     /// The new pane.
     Opened { pane: u64 },
+    /// The SSH profiles, as a client may know them.
+    Profiles(Vec<ProfileInfo>),
 }
 
 impl fmt::Debug for Carried {
@@ -216,6 +220,11 @@ impl fmt::Debug for Carried {
             Carried::Opened { pane } => formatter
                 .debug_struct("Opened")
                 .field("pane", pane)
+                .finish(),
+            // Their names are the user's words: how many, not which.
+            Carried::Profiles(profiles) => formatter
+                .debug_struct("Profiles")
+                .field("count", &profiles.len())
                 .finish(),
         }
     }
@@ -489,7 +498,8 @@ impl Gate {
         let expected = match &tool {
             Tool::ListPanes {} => return self.list(id).await,
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
-            Tool::OpenPane { .. } => Expected::Opened,
+            Tool::OpenPane { .. } | Tool::ConnectProfile { .. } => Expected::Opened,
+            Tool::ListProfiles {} => Expected::Profiles,
             Tool::FocusPane { .. }
             | Tool::MinimizePane { .. }
             | Tool::RestorePane { .. }
@@ -525,6 +535,9 @@ impl Gate {
             // marked so all the same, its number is not for the client.
             (Expected::Opened, Carried::Opened { pane }) if !self.is_isolated(pane) => {
                 Ok(ServerMessage::Opened { id, pane })
+            }
+            (Expected::Profiles, Carried::Profiles(profiles)) => {
+                Ok(ServerMessage::Profiles { id, profiles })
             }
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
@@ -646,6 +659,7 @@ enum Expected {
     /// The content of this pane.
     Content(u64),
     Opened,
+    Profiles,
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -678,6 +692,19 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
     }
 }
 
+/// What `Tool::ConnectProfile` is told when it names no id.
+const NO_PROFILE_ID: &str =
+    "A profile is named by its id, as list_profiles gives it: 32 characters of 0-9 and a-f.";
+
+/// Whether this can be the id of a profile. Nothing else goes on to the
+/// window: not a name, not a host, not a path.
+fn is_profile_id(text: &str) -> bool {
+    text.len() == 32
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 /// Step 4: what is wrong with a call in itself.
 fn valid(tool: &Tool) -> Result<(), Refusal> {
     let wrong = match tool {
@@ -687,6 +714,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             beside: None,
             side: Some(_),
         } => SIDE_WITHOUT_PANE,
+        Tool::ConnectProfile { profile } if !is_profile_id(profile) => NO_PROFILE_ID,
         _ => return Ok(()),
     };
     Err(fixed(RefusalCode::Invalid, wrong))

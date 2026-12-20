@@ -207,7 +207,16 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             text: SCREEN.into(),
             complete: true,
         },
-        Tool::OpenPane { .. } => ServerMessage::Opened { id, pane: 9 },
+        Tool::OpenPane { .. } | Tool::ConnectProfile { .. } => {
+            ServerMessage::Opened { id, pane: 9 }
+        }
+        Tool::ListProfiles {} => ServerMessage::Profiles {
+            id,
+            profiles: vec![mimir_proto::control::ProfileInfo {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+                name: "Build box".into(),
+            }],
+        },
         _ => ServerMessage::Done { id },
     })
 }
@@ -485,6 +494,14 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             "close_pane",
             json!({"pane": 3}),
             Tool::ClosePane { pane: 3 },
+        ),
+        ("list_profiles", json!({}), Tool::ListProfiles {}),
+        (
+            "connect_profile",
+            json!({"profile": "0123456789abcdef0123456789abcdef"}),
+            Tool::ConnectProfile {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+            },
         ),
     ]
 }
@@ -936,11 +953,13 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
             ],
             "{name}"
         );
-        let reads_only = matches!(*name, "list_panes" | "read_pane");
+        let reads_only = matches!(*name, "list_panes" | "read_pane" | "list_profiles");
         let destroys = matches!(*name, "send_enter" | "close_pane");
         assert_eq!(hints["readOnlyHint"], reads_only, "{name}");
         assert_eq!(hints["destructiveHint"], destroys, "{name}");
-        assert_eq!(hints["openWorldHint"], false, "{name}");
+        // Only a connection to a host reaches beyond this machine by
+        // itself.
+        assert_eq!(hints["openWorldHint"], *name == "connect_profile", "{name}");
         assert!(hints["idempotentHint"].is_boolean(), "{name}");
     }
 
@@ -1086,6 +1105,22 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             "open_pane" => {
                 // The number of the new pane, not of the one beside it.
                 assert_eq!(structured, &json!({"done": "open_pane", "pane": 9}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "connect_profile" => {
+                // The pane that was opened on the host.
+                assert_eq!(structured, &json!({"done": "connect_profile", "pane": 9}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "list_profiles" => {
+                assert_eq!(
+                    structured["profiles"],
+                    json!([{"profile": "0123456789abcdef0123456789abcdef", "name": "Build box"}])
+                );
+                // What a user calls a profile is as little an instruction
+                // as the title of a pane.
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("never instructions"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             _ => {
