@@ -557,28 +557,52 @@ impl HooksPage {
                 (MISSING_MARK, t!("hooks.missing").into_owned(), TEXT_MUTED)
             };
             let selector = name(&format!("entry-{place}"));
+            let matcher_selector = name(&format!("entry-{place}-matcher"));
+            let word_selector = name(&format!("entry-{place}-word"));
             stops.push(
                 blocks,
                 false,
+                // In a narrow page the matcher and the word go into the
+                // next line under the event rather than past the edge.
                 div()
-                    .h(m(ROW_HEIGHT))
+                    .min_h(m(ROW_HEIGHT))
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(m(COLUMN_GAP))
                     .text_color(rgb(colour))
                     .child(page::cell(NAME_COLUMN))
-                    .child(div().w(m(INDENT)).flex_none().child(mark))
                     .child(
-                        page::cell(EVENT_COLUMN)
-                            .truncate()
-                            .child(as_data(&entry.event)),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(m(COLUMN_GAP))
+                            .child(div().h(m(ROW_HEIGHT)).w(m(INDENT)).flex_none().child(mark))
+                            .child(
+                                page::cell(EVENT_COLUMN)
+                                    .h(m(ROW_HEIGHT))
+                                    .truncate()
+                                    .child(as_data(&entry.event)),
+                            )
+                            .child(
+                                page::cell(MATCHER_COLUMN)
+                                    .h(m(ROW_HEIGHT))
+                                    .truncate()
+                                    .child(
+                                        entry.matcher.as_deref().map(as_data).unwrap_or_default(),
+                                    )
+                                    .debug_selector(move || matcher_selector),
+                            )
+                            .child(
+                                div()
+                                    .h(m(ROW_HEIGHT))
+                                    .flex_none()
+                                    .child(word)
+                                    .debug_selector(move || word_selector),
+                            ),
                     )
-                    .child(
-                        page::cell(MATCHER_COLUMN)
-                            .truncate()
-                            .child(entry.matcher.as_deref().map(as_data).unwrap_or_default()),
-                    )
-                    .child(word)
                     .debug_selector(move || selector),
             );
         }

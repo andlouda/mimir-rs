@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::{px, size, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use mimir_proto::{
-    AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn,
-    ControlResponse, ErrorCode, Event, PaneAgent, PaneId, Request, Response, Said, UiRequest,
-    UiResponse,
+    AgentKind, AgentPart, AgentReport, AgentSession, AgentShown, AgentStamp, AgentState, AgentTurn,
+    ControlResponse, ErrorCode, Event, PaneAgent, PaneId, PaneShown, Request, Response, Said,
+    TestPage, UiRequest, UiResponse,
 };
 use mimir_ui::client::CoreClient;
 use mimir_ui::test_interface::answer;
@@ -295,4 +295,140 @@ fn the_window_tells_what_it_shows_of_agents_and_nothing_they_said(cx: &mut TestA
     // The answer names how much the panel shows, never what.
     let printed = format!("{:?}", ask(&workspace, cx, UiRequest::AgentsShown {}));
     assert!(!printed.contains("made-up"), "{printed}");
+}
+
+/// What the window says it shows of the panes: the page, the view of the
+/// overview, the keyboard on the page "Hooks", the offer, and the panes.
+#[derive(Debug)]
+struct Shown {
+    page: String,
+    overview_view: Option<String>,
+    keyboard: Option<String>,
+    hooks_offer: Option<PaneId>,
+    host_plan: Option<String>,
+    host_busy: bool,
+    host_outcome: Option<String>,
+    panes: Vec<PaneShown>,
+}
+
+fn panes_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Shown {
+    match ask(workspace, cx, UiRequest::PanesShown {}) {
+        ControlResponse::Ui(UiResponse::PanesShown {
+            page,
+            overview_view,
+            keyboard,
+            hooks_offer,
+            host_plan,
+            host_busy,
+            host_outcome,
+            panes,
+        }) => Shown {
+            page,
+            overview_view,
+            keyboard,
+            hooks_offer,
+            host_plan,
+            host_busy,
+            host_outcome,
+            panes,
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn show(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, page: TestPage) {
+    let response = ask(workspace, cx, UiRequest::ShowPage { page });
+    assert_eq!(response, ControlResponse::Core(Response::Done));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_window_tells_what_its_rows_say_of_each_pane_in_fixed_words(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+    cx.executor()
+        .advance_clock(workspace::AGENTS_EVERY + std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+
+    // The agent of pane 1 waits, as the core said, read from its session
+    // file; the sidebar and the overview say the same. This machine has
+    // not said whether its hooks reach Mimir: no tag.
+    let waiting = AgentShown {
+        state: "waiting".into(),
+        waits_for: None,
+        subagents: 0,
+    };
+    let pane_1 = PaneShown {
+        pane: PaneId(1),
+        sidebar: Some(waiting.clone()),
+        overview: Some(waiting),
+        source: Some("file".into()),
+        host_tag: "none".into(),
+    };
+    let shown = panes_shown(&workspace, cx);
+    assert_eq!(shown.page, "none");
+    assert_eq!(shown.overview_view, None);
+    assert_eq!(shown.keyboard, None);
+    assert_eq!(shown.hooks_offer, None);
+    assert_eq!(shown.host_plan, None);
+    assert!(!shown.host_busy);
+    assert_eq!(shown.host_outcome, None);
+    assert_eq!(shown.panes, vec![pane_1.clone()]);
+
+    // The overview in the view of the agents, as from the sidebar: its row
+    // says what the sidebar says.
+    show(&workspace, cx, TestPage::OverviewAgents);
+    let shown = panes_shown(&workspace, cx);
+    assert_eq!(shown.page, "overview");
+    assert_eq!(shown.overview_view.as_deref(), Some("agents"));
+    assert_eq!(shown.panes, vec![pane_1.clone()]);
+
+    // The page "Hooks" has the keyboard; Tab moves it to its first
+    // control, as the user's Tab does, and the window says where it is.
+    show(&workspace, cx, TestPage::Hooks);
+    assert_eq!(panes_shown(&workspace, cx).page, "hooks");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(
+        panes_shown(&workspace, cx).keyboard.as_deref(),
+        Some("again")
+    );
+
+    // Back to the panes.
+    show(&workspace, cx, TestPage::Panes);
+    let shown = panes_shown(&workspace, cx);
+    assert_eq!(shown.page, "none");
+    assert_eq!(shown.keyboard, None);
+
+    // Nothing but fixed words: no label, no title, no word of the agent.
+    let printed = format!("{:?}", ask(&workspace, cx, UiRequest::PanesShown {}));
+    for word in ["Claude", "Shell", "made-up", "a.jsonl"] {
+        assert!(!printed.contains(word), "{word} in {printed}");
+    }
+
+    // Without an offer and without such a profile the test requests that
+    // act are refused, and change nothing.
+    for request in [
+        UiRequest::AnswerHooksOffer { set_up: true },
+        UiRequest::OpenProfilePane {
+            profile: "no-such-profile".into(),
+        },
+    ] {
+        let response = ask(&workspace, cx, request.clone());
+        assert!(
+            matches!(
+                response,
+                ControlResponse::Core(Response::Error {
+                    code: ErrorCode::Invalid,
+                    ..
+                })
+            ),
+            "{request:?}: {response:?}"
+        );
+    }
+    assert_eq!(panes_shown(&workspace, cx).page, "none");
+
+    // An isolated pane is not there for this interface.
+    cx.simulate_keystrokes("ctrl-shift-i");
+    cx.run_until_parked();
+    assert_eq!(panes_shown(&workspace, cx).panes, Vec::<PaneShown>::new());
 }

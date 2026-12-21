@@ -17,7 +17,7 @@
 //! user leaves that page. Nothing of the page goes to the client: the tools
 //! answer that they are done.
 
-use gpui::{AppContext as _, Context, Entity, Focusable, Window};
+use gpui::{App, AppContext as _, Context, Entity, Focusable, Window};
 use mimir_proto::PaneId;
 
 use super::{Exit, Workspace};
@@ -28,7 +28,7 @@ use crate::overview_page::{
 
 impl Workspace {
     /// The rows of the page, from what the window holds now.
-    pub(super) fn overview_rows(&self, cx: &Context<Self>) -> OverviewRows {
+    pub(super) fn overview_rows(&self, cx: &App) -> OverviewRows {
         let now = cx.background_executor().now();
         let facts: Vec<PaneFacts> = self
             .panes_in_order()

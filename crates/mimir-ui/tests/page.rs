@@ -1,6 +1,13 @@
-//! The looks the pages share: what can be said about them without a window.
+//! The looks the pages share: what can be said about them without a window,
+//! and the band of a page in a window.
 
-use mimir_ui::page::key_pieces;
+use gpui::{
+    div, prelude::*, px, size, Bounds, Context, Pixels, TestAppContext, VisualTestContext, Window,
+};
+use mimir_ui::page::{self, key_pieces, Tone, BAND_HEIGHT};
+use mimir_ui::theme::{
+    self, m, TextSize, MONO_FONT, PAD, PAD_SMALL, SIDEBAR_WIDTH, TEXT_LINE, TEXT_SIZE,
+};
 
 fn pieces(shortcut: &str) -> Vec<String> {
     key_pieces(shortcut)
@@ -29,4 +36,250 @@ fn nothing_makes_no_key() {
     assert_eq!(pieces(""), Vec::<String>::new());
     // A plus at the end joins nothing: the keys before it stand.
     assert_eq!(pieces("Ctrl+"), ["Ctrl"]);
+}
+
+// The band of a page, with the words of each page in both languages.
+//
+// A test cannot switch the language of the interface: every test of the
+// program runs in one process. The band is therefore built here from the
+// looks the pages use ([`page::band`], [`page::band_title`],
+// [`page::button_look`]) with the words read from both files of
+// translations, in the order and the groups the pages put them in.
+
+/// What stands in a band after the name: groups of parts, each group laid
+/// out like the views of the overview or the text sizes of the settings.
+#[derive(Clone, Copy)]
+enum Part {
+    /// A button with the text of this key.
+    Button(&'static str),
+    /// A button with this text, the same in every language.
+    Literal(&'static str),
+    /// Words before buttons, as "Text size" before the sizes.
+    Words(&'static str),
+}
+
+/// Every page with a band, by the key of its name and its actions.
+const PAGES: [(&str, &[&[Part]]); 7] = [
+    (
+        "overview.title",
+        &[
+            &[
+                Part::Button("overview.view_terminals"),
+                Part::Button("overview.view_agents"),
+            ],
+            &[Part::Button("overview.back")],
+        ],
+    ),
+    (
+        "settings.title",
+        &[
+            &[
+                Part::Words("settings.text_size"),
+                Part::Literal("12"),
+                Part::Literal("14"),
+                Part::Literal("16"),
+                Part::Literal("18"),
+                Part::Literal("20"),
+            ],
+            &[Part::Button("settings.back")],
+        ],
+    ),
+    (
+        "audit.title",
+        &[
+            &[Part::Button("audit.again")],
+            &[Part::Button("audit.back")],
+        ],
+    ),
+    (
+        "vault.title",
+        &[&[Part::Button("vault.lock")], &[Part::Button("vault.back")]],
+    ),
+    (
+        "hooks.title",
+        &[
+            &[Part::Button("hooks.again")],
+            &[Part::Button("hooks.back")],
+        ],
+    ),
+    (
+        "ssh.title",
+        &[&[Part::Button("ssh.new")], &[Part::Button("ssh.back")]],
+    ),
+    ("inbox.title", &[&[Part::Button("inbox.close")]]),
+];
+
+/// A band as a page builds it, in the type of the pages.
+struct Band {
+    title: String,
+    /// Each part with its text and whether it is a button.
+    groups: Vec<Vec<(String, bool)>>,
+}
+
+impl Render for Band {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = self.groups.iter().enumerate().map(|(group, parts)| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(m(PAD_SMALL))
+                .children(
+                    parts
+                        .iter()
+                        .enumerate()
+                        .map(move |(place, (text, button))| {
+                            let part =
+                                div().debug_selector(move || format!("part-{group}-{place}"));
+                            if *button {
+                                page::button_look(part, Tone::Plain, false)
+                                    .child(text.clone())
+                                    .into_any_element()
+                            } else {
+                                part.flex_none()
+                                    .mr(m(PAD_SMALL))
+                                    .whitespace_nowrap()
+                                    .child(text.clone())
+                                    .into_any_element()
+                            }
+                        }),
+                )
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(MONO_FONT)
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
+            .child(
+                page::band()
+                    .debug_selector(|| "band".into())
+                    .child(page::band_title(self.title.clone()).debug_selector(|| "title".into()))
+                    .children(groups),
+            )
+    }
+}
+
+fn texts(groups: &[&[Part]], locale: &str) -> Vec<Vec<(String, bool)>> {
+    groups
+        .iter()
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| match part {
+                    Part::Button(key) => (mimir_ui::text(key, locale), true),
+                    Part::Literal(text) => ((*text).to_owned(), true),
+                    Part::Words(key) => (mimir_ui::text(key, locale), false),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn bounds(cx: &mut VisualTestContext, name: &str) -> Bounds<Pixels> {
+    let selector: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{name} is not painted"))
+}
+
+/// How wide a text of so many characters is in the type of the pages at
+/// this scale. The text system of the tests gives every character of the
+/// terminal's type six tenths of the size of the type, as the real one
+/// does within a hundredth.
+fn text_width(text: &str, scale: f32) -> f32 {
+    text.chars().count() as f32 * 0.6 * TEXT_SIZE * scale
+}
+
+/// Opens the band of a page in a window of this width at this text size.
+fn open_band(
+    cx: &mut TestAppContext,
+    title: String,
+    groups: Vec<Vec<(String, bool)>>,
+    width: f32,
+    text_size: u32,
+) -> &mut VisualTestContext {
+    let (_band, cx) = cx.add_window_view(|_window, _cx| Band { title, groups });
+    let text_size = TextSize::from_pixels(text_size).expect("a step");
+    cx.update(|window, _| theme::apply_text_size(text_size, window));
+    cx.simulate_resize(size(px(width), px(400.)));
+    cx.run_until_parked();
+    cx
+}
+
+/// The window of a small laptop screen split in two, with the sidebar
+/// shown: the room the page has.
+const NARROW_ROOM: f32 = 640. - SIDEBAR_WIDTH;
+/// A window of the usual size, with the sidebar shown.
+const USUAL_ROOM: f32 = 1200. - SIDEBAR_WIDTH;
+
+#[gpui::test]
+fn the_name_of_every_page_stands_whole_in_a_narrow_window_in_both_languages(
+    cx: &mut TestAppContext,
+) {
+    for (title_key, groups) in PAGES {
+        for locale in ["de", "en"] {
+            for text_size in [14, 20] {
+                let title = mimir_ui::text(title_key, locale);
+                let parts = texts(groups, locale);
+                let cx = open_band(cx, title.clone(), parts.clone(), NARROW_ROOM, text_size);
+                let scale = cx.update(|window, _| theme::scale(window));
+                let at = format!("{title_key} ({locale}, size {text_size})");
+                let band = bounds(cx, "band");
+                assert!(band.left() >= px(0.) && band.right() <= px(NARROW_ROOM) + px(0.5));
+                assert!(
+                    f32::from(band.size.height) >= BAND_HEIGHT * scale - 0.5,
+                    "{at}: {band:?}"
+                );
+
+                // The name is whole: at least as wide as its words.
+                let name = bounds(cx, "title");
+                assert!(
+                    f32::from(name.size.width) >= text_width(&title, scale) - 0.5,
+                    "{at}: the name \"{title}\" has {:?}",
+                    name.size.width
+                );
+                assert!(name.left() >= band.left() && name.bottom() <= band.bottom());
+
+                // Every part is whole, inside the band and beside or under
+                // the name, never over it.
+                for (group, texts) in parts.iter().enumerate() {
+                    for (place, (text, button)) in texts.iter().enumerate() {
+                        let part = bounds(cx, &format!("part-{group}-{place}"));
+                        let frame = if *button { 2. * PAD * scale } else { 0. };
+                        assert!(
+                            f32::from(part.size.width) >= text_width(text, scale) + frame - 0.5,
+                            "{at}: \"{text}\" is cut: {part:?}"
+                        );
+                        assert!(
+                            part.left() >= band.left()
+                                && part.right() <= band.right() + px(0.5)
+                                && part.top() >= band.top()
+                                && part.bottom() <= band.bottom() + px(0.5),
+                            "{at}: \"{text}\" {part:?} lies beyond the band {band:?}"
+                        );
+                        let apart = part.left() >= name.right()
+                            || part.top() >= name.bottom()
+                            || part.bottom() <= name.top();
+                        assert!(
+                            apart,
+                            "{at}: \"{text}\" {part:?} lies over the name {name:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn in_a_window_of_the_usual_size_every_band_is_one_row_in_both_languages(cx: &mut TestAppContext) {
+    for (title_key, groups) in PAGES {
+        for locale in ["de", "en"] {
+            let title = mimir_ui::text(title_key, locale);
+            let cx = open_band(cx, title, texts(groups, locale), USUAL_ROOM, 14);
+            let band = bounds(cx, "band");
+            assert_eq!(band.size.height, px(BAND_HEIGHT), "{title_key} ({locale})");
+        }
+    }
 }

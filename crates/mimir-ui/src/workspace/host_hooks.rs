@@ -613,3 +613,16 @@ impl Workspace {
         )
     }
 }
+
+impl HostHooksState {
+    /// What the core listed last about the host of a profile, if it did.
+    pub(super) fn listed_for(&self, profile: &str) -> Option<&HostHooks> {
+        self.listed.iter().find(|host| host.profile == profile)
+    }
+
+    /// Whether the hooks of this machine reach Mimir, as the core said;
+    /// `None` while it has not said.
+    pub(super) fn local_hooks(&self) -> Option<bool> {
+        self.local
+    }
+}

@@ -1446,3 +1446,26 @@ fn in_a_narrow_window_the_command_keeps_its_room_under_its_head(cx: &mut TestApp
     let timeout = bounds_if_any(cx, "hooks-head-timeout").unwrap();
     assert!(timeout.left() >= head.right() || timeout.top() > head.top());
 }
+
+/// In a narrow window (640 pixels less the sidebar) every part of a row of
+/// Mimir's entries on a host stays inside the page: the matcher of a
+/// `Notification` and the word "on" or "missing" were cut at the edge.
+#[gpui::test]
+fn the_entries_of_a_host_stay_whole_in_a_narrow_window(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    for width in [452., 1012.] {
+        cx.simulate_resize(size(px(width), px(4000.)));
+        with_hosts(&page, cx, vec![vm(HostHooksForward::Up)]);
+        for part in ["matcher", "word"] {
+            let selector = format!("hooks-host-0-entry-1-{part}");
+            let found = bounds_if_any(cx, &selector)
+                .unwrap_or_else(|| panic!("no {selector} at {width} px"));
+            assert!(
+                found.right() <= px(width) + px(0.5),
+                "{selector} ends at {:?} in a page {width} px wide",
+                found.right()
+            );
+        }
+    }
+}

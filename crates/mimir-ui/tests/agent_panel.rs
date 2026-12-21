@@ -2334,3 +2334,52 @@ fn the_head_says_how_many_subagents_run_and_what_the_agent_waits_for(cx: &mut Te
     assert!(!shown(cx, "agent-panel-manager"));
     assert_eq!(lit(cx, WAITING), 0);
 }
+
+/// The head takes what the hooks told of the agent before what its session
+/// file says (docs/SPEC.md, "Manager mit Unteragenten", "Hooks über SSH"):
+/// over SSH the file may say nothing known while the hooks say it waits.
+#[gpui::test]
+fn the_head_takes_the_state_the_hooks_told_before_that_of_the_file(cx: &mut TestAppContext) {
+    let (panel, cx, _events) = open(cx);
+    show(
+        &panel,
+        cx,
+        PanelContent {
+            state: PanelState::Unknown,
+            ..answer("Which one do you mean?")
+        },
+    );
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.shown_state()),
+        Some(PanelState::Unknown)
+    );
+    assert_eq!(lit(cx, WAITING), 0);
+
+    // The hooks tell that it waits: the head says so, with the lamp.
+    panel.update(cx, |panel, cx| {
+        panel.set_told(Some(PanelState::Waiting), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.shown_state()),
+        Some(PanelState::Waiting)
+    );
+    assert_eq!(lit(cx, WAITING), 1);
+
+    // Done by the hooks, while the file still says nothing known.
+    panel.update(cx, |panel, cx| panel.set_told(Some(PanelState::Done), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.shown_state()),
+        Some(PanelState::Done)
+    );
+    assert_eq!(lit(cx, WAITING), 0);
+
+    // Nothing told any more: the file's state again.
+    panel.update(cx, |panel, cx| panel.set_told(None, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.shown_state()),
+        Some(PanelState::Unknown)
+    );
+}

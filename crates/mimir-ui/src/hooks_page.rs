@@ -633,6 +633,23 @@ impl HooksPage {
         self.form_error
     }
 
+    /// The kind of control that has the keyboard, in a fixed word; `None`
+    /// where no control of the page has it. For the test interface, which
+    /// moves the keyboard with real keys and has to see where it is.
+    pub fn keyboard_on(&self, window: &Window) -> Option<&'static str> {
+        let (_, stop) = self.stops.focused_in_order(window)?;
+        Some(match stop {
+            Stop::Again => "again",
+            Stop::Back => "back",
+            Stop::HostSetUp(_) => "host_set_up",
+            Stop::HostRemove(_) => "host_remove",
+            Stop::HostRead(_) => "host_read",
+            Stop::HostConfirm(_) => "host_confirm",
+            Stop::HostCancel(_) => "host_cancel",
+            _ => "other",
+        })
+    }
+
     /// The fields of the form: the matcher, the command or address, and
     /// the timeout.
     pub fn fields(&self) -> [Entity<TextField>; 3] {

@@ -2106,8 +2106,10 @@ impl SshPage {
             .items_center()
             .gap(m(PAD_SMALL))
             .child(
-                // Where a band is too narrow for all of it, the words give
-                // way and the answers stay.
+                // Where the band has no room for it beside the name, the
+                // question takes a row of the band of its own; where even
+                // that is too narrow, the words give way and the answers
+                // stay.
                 div()
                     .min_w_0()
                     .truncate()

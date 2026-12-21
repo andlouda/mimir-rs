@@ -766,6 +766,9 @@ pub struct AgentPanel {
     /// How many subagents the agent runs and what it waits for, as the
     /// owner told it (`set_manager`).
     manager: Manager,
+    /// What the hooks told the agent does, as the core's last round said;
+    /// it comes before the state the session file gave.
+    told: Option<PanelState>,
     /// The core could not tell what runs in the pane, as the owner told it
     /// (`set_untold`): without an agent to show, the panel says that and
     /// not that no agent runs there.
@@ -801,6 +804,7 @@ impl AgentPanel {
             measured_at: None,
             remote: None,
             manager: Manager::default(),
+            told: None,
             untold: false,
         }
     }
@@ -814,6 +818,27 @@ impl AgentPanel {
         }
         self.manager = manager;
         cx.notify();
+    }
+
+    /// What the hooks of the agent the panel shows told it does, as the
+    /// core said in its last round; `None` where no hook has told anything.
+    /// The head takes it before the state of the session file: over SSH the
+    /// file may say nothing known while the hooks say the agent waits.
+    pub fn set_told(&mut self, told: Option<PanelState>, cx: &mut Context<Self>) {
+        if self.told == told {
+            return;
+        }
+        self.told = told;
+        cx.notify();
+    }
+
+    /// The state the head shows, if the panel shows an agent: what the
+    /// hooks told, else what the session file says, then what the manager
+    /// waits for ([`shown_state`]).
+    pub fn shown_state(&self) -> Option<PanelState> {
+        self.content
+            .as_ref()
+            .map(|content| shown_state(self.told.unwrap_or(content.state), self.manager))
     }
 
     /// Whether the core could not tell what runs in the pane whose agent
@@ -1569,7 +1594,7 @@ impl AgentPanel {
             .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .child(t!("agent_panel.close").into_owned());
         page::band()
-            .child(page::band_title(title).debug_selector(|| "agent-panel-agent".into()))
+            .child(page::band_label(title).debug_selector(|| "agent-panel-agent".into()))
             .child(close)
     }
 
@@ -1667,8 +1692,8 @@ impl AgentPanel {
 /// user the state is a lit tile, and the row behind it is the surface of
 /// that lamp across the panel: the one thing in the panel that has a
 /// colour, and only then.
-fn state_strip(content: &PanelContent, manager: Manager) -> Div {
-    let shown = shown_state(content.state, manager);
+fn state_strip(content: &PanelContent, told: Option<PanelState>, manager: Manager) -> Div {
+    let shown = shown_state(told.unwrap_or(content.state), manager);
     let waiting = shown == PanelState::Waiting;
     let words = format!("{} {}", state_mark(shown), state_words(shown));
     let state = div()
@@ -1981,7 +2006,7 @@ impl Render for AgentPanel {
             return panel.child(head).child(empty);
         };
 
-        let head = head.child(state_strip(content, self.manager));
+        let head = head.child(state_strip(content, self.told, self.manager));
         // Entries that could not be read are missing from the turns: that
         // says how complete the list is, so it stands above the list, as
         // bright as text that is read, and does not scroll away.

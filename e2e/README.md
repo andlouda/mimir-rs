@@ -59,3 +59,14 @@ Status: 0 erledigt, 2 Aufruf- oder Protokollfehler, 3 nicht vorhanden (kein solc
 - X11: Was ein Skript gedrückt lässt, bleibt im Server gedrückt. Unter Wayland endet das Gerät mit dem Aufruf; ein Skript, das eine Maustaste gedrückt lässt, ist dort ein Fehler.
 - Wayland: Die Position des Zeigers ist nicht abfragbar; die erste Bewegung eines Aufrufs kann nicht zerlegt werden. Die Lage eines Fensters lässt sich nicht erfragen (`x-window` gibt es nur für X11).
 - Wayland: Tastenkürzel, die labwc selbst belegt (etwa Alt+F4, Alt+Tab), kommen nicht im Programm an.
+
+## Hooks über SSH von Ende zu Ende: `ssh-hooks.sh`
+
+```sh
+cargo build -p mimir-ui --bin mimir
+e2e/ssh-hooks.sh [x11|wayland|all] [Arbeitsverzeichnis]   # MIMIR=<Programm> überschreibt den Pfad
+```
+
+Startet je Lauf einen Wegwerf-`sshd` dieses Nutzers auf 127.0.0.1 und einem freien Port (Schlüssel mit `ssh-keygen` im Arbeitsverzeichnis, eigene Prozessgruppe, nach zehn Minuten in jedem Fall beendet) als "Agenten-VM", deren Home ein Verzeichnis des Tests ist. Das Programm verbindet sich mit `--test-ssh-config` (nur die Konfiguration des Tests: eigene Known-Hosts, eigener Schlüssel, kein Agent; `~/.ssh` wird weder gelesen noch geschrieben) und eigenem HOME und XDG. Ablauf: Profil mit Hooks aus, Angebot im Pane, Plan auf der Seite Hooks, "Ja, genau so schreiben" mit echten Tasten (Tab bis zur Bestätigung, Enter), ein neues Pane, darin ein nachgestelltes Claude Code (`sh ~/bin/claude`), das aus einem FIFO Auslöser liest und genau die Hook-Befehle aus `~/.claude/settings.json` des Hosts so ausführt wie Claude Code (`sh -c`, JSON auf der Eingabe); nach jedem Ereignis müssen Sidebar, Übersicht und Agent-Panel übereinstimmen (Testanfragen `panes_shown` und `agents_shown`). Zuletzt Entfernen über die Seite Hooks; die Datei auf dem Host und Mimirs Einstellungsdateien müssen Byte für Byte sein wie vorher.
+
+Zwei Läufe je Anzeige: ohne tmux auf Deutsch, mit tmux auf Englisch. Bildschirmfotos mit 1200x800 und 640x800 Pixeln liegen im Verzeichnis des Laufs (`offer-*`, `plan-*`, `hooks-page-*`, `overview-agents-*`). Die Läufe liegen unter dem kurzen Verweis `target/esh` auf das Arbeitsverzeichnis (Standard `target/e2e-ssh-hooks`), weil Unix-Sockets nur kurze Pfade fassen; ein Repository an einem längeren Pfad als `/srv/nvme/mimir/mimir-rs` meldet das als Fehler, statt zu laufen.

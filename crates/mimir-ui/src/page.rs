@@ -25,6 +25,10 @@
 //!   row under the band. Sentences that explain stand in the rail beside
 //!   it, where they can be read without pushing the content down. In a
 //!   window too narrow for both ([`is_wide`]) the notes follow the content.
+//! - **The name of a page stands whole.** Where the band has no room for
+//!   the name and all its actions in one row, the actions that do not fit
+//!   go to a second row of the band ([`band`]); neither the name nor an
+//!   action is cut.
 //! - **Columns are read down the page.** A table has a faint row of names
 //!   above it ([`column_head`]) and cells of a fixed width, in steps of the
 //!   terminal's cell.
@@ -73,30 +77,65 @@ pub fn is_wide(window: &Window) -> bool {
     window.viewport_size().width >= px(WIDE_FROM * scale(window))
 }
 
-/// The band at the top of a page. Its children stand in one row; the name
-/// of the page ([`band_title`]) takes the room the actions leave.
+/// The band at the top of a page. Its children stand in one row, as high
+/// as the header of a pane, where they fit; where they do not, the actions
+/// that have no room go to a second row, at the right edge as before. The
+/// name of the page ([`band_title`]) is never cut for an action: in a
+/// narrow window, at a large text, or in a language with longer words the
+/// band gets higher instead.
+///
+/// The hairline under the band takes no room, so that a band of one row is
+/// exactly [`BAND_HEIGHT`] high.
 pub fn band() -> Div {
     div()
-        .h(m(BAND_HEIGHT))
+        .relative()
+        .min_h(m(BAND_HEIGHT))
         .flex_none()
         .w_full()
         .px(m(PAD))
+        .py(m(PAD_SMALL))
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(m(PAD))
+        .justify_end()
+        .gap_x(m(PAD))
+        .gap_y(m(PAD_SMALL))
         .bg(rgb(SURFACE))
-        .border_b_1()
-        .border_color(rgb(LINE))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(GAP))
+                .bg(rgb(LINE)),
+        )
 }
 
-/// The name of the page in its band, in the type of a pane's title.
+/// The name of the page in its band, in the type of a pane's title. It is
+/// laid out whole and takes the room the actions leave; only a name wider
+/// than the whole band is cut.
 pub fn band_title(title: String) -> Div {
+    div()
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .flex_basis(gpui::Length::Auto)
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(TEXT))
+        .child(title)
+}
+
+/// A text in the band that is data, not the name of a page (the agent the
+/// agent panel shows): it takes the room the actions leave and is cut
+/// where that is too little, so that the band stays one row.
+pub fn band_label(label: String) -> Div {
     div()
         .flex_1()
         .min_w_0()
         .truncate()
         .text_color(rgb(TEXT))
-        .child(title)
+        .child(label)
 }
 
 /// How much an action stands out.

@@ -99,9 +99,17 @@ const MAX_SENDER_PATH: usize = 255;
 /// enough for a Unix socket below a home of usual length.
 pub const DEVICE_DIGITS: usize = 16;
 
+/// How much of the id of a profile names its sockets on hosts: as for the
+/// device, 64 random bits tell the profiles of one device apart.
+pub const PROFILE_DIGITS: usize = 16;
+
 /// The name of the socket of a profile on its host, for the device with
-/// this id (the start of it, [`DEVICE_DIGITS`]).
+/// this id: the start of each ([`PROFILE_DIGITS`], [`DEVICE_DIGITS`]). The
+/// whole id of the profile made the path too long for a Unix socket below
+/// a home of more than 30 bytes (seen in the end-to-end run); now a home
+/// of up to 46 bytes has room.
 pub fn socket_name(profile: &str, device: &str) -> String {
+    let profile: String = profile.chars().take(PROFILE_DIGITS).collect();
     let device: String = device.chars().take(DEVICE_DIGITS).collect();
     format!("hook-{profile}-{device}.sock")
 }
@@ -1346,13 +1354,19 @@ mod tests {
         let device = "c41d8e0f6a2b4937b5d1e8f20a6c9b34";
         assert_eq!(device_digits(device).as_deref(), Some("c41d8e0f6a2b4937"));
         let name = socket_name(profile, "c41d8e0f6a2b4937");
-        assert_eq!(name, format!("hook-{profile}-c41d8e0f6a2b4937.sock"));
+        // The start of the profile's id and of the device's: 64 random bits
+        // each tell the profiles of one device and the devices of one user
+        // apart, and the name stays short.
+        assert_eq!(name, "hook-5f0c2a9e7b3d41c8-c41d8e0f6a2b4937.sock");
         // Another device, another socket; the old name is neither.
         assert_ne!(name, socket_name(profile, "0000000000000000"));
         assert_ne!(name, old_socket_name(profile));
         assert_eq!(old_socket_name(profile), format!("hook-{profile}.sock"));
         // Below a home of usual length the path has room.
-        let path = join("/home/someone-with-a-long-name", &[REMOTE_DIRECTORY, &name]);
+        let path = join(
+            &format!("/home/{}", "n".repeat(40)),
+            &[REMOTE_DIRECTORY, &name],
+        );
         assert!(path.len() <= MAX_SOCKET_PATH, "{path}");
         // Only an id of hex digits names a device.
         for wrong in [

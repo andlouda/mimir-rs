@@ -21,7 +21,7 @@ use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::control::Levels;
 use mimir_proto::{
-    ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
+    ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest, UiResponse,
 };
 use mimir_ui::access::{ai_state, audit_state, claim_socket, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
@@ -617,7 +617,23 @@ fn control_handler(
             let (reply, answer) = oneshot::channel();
             let asked = questions.send((request, reply)).await.is_ok();
             match tokio::time::timeout(WINDOW_PATIENCE, answer).await {
-                Ok(Ok(response)) if asked => response,
+                Ok(Ok(mut response)) if asked => {
+                    // The window leaves isolated panes out already; the
+                    // gate has the last word, as for the core's answers.
+                    if let (
+                        ControlResponse::Ui(UiResponse::PanesShown {
+                            panes, hooks_offer, ..
+                        }),
+                        Some(access),
+                    ) = (&mut response, &access)
+                    {
+                        panes.retain(|shown| !access.gate.is_isolated(shown.pane.0));
+                        if hooks_offer.is_some_and(|pane| access.gate.is_isolated(pane.0)) {
+                            *hooks_offer = None;
+                        }
+                    }
+                    response
+                }
                 _ => ControlResponse::Core(Response::Error {
                     code: ErrorCode::Busy,
                     message: "the window did not answer".to_owned(),

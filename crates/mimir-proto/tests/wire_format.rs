@@ -2,8 +2,9 @@
 //! it, so a change here is a change of the interface.
 
 use mimir_proto::{
-    ControlRequest, ControlResponse, ErrorCode, Event, Exit, HostCapabilities, KeptSecret, PaneId,
-    ReadScope, Request, Response, SecretSlot, SecretText, UiRequest, UiResponse, VaultStatus,
+    AgentShown, ControlRequest, ControlResponse, ErrorCode, Event, Exit, HostCapabilities,
+    KeptSecret, PaneId, PaneShown, ReadScope, Request, Response, SecretSlot, SecretText, TestPage,
+    UiRequest, UiResponse, VaultStatus,
 };
 use serde_json::{json, Value};
 
@@ -469,6 +470,79 @@ fn the_test_interface_takes_requests_for_the_core_and_for_the_window() {
     let extra: Result<ControlRequest, _> =
         serde_json::from_value(json!({"type": "window_info", "force": true}));
     assert!(extra.is_err());
+}
+
+#[test]
+fn the_test_interface_asks_the_window_what_it_shows_of_the_panes() {
+    assert_eq!(
+        control(json!({"type": "panes_shown"})),
+        ControlRequest::Ui(UiRequest::PanesShown {})
+    );
+    for (word, page) in [
+        ("panes", TestPage::Panes),
+        ("overview_terminals", TestPage::OverviewTerminals),
+        ("overview_agents", TestPage::OverviewAgents),
+        ("hooks", TestPage::Hooks),
+    ] {
+        assert_eq!(
+            control(json!({"type": "show_page", "page": word})),
+            ControlRequest::Ui(UiRequest::ShowPage { page })
+        );
+    }
+    assert_eq!(
+        control(json!({"type": "open_profile_pane", "profile": "p-1"})),
+        ControlRequest::Ui(UiRequest::OpenProfilePane {
+            profile: "p-1".into()
+        })
+    );
+    assert_eq!(
+        control(json!({"type": "answer_hooks_offer", "set_up": true})),
+        ControlRequest::Ui(UiRequest::AnswerHooksOffer { set_up: true })
+    );
+    // No page but these, and nothing more in a request.
+    for wrong in [
+        json!({"type": "show_page", "page": "vault"}),
+        json!({"type": "show_page"}),
+        json!({"type": "panes_shown", "all": true}),
+        json!({"type": "answer_hooks_offer"}),
+    ] {
+        let parsed: Result<ControlRequest, _> = serde_json::from_value(wrong.clone());
+        assert!(parsed.is_err(), "{wrong}");
+    }
+
+    let shown = ControlResponse::Ui(UiResponse::PanesShown {
+        page: "overview".into(),
+        overview_view: Some("agents".into()),
+        keyboard: None,
+        hooks_offer: Some(PaneId(2)),
+        host_plan: Some("set_up".into()),
+        host_busy: false,
+        host_outcome: None,
+        panes: vec![PaneShown {
+            pane: PaneId(2),
+            sidebar: Some(AgentShown {
+                state: "working".into(),
+                waits_for: Some("subagents".into()),
+                subagents: 2,
+            }),
+            overview: None,
+            source: Some("hooks".into()),
+            host_tag: "on".into(),
+        }],
+    });
+    assert_eq!(
+        as_json(&shown),
+        json!({
+            "type": "panes_shown", "page": "overview", "overview_view": "agents",
+            "keyboard": null, "hooks_offer": 2, "host_plan": "set_up", "host_busy": false,
+            "host_outcome": null,
+            "panes": [{
+                "pane": 2,
+                "sidebar": {"state": "working", "waits_for": "subagents", "subagents": 2},
+                "overview": null, "source": "hooks", "host_tag": "on",
+            }],
+        })
+    );
 }
 
 #[test]

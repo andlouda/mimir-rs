@@ -729,8 +729,21 @@ impl Workspace {
             .agent_shows
             .as_ref()
             .map_or_else(Manager::default, |(pane, _)| self.manager_of(*pane));
-        self.agent_panel
-            .update(cx, |panel, cx| panel.set_manager(manager, cx));
+        let told = self
+            .agent_shows
+            .as_ref()
+            .and_then(|(pane, _)| self.agents.get(pane))
+            .filter(|agent| agent.from_hooks)
+            .map(|agent| match agent.state {
+                AgentState::Working => PanelState::Working,
+                AgentState::Waiting => PanelState::Waiting,
+                AgentState::Done => PanelState::Done,
+                AgentState::Unknown => PanelState::Unknown,
+            });
+        self.agent_panel.update(cx, |panel, cx| {
+            panel.set_manager(manager, cx);
+            panel.set_told(told, cx);
+        });
     }
 
     /// The agent of a pane, what it does and the tool call that runs, as

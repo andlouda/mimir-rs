@@ -130,7 +130,8 @@ const AGENT_STATE_WIDTH: f32 = INDENT * 8.;
 const SUBAGENTS_WIDTH: f32 = INDENT * 6.5;
 const WAITS_WIDTH: f32 = INDENT * 9.;
 const SINCE_WIDTH: f32 = INDENT * 7.;
-const SOURCE_WIDTH: f32 = INDENT * 6.;
+/// 13 cells: room for its longest word, "Sitzungsdatei".
+const SOURCE_WIDTH: f32 = INDENT * 6.5;
 
 /// A column of a view.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -183,7 +184,11 @@ const TERMINAL_COLUMNS: [Column; 8] = [
 ];
 
 /// The columns of the view "Agents", in the order they stand. Left out
-/// first: the source, then the subagents, since when, the project.
+/// first: the subagents, then since when, the project, the source. The
+/// source is left out last: on an SSH host it says whether the hooks
+/// reach Mimir or only the session file is read, and that is the point of
+/// the view there. At 1200 pixels with the sidebar at its usual width only
+/// the subagents are left out; "waits for" still names them.
 const AGENT_COLUMNS: [Column; 8] = [
     column("number", "overview.column_number", NUMBER_WIDTH, true),
     LABEL,
@@ -194,6 +199,7 @@ const AGENT_COLUMNS: [Column; 8] = [
         true,
     ),
     column("waits", "overview.column_waits_for", WAITS_WIDTH, true),
+    column("source", "overview.column_source", SOURCE_WIDTH, false),
     column("project", "overview.column_project", PROJECT_WIDTH, false),
     column("since", "overview.column_since", SINCE_WIDTH, false),
     column(
@@ -202,7 +208,6 @@ const AGENT_COLUMNS: [Column; 8] = [
         SUBAGENTS_WIDTH,
         false,
     ),
-    column("source", "overview.column_source", SOURCE_WIDTH, false),
 ];
 
 /// The columns of a view, in the order they stand: those that stay first,
@@ -1148,7 +1153,10 @@ impl Render for OverviewPage {
         let focused = self.focus_handle.is_focused(window);
         let band = page::band()
             .debug_selector(|| "overview-band".into())
-            .child(page::band_title(t!("overview.title").into_owned()))
+            .child(
+                page::band_title(t!("overview.title").into_owned())
+                    .debug_selector(|| "overview-title".into()),
+            )
             .child(self.views(window, cx))
             .child(Self::back(cx));
         let (rows, empty) = match self.view {

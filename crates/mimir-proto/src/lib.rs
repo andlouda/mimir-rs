@@ -1350,6 +1350,61 @@ pub enum UiRequest {
     /// is out and what stands in it, and how many agents the lamp of the
     /// sidebar says wait. Nothing an agent said.
     AgentsShown {},
+    /// What the window shows of the agent of each pane, in the sidebar and
+    /// on the page "Overview", the tag of the hooks of each pane's host,
+    /// which page is open, and on the page "Hooks" where the keyboard is,
+    /// whether a plan waits for the user's yes and what came of the last
+    /// one. Fixed words and numbers only: no name, no host, no path.
+    PanesShown {},
+    /// Test only: shows a page in the place of the panes, or the panes
+    /// again, as the user's way there does (the overview with the
+    /// keyboard, as from the sidebar).
+    ShowPage { page: TestPage },
+    /// Test only: opens a pane on the host of a profile the window knows,
+    /// as "Connect" on the page "SSH" does.
+    OpenProfilePane { profile: String },
+    /// Test only: answers the offer to set up the hooks of a host that
+    /// stands in a pane, as its two buttons do: "Set up" leads to the page
+    /// "Hooks" with the plan, and writes nothing.
+    AnswerHooksOffer { set_up: bool },
+}
+
+/// The pages a test may show with [`UiRequest::ShowPage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestPage {
+    /// Back to the panes, as Escape on a page does.
+    Panes,
+    OverviewTerminals,
+    OverviewAgents,
+    Hooks,
+}
+
+/// What a row of the window says of the agent of a pane, in fixed words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentShown {
+    /// `working`, `waiting`, `done`, `failed` or `unknown`.
+    pub state: String,
+    /// `permission`, `input` or `subagents`; `None` for nothing.
+    pub waits_for: Option<String>,
+    pub subagents: u32,
+}
+
+/// What the window shows of one pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneShown {
+    pub pane: PaneId,
+    /// The agent as the row of the sidebar says it; `None` without one.
+    pub sidebar: Option<AgentShown>,
+    /// The agent as its row on the page "Overview" says it (the rows the
+    /// page shows, or would show if it is not open); `None` without one.
+    pub overview: Option<AgentShown>,
+    /// Where the overview says the state comes from: `hooks` or `file`.
+    pub source: Option<String>,
+    /// The tag of the hooks of the pane's host, as the sidebar and the
+    /// overview show it: `on`, `no_events`, `off`, or `none` where they
+    /// show none.
+    pub host_tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1394,6 +1449,31 @@ pub enum UiResponse {
         turns: u32,
         /// How many agents the lamp of the sidebar says wait.
         waiting: u32,
+    },
+    /// What the window shows of the panes and their agents.
+    PanesShown {
+        /// The page in the place of the panes: `overview`, `hooks`, `ssh`,
+        /// `vault`, `ai`, `audit`, `settings`, or `none` for the panes.
+        page: String,
+        /// The view of the overview while it is open: `terminals` or
+        /// `agents`.
+        overview_view: Option<String>,
+        /// On the page "Hooks": the control with the keyboard, by its
+        /// kind (`again`, `back`, `host_set_up`, `host_remove`,
+        /// `host_read`, `host_confirm`, `host_cancel`, or `other`).
+        keyboard: Option<String>,
+        /// The pane the offer to set up the hooks of its host stands in.
+        hooks_offer: Option<PaneId>,
+        /// A plan for the hooks of an SSH host that waits for the user's
+        /// yes: `set_up` or `remove`.
+        host_plan: Option<String>,
+        /// Whether the window waits for the core about the hooks of a host.
+        host_busy: bool,
+        /// What the last setup or removal on a host came to: `set_up`,
+        /// `removed` or `failed`.
+        host_outcome: Option<String>,
+        /// Every pane, in the order of the sidebar.
+        panes: Vec<PaneShown>,
     },
 }
 

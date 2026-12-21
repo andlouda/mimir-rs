@@ -68,6 +68,7 @@ mod branch;
 mod host_clipboard;
 mod host_hooks;
 mod overview;
+mod shown;
 mod tmux_offer;
 
 pub use agent::{

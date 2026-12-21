@@ -655,7 +655,7 @@ async fn two_devices_with_the_same_profile_each_get_the_events_of_their_own_pane
         let name = socket.file_name().unwrap().to_str().unwrap().to_owned();
         assert_eq!(
             name,
-            format!("hook-{}-{}.sock", profile.id, &mimir.device()[..16])
+            format!("hook-{}-{}.sock", &profile.id[..16], &mimir.device()[..16])
         );
     }
 

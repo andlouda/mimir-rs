@@ -518,7 +518,7 @@ fn the_columns_that_stay_come_first_and_every_name_fits_its_column_in_both_langu
     );
     assert_eq!(
         order(OverviewView::Agents),
-        ["source", "subagents", "since", "project"]
+        ["subagents", "since", "project", "source"]
     );
 }
 
@@ -557,4 +557,113 @@ fn above_the_table_each_host_says_whether_its_hooks_are_on_on_without_events_or_
     page.update(cx, |page, cx| page.set_host_hooks(Vec::new(), cx));
     cx.run_until_parked();
     assert!(bounds(cx, "overview-host-hooks").is_none());
+}
+
+#[test]
+fn every_word_of_the_source_fits_its_column_in_both_languages() {
+    let cell = INDENT / 2.;
+    let source = columns(OverviewView::Agents)
+        .iter()
+        .find(|column| column.tag == "source")
+        .and_then(|column| column.width)
+        .expect("the column of the source");
+    let room = (source / cell).floor() as usize;
+    for key in ["overview.source_hooks", "overview.source_file"] {
+        for locale in ["de", "en"] {
+            let word = mimir_ui::text(key, locale);
+            assert!(
+                word.chars().count() <= room,
+                "\"{word}\" ({locale}) has {room} cells"
+            );
+        }
+    }
+}
+
+/// How wide the sidebar is where the user has not moved its edge.
+const SIDEBAR: f32 = mimir_ui::theme::SIDEBAR_WIDTH;
+
+#[gpui::test]
+fn beside_the_sidebar_in_a_window_of_the_usual_size_the_agents_keep_their_source(
+    cx: &mut TestAppContext,
+) {
+    // The page has the room the sidebar leaves: on an SSH host the source
+    // (hooks or session file) is what the view is for, so it stands; the
+    // subagents give way first, "waits for" still names them.
+    let (_page, cx, _events) = open_at(cx, OverviewView::Agents, USUAL - SIDEBAR, 14);
+    assert_eq!(
+        shown_columns(cx, OverviewView::Agents, 3),
+        [
+            "number",
+            "label",
+            "agent-state",
+            "waits",
+            "source",
+            "project",
+            "since"
+        ]
+    );
+}
+
+/// How wide a text of so many characters is in the type of the page at
+/// this scale. The text system of the tests gives every character of the
+/// terminal's type six tenths of the size of the type, as the real one
+/// does within a hundredth.
+fn text_width(characters: usize, scale: f32) -> f32 {
+    characters as f32 * 0.6 * theme::TEXT_SIZE * scale
+}
+
+#[gpui::test]
+fn the_name_of_the_page_stands_whole_beside_the_sidebar_in_a_narrow_window(
+    cx: &mut TestAppContext,
+) {
+    // The window is 640 pixels wide and the sidebar is shown: the page has
+    // what is left. The name must be whole in every language, so it gets
+    // at least the width of its longest translation; the band takes a
+    // second row for the actions rather than cutting it.
+    let longest = ["de", "en"]
+        .map(|locale| mimir_ui::text("overview.title", locale).chars().count())
+        .into_iter()
+        .max()
+        .unwrap();
+    for text_size in [14, 20] {
+        let (_page, cx, _events) =
+            open_at(cx, OverviewView::Terminals, NARROW - SIDEBAR, text_size);
+        let scale = cx.update(|window, _| theme::scale(window));
+        let band = bounds(cx, "overview-band").expect("the band");
+        let title = bounds(cx, "overview-title").expect("the name of the page");
+        let needed = text_width(longest, scale);
+        assert!(
+            f32::from(title.size.width) >= needed - 0.5,
+            "size {text_size}: the name has {:?}, it needs {needed}",
+            title.size.width
+        );
+        // Every action of the band is whole and inside it, and none lies
+        // over the name.
+        for (part, characters) in [
+            ("overview-view-terminals", "overview.view_terminals"),
+            ("overview-view-agents", "overview.view_agents"),
+            ("overview-back", "overview.back"),
+        ] {
+            let action = bounds(cx, part).unwrap_or_else(|| panic!("{part}"));
+            let shown = mimir_ui::text(characters, "en").chars().count();
+            assert!(
+                f32::from(action.size.width) >= text_width(shown, scale) - 0.5,
+                "size {text_size}: {part} is cut: {action:?}"
+            );
+            assert!(
+                action.left() >= band.left()
+                    && action.right() <= band.right() + px(0.5)
+                    && action.top() >= band.top()
+                    && action.bottom() <= band.bottom() + px(0.5),
+                "size {text_size}: {part} {action:?} in {band:?}"
+            );
+            let apart = action.left() >= title.right()
+                || action.top() >= title.bottom()
+                || action.bottom() <= title.top();
+            assert!(apart, "size {text_size}: {part} {action:?} over {title:?}");
+        }
+        // The table starts under the band, however high it got.
+        let head = bounds(cx, "overview-head").expect("the names of the columns");
+        assert!(head.top() >= band.bottom() - px(1.));
+    }
 }

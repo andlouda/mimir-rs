@@ -1,0 +1,530 @@
+#!/usr/bin/env bash
+# Whole-application test: the hooks of Claude Code over SSH, from end to end
+# (docs/SPEC.md, "Hooks über SSH"). A throwaway sshd of this user on
+# 127.0.0.1 is the "agent VM"; its home is a directory in the work
+# directory. The program connects to it with a profile whose hooks are off,
+# offers the setup in the pane, shows the plan on the page "Hooks", writes
+# it only on "Yes, write exactly this" given with the keys, and then follows
+# a made-up Claude Code (a script called "claude") that runs exactly the
+# hook commands Mimir wrote, the way Claude Code runs command hooks. The
+# sidebar, the overview and the agent panel must agree after every event.
+# Last the hooks are removed through the page, and the settings file on the
+# host must be byte for byte what it was before.
+#
+# Nothing of the user is touched: the program runs with its own HOME and
+# XDG directories, its ssh reads only the configuration of this test
+# (--test-ssh-config: known hosts, key and agent of the test, never
+# ~/.ssh), and the display servers are private (probe/headless.sh). Every
+# wait is bounded; everything started here is stopped by its pid.
+#
+# Two series per display server: tmux off (German) and tmux on (English).
+# Screenshots, 1200x800 and 640x800, are left in the work directory of each
+# series.
+#
+# Build first:  cargo build -p mimir-ui --bin mimir
+# Usage:        e2e/ssh-hooks.sh [x11|wayland|all] [work-dir]
+set -u
+
+. "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
+MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
+WHICH="${1:-all}"
+WORK="${2:-$REPO/target/e2e-ssh-hooks}"
+SSHD_PROGRAM=/usr/sbin/sshd
+
+[ -x "$MIMIR" ] || { echo "missing $MIMIR; build it first" >&2; exit 2; }
+case "$WHICH" in x11 | wayland | all) ;; *) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
+for program in "$SSHD_PROGRAM" ssh ssh-keygen tmux; do
+  command -v "$program" >/dev/null 2>&1 || { echo "missing $program" >&2; exit 2; }
+done
+
+# The program chooses software rendering by itself where it has to.
+ICD=""
+
+# Unix sockets have room for a short path only: the shared connection of
+# ssh under <series>/xdg/mimir-rs/ssh (at most 90 bytes) and the socket of
+# the hooks under <home of the host>/.mimir-rs (at most 100). The series
+# therefore run below a short link to the work directory, made here and
+# only here.
+mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
+RUN="$REPO/target/esh"
+if [ -L "$RUN" ]; then
+  [ "$(readlink "$RUN")" = "$WORK" ] || { echo "$RUN links elsewhere; not touched" >&2; exit 2; }
+elif [ -e "$RUN" ]; then
+  echo "$RUN is there and is no link of this script; not touched" >&2
+  exit 2
+else
+  ln -s "$WORK" "$RUN"
+fi
+
+SSHD=""
+stop_sshd() {
+  if [ -n "$SSHD" ]; then
+    # Its own process group: sshd, the connections it serves and the guard.
+    kill -TERM -- "-$SSHD" 2>/dev/null
+    kill -TERM "$SSHD" 2>/dev/null
+    wait "$SSHD" 2>/dev/null
+    SSHD=""
+  fi
+}
+# The tmux server of the "host" (sessions of the profile with tmux), by
+# its own socket directory: never the user's.
+stop_host_tmux() {
+  [ -n "${W:-}" ] && [ -d "$W/ht" ] &&
+    env -i PATH=/usr/bin:/bin TMUX_TMPDIR="$W/ht" tmux -L mimir kill-server 2>/dev/null
+  return 0
+}
+trap 'stop_sshd; stop_host_tmux; cleanup' EXIT
+
+# One request to the test interface; prints the answer.
+ask() { # <json>
+  "$PY" -I - "$SOCKET" "$1" <<'PYEOF'
+import socket, sys, time
+path, request = sys.argv[1], sys.argv[2]
+deadline = time.time() + 30
+while True:
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(60)
+        s.connect(path)
+        break
+    except OSError:
+        if time.time() > deadline:
+            raise
+        time.sleep(0.2)
+f = s.makefile("rwb")
+f.write(request.encode() + b"\n")
+f.flush()
+print(f.readline().decode().strip())
+PYEOF
+}
+
+# Evaluates a Python expression over the answer to `panes_shown` (as `a`)
+# and the answer to `agents_shown` (as `p`); prints its value.
+look() { # <expression>
+  local shown panel
+  shown="$(ask '{"type":"panes_shown"}')"
+  panel="$(ask '{"type":"agents_shown"}')"
+  "$PY" -I -c 'import json, sys
+try:
+    a = json.loads(sys.argv[1])
+    p = json.loads(sys.argv[2])
+    panes = {pane["pane"]: pane for pane in a.get("panes", [])}
+    print(eval(sys.argv[3], {"a": a, "p": p, "panes": panes}))
+except Exception as error:
+    print("no answer:", type(error).__name__)' "$shown" "$panel" "$1"
+}
+
+# Waits until an expression gives the expected value, at most so many
+# seconds; records PASS or FAIL. Returns 1 on FAIL.
+until_look() { # <name> <expression> <expected> <seconds>
+  local got="" began=$SECONDS
+  while [ $((SECONDS - began)) -lt "$4" ]; do
+    got="$(look "$2")"
+    [ "$got" = "$3" ] && { record PASS "$1" "$got (after $((SECONDS - began)) s)"; return 0; }
+    sleep 0.5
+  done
+  record FAIL "$1" "expected $3, got $got after $4 s"
+  return 1
+}
+
+keys() { # <steps of the input helper>
+  if [ "$KIND" = x11 ]; then
+    run timeout 60 "$PY" -I "$REPO/e2e/input-helper.py" x-key "$@" 2>>"$W/helper.log"
+  else
+    run timeout 60 "$PY" -I "$REPO/e2e/input-helper.py" wl-key "$@" 2>>"$W/helper.log"
+  fi
+}
+# Puts the pointer over the window without a click: under X11 without a
+# window manager the keys go to the window under the pointer.
+pointer_into_the_window() {
+  if [ "$KIND" = x11 ]; then
+    run timeout 60 "$PY" -I "$REPO/e2e/input-helper.py" x-pointer move 600,400 2>>"$W/helper.log"
+  fi
+  return 0
+}
+
+screenshot() { # <png path>
+  if [ "$KIND" = x11 ]; then
+    run scrot -o "$1" 2>>"$W/helper.log"
+  else
+    run grim "$1" 2>>"$W/helper.log"
+  fi
+}
+# The window at 1200x800 and at 640x800, a picture each.
+pictures() { # <name>
+  local size
+  for size in 1200x800 640x800; do
+    ask "{\"type\":\"resize_window\",\"width\":${size%x*},\"height\":${size#*x}}" >/dev/null
+    sleep 1.5
+    screenshot "$W/$1-$LANGUAGE_SHOWN-${size%x*}.png"
+  done
+  ask '{"type":"resize_window","width":1200,"height":800}' >/dev/null
+  sleep 1
+}
+
+# Presses Tab on the page "Hooks" until the window says the keyboard is on
+# a control of this kind, at most 40 times; then Enter, as the user does.
+press_on_hooks_page() { # <name> <kind>
+  local tabs=0 at
+  pointer_into_the_window
+  while [ "$tabs" -lt 40 ]; do
+    at="$(look 'a["keyboard"]')"
+    if [ "$at" = "$2" ]; then
+      keys key Return
+      record PASS "$1" "Enter on $2 after $tabs Tab"
+      return 0
+    fi
+    keys key Tab
+    tabs=$((tabs + 1))
+    sleep 0.2
+  done
+  record FAIL "$1" "the keyboard never came to $2 (last: $at)"
+  return 1
+}
+
+# A trigger line for the made-up Claude Code: "<Event> [matcher target]".
+trigger() { # <line>
+  timeout 15 sh -c 'printf "%s\n" "$1" >"$2"' trigger "$1" "$W/h/claude.fifo" ||
+    record FAIL "trigger $1" "the made-up claude does not read"
+}
+
+# What the window must say of the pane of the agent, in the sidebar and in
+# the overview alike, and what the agent panel says.
+agrees() { # <name> <state> <waits_for or None> <subagents> <panel state>
+  local expression
+  expression="(panes[$AGENT_PANE]['sidebar'] == panes[$AGENT_PANE]['overview'] and panes[$AGENT_PANE]['sidebar']['state'], panes[$AGENT_PANE]['sidebar']['waits_for'], panes[$AGENT_PANE]['sidebar']['subagents'], panes[$AGENT_PANE]['source'], p['state'])"
+  until_look "$LABEL$1" "$expression" "('$2', $3, $4, 'hooks', '$5')" 20
+}
+
+# Copies a file, or notes that there is none.
+keep() { # <file> <copy>
+  if [ -e "$1" ]; then cp -p -- "$1" "$2"; else : >"$2.absent"; fi
+}
+# Whether a file is again what it was when it was kept.
+same_as_kept() { # <name> <file> <copy>
+  if [ -e "$3.absent" ]; then
+    if [ -e "$2" ]; then
+      record FAIL "$1" "$2 was absent before and is there now"
+    else
+      record PASS "$1" "absent before and after"
+    fi
+  else
+    compare "$1" "$3" "$2" "$2"
+  fi
+}
+
+start_sshd() {
+  local port d="$W" i
+  for key in host_key user_key; do
+    ssh-keygen -q -t ed25519 -N "" -C "mimir-e2e-$key" -f "$d/$key" || return 1
+  done
+  cp "$d/user_key.pub" "$d/authorized_keys"
+  port="$("$PY" -I -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+  PORT="$port"
+  cat >"$d/sshd_config" <<EOF
+Port $port
+ListenAddress 127.0.0.1
+HostKey $d/host_key
+PidFile $d/sshd.pid
+AuthorizedKeysFile $d/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+PrintMotd no
+PrintLastLog no
+AllowStreamLocalForwarding yes
+SetEnv HOME=$d/h TMUX_TMPDIR=$d/ht PATH=/usr/local/bin:/usr/bin:/bin
+EOF
+  # A process group of its own, ended after ten minutes in any case.
+  setsid sh -c '(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec "$1" -D -e -f "$2"' \
+    sshd "$SSHD_PROGRAM" "$d/sshd_config" </dev/null >/dev/null 2>>"$d/sshd.log" &
+  SSHD=$!
+  for i in $(seq 100); do
+    if "$PY" -I -c 'import socket, sys
+socket.create_connection(("127.0.0.1", int(sys.argv[1])), 0.2)' "$port" 2>/dev/null; then
+      printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1,2 "$d/host_key.pub")" >"$d/known_hosts"
+      # The only configuration the program's ssh reads.
+      cat >"$d/ssh_config" <<EOF
+Host *
+  UserKnownHostsFile $d/known_hosts
+  GlobalKnownHostsFile /dev/null
+  StrictHostKeyChecking yes
+  IdentitiesOnly yes
+  IdentityAgent none
+  IdentityFile $d/user_key
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+EOF
+      return 0
+    fi
+    sleep 0.1
+  done
+  record FAIL "${LABEL}start sshd" "see $d/sshd.log"
+  return 1
+}
+
+# The home of the "host": the made-up Claude Code, its project and session.
+prepare_host_home() {
+  local project
+  mkdir -p "$W/h/bin" "$W/h/proj" "$W/ht"
+  chmod 700 "$W/h" "$W/ht"
+  printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/h/.bashrc"
+  cp "$W/h/.bashrc" "$W/h/.profile"
+  mkfifo "$W/h/claude.fifo"
+  project="$(printf '%s' "$W/h/proj" | sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$W/h/.claude/projects/$project"
+  SESSION_ID=3f1d2c4b-8a7e-4c1d-9b2a-5e6f7a8b9c0d
+  printf '{"type":"user","timestamp":"2026-12-21T10:00:00Z","message":{"role":"user","content":"made-up prompt"}}\n' \
+    >"$W/h/.claude/projects/$project/$SESSION_ID.jsonl"
+  # Started as "sh ~/bin/claude", which is how Mimir sees an agent in a
+  # script. It reads one trigger at a time from the FIFO.
+  cat >"$W/h/bin/claude" <<'EOF'
+# made-up Claude Code for e2e/ssh-hooks.sh
+echo made-up claude
+while :; do
+  if read -r line <"$HOME/claude.fifo"; then
+    [ "$line" = quit ] && exit 0
+    python3 -I "$HOME/bin/run-hooks.py" $line
+  fi
+done
+EOF
+  # Runs the command hooks of ~/.claude/settings.json for one event, as
+  # Claude Code runs them: every matching command with `sh -c`, the event
+  # as JSON on its input, in the directory of the session, with a timeout.
+  cat >"$W/h/bin/run-hooks.py" <<EOF
+import json, os, re, subprocess, sys
+
+SESSION = "$SESSION_ID"
+event = sys.argv[1]
+target = sys.argv[2] if len(sys.argv) > 2 else ""
+log = open(os.path.join(os.environ["HOME"], "hooks-run.log"), "a")
+try:
+    with open(os.path.join(os.environ["HOME"], ".claude", "settings.json")) as f:
+        hooks = json.load(f).get("hooks", {})
+except (OSError, ValueError):
+    hooks = {}
+cwd = os.getcwd()
+data = {
+    "session_id": SESSION,
+    "transcript_path": "",
+    "cwd": cwd,
+    "permission_mode": "default",
+    "hook_event_name": event,
+}
+if event == "Notification":
+    data.update(notification_type=target, message="made-up notice")
+elif event == "SessionStart":
+    data.update(source=target or "startup")
+elif event == "UserPromptSubmit":
+    data.update(prompt="made-up prompt")
+elif event in ("Stop", "SubagentStop"):
+    data.update(stop_hook_active=False)
+if event in ("SubagentStart", "SubagentStop"):
+    data.update(agent_type=target or "general-purpose", agent_id=target or "a")
+ran = 0
+for group in hooks.get(event, []):
+    matcher = group.get("matcher", "")
+    if matcher not in ("", "*"):
+        if not target or not re.fullmatch(matcher, target):
+            continue
+    for hook in group.get("hooks", []):
+        if hook.get("type") != "command":
+            continue
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=cwd)
+        try:
+            done = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(data).encode(),
+                                  cwd=cwd, env=env, timeout=hook.get("timeout", 60),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            code = done.returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        ran += 1
+        log.write(f"{event} {target}: exit {code}\n")
+log.write(f"{event} {target}: {ran} command(s)\n")
+EOF
+}
+
+start_app() {
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash LC_ALL="$LOCALE" "$MIMIR" \
+    --test-socket "$SOCKET" --test-ssh-config "$W/ssh_config" \
+    --test-position 0,0 --test-size 1200,800
+}
+stop_app() {
+  [ -n "${APP:-}" ] || return 0
+  kill "$APP" 2>/dev/null
+  wait "$APP" 2>/dev/null
+  APP=""
+}
+
+# Stops what a series started, by pid, when it cannot go on.
+abort_series() {
+  stop_app
+  stop_host_tmux
+  stop_sshd
+  stop_server
+}
+
+series() { # <x11|wayland> <none|tmux>
+  local mode="$2" tmux=false local_pane profile id first before
+  LABEL="$1 $2: "
+  W="$RUN/${1:0:1}${2:0:1}"
+  if [ "$mode" = tmux ]; then
+    tmux=true LOCALE=en_US.UTF-8 LANGUAGE_SHOWN=en
+  else
+    LOCALE=de_DE.UTF-8 LANGUAGE_SHOWN=de
+  fi
+  prepare_work_dir
+  if [ ${#W} -gt 40 ]; then
+    record FAIL "${LABEL}work directory" "$W is too long for the sockets (${#W} > 40 bytes)"
+    return
+  fi
+  mkdir -p "$W/home/.config/mimir-rs"
+  printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/home/.bashrc"
+  printf '{"persistence": "none"}\n' >"$W/home/.config/mimir-rs/settings.json"
+  prepare_host_home
+  start_sshd || { stop_sshd; return; }
+
+  if [ "$1" = x11 ]; then start_x11; else start_wayland; fi || { abort_series; return; }
+  SOCKET="$W/xdg/mimir-test.sock"
+  start_app
+  until_look "${LABEL}the window answers" 'a["page"]' "none" 30 || { abort_series; return; }
+  local_pane="$(look 'a["panes"][0]["pane"]')"
+
+  # The profile: agents are looked for on the host, its hooks are off.
+  profile="$("$PY" -I -c 'import json, sys
+print(json.dumps({"type": "save_profile", "profile": {
+    "id": "", "name": "Agent-VM", "host": "127.0.0.1", "port": int(sys.argv[1]),
+    "user": sys.argv[2], "auth": "key", "key_path": sys.argv[3], "jump": None,
+    "tmux": sys.argv[4] == "true", "agent_host": True, "layout_on_host": False,
+    "shell": "host", "shell_settings": "", "clipboard_write": False}}))' \
+    "$PORT" "$(id -un)" "$W/user_key" "$tmux")"
+  id="$(ask "$profile" | "$PY" -I -c 'import json, sys
+print(json.load(sys.stdin).get("profile", {}).get("id", ""))')"
+  if [ -z "$id" ]; then
+    record FAIL "${LABEL}save the profile" "the core kept no profile"
+    abort_series; return
+  fi
+  record PASS "${LABEL}save the profile" "hooks off, tmux $tmux"
+
+  # The window reads the profiles when the page "SSH" opens: its key, then
+  # back to the panes.
+  pointer_into_the_window
+  keys chord ctrl+shift+s
+  sleep 1
+  ask '{"type":"show_page","page":"panes"}' >/dev/null
+  local opened="" began=$SECONDS
+  while [ $((SECONDS - began)) -lt 15 ]; do
+    opened="$(ask "{\"type\":\"open_profile_pane\",\"profile\":\"$id\"}")"
+    case "$opened" in *'"done"'*) break ;; esac
+    sleep 0.5
+  done
+  case "$opened" in
+    *'"done"'*) record PASS "${LABEL}connect" "as Connect on the page SSH" ;;
+    *) record FAIL "${LABEL}connect" "$opened"; abort_series; return ;;
+  esac
+
+  # Claude Code is on the host (~/.claude is there) and its hooks are not:
+  # the pane offers the setup.
+  until_look "${LABEL}the pane offers the setup" 'a["hooks_offer"] is not None' "True" 60 ||
+    { abort_series; return; }
+  first="$(look 'a["hooks_offer"]')"
+  ask "{\"type\":\"close_pane\",\"pane\":$local_pane}" >/dev/null
+  until_look "${LABEL}only the SSH pane is left" "sorted(panes) == [$first]" "True" 15
+  pictures offer
+
+  # What is there before the setup, to compare after the removal.
+  keep "$W/h/.claude/settings.json" "$W/host-settings.before"
+  keep "$W/home/.config/mimir-rs/settings.json" "$W/app-settings.before"
+  keep "$W/home/.local/share/mimir-rs/claude/settings.json" "$W/app-claude-settings.before"
+
+  # "Set up": the page "Hooks" with the plan; nothing is written yet.
+  ask '{"type":"answer_hooks_offer","set_up":true}' >/dev/null
+  until_look "${LABEL}the page shows the plan" '(a["page"], a["host_plan"])' "('hooks', 'set_up')" 30 ||
+    { abort_series; return; }
+  if [ -e "$W/host-settings.before.absent" ] && [ -e "$W/h/.claude/settings.json" ]; then
+    record FAIL "${LABEL}nothing before the yes" "the file on the host was written"
+  else
+    record PASS "${LABEL}nothing before the yes" "the file on the host is as it was"
+  fi
+  pictures plan
+
+  # "Yes, write exactly this", with the keys of the user.
+  press_on_hooks_page "${LABEL}yes to the plan" host_confirm
+  until_look "${LABEL}the setup is done" '(a["host_outcome"], a["host_busy"])' "('set_up', False)" 30
+  # Every command of Mimir's starts with "/bin/sh -c '...' mimir-hook".
+  if grep -q 'mimir-hook' "$W/h/.claude/settings.json" 2>/dev/null; then
+    record PASS "${LABEL}Mimir's entries on the host" "$(grep -o 'mimir-hook' "$W/h/.claude/settings.json" | wc -l) commands"
+  else
+    record FAIL "${LABEL}Mimir's entries on the host" "no entry of Mimir in ~/.claude/settings.json"
+  fi
+  pictures hooks-page
+
+  # A new pane after the setup carries the socket of the hooks; the agent
+  # starts there.
+  ask '{"type":"show_page","page":"panes"}' >/dev/null
+  before="$(look 'sorted(panes)')"
+  ask "{\"type\":\"open_profile_pane\",\"profile\":\"$id\"}" >/dev/null
+  until_look "${LABEL}a second pane on the host" 'len(panes)' "2" 30 ||
+    { abort_series; return; }
+  AGENT_PANE="$(look "[pane for pane in panes if pane not in $before][0]")"
+  sleep 2
+  "$PY" -I -c 'import json, sys
+print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
+                  "bytes": list(b"cd ~/proj && sh ~/bin/claude\r")}))' "$AGENT_PANE" |
+    { read -r request; ask "$request" >/dev/null; }
+  until_look "${LABEL}the agent is found" "panes[$AGENT_PANE]['sidebar'] is not None" "True" 30
+  pointer_into_the_window
+  keys chord ctrl+shift+p
+  until_look "${LABEL}the panel is out" 'p["panel"]' "True" 10
+
+  trigger "SessionStart startup"
+  trigger "UserPromptSubmit"
+  agrees "a prompt: working" working None 0 working
+  trigger "Notification permission_prompt"
+  agrees "a permission: waiting" waiting "'permission'" 0 waiting
+  trigger "SubagentStart general-purpose"
+  trigger "SubagentStart general-purpose"
+  trigger "Stop"
+  agrees "waits for 2 subagents" working "'subagents'" 2 working
+  trigger "SubagentStop general-purpose"
+  trigger "SubagentStop general-purpose"
+  agrees "the subagents are done" done None 0 done
+  until_look "${LABEL}the host says: hooks on" "panes[$AGENT_PANE]['host_tag']" "on" 10
+
+  ask '{"type":"show_page","page":"overview_agents"}' >/dev/null
+  until_look "${LABEL}the overview of the agents" '(a["page"], a["overview_view"])' "('overview', 'agents')" 10
+  pictures overview-agents
+
+  # Removal through the page: "Remove", then the yes to its plan.
+  ask '{"type":"show_page","page":"hooks"}' >/dev/null
+  until_look "${LABEL}the page Hooks again" 'a["page"]' "hooks" 10
+  press_on_hooks_page "${LABEL}remove" host_remove
+  until_look "${LABEL}the plan of the removal" 'a["host_plan"]' "remove" 30
+  press_on_hooks_page "${LABEL}yes to the removal" host_confirm
+  until_look "${LABEL}the removal is done" '(a["host_outcome"], a["host_busy"])' "('removed', False)" 30
+  same_as_kept "${LABEL}the file on the host is as before" "$W/h/.claude/settings.json" "$W/host-settings.before"
+  same_as_kept "${LABEL}Mimir's settings are as before" "$W/home/.config/mimir-rs/settings.json" "$W/app-settings.before"
+  same_as_kept "${LABEL}Mimir's own Claude file is as before" \
+    "$W/home/.local/share/mimir-rs/claude/settings.json" "$W/app-claude-settings.before"
+
+  trigger quit
+  stop_app
+  stop_host_tmux
+  stop_sshd
+  stop_server
+}
+
+both() { # <x11|wayland>
+  series "$1" none
+  series "$1" tmux
+}
+
+case "$WHICH" in
+  all) both x11; both wayland ;;
+  *) both "$WHICH" ;;
+esac
+echo "ssh hooks: $FAILS failed"
+[ "$FAILS" -eq 0 ]
