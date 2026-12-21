@@ -19,8 +19,8 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::mcp::{serve, Connection};
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode, ServerMessage,
-    Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
+    AgentInfo, AgentStatus, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode,
+    ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
@@ -6293,6 +6293,9 @@ fn the_gate_is_told_every_pane_and_what_a_client_may_know_of_it(cx: &mut TestApp
             minimized: false,
             zoomed: false,
             name: None,
+            agent: None,
+            tmux: false,
+            folder: None,
         }
     );
     assert!(panes[1].active, "pane 2 got the keyboard when 3 went");
@@ -10988,6 +10991,157 @@ fn a_pane_whose_waiting_could_be_that_of_an_isolated_agent_is_not_told(cx: &mut 
         workspace.inbox().read(cx).entries().len()
     });
     assert_eq!(listed, 3);
+}
+
+/// What a client is told of the agent of each pane through list_panes.
+fn agents_for_the_gate(setup: &mut Setup) -> Vec<(u64, Option<AgentStatus>)> {
+    panes_for_the_gate(setup)
+        .into_iter()
+        .map(|info| (info.pane, info.agent))
+        .collect()
+}
+
+/// The state a client is told, without the rest.
+fn told_state(agent: &Option<AgentStatus>) -> Option<AgentState> {
+    agent.as_ref().map(|agent| agent.state)
+}
+
+#[gpui::test]
+fn list_panes_tells_each_agent_by_the_rule_of_read_inbox_and_the_hooks_of_this_machine(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_three(cx);
+    // Pane 3 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [3]);
+    // Pane 1 waits by its hooks, pane 2 by a session file; both work
+    // where the isolated agent keeps its sessions.
+    *setup.core.states.borrow_mut() = vec![
+        PaneAgent {
+            from_hooks: true,
+            subagents: 2,
+            waits_for: Some(mimir_proto::WaitsFor::Permission),
+            ..waiting_in(1, Some("/home/u/my.proj"))
+        },
+        waiting_in(2, Some("/home/u/my.proj")),
+        working_in(3, Some("/home/u/my-proj")),
+    ];
+    a_round(&mut setup);
+
+    let told = agents_for_the_gate(&mut setup);
+
+    assert_eq!(
+        told,
+        [
+            // Proven by the hooks of a pane on this machine: told whole.
+            (
+                1,
+                Some(AgentStatus {
+                    kind: AgentKind::ClaudeCode,
+                    state: AgentState::Waiting,
+                    waits_for: Some(mimir_proto::WaitsFor::Permission),
+                    subagents: 2,
+                    from_hooks: true,
+                })
+            ),
+            // It could be the isolated agent's session: unknown, and no
+            // more.
+            (
+                2,
+                Some(AgentStatus {
+                    kind: AgentKind::ClaudeCode,
+                    state: AgentState::Unknown,
+                    waits_for: None,
+                    subagents: 0,
+                    from_hooks: false,
+                })
+            ),
+            // The isolated pane is handed to the gate to be counted, with
+            // nothing of its agent, its tmux or its folder.
+            (3, None),
+        ]
+    );
+    let panes = panes_for_the_gate(&mut setup);
+    assert!(!panes[2].tmux && panes[2].folder.is_none());
+    // read_inbox follows the same rule.
+    assert_eq!(waiting_for_a_client(&mut setup), [1]);
+
+    // Without the isolation both are told as the core said.
+    setup.cx.dispatch_action(ToggleIsolation);
+    let told = agents_for_the_gate(&mut setup);
+    let states: Vec<Option<AgentState>> = told.iter().map(|(_, agent)| told_state(agent)).collect();
+    assert_eq!(
+        states,
+        [
+            Some(AgentState::Waiting),
+            Some(AgentState::Waiting),
+            Some(AgentState::Working)
+        ]
+    );
+}
+
+#[gpui::test]
+fn hooks_of_a_pane_on_an_ssh_host_do_not_prove_its_state_to_a_client(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // Pane 2 has the keyboard; the user isolates it, then opens pane 3 on
+    // a host.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    connect_to_build_box(&mut setup);
+    *setup.core.states.borrow_mut() = vec![
+        PaneAgent {
+            from_hooks: true,
+            ..waiting_in(1, None)
+        },
+        working_in(2, Some("/home/u/a")),
+        PaneAgent {
+            from_hooks: true,
+            ..waiting_in(3, None)
+        },
+    ];
+    a_round(&mut setup);
+
+    let told = agents_for_the_gate(&mut setup);
+    let states: Vec<(u64, Option<AgentState>)> = told
+        .iter()
+        .map(|(pane, agent)| (*pane, told_state(agent)))
+        .collect();
+
+    // Hooks from the host could come from any process there: they count
+    // as a session file, and a directory that is not known could be the
+    // isolated agent's. The hooks of pane 1, on this machine, are proven.
+    assert!(
+        states.contains(&(1, Some(AgentState::Waiting))),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&(3, Some(AgentState::Unknown))),
+        "{states:?}"
+    );
+    assert!(states.contains(&(2, None)), "{states:?}");
+    assert_eq!(waiting_for_a_client(&mut setup), [1]);
+}
+
+#[gpui::test]
+fn list_panes_names_the_folder_of_a_pane_by_its_id(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let folder = setup
+        .workspace
+        .update(setup.cx, |workspace, cx| {
+            workspace.create_folder("mimir", Some(PaneId(1)), cx)
+        })
+        .expect("a folder");
+
+    let panes = panes_for_the_gate(&mut setup);
+
+    assert_eq!(panes[0].pane, 1);
+    assert_eq!(panes[0].folder.as_deref(), Some(folder.as_str()));
+    assert_eq!(panes[1].folder, None);
+    // The id is the one list_folders gives.
+    match carry(&mut setup, Tool::ListFolders {}) {
+        Ok(Carried::Folders(folders)) => assert_eq!(folders[0].folder, folder),
+        other => panic!("not the folders: {other:?}"),
+    }
 }
 
 #[gpui::test]

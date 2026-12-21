@@ -5,11 +5,11 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo, ReadWhat,
+    AgentInfo, AgentStatus, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo, ReadWhat,
     ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
     MAX_LINE, PROTOCOL, TEXT_SIZES,
 };
-use mimir_proto::AgentKind;
+use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
@@ -797,6 +797,9 @@ fn what_mimir_answers() {
                     minimized: false,
                     zoomed: false,
                     name: None,
+                    agent: None,
+                    tmux: false,
+                    folder: None,
                 },
                 PaneInfo {
                     pane: 4,
@@ -806,6 +809,9 @@ fn what_mimir_answers() {
                     minimized: true,
                     zoomed: true,
                     name: None,
+                    agent: None,
+                    tmux: false,
+                    folder: None,
                 },
             ],
             isolated: 2,
@@ -925,6 +931,9 @@ fn a_pane_as_a_client_is_told_about_it() {
             minimized: false,
             zoomed: true,
             name: None,
+            agent: None,
+            tmux: false,
+            folder: None,
         },
         concat!(
             r#"{"pane":12,"title":"claude — mimir-rs","host":"build.example","#,
@@ -932,6 +941,66 @@ fn a_pane_as_a_client_is_told_about_it() {
         ),
     );
     refused::<PaneInfo>(r#"{"pane":12,"title":"t","host":"h","active":false,"minimized":false}"#);
+}
+
+#[test]
+fn a_pane_says_its_agent_its_tmux_and_its_folder_in_fixed_words() {
+    pinned(
+        &PaneInfo {
+            pane: 3,
+            title: "claude".into(),
+            host: "pi".into(),
+            active: false,
+            minimized: false,
+            zoomed: false,
+            name: None,
+            agent: Some(AgentStatus {
+                kind: AgentKind::ClaudeCode,
+                state: AgentState::Waiting,
+                waits_for: Some(WaitsFor::Permission),
+                subagents: 2,
+                from_hooks: true,
+            }),
+            tmux: true,
+            folder: Some(FOLDER.into()),
+        },
+        concat!(
+            r#"{"pane":3,"title":"claude","host":"pi","#,
+            r#""active":false,"minimized":false,"zoomed":false,"#,
+            r#""agent":{"kind":"claude_code","state":"waiting","waits_for":"permission","#,
+            r#""subagents":2,"from_hooks":true},"#,
+            r#""tmux":true,"folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa"}"#
+        ),
+    );
+    // An agent whose state is not known says no more than that: what it
+    // waits for and its subagents are left out, from_hooks stays.
+    pinned(
+        &AgentStatus {
+            kind: AgentKind::OpenCode,
+            state: AgentState::Unknown,
+            waits_for: None,
+            subagents: 0,
+            from_hooks: false,
+        },
+        r#"{"kind":"open_code","state":"unknown","from_hooks":false}"#,
+    );
+    for state in ["working", "done"] {
+        let wire = format!(r#"{{"kind":"claude_code","state":"{state}","from_hooks":false}}"#);
+        assert!(serde_json::from_str::<AgentStatus>(&wire).is_ok(), "{wire}");
+    }
+    // Nothing of the session, and no word of the window.
+    refused::<AgentStatus>(
+        r#"{"kind":"claude_code","state":"working","from_hooks":true,"directory":"/home/u"}"#,
+    );
+    refused::<AgentStatus>(
+        r#"{"kind":"claude_code","state":"working","from_hooks":true,"tool":"Bash"}"#,
+    );
+    refused::<AgentStatus>(r#"{"kind":"claude_code","state":"arbeitet","from_hooks":true}"#);
+    refused::<AgentStatus>(r#"{"kind":"claude_code","state":"working"}"#);
+    refused::<PaneInfo>(concat!(
+        r#"{"pane":1,"title":"t","host":"h","active":true,"minimized":false,"zoomed":false,"#,
+        r#""tags":"CC working"}"#
+    ));
 }
 
 #[test]
@@ -1449,6 +1518,9 @@ fn a_pane_the_user_named_carries_its_name_beside_the_title() {
             minimized: false,
             zoomed: false,
             name: Some("build".into()),
+            agent: None,
+            tmux: false,
+            folder: None,
         },
         concat!(
             r#"{"pane":2,"title":"vim notes.txt","host":"pi","#,

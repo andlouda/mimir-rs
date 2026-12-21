@@ -53,7 +53,9 @@
 //! None of them takes the keyboard from where the user has it, except that
 //! the panel for a pane gives that pane the keyboard, as `focus_pane` does.
 //! `read_inbox` tells a client who waits, and no more
-//! ([`Workspace::waiting_for_client`]).
+//! ([`Workspace::waiting_for_client`]); `list_panes` tells each agent's
+//! state ([`Workspace::told_agents`]). Both follow the one rule of the core,
+//! [`mimir_core::access::told_agents`].
 //!
 //! # The tool that runs
 //!
@@ -84,12 +86,13 @@
 //!   left moves it back to the pane it came from. That pane stays the
 //!   active one all the while: the panel shows its agent.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Context, Entity, Focusable, Pixels, Point, Task, Window};
-use mimir_proto::control::WaitingInfo;
+use mimir_core::access::told_agents;
+use mimir_proto::control::{AgentStatus, WaitingInfo};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentState, AgentTurn, PaneAgent, PaneId, Request, Response,
     RunningTool,
@@ -937,35 +940,40 @@ impl Workspace {
         }
     }
 
+    /// The agents of the panes as a client may be told them, by the one
+    /// rule of the core ([`told_agents`]): a state from the hooks of a pane
+    /// on this machine is told; a state from a session file, or from hooks
+    /// on an SSH host, that could be that of the agent of an isolated pane
+    /// is told as unknown; isolated panes are left out.
+    pub(super) fn told_agents(&self) -> BTreeMap<u64, AgentStatus> {
+        told_agents(
+            self.agents.values(),
+            |pane| self.isolated.contains(&PaneId(pane)),
+            |pane| self.is_local_pane(PaneId(pane)),
+        )
+    }
+
+    /// Whether a pane runs on this machine: it has no SSH host and no
+    /// profile.
+    pub(super) fn is_local_pane(&self, pane: PaneId) -> bool {
+        !self.pane_hosts.contains_key(&pane) && !self.pane_profiles.contains_key(&pane)
+    }
+
     /// `Tool::ReadInbox`: who waits, as a client may be told it, in the
     /// order of the inbox. Pane, agent and host; nothing of a session.
     ///
-    /// That an agent waits is read from the newest session file of the
-    /// place its directory has among the sessions, which the agent of an
-    /// isolated pane may have written. So a pane is left out where that
-    /// can be: if its agent's place is that of the agent of an isolated
-    /// pane, or if either directory is not known (the core then looks
-    /// through the sessions of all directories). This is held over all
-    /// hosts, since two profiles may reach the same machine under two
-    /// names. Isolated panes are left out themselves.
+    /// Only the panes whose agent waits as [`Workspace::told_agents`] tells
+    /// it: a waiting read from a session file that the agent of an isolated
+    /// pane may have written is told as unknown there and left out here.
+    /// Isolated panes are left out themselves.
     pub(super) fn waiting_for_client(&self) -> Vec<WaitingInfo> {
-        let isolated_places: Vec<Option<String>> = self
-            .agents
-            .values()
-            .filter(|agent| self.isolated.contains(&agent.pane))
-            .map(|agent| agent.directory.as_deref().map(session_place))
-            .collect();
+        let told = self.told_agents();
         self.waiting_panes()
             .into_iter()
             .filter(|pane| !self.isolated.contains(pane))
             .filter_map(|pane| {
-                let agent = self.agents.get(&pane)?;
-                let place = agent.directory.as_deref().map(session_place);
-                let may_be_isolated = isolated_places.iter().any(|other| match (&place, other) {
-                    (Some(mine), Some(theirs)) => mine == theirs,
-                    _ => true,
-                });
-                if may_be_isolated {
+                let status = told.get(&pane.0)?;
+                if status.state != AgentState::Waiting {
                     return None;
                 }
                 let host = match self.pane_hosts.get(&pane) {
@@ -974,7 +982,7 @@ impl Workspace {
                 };
                 Some(WaitingInfo {
                     pane: pane.0,
-                    agent: agent.kind,
+                    agent: status.kind,
                     host,
                 })
             })
@@ -1090,25 +1098,6 @@ impl Workspace {
         self.inbox
             .update(cx, |inbox, cx| inbox.set_entries(entries, cx));
     }
-}
-
-/// Where the sessions of an agent that works in this directory are looked
-/// for, as far as two directories can share it: Claude Code names the place
-/// by the path with every character that is no ASCII letter or digit
-/// turned into a dash. This is coarser still (a run of such characters is
-/// one dash, dashes at the ends go, case does not count), so that two
-/// directories that may share a place are never told apart; at worst a
-/// pane too many is left out.
-fn session_place(directory: &str) -> String {
-    let mut place = String::with_capacity(directory.len());
-    for character in directory.chars() {
-        if character.is_ascii_alphanumeric() {
-            place.push(character.to_ascii_lowercase());
-        } else if !place.ends_with('-') {
-            place.push('-');
-        }
-    }
-    place.trim_matches('-').to_owned()
 }
 
 /// The last tool the agent called in a session, and what on: the newest

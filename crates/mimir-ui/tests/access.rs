@@ -35,6 +35,9 @@ fn pane(number: u64) -> PaneInfo {
         minimized: false,
         zoomed: false,
         name: None,
+        agent: None,
+        tmux: false,
+        folder: None,
     }
 }
 

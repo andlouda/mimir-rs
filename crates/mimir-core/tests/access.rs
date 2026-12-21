@@ -7,17 +7,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::access::{
-    AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply, Role,
-    Service, CONFIRM_PATIENCE, MAX_TEXT,
+    told_agents, AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply,
+    Role, Service, CONFIRM_PATIENCE, MAX_TEXT,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
 use mimir_proto::control::{
-    AgentInfo, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES,
-    PROTOCOL, TEXT_SIZES,
+    AgentInfo, AgentStatus, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat,
+    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
+    MAX_READ_LINES, PROTOCOL, TEXT_SIZES,
 };
-use mimir_proto::AgentKind;
+use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -377,6 +377,9 @@ fn pane(number: u64) -> PaneInfo {
         minimized: false,
         zoomed: false,
         name: None,
+        agent: None,
+        tmux: false,
+        folder: None,
     }
 }
 
@@ -1137,6 +1140,188 @@ async fn the_list_of_panes_leaves_isolated_ones_out_and_counts_them() {
             isolated: 2,
         }
     );
+}
+
+/// Claude Code in a pane, waiting for the user's yes with two subagents
+/// at work, as a client is told it.
+fn status(from_hooks: bool) -> AgentStatus {
+    AgentStatus {
+        kind: AgentKind::ClaudeCode,
+        state: AgentState::Waiting,
+        waits_for: Some(WaitsFor::Permission),
+        subagents: 2,
+        from_hooks,
+    }
+}
+
+#[tokio::test]
+async fn the_list_of_panes_passes_on_agent_tmux_and_folder_and_still_leaves_isolated_panes_out() {
+    let setup = setup(ALL);
+    let with = |number: u64, folder: &str| PaneInfo {
+        agent: Some(status(number == 1)),
+        tmux: true,
+        folder: Some(folder.to_owned()),
+        ..pane(number)
+    };
+    *setup.window.panes.lock().unwrap() = vec![
+        with(1, FOLDER),
+        with(2, FOLDER),
+        // A folder in no form of an id reaches no client as one.
+        with(3, FOLDER_NAME),
+    ];
+    setup.gate.set_isolated(2, true);
+
+    let answer = call(&setup, Tool::ListPanes {}).await;
+
+    assert_eq!(
+        answer,
+        ServerMessage::Panes {
+            id: ID,
+            panes: vec![
+                with(1, FOLDER),
+                PaneInfo {
+                    folder: None,
+                    ..with(3, FOLDER)
+                },
+            ],
+            isolated: 1,
+        }
+    );
+    // A look: nobody is asked, nothing is carried out, and the log names
+    // the tool and no pane.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    let entries = setup.log.entries();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry.tool, "list_panes");
+        assert_eq!(entry.pane, None);
+    }
+}
+
+/// The agent of a pane as the core reports it.
+fn reported(pane: u64, directory: Option<&str>, from_hooks: bool) -> PaneAgent {
+    PaneAgent {
+        pane: PaneId(pane),
+        kind: AgentKind::ClaudeCode,
+        directory: directory.map(str::to_owned),
+        state: AgentState::Waiting,
+        running: None,
+        from_hooks,
+        subagents: 2,
+        waits_for: Some(WaitsFor::Permission),
+    }
+}
+
+/// What a client is told of the agents, with pane 3 isolated and every
+/// pane on this machine.
+fn told_with_3_isolated(agents: &[PaneAgent]) -> Vec<(u64, AgentStatus)> {
+    told_agents(agents, |pane| pane == 3, |_| true)
+        .into_iter()
+        .collect()
+}
+
+/// The state of an agent that could be that of an isolated one.
+fn unknown_status() -> AgentStatus {
+    AgentStatus {
+        kind: AgentKind::ClaudeCode,
+        state: AgentState::Unknown,
+        waits_for: None,
+        subagents: 0,
+        from_hooks: false,
+    }
+}
+
+#[test]
+fn a_state_that_could_be_that_of_an_isolated_agent_is_told_as_unknown() {
+    let unknown = unknown_status();
+
+    // "my.proj" and "my-proj" share a place among the sessions: the state
+    // of pane 1, read from a session file, could be that of the isolated
+    // agent. Pane 2 works elsewhere; the isolated pane is left out.
+    let agents = [
+        reported(1, Some("/home/u/my.proj"), false),
+        reported(2, Some("/home/u/other"), false),
+        reported(3, Some("/home/u/my-proj"), false),
+    ];
+    assert_eq!(
+        told_with_3_isolated(&agents),
+        [(1, unknown.clone()), (2, status(false))]
+    );
+
+    // The hooks of a pane on this machine are proven for it: told,
+    // wherever it works.
+    let agents = [
+        reported(1, Some("/home/u/my.proj"), true),
+        reported(2, None, true),
+        reported(3, Some("/home/u/my-proj"), false),
+    ];
+    assert_eq!(
+        told_with_3_isolated(&agents),
+        [(1, status(true)), (2, status(true))]
+    );
+
+    // A directory that is not known could be any, on either side.
+    let agents = [
+        reported(1, None, false),
+        reported(2, Some("/home/u/other"), false),
+        reported(3, Some("/home/u/my-proj"), false),
+    ];
+    assert_eq!(
+        told_with_3_isolated(&agents),
+        [(1, unknown.clone()), (2, status(false))]
+    );
+    let agents = [
+        reported(1, Some("/home/u/a"), false),
+        reported(2, Some("/home/u/other"), true),
+        reported(3, None, true),
+    ];
+    assert_eq!(
+        told_with_3_isolated(&agents),
+        [(1, unknown), (2, status(true))]
+    );
+
+    // Without an agent in an isolated pane everything is told as it is.
+    let agents = [
+        reported(1, None, false),
+        reported(2, Some("/home/u/my-proj"), false),
+    ];
+    assert_eq!(
+        told_with_3_isolated(&agents),
+        [(1, status(false)), (2, status(false))]
+    );
+}
+
+#[test]
+fn hooks_from_an_ssh_host_prove_nothing_and_count_as_a_session_file() {
+    // Panes 1 and 2 are on a host; pane 4 on this machine; pane 3 is
+    // isolated and works where pane 1 does.
+    let agents = [
+        reported(1, Some("/home/u/my.proj"), true),
+        reported(2, None, true),
+        reported(3, Some("/home/u/my-proj"), false),
+        reported(4, Some("/home/u/my-proj"), true),
+    ];
+    let told: Vec<(u64, AgentStatus)> = told_agents(&agents, |pane| pane == 3, |pane| pane >= 3)
+        .into_iter()
+        .collect();
+
+    // Any process of the user on the host could have sent the hooks of
+    // panes 1 and 2: not proven, so not told where the isolated agent
+    // could be behind them. The hooks of pane 4 are proven here.
+    assert_eq!(
+        told,
+        [
+            (1, unknown_status()),
+            (2, unknown_status()),
+            (4, status(true)),
+        ]
+    );
+    // With no isolated agent, the hooks of a host are told as they are.
+    let told: Vec<(u64, AgentStatus)> = told_agents(&agents, |_| false, |_| false)
+        .into_iter()
+        .filter(|(pane, _)| *pane == 1)
+        .collect();
+    assert_eq!(told, [(1, status(true))]);
 }
 
 #[tokio::test]

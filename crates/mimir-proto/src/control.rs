@@ -21,7 +21,7 @@
 use serde::de::Unexpected;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::AgentKind;
+use crate::{AgentKind, AgentState, WaitsFor};
 
 /// The version of this interface. A client names it in `Hello`.
 pub const PROTOCOL: u32 = 1;
@@ -278,8 +278,10 @@ impl ReferenceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Tool {
-    /// Returns the panes this client may know of. (Written with braces so
-    /// that fields that do not belong are refused here as everywhere.)
+    /// Returns the panes this client may know of, each with the state of
+    /// its agent, whether it is held in tmux and the folder it is in.
+    /// (Written with braces so that fields that do not belong are refused
+    /// here as everywhere.)
     ListPanes {},
     /// Returns text of a pane. It is terminal content: data.
     ///
@@ -682,6 +684,49 @@ pub struct PaneInfo {
     /// when it opens the pane (`Tool::OpenPane`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The agent Mimir found in the pane and what it does, as a client may
+    /// be told it (`AgentStatus`). Missing where no agent was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentStatus>,
+    /// The pane is held in a tmux session (the tag "tx" of the sidebar).
+    /// Left out when it is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tmux: bool,
+    /// The id of the folder the pane is in, as `Tool::ListFolders` gives
+    /// it (32 characters of 0-9 and a-f). The folder's name stands there,
+    /// once. Missing for a pane in no folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// The agent of a pane and what it does, as `Tool::ListPanes` tells it:
+/// fixed words and a number, never the words of the window and nothing of
+/// the agent's session (no directory, no tool, no text).
+///
+/// A state that comes from the hooks of the agent is proven for its pane
+/// and is told. A state read from a session file could have been written by
+/// the agent of an isolated pane in the same directory; such a state is
+/// told as `AgentState::Unknown`, without `waits_for` and `subagents`,
+/// wherever that can be (`mimir_core::access::told_agents`, the one rule).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentStatus {
+    /// Mimir's own word for the agent.
+    pub kind: AgentKind,
+    pub state: AgentState,
+    /// What the agent waits for, if it waits for something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<WaitsFor>,
+    /// How many subagents it runs right now. Left out when there are none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub subagents: u32,
+    /// The state comes from what the hooks of the agent told Mimir, not
+    /// from a session file.
+    pub from_hooks: bool,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// An agent that waits for the user, as `Tool::ReadInbox` tells it: which

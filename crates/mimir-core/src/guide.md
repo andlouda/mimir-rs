@@ -49,7 +49,7 @@ each on its own: a higher level does not include a lower one.
 - Call `list_panes` first and use only the pane numbers it returns.
 - `read_agent` says whether an agent runs in a pane, which one and in which
   directory, not what it said or does: the user sees that in the agent panel.
-  `read_inbox` says only who waits for the user.
+  `list_panes` gives each agent's state, `read_inbox` who waits for the user.
 - Read before you write: look at what a pane shows before you put text into it.
 - Prefer `read_pane` with `last_output` over `scrollback`, and read only what
   you need: `lines` (the last N) or `since` (the `marker` of your last read).

@@ -14,9 +14,11 @@
 //! file there may have been written by an agent in another pane, an
 //! isolated one included: until a session can be tied to its pane for
 //! certain, what an agent said and does is for the user's own eyes, in
-//! the agent panel. The one exception is `read_inbox`: that an agent
-//! waits, and no more, for panes whose waiting cannot come from the agent
-//! of an isolated pane (see `Workspace::waiting_for_client`).
+//! the agent panel. The exceptions are `read_inbox` (that an agent waits,
+//! and no more) and the state of each agent in `list_panes`, both by the
+//! one rule of the core: a state from the hooks is told, a state from a
+//! session file that could be that of the agent of an isolated pane is not
+//! (see `Workspace::told_agents`).
 
 use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
 use mimir_core::reading;
@@ -778,21 +780,44 @@ impl Workspace {
 
     /// The panes in the order of the sidebar, each with what a client may
     /// know of it. Title and host come from programs and profiles, the name
-    /// from the user: data.
+    /// from the user: data. The agent and its state follow the one rule of
+    /// the core ([`Workspace::told_agents`]); whether the pane is held in
+    /// tmux is what the tag "tx" says; the folder is named by its id. An
+    /// isolated pane is handed on with none of these: the gate leaves it
+    /// out and only counts it.
     fn pane_infos(&self) -> Vec<PaneInfo> {
+        let told = self.told_agents();
         self.panes_by_host()
             .into_iter()
             .flat_map(|(host, panes)| panes.into_iter().map(move |pane| (host.clone(), pane)))
-            .map(|(host, pane)| PaneInfo {
-                pane: pane.0,
-                title: self.pane_label(pane).unwrap_or_default(),
-                host,
-                active: self.active == Some(pane),
-                minimized: self.is_minimized(pane),
-                zoomed: self.zoomed == Some(pane),
-                name: self.told_name(pane),
+            .map(|(host, pane)| {
+                let open = !self.isolated.contains(&pane);
+                PaneInfo {
+                    pane: pane.0,
+                    title: self.pane_label(pane).unwrap_or_default(),
+                    host,
+                    active: self.active == Some(pane),
+                    minimized: self.is_minimized(pane),
+                    zoomed: self.zoomed == Some(pane),
+                    name: self.told_name(pane),
+                    agent: told.get(&pane.0).filter(|_| open).cloned(),
+                    tmux: open && self.can_detach(pane),
+                    folder: self.told_folder(pane).filter(|_| open),
+                }
             })
             .collect()
+    }
+
+    /// The id of the folder a pane is in, as a client is told it: only of
+    /// a folder that `list_folders` tells (one whose name is one the field
+    /// for names leaves).
+    fn told_folder(&self, pane: PaneId) -> Option<String> {
+        let id = self.pane_folder.get(&pane)?;
+        self.folders
+            .iter()
+            .find(|folder| folder.id == *id)
+            .filter(|folder| pane_names::normalized(&folder.name) == Ok(Some(folder.name.clone())))
+            .map(|folder| folder.id.clone())
     }
 
     /// The folders in their order, each with the panes in it a client may

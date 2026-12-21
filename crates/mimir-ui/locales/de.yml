@@ -346,7 +346,7 @@ ai.level_read_means: "Ein Client liest ein Pane so, wie es dasteht, auch ein Geh
 ai.level_navigate_means: "Das ändert, was dein Fenster zeigt, und öffnet neue Panes mit deiner Shell. Es tippt nichts in ein Pane und beendet kein Programm."
 ai.level_write_means: "Mimir fügt keine Eingabetaste an; eine Shell führt also noch nichts aus. Ein Programm, das auf einzelne Tasten reagiert, etwa eine Ja/Nein-Frage oder ein Editor, reagiert sofort auf den Text."
 ai.level_run_means: "Jede einzelne Aktion dieser Stufe wartet, bis du sie in Mimirs Fenster bestätigst. Kein Client kann diese Antwort geben, und ohne sie geschieht nichts."
-ai.tool_list_panes: "listet die Panes auf, die nicht isoliert sind: Nummer, Titel, Host und den Namen, den du einem Pane gegeben hast"
+ai.tool_list_panes: "listet die Panes auf, die nicht isoliert sind: Nummer, Titel, Host und den Namen, den du einem Pane gegeben hast; den Agenten darin und ob er arbeitet, wartet oder fertig ist (unbekannt, wo es der Agent eines isolierten Panes sein könnte), tmux und den Ordner"
 ai.tool_read_pane: "liest, was ein Pane zeigt: den Bildschirm, den Verlauf oder die Ausgabe des letzten Befehls"
 ai.tool_read_agent: "sagt, ob in einem Pane ein Coding-Agent läuft, welcher und in welchem Verzeichnis; was der Agent gesagt hat oder tut, erfährt ein Client nicht, das siehst du im Agent-Panel"
 ai.tool_read_inbox: "sagt, wer auf dich wartet: Pane, Agent und Host, wie die Inbox sie listet; nichts davon, was der Agent gesagt oder aufgerufen hat, und kein Pane, dessen Warten von einem isolierten stammen könnte"

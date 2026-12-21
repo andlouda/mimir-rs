@@ -106,6 +106,17 @@
 //! of a pane. No folder tool closes or ends a pane, and the audit entries
 //! name the tool and the pane, never a folder or its name.
 //!
+//! # The state of agents
+//!
+//! `list_panes` tells for each pane the agent in it and what it does
+//! (`AgentStatus`), and `read_inbox` who waits. Both follow one rule,
+//! [`told_agents`]: a state from the hooks of an agent is proven for its
+//! pane; a state read from a session file may have been written by the
+//! agent of an isolated pane in the same directory, and is told as
+//! unknown wherever that can be. The window applies it; the gate leaves
+//! isolated panes out once more and keeps a folder only in the form of an
+//! id.
+//!
 //! # What is kept out of logs
 //!
 //! The audit entries hold fixed words, numbers and the cleaned name of the
@@ -113,7 +124,7 @@
 //! the text of a call, the content of a pane or where an agent works, and
 //! neither do the `Debug` forms of [`Confirmation`] and [`Carried`].
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -121,9 +132,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat, RefusalCode,
-    ServerMessage, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES, PROTOCOL, TEXT_SIZES,
+    AgentInfo, AgentStatus, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
+    RefusalCode, ServerMessage, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES, PROTOCOL,
+    TEXT_SIZES,
 };
+use mimir_proto::{AgentState, PaneAgent};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -1774,7 +1787,9 @@ impl Gate {
     }
 
     /// `Tool::ListPanes`: the panes without the isolated ones, and how many
-    /// of those there are.
+    /// of those there are. A folder that is not named by an id of the
+    /// store's form is left out of a pane: nothing else reaches a client
+    /// as the id of a folder.
     async fn list(&self, id: u64) -> Result<ServerMessage, Refusal> {
         let all = self.executor.panes().await.map_err(from_executor)?;
         // Looked up after the executor has answered: a pane the user
@@ -1784,6 +1799,16 @@ impl Gate {
         let panes: Vec<PaneInfo> = all
             .into_iter()
             .filter(|info| !isolated.contains(&info.pane))
+            .map(|mut info| {
+                if info
+                    .folder
+                    .as_deref()
+                    .is_some_and(|folder| !is_profile_id(folder))
+                {
+                    info.folder = None;
+                }
+                info
+            })
             .collect();
         let hidden = total - panes.len();
         Ok(ServerMessage::Panes {
@@ -1861,6 +1886,89 @@ impl Service for Gate {
 
 /// Mimir's fixed guide for an agent that drives it.
 const GUIDE: &str = include_str!("guide.md");
+
+/// The agents of the panes as a client may be told them: the one rule for
+/// `list_panes`, `read_inbox` and every other tool that tells what an
+/// agent does. `agents` are the agents as the core reported them, with
+/// their directories; `is_isolated` says which panes are isolated and
+/// `is_local` which run on this machine.
+///
+/// - The agent of an isolated pane is left out.
+/// - A state from the hooks of the agent in a pane on this machine is told
+///   as it is: the core proves such hooks for their pane by the process
+///   that sent them (`docs/SPEC.md`, "Hooks als erste Quelle"). Hooks from
+///   an SSH host come without that proof (any process of the user there
+///   could send them), so for a pane on a host they count as a session
+///   file does.
+/// - A state read from a session file is told as `AgentState::Unknown`,
+///   without what it waits for and without subagents, if the session could
+///   be that of the agent of an isolated pane: the two work in the same
+///   place among the sessions ([`session_place`]), or either directory is
+///   not known (the core then looks through the sessions of all
+///   directories). This holds over all hosts, since two profiles may reach
+///   the same machine under two names.
+pub fn told_agents<'a>(
+    agents: impl IntoIterator<Item = &'a PaneAgent>,
+    is_isolated: impl Fn(u64) -> bool,
+    is_local: impl Fn(u64) -> bool,
+) -> BTreeMap<u64, AgentStatus> {
+    let agents: Vec<&PaneAgent> = agents.into_iter().collect();
+    let isolated_places: Vec<Option<String>> = agents
+        .iter()
+        .filter(|agent| is_isolated(agent.pane.0))
+        .map(|agent| agent.directory.as_deref().map(session_place))
+        .collect();
+    agents
+        .iter()
+        .filter(|agent| !is_isolated(agent.pane.0))
+        .map(|agent| {
+            let place = agent.directory.as_deref().map(session_place);
+            let proven = agent.from_hooks && is_local(agent.pane.0);
+            let may_be_isolated = !proven
+                && isolated_places.iter().any(|other| match (&place, other) {
+                    (Some(mine), Some(theirs)) => mine == theirs,
+                    _ => true,
+                });
+            let status = if may_be_isolated {
+                AgentStatus {
+                    kind: agent.kind,
+                    state: AgentState::Unknown,
+                    waits_for: None,
+                    subagents: 0,
+                    from_hooks: false,
+                }
+            } else {
+                AgentStatus {
+                    kind: agent.kind,
+                    state: agent.state,
+                    waits_for: agent.waits_for,
+                    subagents: agent.subagents,
+                    from_hooks: agent.from_hooks,
+                }
+            };
+            (agent.pane.0, status)
+        })
+        .collect()
+}
+
+/// Where the sessions of an agent that works in this directory are looked
+/// for, as far as two directories can share it: Claude Code names the place
+/// by the path with every character that is no ASCII letter or digit
+/// turned into a dash. This is coarser still (a run of such characters is
+/// one dash, dashes at the ends go, case does not count), so that two
+/// directories that may share a place are never told apart; at worst a
+/// state too many is told as unknown.
+pub fn session_place(directory: &str) -> String {
+    let mut place = String::with_capacity(directory.len());
+    for character in directory.chars() {
+        if character.is_ascii_alphanumeric() {
+            place.push(character.to_ascii_lowercase());
+        } else if !place.ends_with('-') {
+            place.push('-');
+        }
+    }
+    place.trim_matches('-').to_owned()
+}
 
 /// What the log says about a call: fixed words and numbers, taken from the
 /// call before anything happens to it, and the client with its name cleaned
