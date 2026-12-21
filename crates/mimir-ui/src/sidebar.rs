@@ -4245,7 +4245,15 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::folder_up))
             .on_action(cx.listener(Self::folder_down))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
-            .bg(rgb(SURFACE))
+            // Drawn in software, the ground of the sidebar was a third of the
+            // work of every key press (docs/SPEC.md, "Eingabe ohne spürbare
+            // Verzögerung"); there it is left to the cleared window, and the
+            // hairline sets the sidebar apart.
+            .when(
+                cx.try_global::<crate::terminal::Drawing>()
+                    .is_none_or(|drawing| drawing.fill_background),
+                |sidebar| sidebar.bg(rgb(SURFACE)),
+            )
             .border_r_1()
             .border_color(rgb(LINE))
             .font_family(MONO_FONT)

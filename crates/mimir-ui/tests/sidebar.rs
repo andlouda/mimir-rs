@@ -5978,3 +5978,47 @@ fn the_line_of_a_server_without_a_pane_carries_its_tag_and_the_others_none(
         );
     }
 }
+
+/// The largest rectangle painted in the colour of chrome at rest, in logical
+/// pixels: the ground of the sidebar where it is painted.
+fn largest_surface(cx: &mut VisualTestContext) -> f32 {
+    let surface: Hsla = gpui::rgb(mimir_ui::theme::SURFACE).into();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background.as_solid() == Some(surface))
+            .map(|quad| quad.bounds.size.width.0 * quad.bounds.size.height.0 / (scale * scale))
+            .fold(0., f32::max)
+    })
+}
+
+#[gpui::test]
+fn the_sidebar_paints_its_ground_where_drawing_costs_little(cx: &mut TestAppContext) {
+    let (_sidebar, cx, _events) = open(cx, overview());
+    cx.run_until_parked();
+
+    // A window of the test is 1920 by 1080 or so; the ground is the whole
+    // height of the sidebar.
+    assert!(largest_surface(cx) > 100. * 400., "{}", largest_surface(cx));
+}
+
+#[gpui::test]
+fn drawn_in_software_the_sidebar_leaves_its_ground_to_the_cleared_window(cx: &mut TestAppContext) {
+    // docs/SPEC.md, "Eingabe ohne spürbare Verzögerung": every painted area
+    // costs time on each key press when the processor draws, and the ground
+    // of the sidebar was a third of the work of a key press.
+    cx.update(|cx| {
+        cx.set_global(mimir_ui::terminal::Drawing {
+            fill_background: false,
+        })
+    });
+    let (_sidebar, cx, _events) = open(cx, overview());
+    cx.run_until_parked();
+
+    // Rows may still be picked out; nothing the size of the ground is painted.
+    assert!(largest_surface(cx) < 100. * 400., "{}", largest_surface(cx));
+    // The hairline that sets the sidebar apart stays.
+    assert!(!painted(cx, mimir_ui::theme::LINE).is_empty());
+}

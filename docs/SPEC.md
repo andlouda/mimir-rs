@@ -193,6 +193,7 @@ Getipptes erscheint sofort, auch wenn der Rechner ausgelastet ist. Gemessen wird
 - Ziel auf dem Raspberry Pi 5 mit Software-Rendering: in Ruhe 90 % der Tasten unter 33 ms (zwei Bilder bei 60 Hz), unter voller Last unter 50 ms.
 - Stand am 19. Dezember 2026 (Probe 8 in `PROBE-RESULTS.md`): in Ruhe 28 bis 30 ms, unter voller Last 42 ms ohne und 53 ms mit tmux. Das Ziel ist in Ruhe erreicht, unter Last mit tmux knapp verfehlt. Die Zeit liegt fast ganz im Zeichnen, nicht in Kern, tmux oder Shell (zusammen rund 1 ms).
 - Der Terminalhintergrund ist reines Schwarz, und mit Software-Rendering malt ein Pane ihn nicht: Ein geleertes Fenster ist schon schwarz. Das hat die Arbeit je Tastendruck halbiert.
+- (Festgelegt am 21. Dezember 2026 nach Messung, Probe 8, Nachtrag:) Mit Software-Rendering malt auch die Sidebar ihren Grund nicht; sie ist schwarz wie die Panes und durch ihre Haarlinie abgesetzt, hervorgehobene Zeilen behalten ihre Fläche. Ihr Grund war ein Drittel der Zeichenarbeit je Tastendruck und ließ das Ziel unter voller Last mit tmux knapp verfehlen. Mit GPU bleibt er gemalt. Stand danach: unter voller Last in sechs Läufen 90 % unter 38 bis 48 ms, ohne und mit tmux.
 - Die Vorschau für den Nutzer ist ein Release-Build.
 - Ein Tastendruck allein löst kein Neuzeichnen aus; gezeichnet wird, wenn sich etwas Sichtbares ändert.
 

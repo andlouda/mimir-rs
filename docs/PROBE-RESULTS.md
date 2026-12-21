@@ -717,9 +717,22 @@ Zum Vergleich der erste Lauf mit dem Debug-Build vor den Änderungen: 46 ms und 
 - Die Vorschau für den Nutzer ist ein Release-Build.
 - Große Flächen in der Oberfläche kosten mit Software-Rendering bei jedem Tastendruck Zeit; das steht als Regel in `theme.rs`.
 
+### Nachtrag vom 21. Dezember 2026: Ziel unter voller Last erreicht
+
+**Befehl:** `MIMIR=$PWD/target/release/mimir MODES="none tmux" LOADS="0 4" SAMPLES=60 e2e/latency.sh $PWD/target/e2e/latency-lead` (Pfade absolut, sonst startet die Testschnittstelle nicht), Release-Build von `c1fbdf4`, Rechner mit Last 1 bis 4 durch andere Sitzungen.
+
+**Beobachtung:**
+
+- Vorher, vier Endlosschleifen: 90 % unter 52 und 47 ms (ohne, mit tmux); in zwei weiteren Läufen mit tmux 51 und 57 ms. Das Ziel war also nicht verlässlich erreicht.
+- Weniger Threads für llvmpipe (`LP_NUM_THREADS=1` oder `2`) half nicht: 49 bis 62 ms.
+- Ohne den Grund der Sidebar (Versuchsbau, sonst gleich): llvmpipe 6,3 bis 6,7 statt 9,5 bis 10 ms Rechenzeit je Taste, 90 % unter 40 und 49 ms gegen 51 und 57 ms im Wechsel gemessen. Ursache: Die Sidebar ist rund ein Fünftel des Fensters, und ihre Fläche wird bei jedem Tastendruck vom Prozessor gemalt; unter voller Last wartet jeder Zeichen-Thread auf Rechenzeit, und mehr Arbeit heißt mehr Warten.
+- Mit der Änderung (Sidebar ohne Grund bei Software-Rendering), drei Läufe unter voller Last: ohne tmux 48, 38, 45 ms; mit tmux 48, 45, 43 ms (90 %); Rechenzeit je Taste 10 bis 12 ms.
+
+**Entscheidung:** Mit Software-Rendering malt die Sidebar ihren Grund nicht (`docs/SPEC.md`, "Eingabe ohne spürbare Verzögerung"; Test `crates/mimir-ui/tests/sidebar.rs::drawn_in_software_the_sidebar_leaves_its_ground_to_the_cleared_window`). Das Ziel ist erreicht, ohne es zu verschieben. Der Abstand zu 50 ms ist klein; jede neue große Fläche im Fenster gefährdet ihn (Regel in `theme.rs`).
+
 ### Noch offen
 
-- Unter voller Last mit tmux liegt das 90-Prozent-Maß mit 53 ms knapp über dem Ziel von 50 ms.
+- ~~Unter voller Last mit tmux liegt das 90-Prozent-Maß mit 53 ms knapp über dem Ziel von 50 ms.~~ Erreicht, siehe Nachtrag.
 - Messung unter Wayland: Dort gibt es keinen Bildspeicher zum Mitlesen; bisher ist nur X11 gemessen.
 - Das Warten auf den Bildtakt (im Mittel 8 ms bei 60 Hz) liegt in GPUI.
 - Die Fläche der Sidebar wird noch gemalt (rund ein Fünftel des Fensters).
