@@ -1334,7 +1334,8 @@ impl Gate {
             | Tool::ShowInbox {}
             | Tool::ShowAgentPanel { .. }
             | Tool::HideAgentPanel {}
-            | Tool::ClosePane { .. } => Expected::Done,
+            | Tool::ClosePane { .. }
+            | Tool::DetachPane { .. } => Expected::Done,
         };
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
         match (expected, carried) {

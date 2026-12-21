@@ -681,6 +681,11 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::ShowAgentPanel { pane: 3 },
         ),
         ("hide_agent_panel", json!({}), Tool::HideAgentPanel {}),
+        (
+            "detach_pane",
+            json!({"pane": 3}),
+            Tool::DetachPane { pane: 3 },
+        ),
     ]
 }
 
@@ -3559,4 +3564,32 @@ fn the_inbox_and_the_agent_panel_are_shown_and_hidden_on_level_two() {
     );
     // There is no tool for the text size.
     assert!(!tools.contains_key("set_text_size"));
+}
+
+#[test]
+fn letting_a_pane_go_is_described_as_navigating_and_ends_nothing() {
+    let tools = listed_tools();
+    let detach = &tools["detach_pane"];
+
+    let description = detach["description"].as_str().expect("a description");
+    assert!(description.contains("runs on"), "{description}");
+    assert!(description.contains("level 2 (navigate)"), "{description}");
+    // Nothing for the user to confirm: nothing ends.
+    assert!(!description.contains("confirms"), "{description}");
+    assert_eq!(detach["annotations"]["destructiveHint"], false);
+    assert_eq!(detach["annotations"]["readOnlyHint"], false);
+    assert_eq!(detach["annotations"]["openWorldHint"], false);
+    assert_eq!(
+        detach["inputSchema"]["required"],
+        json!(["pane"]),
+        "{detach}"
+    );
+    let mut arguments: Vec<&str> = detach["inputSchema"]["properties"]
+        .as_object()
+        .expect("properties")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    arguments.sort_unstable();
+    assert_eq!(arguments, ["pane"]);
 }

@@ -372,6 +372,7 @@ fn each_level_names_the_tools_it_covers() {
             "show_agent_panel",
             "hide_agent_panel",
             "show_inbox",
+            "detach_pane",
             "open_reference",
             "open_link"
         ]

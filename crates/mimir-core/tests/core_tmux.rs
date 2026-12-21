@@ -405,3 +405,80 @@ async fn the_core_says_what_its_host_is_called_and_can_do() {
         other => panic!("no host: {other:?}"),
     }
 }
+
+async fn panes(core: &Core) -> Vec<PaneId> {
+    match core.request(Request::ListPanes {}).await {
+        Response::Panes { panes } => panes,
+        other => panic!("no panes: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn detaching_a_pane_leaves_its_session_running_and_listed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, events) = server.core();
+    drain(events);
+    let script = r#"stty -echo; printf 'before the detach'; read line; printf ' got:%s.' "$line"; sleep 600"#;
+    let pane = open(&core, "pane-3", script).await;
+    screen_shows(&core, pane, "before the detach").await;
+
+    let response = timeout(PATIENCE, core.request(Request::DetachPane { pane }))
+        .await
+        .expect("detaches in time");
+
+    assert_eq!(response, Response::Done);
+    // The pane is gone, the session is not.
+    assert_eq!(panes(&core).await, Vec::<PaneId>::new());
+    assert_eq!(sessions(&core).await, ["pane-3"]);
+    // A pane for it later finds the program that ran on.
+    let again = open(&core, "pane-3", "printf 'a second program'; sleep 600").await;
+    let screen = screen_shows(&core, again, "before the detach").await;
+    assert!(!screen.contains("a second program"), "{screen:?}");
+    core.request(Request::Input {
+        pane: again,
+        bytes: b"still here\n".to_vec(),
+    })
+    .await;
+    screen_shows(&core, again, "got:still here.").await;
+}
+
+#[tokio::test]
+async fn a_pane_without_a_session_is_not_detached_and_stays() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, events) = server.core();
+    drain(events);
+    let opened = core
+        .request(Request::OpenPane {
+            command: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("{WATCHDOG}printf ready; sleep 600"),
+            ]),
+            directory: None,
+            session: None,
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+    let pane = match opened {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("the pane did not open: {other:?}"),
+    };
+    screen_shows(&core, pane, "ready").await;
+
+    let response = core.request(Request::DetachPane { pane }).await;
+
+    // Its program would end with it: nothing is closed.
+    assert!(is_error(&response, ErrorCode::Invalid), "{response:?}");
+    assert_eq!(panes(&core).await, [pane]);
+    screen_shows(&core, pane, "ready").await;
+    // A pane that is not there is not there.
+    let unknown = core
+        .request(Request::DetachPane { pane: PaneId(999) })
+        .await;
+    assert!(is_error(&unknown, ErrorCode::UnknownPane), "{unknown:?}");
+}

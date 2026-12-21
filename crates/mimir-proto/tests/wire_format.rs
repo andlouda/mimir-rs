@@ -105,6 +105,21 @@ fn the_other_requests() {
 }
 
 #[test]
+fn detach_pane_names_its_pane_and_nothing_else() {
+    assert_eq!(
+        request(json!({"type": "detach_pane", "pane": 3})),
+        Request::DetachPane { pane: PaneId(3) }
+    );
+    assert_eq!(
+        Request::DetachPane { pane: PaneId(3) }.pane(),
+        Some(PaneId(3))
+    );
+    let more: Result<Request, _> =
+        serde_json::from_value(json!({"type": "detach_pane", "pane": 3, "end": true}));
+    assert!(more.is_err());
+}
+
+#[test]
 fn an_unknown_request_or_field_is_refused() {
     let unknown_type: Result<Request, _> =
         serde_json::from_value(json!({"type": "format_disk", "pane": 1}));

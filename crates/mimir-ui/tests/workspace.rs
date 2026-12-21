@@ -35,6 +35,7 @@ use mimir_ui::layout::PanelPlace;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::ssh_page::SshView;
+use mimir_ui::terminal::CloseChoice;
 use mimir_ui::vault_page::{KeptRow, VaultView};
 use mimir_ui::workspace::{
     self, Ask, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane,
@@ -118,6 +119,11 @@ struct FakeCore {
     agent_hangs_for: Cell<Option<u64>>,
     /// Where the answer to the question held last goes.
     held_agent: RefCell<Option<tokio::sync::oneshot::Sender<Response>>>,
+    /// What the core says when asked whether the shell of a pane waits at
+    /// its prompt; without a word it says nothing that is an answer.
+    shell_waits: Cell<Option<Option<bool>>>,
+    /// Why the core does not let a pane go, if it does not.
+    detach_fails: RefCell<Option<String>>,
 }
 
 impl FakeCore {
@@ -432,6 +438,18 @@ impl CoreClient for FakeCore {
                     offer: self.tmux_offer.borrow().clone(),
                 }
             }
+            Request::ShellWaits { .. } if self.shell_waits.get().is_some() => {
+                Response::ShellWaits {
+                    waits: self.shell_waits.get().flatten(),
+                }
+            }
+            Request::DetachPane { .. } => match self.detach_fails.borrow().clone() {
+                Some(message) => Response::Error {
+                    code: ErrorCode::Invalid,
+                    message,
+                },
+                None => Response::Done,
+            },
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Unavailable,
@@ -1006,14 +1024,27 @@ fn a_pane_whose_program_ended_is_closed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_close_key_asks_the_core_to_close_the_active_pane(cx: &mut TestAppContext) {
     let setup = open(cx);
+    // The shell waits at its prompt: nothing to ask the user about.
+    setup.core.shell_waits.set(Some(Some(true)));
 
     setup.cx.simulate_keystrokes("ctrl-shift-w");
+    setup.cx.run_until_parked();
 
-    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
-    setup.cx.dispatch_action(ClosePane);
     assert_eq!(
         setup.core.take(),
-        [Request::ClosePane { pane: PaneId(1) }],
+        [
+            Request::ShellWaits { pane: PaneId(1) },
+            Request::ClosePane { pane: PaneId(1) }
+        ]
+    );
+    setup.cx.dispatch_action(ClosePane);
+    setup.cx.run_until_parked();
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::ShellWaits { pane: PaneId(1) },
+            Request::ClosePane { pane: PaneId(1) }
+        ],
         "asking twice is harmless"
     );
 }
@@ -2322,10 +2353,19 @@ fn the_zoom_button_gives_its_pane_the_room_and_takes_it_back(cx: &mut TestAppCon
 #[gpui::test]
 fn the_close_button_asks_the_core_to_close_its_pane(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
+    // The shell waits at its prompt: nothing to ask the user about.
+    setup.core.shell_waits.set(Some(Some(true)));
 
     click_button(&mut setup, 1, HeaderButton::Close);
+    setup.cx.run_until_parked();
 
-    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::ShellWaits { pane: PaneId(1) },
+            Request::ClosePane { pane: PaneId(1) }
+        ]
+    );
     // The pane goes when the core says so.
     assert_eq!(setup.shape(), "[1 2]");
 }
@@ -10278,4 +10318,399 @@ fn the_agent_panel_of_an_isolated_pane_is_refused_like_that_of_a_missing_one(
     assert!(refused_as_unknown(&isolated), "{isolated:?}");
     assert_eq!(isolated, missing);
     assert!(!panel_shown(&mut setup));
+}
+
+// The question before a pane is closed, and letting a pane go while its
+// session runs on (docs/SPEC.md, "Keine verlorenen Sitzungen").
+
+/// The answer the question before closing stands on in a pane, if it asks.
+fn close_choice_of(setup: &mut Setup, pane: u64) -> Option<CloseChoice> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .pane_view(PaneId(pane))
+            .and_then(|view| view.read(cx).close_choice())
+    })
+}
+
+/// The answers the question before closing offers in a pane.
+fn close_choices_of(setup: &mut Setup, pane: u64) -> Vec<CloseChoice> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .pane_view(PaneId(pane))
+            .map(|view| view.read(cx).close_choices())
+            .unwrap_or_default()
+    })
+}
+
+/// Whether a pane offers to be let go in its context menu.
+fn detachable(setup: &mut Setup, pane: u64) -> bool {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .pane_view(PaneId(pane))
+            .is_some_and(|view| view.read(cx).detachable())
+    })
+}
+
+/// The user asks to close the active pane with the key.
+fn close_key(setup: &mut Setup) {
+    setup.cx.simulate_keystrokes("ctrl-shift-w");
+    setup.cx.run_until_parked();
+}
+
+/// A workspace with pane 1 in the local session `pane-1`.
+fn open_in_session(cx: &mut TestAppContext) -> Setup<'_> {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    setup.core.take();
+    setup
+}
+
+#[gpui::test]
+fn a_pane_whose_shell_waits_closes_without_a_question(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    setup.core.shell_waits.set(Some(Some(true)));
+
+    close_key(&mut setup);
+
+    assert_eq!(
+        setup.core.take(),
+        [
+            Request::ShellWaits { pane: PaneId(1) },
+            Request::ClosePane { pane: PaneId(1) }
+        ]
+    );
+    assert_eq!(close_choice_of(&mut setup, 1), None);
+    assert!(setup.cx.debug_bounds("close-question").is_none());
+}
+
+#[gpui::test]
+fn a_pane_with_a_program_asks_and_closes_only_after_close(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+
+    close_key(&mut setup);
+
+    // Nothing is closed while the question stands in the pane.
+    assert_eq!(setup.core.take(), [Request::ShellWaits { pane: PaneId(1) }]);
+    assert!(setup.cx.debug_bounds("close-question").is_some());
+    assert_eq!(close_choice_of(&mut setup, 1), Some(CloseChoice::Cancel));
+    // The key again asks nothing more while the question stands.
+    close_key(&mut setup);
+    assert_eq!(setup.core.take(), []);
+    // Keys answer the question and do not reach the program.
+    setup.cx.simulate_keystrokes("x left");
+    assert_eq!(setup.core.take(), []);
+    assert_eq!(close_choice_of(&mut setup, 1), Some(CloseChoice::Close));
+
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
+    assert_eq!(close_choice_of(&mut setup, 1), None);
+}
+
+/// The host or the core cannot tell whether the shell waits: the user is
+/// asked, as for a program that runs.
+fn asks_where_nobody_can_tell(cx: &mut TestAppContext, said: Option<Option<bool>>) {
+    let mut setup = open(cx);
+    setup.core.shell_waits.set(said);
+
+    close_key(&mut setup);
+
+    assert_eq!(setup.core.take(), [Request::ShellWaits { pane: PaneId(1) }]);
+    assert_eq!(close_choice_of(&mut setup, 1), Some(CloseChoice::Cancel));
+}
+
+#[gpui::test]
+fn a_pane_whose_host_cannot_tell_asks_too(cx: &mut TestAppContext) {
+    asks_where_nobody_can_tell(cx, Some(None));
+}
+
+#[gpui::test]
+fn a_pane_whose_core_gives_no_answer_asks_too(cx: &mut TestAppContext) {
+    asks_where_nobody_can_tell(cx, None);
+}
+
+#[gpui::test]
+fn enter_on_the_fresh_question_closes_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+    close_key(&mut setup);
+    setup.core.take();
+
+    // Typing that was under way: Enter takes "Cancel".
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), []);
+    assert_eq!(close_choice_of(&mut setup, 1), None);
+    assert_eq!(setup.shape(), "1");
+}
+
+#[gpui::test]
+fn escape_cancels_the_question_before_closing(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+    close_key(&mut setup);
+    setup.core.take();
+    setup.cx.simulate_keystrokes("left left");
+
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), []);
+    assert_eq!(close_choice_of(&mut setup, 1), None);
+    // Afterwards keys go to the program again.
+    setup.cx.simulate_keystrokes("x");
+    assert_eq!(
+        setup.core.take(),
+        [Request::Input {
+            pane: PaneId(1),
+            bytes: b"x".to_vec()
+        }]
+    );
+}
+
+#[gpui::test]
+fn detach_in_the_question_lets_the_pane_go_and_its_session_run_on(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+    close_key(&mut setup);
+    setup.core.take();
+    assert_eq!(
+        close_choices_of(&mut setup, 1),
+        [CloseChoice::Close, CloseChoice::Detach, CloseChoice::Cancel]
+    );
+
+    setup.cx.simulate_keystrokes("left enter");
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(1) }]);
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+    // The user is told that the session runs on.
+    let note = notice_of(&mut setup).expect("the user is told");
+    assert!(note.contains("pane-1"), "{note}");
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_pane_without_a_session_offers_no_detach(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+    assert!(!detachable(&mut setup, 1));
+
+    close_key(&mut setup);
+
+    assert_eq!(
+        close_choices_of(&mut setup, 1),
+        [CloseChoice::Close, CloseChoice::Cancel]
+    );
+    assert!(setup.cx.debug_bounds("close-answer-detach").is_none());
+    setup.core.take();
+    // Asked from the menu all the same, nothing is closed.
+    setup.cx.simulate_keystrokes("escape");
+    let view = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_view(PaneId(1)).expect("the pane").clone()
+    });
+    view.update(setup.cx, |_, cx| {
+        cx.emit(mimir_ui::terminal::TerminalViewEvent::DetachRequested)
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(setup.core.take(), []);
+    assert!(says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_pane_kept_in_a_session_on_a_host_offers_detach(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.core.shell_waits.set(Some(Some(false)));
+    // Before the host said that it keeps the pane in a session: no.
+    assert!(!detachable(&mut setup, 3));
+
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: Some(SESSION_ON_HOST.to_owned()),
+        resumed: false,
+    });
+    assert!(detachable(&mut setup, 3));
+    setup.core.take();
+    close_key(&mut setup);
+    setup.core.take();
+
+    assert_eq!(
+        close_choices_of(&mut setup, 3),
+        [CloseChoice::Close, CloseChoice::Detach, CloseChoice::Cancel]
+    );
+    setup.cx.simulate_keystrokes("left enter");
+    setup.cx.run_until_parked();
+    assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(3) }]);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    let note = notice_of(&mut setup).expect("the user is told");
+    assert!(note.contains(SESSION_ON_HOST), "{note}");
+    assert!(note.contains("Build box"), "{note}");
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_without_a_session_offers_no_detach(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::PaneKept {
+        pane: PaneId(3),
+        session: None,
+        resumed: false,
+    });
+    setup.core.take();
+    setup.core.shell_waits.set(Some(None));
+
+    close_key(&mut setup);
+
+    assert!(!detachable(&mut setup, 3));
+    assert_eq!(
+        close_choices_of(&mut setup, 3),
+        [CloseChoice::Close, CloseChoice::Cancel]
+    );
+}
+
+#[gpui::test]
+fn a_lost_pane_closes_without_a_question(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    lost_on_build_box(&mut setup);
+    setup.core.shell_waits.set(Some(Some(false)));
+
+    close_key(&mut setup);
+
+    // Not even asked: its session is not ended by closing it.
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+    assert_eq!(close_choice_of(&mut setup, 3), None);
+    assert!(!detachable(&mut setup, 3));
+}
+
+#[gpui::test]
+fn the_close_button_asks_in_the_pane_when_a_program_runs(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+
+    click_button(&mut setup, 1, HeaderButton::Close);
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), [Request::ShellWaits { pane: PaneId(1) }]);
+    assert_eq!(close_choice_of(&mut setup, 1), Some(CloseChoice::Cancel));
+    assert_eq!(close_choice_of(&mut setup, 2), None);
+    // The answer is given in that pane: it has the keyboard.
+    assert_eq!(setup.active(), Some(PaneId(1)));
+}
+
+#[gpui::test]
+fn the_menu_of_a_pane_in_a_session_lets_it_go(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    assert!(detachable(&mut setup, 1));
+    let view = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_view(PaneId(1)).expect("the pane").clone()
+    });
+
+    view.update(setup.cx, |_, cx| {
+        cx.emit(mimir_ui::terminal::TerminalViewEvent::DetachRequested)
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(1) }]);
+}
+
+#[gpui::test]
+fn a_detach_the_core_refuses_says_why_and_the_pane_stays(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    *setup.core.detach_fails.borrow_mut() = Some("not in a session".to_owned());
+    let view = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_view(PaneId(1)).expect("the pane").clone()
+    });
+
+    view.update(setup.cx, |_, cx| {
+        cx.emit(mimir_ui::terminal::TerminalViewEvent::DetachRequested)
+    });
+    setup.cx.run_until_parked();
+
+    assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(1) }]);
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("not in a session"), "{notice}");
+    assert!(says_a_failure(&mut setup));
+    assert_eq!(setup.shape(), "1");
+}
+
+#[gpui::test]
+fn a_pane_closed_by_a_client_is_not_asked_about_in_the_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.shell_waits.set(Some(Some(false)));
+
+    // The user has confirmed it at the gate already.
+    assert_eq!(
+        carry(&mut setup, Tool::ClosePane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
+    assert_eq!(close_choice_of(&mut setup, 1), None);
+}
+
+#[gpui::test]
+fn a_client_lets_a_pane_in_a_session_go_and_no_other(cx: &mut TestAppContext) {
+    let mut setup = open_in_session(cx);
+    setup.split_right(2);
+
+    assert_eq!(
+        carry(&mut setup, Tool::DetachPane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(1) }]);
+    // The user sees that a client did this.
+    let note = notice_of(&mut setup).expect("the user is told");
+    assert!(note.contains('1'), "{note}");
+
+    // Pane 2 is in a session too, but isolated: refused like a pane that
+    // is not there, and nothing is sent.
+    setup.cx.dispatch_action(ToggleIsolation);
+    let isolated = carry(&mut setup, Tool::DetachPane { pane: 2 });
+    let missing = carry(&mut setup, Tool::DetachPane { pane: 404 });
+    assert!(refused_as_unknown(&isolated), "{isolated:?}");
+    assert_eq!(isolated, missing);
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_client_cannot_let_go_a_pane_without_a_session(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+
+    let answer = carry(&mut setup, Tool::DetachPane { pane: 1 });
+
+    assert!(
+        matches!(&answer, Err(refusal) if refusal.code == RefusalCode::Invalid),
+        "{answer:?}"
+    );
+    assert_eq!(setup.core.take(), []);
+    assert_eq!(setup.shape(), "1");
+}
+
+#[gpui::test]
+fn a_detached_pane_keeps_its_name_with_its_session(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    name_active_pane(&mut setup, "build");
+    setup.core.take();
+
+    setup.cx.dispatch_action(ClosePane);
+    setup.cx.run_until_parked();
+    setup.cx.simulate_keystrokes("left enter");
+    setup.cx.run_until_parked();
+    assert!(setup
+        .core
+        .take()
+        .contains(&Request::DetachPane { pane: PaneId(1) }));
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    // The session runs on, and so does its name: it comes back with it.
+    assert_eq!(
+        kept_name(directory.path(), &local("pane-1")).as_deref(),
+        Some("build")
+    );
 }

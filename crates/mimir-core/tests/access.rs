@@ -536,6 +536,7 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             key: NamedKey::Escape,
         },
         Tool::ClosePane { pane },
+        Tool::DetachPane { pane },
         Tool::OpenReference {
             pane,
             kind: ReferenceKind::MergeRequest,
@@ -2684,4 +2685,32 @@ async fn the_agent_panel_of_an_isolated_pane_is_refused_like_that_of_a_missing_o
     assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
     assert_eq!(isolated, missing);
     assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn a_pane_is_let_go_with_the_level_for_navigating_and_without_a_question() {
+    let setup = setup(only(Level::Navigate));
+    let detach = Tool::DetachPane { pane: 3 };
+
+    let answer = call(&setup, detach.clone()).await;
+
+    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(setup.window.carried(), [detach]);
+    // Nothing ends: the user is not asked.
+    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+    let entries = setup.log.entries();
+    assert!(!entries.is_empty());
+    for entry in entries {
+        assert_eq!(entry.tool, "detach_pane");
+        assert_eq!(entry.pane, Some(3));
+        assert_eq!(entry.level, Some(Level::Navigate.number()));
+    }
+    // An isolated pane is not let go, and is refused like one that is not
+    // there.
+    setup.gate.set_isolated(2, true);
+    let isolated = call(&setup, Tool::DetachPane { pane: 2 }).await;
+    let missing = call(&setup, Tool::DetachPane { pane: 404 }).await;
+    assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+    assert_eq!(isolated, missing);
+    assert_eq!(setup.window.carried(), [Tool::DetachPane { pane: 3 }]);
 }

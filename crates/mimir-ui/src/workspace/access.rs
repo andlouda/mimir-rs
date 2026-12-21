@@ -777,6 +777,8 @@ impl Workspace {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
                 self.send_for(Request::ClosePane { pane: PaneId(pane) }, reply, window, cx);
             }
+            // The program runs on; only a pane held in a session can go so.
+            Tool::DetachPane { pane } => self.detach(PaneId(pane), Some(reply), window, cx),
             Tool::ReadPane { pane, what } => self.read_for(pane, what, reply, window, cx),
             Tool::ReadAgent { pane } => self.agent_for(pane, reply, window, cx),
             Tool::ReadInbox {} => {

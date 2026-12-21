@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::pending;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -294,6 +295,11 @@ type CloseRequest = (Closing, oneshot::Sender<Response>);
 pub(crate) struct PaneHandle {
     commands: mpsc::Sender<Command>,
     close: oneshot::Sender<CloseRequest>,
+    /// Whether the program of the pane runs in a tmux session right now,
+    /// as the pane last knew: from the start for a session on this
+    /// machine, once it is in its session for one on a host, and no more
+    /// once the program has ended or the way to it is lost.
+    in_session: Arc<AtomicBool>,
 }
 
 impl PaneHandle {
@@ -317,6 +323,12 @@ impl PaneHandle {
     pub(crate) fn close(self, closing: Closing, reply: oneshot::Sender<Response>) {
         let _ = self.close.send((closing, reply));
     }
+
+    /// Whether the program runs in a tmux session right now: only then can
+    /// the pane go while the program runs on.
+    pub(crate) fn in_session(&self) -> bool {
+        self.in_session.load(Ordering::SeqCst)
+    }
 }
 
 pub(crate) fn start(
@@ -328,6 +340,8 @@ pub(crate) fn start(
 ) -> PaneHandle {
     let (commands, commands_receiver) = mpsc::channel(COMMAND_QUEUE);
     let (close, close_receiver) = oneshot::channel();
+    // A staged program is in no session before it has reached one.
+    let in_session = Arc::new(AtomicBool::new(backend.in_tmux()));
     let mut outbox = VecDeque::new();
     outbox.push_back(Event::PaneOpened {
         pane: id,
@@ -340,9 +354,14 @@ pub(crate) fn start(
         backend: Some(backend),
         outbox,
         exit_reported: false,
+        in_session: Arc::clone(&in_session),
     };
     tokio::spawn(pane.run(pty_events, events, commands_receiver, close_receiver));
-    PaneHandle { commands, close }
+    PaneHandle {
+        commands,
+        close,
+        in_session,
+    }
 }
 
 struct Pane {
@@ -353,6 +372,8 @@ struct Pane {
     /// Events for the client, oldest first.
     outbox: VecDeque<Event>,
     exit_reported: bool,
+    /// Shared with the handle: see `PaneHandle::in_session`.
+    in_session: Arc<AtomicBool>,
 }
 
 impl Pane {
@@ -443,6 +464,7 @@ impl Pane {
     /// Tells the client whether the pane is kept in a session, and in
     /// which.
     fn kept(&mut self, kept: Option<Kept>) {
+        self.in_session.store(kept.is_some(), Ordering::SeqCst);
         let (session, resumed) = match kept {
             Some(kept) => (Some(kept.session), kept.resumed),
             None => (None, false),
@@ -494,6 +516,7 @@ impl Pane {
     }
 
     fn exited(&mut self, exit: Exit) {
+        self.in_session.store(false, Ordering::SeqCst);
         self.backend = None;
         self.exit_reported = true;
         self.outbox.push_back(Event::PaneExited {

@@ -13,7 +13,7 @@ each on its own: a higher level does not include a lower one.
    `list_host_sessions`. On by default.
 2. Navigate: `open_pane`, `focus_pane`, `minimize_pane`, `restore_pane`,
    `zoom_pane`, `show_agent_panel`, `hide_agent_panel`, `show_inbox`,
-   `open_reference`, `open_link`. On by default.
+   `open_reference`, `open_link`, `detach_pane`. On by default.
 3. Write: `write_text`; `send_key` for arrow-key dialogs. Off by default.
 4. Run: `run_command`, `send_enter`, `close_pane`, `connect_profile`,
    `open_host_session`, `end_host_session`, `send_key` with escape, ctrl_c or

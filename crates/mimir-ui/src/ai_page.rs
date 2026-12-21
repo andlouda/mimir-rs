@@ -454,6 +454,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::ShowAgentPanel { pane: 0 },
         Tool::HideAgentPanel {},
         Tool::ShowInbox {},
+        // A pane let go ends nothing: navigating, like minimising.
+        Tool::DetachPane { pane: 0 },
         Tool::OpenReference {
             pane: 0,
             kind: ReferenceKind::MergeRequest,
@@ -551,6 +553,7 @@ fn tool_words(name: &str) -> String {
         "minimize_pane" => t!("ai.tool_minimize_pane").into_owned(),
         "restore_pane" => t!("ai.tool_restore_pane").into_owned(),
         "zoom_pane" => t!("ai.tool_zoom_pane").into_owned(),
+        "detach_pane" => t!("ai.tool_detach_pane").into_owned(),
         "open_reference" => t!("ai.tool_open_reference").into_owned(),
         "open_link" => t!("ai.tool_open_link").into_owned(),
         "write_text" => t!("ai.tool_write_text").into_owned(),

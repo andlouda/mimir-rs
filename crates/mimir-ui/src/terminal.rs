@@ -106,6 +106,13 @@ pub enum TerminalViewEvent {
     /// The user chose "Name pane" in the context menu. The owner opens the
     /// field for the name.
     RenameRequested,
+    /// The user answered the question from `ask_to_close` with "Close":
+    /// the pane is to be closed and its program ended.
+    CloseConfirmed,
+    /// The user wants the pane to go while its session runs on: from the
+    /// question from `ask_to_close` or from the context menu. Offered only
+    /// where the owner said the pane can be detached.
+    DetachRequested,
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -275,6 +282,57 @@ struct MenuEntry {
     action: fn(&mut TerminalView, &mut Context<TerminalView>),
 }
 
+/// An answer to the question before a pane is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseChoice {
+    /// Close the pane and end its program.
+    Close,
+    /// Let the pane go while its session runs on.
+    Detach,
+    /// Keep the pane as it is.
+    Cancel,
+}
+
+/// The question before a pane whose program may still run is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CloseQuestion {
+    /// Whether "Detach" is one of the answers.
+    detach: bool,
+    /// Whether it is known that a program other than the waiting shell
+    /// runs; `false` if nobody could tell.
+    known: bool,
+    /// The answer the keyboard stands on.
+    choice: CloseChoice,
+}
+
+impl CloseQuestion {
+    /// The answers in the order they stand, from left to right.
+    fn choices(&self) -> Vec<CloseChoice> {
+        let mut choices = vec![CloseChoice::Close];
+        if self.detach {
+            choices.push(CloseChoice::Detach);
+        }
+        choices.push(CloseChoice::Cancel);
+        choices
+    }
+
+    /// Moves the keyboard by `step` answers; `wrap` goes round at the ends.
+    fn step(&mut self, step: isize, wrap: bool) {
+        let choices = self.choices();
+        let count = choices.len() as isize;
+        let at = choices
+            .iter()
+            .position(|choice| *choice == self.choice)
+            .unwrap_or(choices.len() - 1) as isize;
+        let next = if wrap {
+            (at + step).rem_euclid(count)
+        } else {
+            (at + step).clamp(0, count - 1)
+        };
+        self.choice = choices[next as usize];
+    }
+}
+
 /// A left button held down after a press inside the pane.
 struct Drag {
     /// The pressed cell.
@@ -300,6 +358,13 @@ pub struct TerminalView {
     cell_size: Option<(u16, u16)>,
     /// Pasted text that waits for the user's yes or no.
     held_back_paste: Option<String>,
+    /// The question before the pane is closed, while it waits for an
+    /// answer.
+    close_question: Option<CloseQuestion>,
+    /// Whether the pane is held in a session that outlives it, as its
+    /// owner said: only then are "Detach" and the entry of the context
+    /// menu offered.
+    detachable: bool,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
     /// The address on the web the context menu was opened over, as it
@@ -338,6 +403,8 @@ impl TerminalView {
             fitting: None,
             cell_size: None,
             held_back_paste: None,
+            close_question: None,
+            detachable: false,
             menu: None,
             menu_address: None,
             search: None,
@@ -383,6 +450,77 @@ impl TerminalView {
     /// The pasted text that waits for an answer.
     pub fn held_back_paste(&self) -> Option<&str> {
         self.held_back_paste.as_deref()
+    }
+
+    /// Asks the user, in the pane, whether to close it although a program
+    /// may still run in it. `detach` offers to let the pane go while its
+    /// session runs on; `known` says that a program other than the waiting
+    /// shell is known to run, rather than that nobody could tell. The
+    /// keyboard starts on "Cancel", so that typing that was under way
+    /// closes nothing. Until the answer no key reaches the program.
+    pub fn ask_to_close(&mut self, detach: bool, known: bool, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.close_question = Some(CloseQuestion {
+            detach,
+            known,
+            choice: CloseChoice::Cancel,
+        });
+        cx.notify();
+    }
+
+    /// The answer the keyboard stands on in the question before closing;
+    /// `None` while no such question is asked.
+    pub fn close_choice(&self) -> Option<CloseChoice> {
+        self.close_question.map(|question| question.choice)
+    }
+
+    /// The answers the question before closing offers, from left to right;
+    /// empty while no such question is asked.
+    pub fn close_choices(&self) -> Vec<CloseChoice> {
+        self.close_question
+            .map(|question| question.choices())
+            .unwrap_or_default()
+    }
+
+    /// Takes the question before closing away without an answer.
+    pub fn drop_close_question(&mut self, cx: &mut Context<Self>) {
+        if self.close_question.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Says whether the pane is held in a session that outlives it. Only
+    /// then can it be detached; the owner keeps this up to date.
+    pub fn set_detachable(&mut self, detachable: bool, cx: &mut Context<Self>) {
+        if self.detachable != detachable {
+            self.detachable = detachable;
+            // A question that stands offers what can be done now.
+            if let Some(question) = &mut self.close_question {
+                question.detach = detachable;
+                if !detachable && question.choice == CloseChoice::Detach {
+                    question.choice = CloseChoice::Cancel;
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    /// Whether the pane offers to be detached.
+    pub fn detachable(&self) -> bool {
+        self.detachable
+    }
+
+    /// Carries out an answer to the question before closing.
+    fn answer_close(&mut self, choice: CloseChoice, cx: &mut Context<Self>) {
+        let Some(question) = self.close_question.take() else {
+            return;
+        };
+        match choice {
+            CloseChoice::Close => cx.emit(TerminalViewEvent::CloseConfirmed),
+            CloseChoice::Detach if question.detach => cx.emit(TerminalViewEvent::DetachRequested),
+            CloseChoice::Detach | CloseChoice::Cancel => {}
+        }
+        cx.notify();
     }
 
     /// Feeds program output into the grid. This grid is a copy for painting
@@ -667,6 +805,39 @@ impl TerminalView {
                 return;
             }
         }
+        if let Some(mut question) = self.close_question {
+            // Enter takes the answer the keyboard stands on, which is
+            // "Cancel" until the user moved: Enter alone never closes.
+            let shift = keystroke.modifiers.shift;
+            let answer = match keystroke.key.as_str() {
+                "enter" => Some(question.choice),
+                "escape" => Some(CloseChoice::Cancel),
+                "left" | "up" => {
+                    question.step(-1, false);
+                    None
+                }
+                "right" | "down" => {
+                    question.step(1, false);
+                    None
+                }
+                "tab" if shift => {
+                    question.step(-1, true);
+                    None
+                }
+                "tab" => {
+                    question.step(1, true);
+                    None
+                }
+                _ => None,
+            };
+            match answer {
+                Some(choice) => self.answer_close(choice, cx),
+                None => self.close_question = Some(question),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.held_back_paste.is_some() {
             match keystroke.key.as_str() {
                 "enter" => {
@@ -801,6 +972,62 @@ impl TerminalView {
         )
     }
 
+    /// The question before the pane is closed, laid over the foot of the
+    /// pane like the question before a paste. The answer the keyboard
+    /// stands on has a frame in the colour of text.
+    fn close_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let question = self.close_question?;
+        let said = if question.known {
+            t!("close.question")
+        } else {
+            t!("close.question_unknown")
+        };
+        let mut answers = div().flex().flex_wrap().gap_2();
+        for choice in question.choices() {
+            let (selector, label) = match choice {
+                CloseChoice::Close => ("close-answer-close", t!("close.close")),
+                CloseChoice::Detach => ("close-answer-detach", t!("close.detach")),
+                CloseChoice::Cancel => ("close-answer-cancel", t!("close.cancel")),
+            };
+            let chosen = choice == question.choice;
+            answers = answers.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .px_2()
+                    .border_1()
+                    .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
+                    .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.answer_close(choice, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(label.into_owned()),
+            );
+        }
+        let mut bar = div()
+            .debug_selector(|| "close-question".into())
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .occlude()
+            .bg(rgb(QUESTION_BACKGROUND))
+            .border_t_1()
+            .border_color(rgb(QUESTION_BORDER))
+            .child(div().font_weight(FontWeight::BOLD).child(said.into_owned()));
+        if question.detach {
+            bar = bar.child(t!("close.detach_reason").into_owned());
+        }
+        Some(bar.child(answers).child(t!("close.keys").into_owned()))
+    }
+
     fn scroll_page_up(&mut self, _: &ScrollPageUp, _window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.terminal.screen_lines() as i32;
         self.scroll_display(rows, cx);
@@ -860,6 +1087,7 @@ impl TerminalView {
     fn reports_mouse(&self, modifiers: Modifiers) -> bool {
         !modifiers.shift
             && self.held_back_paste.is_none()
+            && self.close_question.is_none()
             && self.terminal.display_offset() == 0
             && self.program_has_mouse()
     }
@@ -1138,6 +1366,7 @@ impl TerminalView {
     fn wheel_sends_arrows(&self, modifiers: Modifiers) -> bool {
         !modifiers.shift
             && self.held_back_paste.is_none()
+            && self.close_question.is_none()
             && self.terminal.alternate_screen()
             && self.terminal.alternate_scroll()
     }
@@ -1417,7 +1646,7 @@ impl TerminalView {
         let position = self.menu?;
         let pane = self.geometry?.bounds;
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
-        let mut entries = Vec::with_capacity(6);
+        let mut entries = Vec::with_capacity(7);
         // Only where the menu was opened over an address: the first entry
         // is about what is under the pointer.
         if self.menu_address.is_some() {
@@ -1460,6 +1689,15 @@ impl TerminalView {
                 action: |_, cx| cx.emit(TerminalViewEvent::RenameRequested),
             },
         ]);
+        // Only where the pane is held in a session that outlives it.
+        if self.detachable {
+            entries.push(MenuEntry {
+                selector: "menu-detach-pane",
+                label: t!("menu.detach_pane").into_owned(),
+                enabled: true,
+                action: |_, cx| cx.emit(TerminalViewEvent::DetachRequested),
+            });
+        }
         // Opens at the pointer, moved as far as needed to stay in the pane.
         let width = theme::raster(MENU_WIDTH, scale);
         // The border of one pixel on each side counts.
@@ -1613,6 +1851,7 @@ impl Render for TerminalView {
             .child(TerminalElement { view: cx.entity() })
             .children(self.link_target_line(scale))
             .children(self.paste_question())
+            .children(self.close_question_bar(cx))
             .children(self.context_menu(scale, cx))
             .children(self.search_bar(cx))
     }

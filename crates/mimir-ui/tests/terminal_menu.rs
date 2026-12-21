@@ -374,3 +374,21 @@ fn the_menu_asks_the_owner_to_name_the_pane(cx: &mut TestAppContext) {
     // The pane opens no field itself: its owner has the header.
     assert_eq!(*events.borrow(), [TerminalViewEvent::RenameRequested]);
 }
+
+#[gpui::test]
+fn the_menu_offers_to_detach_only_a_pane_held_in_a_session(cx: &mut TestAppContext) {
+    let (view, cx, events, geometry) = open(cx);
+    right_click(cx, geometry.cell_center(5, 10));
+    assert!(cx.debug_bounds("context-menu").is_some());
+    // The owner has not said that the pane is in a session: no entry.
+    assert!(cx.debug_bounds("menu-detach-pane").is_none());
+    cx.simulate_keystrokes("escape");
+
+    view.update(cx, |view, cx| view.set_detachable(true, cx));
+    right_click(cx, geometry.cell_center(5, 10));
+    click_entry(cx, "menu-detach-pane");
+
+    assert!(cx.debug_bounds("context-menu").is_none());
+    // The pane closes nothing itself: its owner asks the core.
+    assert_eq!(*events.borrow(), [TerminalViewEvent::DetachRequested]);
+}

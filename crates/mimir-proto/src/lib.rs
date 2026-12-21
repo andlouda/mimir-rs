@@ -67,6 +67,7 @@ impl Request {
     pub fn pane(&self) -> Option<PaneId> {
         match self {
             Request::ClosePane { pane }
+            | Request::DetachPane { pane }
             | Request::UploadToPane { pane, .. }
             | Request::Input { pane, .. }
             | Request::Paste { pane, .. }
@@ -472,6 +473,11 @@ pub enum Request {
     },
     /// Ends the program of the pane and forgets the pane.
     ClosePane { pane: PaneId },
+    /// Lets the pane go while its session runs on: the pane is closed, its
+    /// tmux client detaches, and the session with its program stays on
+    /// Mimir's tmux server, remembered as when Mimir quits. Refused, with
+    /// nothing closed, for a pane that is not held in a session right now.
+    DetachPane { pane: PaneId },
     /// Typed input: the bytes go to the program as they are.
     Input { pane: PaneId, bytes: Vec<u8> },
     /// Pasted text. It goes through the paste rules (`mimir_term::encode_paste`);

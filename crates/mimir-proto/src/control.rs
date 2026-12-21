@@ -357,12 +357,17 @@ pub enum Tool {
     /// Hides the agent panel or the inbox in its place. If it had the
     /// keyboard, the active pane gets it back.
     HideAgentPanel {},
+    /// Lets a pane go while its session runs on, as Mimir does when it
+    /// quits: the pane is closed and its program goes on in its session,
+    /// which is then listed without a pane. Refused for a pane that is not
+    /// held in a session.
+    DetachPane { pane: u64 },
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 24] = [
+    pub const NAMES: [&'static str; 25] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -387,6 +392,7 @@ impl Tool {
         "show_inbox",
         "show_agent_panel",
         "hide_agent_panel",
+        "detach_pane",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -416,6 +422,7 @@ impl Tool {
             Tool::ShowInbox {} => "show_inbox",
             Tool::ShowAgentPanel { .. } => "show_agent_panel",
             Tool::HideAgentPanel {} => "hide_agent_panel",
+            Tool::DetachPane { .. } => "detach_pane",
         }
     }
 
@@ -431,6 +438,9 @@ impl Tool {
     ///
     /// `ReadAgent` needs what `ReadPane` needs: which agent runs in a pane
     /// and where it works is told to whoever may read the pane.
+    ///
+    /// `DetachPane` needs `Level::Navigate`, like `MinimizePane`: the
+    /// program runs on, and nothing ends.
     ///
     /// `OpenReference` and `OpenLink` need `Level::Navigate`. That an
     /// address can carry data out is not met by a higher level but by the
@@ -453,6 +463,7 @@ impl Tool {
             | Tool::MinimizePane { .. }
             | Tool::RestorePane { .. }
             | Tool::ZoomPane { .. }
+            | Tool::DetachPane { .. }
             | Tool::OpenReference { .. }
             | Tool::OpenLink { .. }
             | Tool::ShowInbox {}
@@ -497,6 +508,7 @@ impl Tool {
             | Tool::ReadAgent { pane }
             | Tool::SendKey { pane, .. }
             | Tool::RunCommand { pane, .. }
+            | Tool::DetachPane { pane }
             | Tool::OpenReference { pane, .. }
             | Tool::ShowAgentPanel { pane } => Some(*pane),
         }

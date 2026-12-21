@@ -1145,7 +1145,7 @@ fn with_message(sentence: &str, message: &str) -> String {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 24] {
+fn samples() -> [Tool; 25] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1201,6 +1201,7 @@ fn samples() -> [Tool; 24] {
         Tool::ShowInbox {},
         Tool::ShowAgentPanel { pane: 0 },
         Tool::HideAgentPanel {},
+        Tool::DetachPane { pane: 0 },
     ]
 }
 
@@ -1266,6 +1267,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::ShowInbox {} => "Show the inbox",
         Tool::ShowAgentPanel { .. } => "Show the agent panel for a pane",
         Tool::HideAgentPanel {} => "Hide the agent panel or the inbox",
+        Tool::DetachPane { .. } => "Let a pane go while its session runs on",
     }
 }
 
@@ -1393,6 +1395,11 @@ fn description(tool: &Tool) -> String {
             "Hides the agent panel or the inbox in its place; if it had the keyboard, the active \
              pane gets it back"
         }
+        Tool::DetachPane { .. } => {
+            "Closes a pane while the program in it runs on in its session, as when Mimir quits; \
+             the session is then listed without a pane and can be opened again. A pane that is \
+             not held in a session is refused and stays as it is"
+        }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1450,6 +1457,8 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::FocusPane { .. } | Tool::MinimizePane { .. } | Tool::RestorePane { .. } => {
             (false, false, true)
         }
+        // A pane that is let go stays gone; its program runs on.
+        Tool::DetachPane { .. } => (false, false, true),
         // Each call opens another pane, zooms the other way, or writes the
         // text once more.
         Tool::OpenPane { .. } | Tool::ZoomPane { .. } | Tool::WriteText { .. } => {
@@ -1550,6 +1559,7 @@ fn input_schema(tool: &Tool) -> Value {
         | Tool::ZoomPane { .. }
         | Tool::SendEnter { .. }
         | Tool::ClosePane { .. }
+        | Tool::DetachPane { .. }
         | Tool::ReadAgent { .. }
         | Tool::ShowAgentPanel { .. } => object_schema(json!({"pane": pane}), &["pane"]),
         Tool::ListProfiles {}
@@ -1676,6 +1686,7 @@ fn output_schema(tool: &Tool) -> Value {
         | Tool::SendKey { .. }
         | Tool::RunCommand { .. }
         | Tool::ClosePane { .. }
+        | Tool::DetachPane { .. }
         | Tool::ConnectProfile { .. }
         | Tool::OpenHostSession { .. }
         | Tool::ShowAgentPanel { .. } => object_schema(
@@ -1911,6 +1922,7 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             | Tool::SendKey { pane, .. }
             | Tool::RunCommand { pane, .. }
             | Tool::ClosePane { pane }
+            | Tool::DetachPane { pane }
             | Tool::ShowAgentPanel { pane },
             ServerMessage::Done { .. },
         ) => done(*pane),

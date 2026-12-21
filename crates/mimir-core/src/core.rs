@@ -457,18 +457,36 @@ impl State {
                 return;
             }
             Request::ClosePane { pane } => {
-                self.sessions.remove(&pane);
-                self.remote_sessions.remove(&pane);
-                self.pane_marks.remove(&pane);
-                self.processes.remove(&pane);
-                self.pane_hosts.remove(&pane);
-                // Nothing of the agent of a pane outlives the pane.
-                self.agent_states.remove(&pane);
-                match self.panes.remove(&pane) {
+                match self.forget_pane(pane) {
                     Some(handle) => handle.close(Closing::End, reply),
                     None => {
                         let _ = reply.send(unknown(pane));
                     }
+                }
+                return;
+            }
+            Request::DetachPane { pane } => {
+                let Some(handle) = self.panes.get(&pane) else {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                };
+                // Only a program in a session runs on without its pane. The
+                // pane says whether its program is in one right now: one
+                // on a host that has not reached its session yet, one whose
+                // host keeps none and one that has ended are not.
+                let named =
+                    self.sessions.contains_key(&pane) || self.remote_sessions.contains_key(&pane);
+                if !named || !handle.in_session() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "the pane is not held in a session that outlives it; nothing was closed",
+                    ));
+                    return;
+                }
+                // As when the core stops: the tmux client detaches, and the
+                // session stays remembered.
+                if let Some(handle) = self.forget_pane(pane) {
+                    handle.close(Closing::Leave, reply);
                 }
                 return;
             }
@@ -964,6 +982,19 @@ impl State {
             Some(handle) => handle.send(command),
             None => command.reply(unknown(pane)),
         }
+    }
+
+    /// Takes a pane out of everything the core knows of it and gives back
+    /// its handle, to be closed; `None` for a pane that is not there.
+    fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
+        self.sessions.remove(&pane);
+        self.remote_sessions.remove(&pane);
+        self.pane_marks.remove(&pane);
+        self.processes.remove(&pane);
+        self.pane_hosts.remove(&pane);
+        // Nothing of the agent of a pane outlives the pane.
+        self.agent_states.remove(&pane);
+        self.panes.remove(&pane)
     }
 
     /// Where the first process of a pane on this machine is found: the

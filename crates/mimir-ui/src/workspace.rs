@@ -635,6 +635,12 @@ pub struct Workspace {
     new_sessions: HashSet<String>,
     /// The field in which the user names a pane, while it is open.
     naming: Option<Naming>,
+    /// The panes for which the core is being asked whether their shell
+    /// waits, before they are closed.
+    asking_to_close: HashSet<PaneId>,
+    /// The panes that are being let go while their session runs on. Their
+    /// name stays with the session.
+    detaching: HashSet<PaneId>,
     focus_handle: FocusHandle,
 }
 
@@ -744,6 +750,8 @@ impl Workspace {
             pane_names: None,
             new_sessions: HashSet::new(),
             naming: None,
+            asking_to_close: HashSet::new(),
+            detaching: HashSet::new(),
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -1714,6 +1722,7 @@ impl Workspace {
                                 this.set_isolated(pane, true, cx);
                             }
                             this.session_known(pane, cx);
+                            this.tell_detachable(pane, cx);
                         }
                         this.place(pane, placement, cx);
                         if let Some(opened) = opened {
@@ -1828,12 +1837,16 @@ impl Workspace {
         // and its name may now mean another one.
         self.drag = None;
         self.activate(id, window, cx);
+        // The core may have said already that the pane is in a session.
+        self.tell_detachable(id, cx);
         // This may be the pane the layout of the last run waited for.
         self.arrange_as_saved(window, cx);
     }
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.not_kept.remove(&id);
+        self.asking_to_close.remove(&id);
+        let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane.
         self.tmux_offers.retain(|shown| shown.pane != id);
         if self.panes.remove(&id).is_none() {
@@ -1859,10 +1872,21 @@ impl Workspace {
             self.note =
                 Some(t!("notice.session_runs_on", session = session, host = host).into_owned());
         }
+        // A pane that was let go: its session runs on, and the user is told
+        // where.
+        if let (true, Some(session)) = (detached, self.sessions.get(&id)) {
+            self.note = Some(match self.pane_hosts.get(&id) {
+                Some(host) => {
+                    t!("notice.session_runs_on", session = session, host = host).into_owned()
+                }
+                None => t!("notice.session_detached_here", session = session).into_owned(),
+            });
+        }
         // The name goes with the pane, also from the disk: a later session
         // of the same name is not to inherit it. A session that went over
-        // to another pane took its name along.
-        if let Some(key) = self.name_key(id) {
+        // to another pane took its name along, and a session whose pane was
+        // let go keeps it: it runs on and comes back.
+        if let Some(key) = self.name_key(id).filter(|_| !detached) {
             let shown_elsewhere = self
                 .panes
                 .keys()
@@ -3250,6 +3274,12 @@ impl Workspace {
     /// and what it does, as far as the core said. In which directories
     /// they run is not shown yet.
     fn update_sidebar(&mut self, cx: &mut Context<Self>) {
+        // What the sidebar is told follows what the core said of the panes;
+        // so does whether each pane can be detached.
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for pane in panes {
+            self.tell_detachable(pane, cx);
+        }
         let mut index = 0;
         let hosts = self
             .panes_by_host()
@@ -3666,6 +3696,11 @@ impl Workspace {
             // the user set for the web; Mimir connects to nothing itself.
             TerminalViewEvent::LinkChosen(url) => cx.open_url(url),
             TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
+            // The user answered the question in the pane: the program ends.
+            TerminalViewEvent::CloseConfirmed => {
+                drop(self.client.send(Request::ClosePane { pane }));
+            }
+            TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
             TerminalViewEvent::PasteImage { bytes, format } => {
                 self.take_picture(pane, bytes, *format, cx)
@@ -3708,10 +3743,177 @@ impl Workspace {
         self.open_pane(placement, window, cx);
     }
 
-    fn close_active(&mut self, _: &ClosePane, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn close_active(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.active {
-            drop(self.client.send(Request::ClosePane { pane }));
+            self.ask_before_closing(pane, window, cx);
         }
+    }
+
+    /// The user wants a pane closed, with the key or the button. Closing
+    /// ends its program; a program other than the shell waiting at its
+    /// prompt is not ended without the user's yes, in the pane. Only when
+    /// the core says that the shell waits does the pane close at once:
+    /// where that cannot be told, the user is asked.
+    fn ask_before_closing(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(held) = self.panes.get(&pane) else {
+            return;
+        };
+        // A pane whose program has ended has nothing left to end, and one
+        // that lost the way to its session ends nothing by closing.
+        if self.ended.contains_key(&pane) {
+            drop(self.client.send(Request::ClosePane { pane }));
+            return;
+        }
+        // Asked once: while the question stands or is on its way, the key
+        // does nothing more.
+        let standing = held.view.read(cx).close_choice().is_some();
+        if standing || !self.asking_to_close.insert(pane) {
+            return;
+        }
+        let response = self.client.send(Request::ShellWaits { pane });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The pane may have gone meanwhile.
+                if !this.asking_to_close.remove(&pane) || !this.panes.contains_key(&pane) {
+                    return;
+                }
+                let waits = match response {
+                    Response::ShellWaits { waits } => waits,
+                    // An answer that is none: nobody can tell.
+                    _ => None,
+                };
+                match waits {
+                    _ if this.ended.contains_key(&pane) => {
+                        drop(this.client.send(Request::ClosePane { pane }));
+                    }
+                    Some(true) => drop(this.client.send(Request::ClosePane { pane })),
+                    Some(false) => this.put_close_question(pane, true, window, cx),
+                    None => this.put_close_question(pane, false, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks in the pane whether to close it; `known`: a program other than
+    /// the waiting shell runs in it, rather than that nobody could tell.
+    fn put_close_question(
+        &mut self,
+        pane: PaneId,
+        known: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.panes.get(&pane).map(|held| held.view.clone()) else {
+            return;
+        };
+        let detach = self.can_detach(pane);
+        view.update(cx, |view, cx| {
+            view.set_detachable(detach, cx);
+            view.ask_to_close(detach, known, cx);
+        });
+        // The answer is given in the pane: it gets the keyboard, unless a
+        // page stands in the place of the panes, which keeps what was typed
+        // into it.
+        if !self.page_open() && self.tree.contains(pane) {
+            if self.active == Some(pane) {
+                view.focus_handle(cx).focus(window, cx);
+            } else {
+                self.activate(pane, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether the core holds the pane in a session that outlives it: on
+    /// this machine one it opened the pane in (in Mimir's tmux, which it
+    /// could start), on a host one it said the pane is kept in (for which
+    /// it asked the host whether it can keep sessions). A pane whose
+    /// program has ended, or that lost the way to its session, has none.
+    fn can_detach(&self, pane: PaneId) -> bool {
+        if !self.panes.contains_key(&pane) || self.ended.contains_key(&pane) {
+            return false;
+        }
+        if self.pane_hosts.contains_key(&pane) {
+            self.kept.contains(&pane) && self.sessions.contains_key(&pane)
+        } else {
+            self.sessions.contains_key(&pane)
+        }
+    }
+
+    /// Tells the view of a pane whether it can be detached.
+    fn tell_detachable(&self, pane: PaneId, cx: &mut Context<Self>) {
+        let detachable = self.can_detach(pane);
+        if let Some(held) = self.panes.get(&pane) {
+            held.view
+                .update(cx, |view, cx| view.set_detachable(detachable, cx));
+        }
+    }
+
+    /// Lets a pane go while its session runs on: for the user, or for a
+    /// client of the control interface (`asked`). A pane without such a
+    /// session is refused with the reason, and nothing is closed. The
+    /// pane goes when the core says it is closed.
+    fn detach(
+        &mut self,
+        pane: PaneId,
+        asked: Option<access::Answer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_detach(pane) {
+            let reason = "The pane is not held in a session that outlives it; nothing was closed.";
+            match asked {
+                Some(asked) => {
+                    let _ = asked.send(Err(Refusal {
+                        code: RefusalCode::Invalid,
+                        message: reason.to_owned(),
+                    }));
+                }
+                None => {
+                    self.notice = Some(t!("notice.detach_failed", reason = reason).into_owned());
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        // A question that stood is answered by this.
+        if let Some(held) = self.panes.get(&pane) {
+            held.view
+                .update(cx, |view, cx| view.drop_close_question(cx));
+        }
+        self.detaching.insert(pane);
+        let by_client = asked.is_some();
+        let response = self.client.send(Request::DetachPane { pane });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                let answer = match response {
+                    Response::Error { message, .. } => {
+                        this.detaching.remove(&pane);
+                        this.notice =
+                            Some(t!("notice.detach_failed", reason = message.clone()).into_owned());
+                        Err(Refusal {
+                            code: RefusalCode::Invalid,
+                            message,
+                        })
+                    }
+                    _ => {
+                        if by_client {
+                            // The user sees that a client did this.
+                            this.note = Some(t!("notice.ai_detached", pane = pane.0).into_owned());
+                        }
+                        Ok(Carried::Done)
+                    }
+                };
+                if let Some(asked) = asked {
+                    let _ = asked.send(answer);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn focus_left(&mut self, _: &FocusLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -3927,7 +4129,7 @@ impl Workspace {
             HeaderButton::SplitDown => self.open_pane(Some((pane, Edge::Bottom)), window, cx),
             HeaderButton::Zoom => self.toggle_zoom(pane, window, cx),
             HeaderButton::Minimize => self.minimize(pane, window, cx),
-            HeaderButton::Close => drop(self.client.send(Request::ClosePane { pane })),
+            HeaderButton::Close => self.ask_before_closing(pane, window, cx),
         }
     }
 

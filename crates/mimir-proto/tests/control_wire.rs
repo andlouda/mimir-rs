@@ -57,6 +57,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ShowInbox {} => 21,
         Tool::ShowAgentPanel { .. } => 22,
         Tool::HideAgentPanel {} => 23,
+        Tool::DetachPane { .. } => 24,
     }
 }
 
@@ -175,6 +176,10 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             r#"{"type":"show_agent_panel","pane":3}"#,
         ),
         (Tool::HideAgentPanel {}, r#"{"type":"hide_agent_panel"}"#),
+        (
+            Tool::DetachPane { pane: 3 },
+            r#"{"type":"detach_pane","pane":3}"#,
+        ),
     ]
 }
 
@@ -404,6 +409,9 @@ fn the_level_of_every_tool() {
         (Tool::ShowInbox {}, Level::Navigate),
         (Tool::ShowAgentPanel { pane: 1 }, Level::Navigate),
         (Tool::HideAgentPanel {}, Level::Navigate),
+        // A pane that is let go ends nothing: its program runs on in its
+        // session, as for a pane that is minimised.
+        (Tool::DetachPane { pane: 1 }, Level::Navigate),
     ];
 
     // No variant is missing from the table.
@@ -1323,4 +1331,22 @@ fn the_tools_for_the_inbox_and_the_agent_panel_take_nothing_more() {
     ] {
         refused::<Tool>(wrong);
     }
+}
+
+#[test]
+fn a_pane_is_let_go_by_its_number_and_by_nothing_else() {
+    let tool = Tool::DetachPane { pane: 3 };
+    pinned(&tool, r#"{"type":"detach_pane","pane":3}"#);
+    assert_eq!(tool.name(), "detach_pane");
+    // It names a pane, so the core refuses it for an isolated one, and it
+    // needs what minimising needs.
+    assert_eq!(tool.pane(), Some(3));
+    assert_eq!(tool.level(), Tool::MinimizePane { pane: 3 }.level());
+    assert_eq!(tool.level(), Level::Navigate);
+
+    refused::<Tool>(r#"{"type":"detach_pane"}"#);
+    refused::<Tool>(r#"{"type":"detach_pane","pane":"3"}"#);
+    refused::<Tool>(r#"{"type":"detach_pane","pane":-1}"#);
+    refused::<Tool>(r#"{"type":"detach_pane","pane":3,"end":true}"#);
+    refused::<Tool>(r#"{"type":"detach_pane","pane":3,"session":"s"}"#);
 }

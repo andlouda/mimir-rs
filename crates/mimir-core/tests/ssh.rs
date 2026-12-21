@@ -1988,6 +1988,113 @@ async fn a_session_that_is_over_is_forgotten_and_one_that_was_lost_is_not() {
 }
 
 #[tokio::test]
+async fn a_pane_on_a_host_that_is_let_go_leaves_its_session_running_and_remembered() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane: kept_one } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (name, _) = kept_in(&mut events, kept_one).await.expect("kept");
+    core.request(Request::Input {
+        pane: kept_one,
+        bytes: b"marker=on-$((5 + 4)); echo set-$marker\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, kept_one, "set-on-9").await;
+    // A second pane stays, so that the connection stands to look with.
+    let Response::PaneOpened { pane: other } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (other_name, _) = kept_in(&mut events, other).await.expect("kept");
+
+    assert_eq!(
+        timeout(
+            PATIENCE,
+            core.request(Request::DetachPane { pane: kept_one })
+        )
+        .await
+        .expect("detaches in time"),
+        Response::Done
+    );
+
+    // The pane is gone; its session runs on, is still remembered and is
+    // listed on the host as one without a pane.
+    assert_eq!(
+        core.request(Request::ListPanes {}).await,
+        Response::Panes { panes: vec![other] }
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut both = vec![of(&profile, &name), of(&profile, &other_name)];
+    both.sort_by(|a, b| a.session.cmp(&b.session));
+    assert_eq!(remembered(&core).await, both);
+    let (connected, sessions) = on_host(&core, &profile).await;
+    assert!(connected);
+    assert!(sessions.contains(&name), "{sessions:?}");
+    // Taken up again, it has the program that ran on.
+    let Response::PaneOpened { pane } = take_up(&core, &profile.id, &name).await else {
+        panic!("no pane");
+    };
+    assert_eq!(kept_in(&mut events, pane).await, Some((name.clone(), true)));
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo still-$marker\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "still-on-9").await;
+    for pane in [pane, other] {
+        core.request(Request::ClosePane { pane }).await;
+    }
+    remembers(&core, &[]).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_pane_on_a_host_without_a_session_is_not_let_go() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, false).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+
+    let response = core.request(Request::DetachPane { pane }).await;
+
+    // Its shell would end with the pane: nothing is closed.
+    assert!(
+        matches!(
+            response,
+            Response::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        ),
+        "{response:?}"
+    );
+    assert_eq!(
+        core.request(Request::ListPanes {}).await,
+        Response::Panes { panes: vec![pane] }
+    );
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo alive-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "alive-42").await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
 async fn a_pane_without_a_session_leaves_nothing_to_remember() {
     let Some(server) = Server::start() else {
         return;
