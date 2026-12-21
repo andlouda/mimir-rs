@@ -278,6 +278,14 @@ pub fn names_ssh_file(text: &str) -> bool {
         || text.split_whitespace().any(word_names_ssh_file)
 }
 
+/// Whether a path (or a pattern of paths, or a glob) names an SSH
+/// directory, a private key or a program for keys: the rule of
+/// [`names_ssh_file`] for one path as a file tool of an agent gets it
+/// (`crate::guard`). The whole path is one word, blanks and all.
+pub fn path_names_ssh_files(path: &str) -> bool {
+    word_names_ssh_file(path)
+}
+
 /// How many words of a simple command the question offers for "commands
 /// that begin so": the program, and the next word if it is a plain
 /// subcommand (`git status`, `cargo test`), not an option or a path.

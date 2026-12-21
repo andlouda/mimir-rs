@@ -68,6 +68,7 @@ use crate::claude_hooks::{self, shell_word, EditError, Seen, RECOMMENDED_TIMEOUT
 use crate::core::CoreLink;
 use crate::hook_server::{self, Line};
 use crate::hooks::{self, HookEventName};
+use crate::pane_mark::PaneMark;
 
 /// The directory below the home on the host that holds the sockets.
 pub const REMOTE_DIRECTORY: &str = ".mimir-rs";
@@ -194,6 +195,118 @@ const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 
 /// The same in Python, started isolated from the user's site and
 /// variables (`-I`).
 const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
+
+/// What the checking hook on a host runs: `/bin/sh` hands its words to the
+/// checker, so that every command of it starts the same way
+/// ([`check_prefix`]), whatever the checker is.
+const CHECK_SHELL: &str = r#"exec "$@""#;
+
+/// The checking hook in Python (`docs/SPEC.md`, "Hooks prüfen
+/// (PreToolUse)"), started isolated (`-I`). It reads the event of Claude
+/// Code (at most 8 MiB), takes the tool and only its judged fields
+/// (`crate::guard::judged_fields`), sends them with the mark of the pane to
+/// the socket in `MIMIR_HOOK_SOCKET`, waits at most 2.5 seconds for the
+/// answer and hands Claude Code exactly the verdict: `deny` or `ask` with
+/// the reason, nothing for `none`. Without the socket in its environment it
+/// decides nothing; every failure (no socket, no answer, a late or a wrong
+/// one, input it cannot read or that is too large) is `ask`; it never says
+/// `allow`, always ends with 0, and after three seconds at the latest. No
+/// single quote and no exclamation mark: one word in single quotes for any
+/// shell.
+const CHECK_PYTHON: &str = r#"import json, os, signal, socket, sys; R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}; say = lambda d, r: (sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}}) + "\n"), sys.stdout.flush(), os._exit(0)); sys.excepthook = lambda k, v, b: say("ask", "mimir_late" if issubclass(k, socket.timeout) else "check_failed"); signal.signal(signal.SIGALRM, lambda n, f: say("ask", "mimir_late")); signal.alarm(3); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); p or os._exit(0); F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or say("ask", "too_long"); e = json.loads(d); type(e) is dict or say("ask", "check_failed"); t = e.get("tool_name"); type(t) is str or say("ask", "check_failed"); t in F or os._exit(0); i = e.get("tool_input"); type(i) is dict or say("ask", "check_failed"); l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": {k: i[k] for k in F[t] if type(i.get(k)) is str}}}) + "\n").encode(); len(l) <= 65537 or say("ask", "too_long"); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2.5); s.connect_ex(p) == 0 or say("ask", "mimir_unreachable"); s.sendall(l); s.shutdown(socket.SHUT_WR); a = s.makefile("rb").readline(64); a == b"none\n" and os._exit(0); w = a.decode("ascii", "replace").rstrip("\n").split(" "); (a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz_" for c in w[1])) or say("ask", "mimir_unreadable"); say(w[0], w[1])"#;
+
+/// The same in perl, which needs its core modules `IO::Socket::UNIX` and
+/// `JSON::PP` (Debian keeps the latter out of `perl-base`).
+const CHECK_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}); sub say_ { my ($d, $r) = @_; my $o = JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}}); print STDOUT $o . qq{\n}; exit 0; } $SIG{ALRM} = sub { say_(q{ask}, q{mimir_late}) }; alarm 3; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; exit 0 unless length $p; my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $n = read(STDIN, $in, 65536, length $in); last unless $n; } say_(q{ask}, q{too_long}) if length($in) > 8388608; my $e = JSON::PP->new->utf8->allow_nonref->decode($in); say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH}; my $t = $e->{tool_name}; say_(q{ask}, q{check_failed}) unless defined $t and not ref $t; exit 0 unless exists $F{$t}; my $i = $e->{tool_input}; say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH}; my %c; for my $k (@{$F{$t}}) { my $v = $i->{$k}; $c{$k} = $v if defined $v and not ref $v; } my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n}; say_(q{ask}, q{too_long}) if length($l) > 65537; my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2) or say_(q{ask}, q{mimir_unreachable}); print {$s} $l; shutdown($s, 1); my $x = <$s>; $x = q{} unless defined $x; exit 0 if $x eq qq{none\n}; say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/; say_($1, $2); 1; } or say_(q{ask}, q{check_failed});"#;
+
+/// What every command of Mimir's checking hook on a host starts with: by
+/// it the checking entry is told from everything else in the file, and
+/// from Mimir's reporting entries ([`command_prefix`]).
+pub fn check_prefix() -> String {
+    format!("/bin/sh -c {} mimir-check ", shell_word(CHECK_SHELL))
+}
+
+/// The command of the checking hook on a host with this checker (perl
+/// with `JSON::PP`, or python3). `None` for a checker whose path is not
+/// plain.
+pub fn check_command(checker: &HookSender) -> Option<String> {
+    if !plain_program_path(&checker.path) {
+        return None;
+    }
+    let run = match checker.kind {
+        HookSenderKind::Perl => format!("{} -e {}", checker.path, shell_word(CHECK_PERL)),
+        HookSenderKind::Python3 => {
+            format!("{} -I -c {}", checker.path, shell_word(CHECK_PYTHON))
+        }
+    };
+    Some(format!("{}{run}", check_prefix()))
+}
+
+/// Whether a handler is Mimir's checking hook on a host, whatever checker
+/// it names.
+pub fn is_mimirs_check(handler: &Value) -> bool {
+    let prefix = check_prefix();
+    handler.get("type").and_then(Value::as_str) == Some("command")
+        && handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| command.starts_with(&prefix))
+}
+
+/// Whether Mimir's checking hook is in the hooks of a host, in a group of
+/// `PreToolUse` with the matcher of [`crate::guard::MATCHER`]: with this
+/// checker exactly, or with any without one.
+pub fn is_checking_on(hooks: &Value, checker: Option<&HookSender>) -> bool {
+    let expected = checker.and_then(check_command);
+    hooks
+        .get("PreToolUse")
+        .and_then(Value::as_array)
+        .is_some_and(|groups| {
+            groups.iter().any(|group| {
+                group.get("matcher").and_then(Value::as_str) == Some(crate::guard::MATCHER)
+                    && group
+                        .get("hooks")
+                        .and_then(Value::as_array)
+                        .is_some_and(|handlers| {
+                            handlers.iter().any(|handler| match &expected {
+                                Some(expected) => {
+                                    handler.get("command").and_then(Value::as_str)
+                                        == Some(expected.as_str())
+                                }
+                                None => is_mimirs_check(handler),
+                            })
+                        })
+            })
+        })
+}
+
+/// The hooks with Mimir's checking hook for this checker, once, in a group
+/// of its own at the end of `PreToolUse`; any other checking hook of
+/// Mimir's goes first. Nothing else changes.
+pub fn add_checking(hooks: &Value, checker: &HookSender) -> Result<Value, EditError> {
+    let command = check_command(checker).ok_or(EditError::TargetEmpty)?;
+    let mut new = remove_checking(hooks);
+    if new.is_null() {
+        new = Value::Object(Map::new());
+    }
+    new.as_object_mut()
+        .ok_or(EditError::NotEditable)?
+        .entry("PreToolUse".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or(EditError::NotEditable)?
+        .push(json!({
+            "matcher": crate::guard::MATCHER,
+            "hooks": [claude_hooks::checking_handler(&command)],
+        }));
+    Ok(new)
+}
+
+/// The hooks without any checking hook of Mimir's, whatever checker it
+/// names.
+pub fn remove_checking(hooks: &Value) -> Value {
+    claude_hooks::remove_handlers(hooks, is_mimirs_check)
+}
 
 /// What every command of Mimir's hooks on a host starts with: by it
 /// Mimir's entries are told from everything else in the file.
@@ -527,6 +640,14 @@ fn hooks_of(object: Option<&Map<String, Value>>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// A member of an object, `Null` for none.
+fn member_of(object: Option<&Map<String, Value>>, key: &str) -> Value {
+    object
+        .and_then(|object| object.get(key))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 /// The hooks as JSON to be shown, `None` for none.
 fn shown(hooks: &Value) -> Option<String> {
     (!hooks.is_null()).then(|| serde_json::to_string_pretty(hooks).unwrap_or_default())
@@ -565,6 +686,8 @@ pub enum PlanError {
     Invalid(HostFileProblem),
     #[error("the host has neither perl with IO::Socket::UNIX nor python3: there is nothing that could send")]
     NoSender,
+    #[error("the host has neither perl with JSON::PP nor python3: there is nothing that could check; switch \"check as well\" off in the profile to report only")]
+    NoChecker,
     #[error("the hooks in the settings file on the host do not have the documented shape")]
     NotEditable,
     #[error("Mimir does not understand the file well enough to change only its hooks")]
@@ -607,6 +730,36 @@ pub fn plan(
     settings: &HostSettings,
     sender: Option<&HookSender>,
 ) -> Result<Planned, PlanError> {
+    plan_checked(profile, token, change, settings, sender, Checking::Off)
+}
+
+/// Whether a setup also checks (`docs/SPEC.md`, "Hooks prüfen
+/// (PreToolUse)").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checking<'a> {
+    /// Only reporting: a checking entry of Mimir's and the rules for
+    /// permissions that came with it go.
+    Off,
+    /// Also checking, with this checker on the host.
+    With(&'a HookSender),
+    /// Checking is wanted, but the host has no checker.
+    NoChecker,
+}
+
+/// [`plan`] with checking: a setup puts Mimir's checking entry and the
+/// rules of `permissions.deny` ([`crate::guard::DENY_RULES`]) into the
+/// file as well, or takes them out when checking is off; a removal always
+/// takes out everything of Mimir's. The rules for permissions go only
+/// together with Mimir's checking entry, so that rules the user wrote
+/// before are not taken out with a setup that never checked.
+pub fn plan_checked(
+    profile: &str,
+    token: &str,
+    change: HostHooksChange,
+    settings: &HostSettings,
+    sender: Option<&HookSender>,
+    checking: Checking<'_>,
+) -> Result<Planned, PlanError> {
     let judged = judge(&settings.file);
     if let Some(read_only) = judged.read_only {
         return Err(PlanError::ReadOnly(read_only));
@@ -615,34 +768,64 @@ pub fn plan(
         return Err(PlanError::Invalid(problem));
     }
     let before_hooks = hooks_of(judged.object.as_ref());
+    let before_permissions = member_of(judged.object.as_ref(), claude_hooks::PERMISSIONS);
+    // Whether Mimir's checking entry is there now: only then do its rules
+    // for permissions go.
+    let checked_before = remove_checking(&before_hooks) != before_hooks;
+    let without_rules = |permissions: &Value| {
+        if checked_before {
+            crate::guard::remove_deny_rules(permissions)
+        } else {
+            permissions.clone()
+        }
+    };
     let bytes = settings.file.bytes();
-    let (after_hooks, after, file_after) = match change {
+    let (after_hooks, after_permissions, after, file_after) = match change {
         HostHooksChange::SetUp => {
             let sender = sender.ok_or(PlanError::NoSender)?;
-            let new = add_recommended(&before_hooks, sender).map_err(|_| PlanError::NotEditable)?;
+            let reporting =
+                add_recommended(&before_hooks, sender).map_err(|_| PlanError::NotEditable)?;
+            let (new, permissions) = match checking {
+                Checking::Off => (
+                    remove_checking(&reporting),
+                    without_rules(&before_permissions),
+                ),
+                Checking::With(checker) => (
+                    add_checking(&reporting, checker).map_err(|_| PlanError::NotEditable)?,
+                    crate::guard::add_deny_rules(&before_permissions)
+                        .map_err(|_| PlanError::NotEditable)?,
+                ),
+                Checking::NoChecker => return Err(PlanError::NoChecker),
+            };
             if claude_hooks::has_errors(&claude_hooks::validate(&new)) {
                 return Err(PlanError::NotEditable);
             }
             let written = match bytes {
                 Some(bytes) => {
-                    claude_hooks::replace_hooks(bytes, &new).map_err(|_| PlanError::Ambiguous)?
+                    claude_hooks::replace_hooks_and_permissions(bytes, &new, &permissions)
+                        .map_err(|_| PlanError::Ambiguous)?
                 }
-                None => claude_hooks::fresh(&new),
+                None => claude_hooks::fresh_with(&new, &permissions),
             };
             match written {
-                Some(written) => (new, Some(written), HostFileAfter::Written),
-                None => (new, None, HostFileAfter::Unchanged),
+                Some(written) => (new, permissions, Some(written), HostFileAfter::Written),
+                None => (new, permissions, None, HostFileAfter::Unchanged),
             }
         }
         HostHooksChange::Remove => {
-            let new = remove_recommended(&before_hooks);
+            let new = remove_checking(&remove_recommended(&before_hooks));
+            let permissions = without_rules(&before_permissions);
+            let changed = new != before_hooks || permissions != before_permissions;
             match (bytes, &judged.object) {
-                (Some(bytes), Some(object)) if new != before_hooks => {
+                (Some(bytes), Some(object)) if changed => {
                     let mut expected = object.clone();
-                    if claude_hooks::is_empty(&new) {
-                        expected.remove("hooks");
-                    } else {
-                        expected.insert("hooks".to_owned(), new.clone());
+                    for (key, value) in [("hooks", &new), (claude_hooks::PERMISSIONS, &permissions)]
+                    {
+                        if claude_hooks::is_empty(value) {
+                            expected.remove(key);
+                        } else {
+                            expected.insert(key.to_owned(), value.clone());
+                        }
                     }
                     let restored = settings.backup.bytes().filter(|backup| {
                         matches!(
@@ -651,30 +834,47 @@ pub fn plan(
                         )
                     });
                     if let Some(backup) = restored {
-                        (new, Some(backup.to_vec()), HostFileAfter::Restored)
+                        (
+                            new,
+                            permissions,
+                            Some(backup.to_vec()),
+                            HostFileAfter::Restored,
+                        )
                     } else if expected.is_empty()
-                        && claude_hooks::fresh(&before_hooks).as_deref() == Some(bytes)
+                        && claude_hooks::fresh_with(&before_hooks, &before_permissions).as_deref()
+                            == Some(bytes)
                     {
-                        (Value::Null, None, HostFileAfter::Removed)
+                        (Value::Null, Value::Null, None, HostFileAfter::Removed)
                     } else {
-                        match claude_hooks::replace_hooks(bytes, &new)
+                        match claude_hooks::replace_hooks_and_permissions(bytes, &new, &permissions)
                             .map_err(|_| PlanError::Ambiguous)?
                         {
-                            Some(written) => (new, Some(written), HostFileAfter::Written),
-                            None => (new, None, HostFileAfter::Unchanged),
+                            Some(written) => {
+                                (new, permissions, Some(written), HostFileAfter::Written)
+                            }
+                            None => (new, permissions, None, HostFileAfter::Unchanged),
                         }
                     }
                 }
                 // Nothing of Mimir's is there, or there is no file.
-                _ => (before_hooks.clone(), None, HostFileAfter::Unchanged),
+                _ => (
+                    before_hooks.clone(),
+                    before_permissions.clone(),
+                    None,
+                    HostFileAfter::Unchanged,
+                ),
             }
         }
     };
-    let after_hooks = if claude_hooks::is_empty(&after_hooks) {
-        Value::Null
-    } else {
-        after_hooks
+    let empty_as_null = |value: Value| {
+        if claude_hooks::is_empty(&value) {
+            Value::Null
+        } else {
+            value
+        }
     };
+    let after_hooks = empty_as_null(after_hooks);
+    let after_permissions = empty_as_null(after_permissions);
     Ok(Planned {
         plan: HostHooksPlan {
             profile: profile.to_owned(),
@@ -685,6 +885,12 @@ pub fn plan(
             hooks_before: shown(&before_hooks),
             hooks_after: shown(&after_hooks),
             file_after,
+            checking: matches!(
+                (change, checking),
+                (HostHooksChange::SetUp, Checking::With(_))
+            ),
+            permissions_before: shown(&before_permissions),
+            permissions_after: shown(&after_permissions),
         },
         before: match bytes {
             Some(bytes) => Seen::bytes_of(bytes.to_vec()),
@@ -705,6 +911,9 @@ pub(crate) struct HookServing {
     pub(crate) log: Arc<AuditLog>,
     pub(crate) directory: PathBuf,
     pub(crate) device: String,
+    /// The store with the user's own dangerous patterns, for the checking
+    /// hook.
+    pub(crate) store: Option<Arc<crate::store::Store>>,
 }
 
 /// The socket of this machine that the forwarded socket of one connection
@@ -770,6 +979,7 @@ impl RemoteHookServer {
             log: Arc::clone(&serving.log),
             profile: profile.to_owned(),
             dropped: Arc::clone(&dropped),
+            checker: hook_server::Checker::new(serving.store.clone()),
         });
         let task = tokio::spawn(serve(listener, shared));
         Ok(Self {
@@ -812,6 +1022,8 @@ struct Shared {
     log: Arc<AuditLog>,
     profile: String,
     dropped: Arc<AtomicU64>,
+    /// Judges the checks of the checking hook of this host.
+    checker: hook_server::Checker,
 }
 
 /// Counts the lines of one second.
@@ -915,7 +1127,32 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             )
             .await;
         }
-        Line::Complete(line) => take(&line, &shared).await,
+        Line::Complete(line) => {
+            // A check is answered with its verdict instead of the one
+            // byte; its pane is the pane of this host with exactly the
+            // mark it names, as for an event.
+            let (link, profile) = (shared.link.clone(), shared.profile.clone());
+            let find_pane = |mark: PaneMark| async move { link.remote_pane(&profile, mark).await };
+            let checked = hook_server::answer_check(
+                &line,
+                find_pane,
+                &shared.checker,
+                Some(shared.profile.as_str()),
+                &shared.log,
+                &shared.link,
+            )
+            .await;
+            if let Some(verdict) = checked {
+                let answer = verdict.answer_line();
+                let _ = timeout(
+                    hook_server::WRITE_PATIENCE,
+                    stream.write_all(answer.as_bytes()),
+                )
+                .await;
+                return;
+            }
+            take(&line, &shared).await;
+        }
     }
     let _ = timeout(
         hook_server::WRITE_PATIENCE,
@@ -1402,5 +1639,166 @@ mod tests {
         assert!(!rate.take(start));
         assert!(!rate.take(start + Duration::from_millis(999)));
         assert!(rate.take(start + Duration::from_secs(1)));
+    }
+
+    // The checking hook ("Hooks prüfen (PreToolUse)").
+
+    #[test]
+    fn the_checking_command_is_fixed_words_with_the_bounds_and_never_allow() {
+        for (checker, run) in [(python(), " -I -c '"), (perl(), " -e '")] {
+            let command = check_command(&checker).unwrap();
+            assert!(command.starts_with(&check_prefix()), "{command}");
+            assert!(
+                command.starts_with(&format!("{}{}{run}", check_prefix(), checker.path)),
+                "{command}"
+            );
+            // Not one of the reporting entries, and the other way round.
+            assert!(!command.starts_with(&command_prefix()));
+            let handler = json!({"type": "command", "command": command});
+            assert!(is_mimirs_check(&handler));
+            assert!(!is_mimirs(&handler));
+        }
+        assert_eq!(check_prefix(), "/bin/sh -c 'exec \"$@\"' mimir-check ");
+        for script in [CHECK_PYTHON, CHECK_PERL] {
+            // One word in single quotes for any shell.
+            assert!(!script.contains('\''));
+            assert!(!script.contains('!'));
+            // It never says allow; it asks when it cannot tell.
+            assert!(!script.contains("allow\""));
+            assert!(!script.contains("allow}"));
+            for rule in [
+                "mimir_unreachable",
+                "mimir_late",
+                "mimir_unreadable",
+                "too_long",
+                "check_failed",
+            ] {
+                assert!(script.contains(rule), "{rule}");
+                assert!(crate::guard::RULES.contains(&rule));
+            }
+            // The tools and their judged fields, as the core reads them.
+            for tool in crate::guard::TOOLS {
+                assert!(script.contains(tool), "{tool}");
+                for field in crate::guard::judged_fields(tool).unwrap() {
+                    assert!(script.contains(field), "{tool} {field}");
+                }
+            }
+            // The bounds of the guard.
+            assert!(script.contains(&crate::guard::MAX_INPUT.to_string()));
+            assert!(script.contains(&(crate::guard::MAX_CHECK_LINE + 1).to_string()));
+            // The reasons Claude is given are the guard's.
+            // A rule the guard knows: an unknown word would be read as
+            // "unreadable" and stand in the reason in its place.
+            for verdict in [
+                crate::guard::Verdict::deny("ssh_files"),
+                crate::guard::Verdict::ask("rm"),
+            ] {
+                let reason = crate::guard::reason(&verdict)
+                    .replace("(rule ssh_files)", "(rule %s)")
+                    .replace("(rule rm)", "(rule %s)");
+                assert!(script.contains(&reason), "{reason}");
+            }
+        }
+        assert!(CHECK_PYTHON.contains("signal.alarm(3)"));
+        assert!(CHECK_PYTHON.contains("settimeout(2.5)"));
+        assert!(CHECK_PERL.contains("alarm 3"));
+        assert_eq!(crate::guard::HOOK_PATIENCE_SECONDS, 3);
+        assert_eq!(crate::guard::ANSWER_PATIENCE_MS, 2500);
+        // A checker of a path that is not plain gets no command.
+        let odd = HookSender {
+            kind: HookSenderKind::Python3,
+            path: "/usr/bin/python3; rm -rf ~".to_owned(),
+        };
+        assert_eq!(check_command(&odd), None);
+    }
+
+    fn checked_plan(change: HostHooksChange, at: &HostSettings) -> Planned {
+        plan_checked(
+            "p",
+            "t",
+            change,
+            at,
+            Some(&perl()),
+            Checking::With(&python()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_setup_that_checks_writes_the_hook_and_the_rules_and_a_removal_gives_the_file_back() {
+        let starts = [
+            HostFile::Missing,
+            HostFile::Regular(b"{\"model\":   \"opus\" ,\n\t\"zeta\": [1,2]}\n".to_vec()),
+            HostFile::Regular(
+                b"{\"permissions\": {\"allow\": [\"Bash(ls)\"], \"deny\": [\"Read(./.env)\"]}}"
+                    .to_vec(),
+            ),
+        ];
+        for start in starts {
+            let before = settings(start.clone(), HostFile::Missing);
+            let set_up = checked_plan(HostHooksChange::SetUp, &before);
+            assert!(set_up.plan.checking);
+            let hooks: Value =
+                serde_json::from_str(set_up.plan.hooks_after.as_deref().unwrap()).unwrap();
+            assert!(is_checking_on(&hooks, Some(&python())));
+            assert!(!is_checking_on(&hooks, Some(&perl())));
+            assert!(is_checking_on(&hooks, None));
+            let permissions: Value =
+                serde_json::from_str(set_up.plan.permissions_after.as_deref().unwrap()).unwrap();
+            assert!(crate::guard::has_deny_rules(&permissions));
+            // What is shown is what is written.
+            let written: Value = serde_json::from_slice(set_up.after.as_deref().unwrap()).unwrap();
+            assert_eq!(written["hooks"], hooks);
+            assert_eq!(written["permissions"], permissions);
+            let middle = carried(&before, &set_up);
+            // Removed: byte for byte, also without a checker at hand.
+            let removal = plan("p", "t2", HostHooksChange::Remove, &middle, None).unwrap();
+            assert!(!removal.plan.checking);
+            assert_eq!(carried(&middle, &removal).file, before.file, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn rules_the_user_wrote_stay_unless_mimirs_checking_hook_goes_with_them() {
+        let own = br#"{"permissions":{"deny":["Read(~/.ssh/**)"]}}"#.to_vec();
+        let at = settings(HostFile::Regular(own.clone()), HostFile::Missing);
+        // A setup that does not check leaves them.
+        let set_up = plan("p", "t", HostHooksChange::SetUp, &at, Some(&perl())).unwrap();
+        let written: Value = serde_json::from_slice(set_up.after.as_deref().unwrap()).unwrap();
+        assert_eq!(written["permissions"], json!({"deny": ["Read(~/.ssh/**)"]}));
+        assert_eq!(
+            set_up.plan.permissions_after,
+            set_up.plan.permissions_before
+        );
+        // A removal of reporting alone leaves them.
+        let middle = carried(&at, &set_up);
+        let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
+        assert_eq!(carried(&middle, &removal).file, at.file);
+        // A setup that stops checking takes the checking hook and the rules
+        // out, and keeps reporting.
+        let checking = checked_plan(HostHooksChange::SetUp, &at);
+        let checked = settings(
+            HostFile::Regular(checking.after.unwrap()),
+            HostFile::Missing,
+        );
+        let off = plan("p", "t", HostHooksChange::SetUp, &checked, Some(&perl())).unwrap();
+        let written: Value = serde_json::from_slice(off.after.as_deref().unwrap()).unwrap();
+        assert!(!is_checking_on(&written["hooks"], None));
+        assert!(entries(&written["hooks"], Some(&perl()))
+            .iter()
+            .all(|entry| entry.on));
+        assert!(written.get("permissions").is_none(), "{written}");
+        // Checking without a checker: no plan.
+        assert_eq!(
+            plan_checked(
+                "p",
+                "t",
+                HostHooksChange::SetUp,
+                &at,
+                Some(&perl()),
+                Checking::NoChecker
+            ),
+            Err(PlanError::NoChecker)
+        );
     }
 }

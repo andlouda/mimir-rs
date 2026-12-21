@@ -795,5 +795,209 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
         assert!(!source.contains("HostHooks"), "{name}");
         assert!(!source.contains("ApplyHostHooks"), "{name}");
         assert!(!source.contains("PlanHostHooks"), "{name}");
+        // Nor the checking hook: no tool switches it, changes its rules
+        // or reads what it decided ("Hooks prüfen (PreToolUse)").
+        assert!(!source.contains("guard::"), "{name}");
+        assert!(!source.contains("ListChecks"), "{name}");
+        assert!(!source.contains("PaneChecks"), "{name}");
+        assert!(!source.contains("hooks_check"), "{name}");
+        assert!(!source.contains("save_checking"), "{name}");
     }
+    for name in mimir_proto::control::Tool::NAMES {
+        assert!(!name.contains("check"), "{name}");
+        assert!(!name.contains("guard"), "{name}");
+    }
+}
+
+// The checking hook on this machine (docs/SPEC.md, "Hooks prüfen
+// (PreToolUse)"): `mimir-hook check` in a group of `PreToolUse` with the
+// matcher of the checked tools, and the rules of `permissions.deny`.
+
+#[test]
+fn checking_is_set_up_and_taken_out_byte_for_byte_with_and_without_other_hooks() {
+    let program = Path::new(HOOK);
+    let command = claude_hooks::check_command(program);
+    assert!(command.ends_with(" check"), "{command}");
+    let reporting = add_recommended(&Value::Null, &hook_command(program)).unwrap();
+    let reporting_text = serde_json::to_string(&json!({ "hooks": reporting })).unwrap();
+    for start in [
+        // No file.
+        None,
+        // A file of the user's, in a form serde would not write.
+        Some("{\n    \"model\":   \"opus\" ,\n\t\"zeta\": [1,2]\n}\n".to_owned()),
+        // One with permissions of the user's own.
+        Some(
+            "{ \"permissions\": {\"allow\": [\"Bash(git status)\"], \"deny\": [\"Read(./.env)\"]},\n  \"model\": \"opus\" }\n"
+                .to_owned(),
+        ),
+        // One with Mimir's reporting hooks already.
+        Some(reporting_text.clone()),
+    ] {
+        for which in [Which::User, Which::Mimir] {
+            let (_outer, file) = place();
+            if let Some(text) = &start {
+                put(&file, text);
+            }
+            let recorder = Recorder::default();
+            let loaded = load(&file);
+            let on = claude_hooks::save_checking(
+                &file,
+                &loaded.seen,
+                true,
+                &command,
+                request(which, Change::CheckingOn),
+                &recorder,
+            );
+            assert_eq!(on, Ok(Saved::Written));
+            let written = parsed(&fs::read(&file).unwrap());
+            assert!(claude_hooks::is_checking_on(&written["hooks"], &command));
+            let group = written["hooks"]["PreToolUse"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|group| group["matcher"] == mimir_core::guard::MATCHER)
+                .unwrap();
+            assert_eq!(group["hooks"][0]["timeout"], mimir_core::guard::HOOK_TIMEOUT);
+            // No onFailure: the hook answers "ask" on its own failures.
+            assert!(group["hooks"][0].get("onFailure").is_none());
+            assert!(mimir_core::guard::has_deny_rules(&written["permissions"]));
+            // What was there stays.
+            if let Some(text) = &start {
+                let before = parsed(text.as_bytes());
+                for (key, value) in before.as_object().unwrap() {
+                    if key != "hooks" && key != "permissions" {
+                        assert_eq!(&written[key], value, "{key}");
+                    }
+                }
+                if let Some(allow) = before["permissions"].get("allow") {
+                    assert_eq!(&written["permissions"]["allow"], allow);
+                }
+            }
+            // Twice is once: nothing is written.
+            let loaded = load(&file);
+            let again = claude_hooks::save_checking(
+                &file,
+                &loaded.seen,
+                true,
+                &command,
+                request(which, Change::CheckingOn),
+                &recorder,
+            );
+            assert_eq!(again, Ok(Saved::Unchanged));
+            // Taken out: byte for byte what was there.
+            let loaded = load(&file);
+            let off = claude_hooks::save_checking(
+                &file,
+                &loaded.seen,
+                false,
+                &command,
+                request(which, Change::CheckingOff),
+                &recorder,
+            );
+            assert_eq!(off, Ok(Saved::Written));
+            assert_eq!(
+                fs::read_to_string(&file).ok(),
+                start,
+                "not given back as it was"
+            );
+            // Each write is one entry, with its own word.
+            let words: Vec<&str> = recorder.entries().iter().map(|entry| entry.tool).collect();
+            assert_eq!(
+                words,
+                [
+                    action(which, Change::CheckingOn),
+                    action(which, Change::CheckingOff)
+                ]
+            );
+            for word in words {
+                assert!(mimir_core::audit::CHECK_ACTIONS.contains(&word), "{word}");
+            }
+        }
+    }
+}
+
+#[test]
+fn taking_checking_out_without_the_backup_changes_only_its_members() {
+    let program = Path::new(HOOK);
+    let command = claude_hooks::check_command(program);
+    let (_outer, file) = place();
+    let start = "{\"model\":\"opus\",\"permissions\":{\"deny\":[\"Read(./.env)\"]}}";
+    put(&file, start);
+    let recorder = Recorder::default();
+    let loaded = load(&file);
+    claude_hooks::save_checking(
+        &file,
+        &loaded.seen,
+        true,
+        &command,
+        request(Which::User, Change::CheckingOn),
+        &recorder,
+    )
+    .unwrap();
+    fs::remove_file(backup_path(&file)).unwrap();
+    // The user adds a hook of their own meanwhile.
+    let mut written = parsed(&fs::read(&file).unwrap());
+    written["hooks"]["Stop"] = json!([{"hooks": [{"type": "command", "command": "say done"}]}]);
+    put(&file, &serde_json::to_string(&written).unwrap());
+    let loaded = load(&file);
+    claude_hooks::save_checking(
+        &file,
+        &loaded.seen,
+        false,
+        &command,
+        request(Which::User, Change::CheckingOff),
+        &recorder,
+    )
+    .unwrap();
+    let left = parsed(&fs::read(&file).unwrap());
+    assert_eq!(left["model"], "opus");
+    assert_eq!(left["permissions"], json!({"deny": ["Read(./.env)"]}));
+    assert_eq!(left["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+    assert!(left["hooks"].get("PreToolUse").is_none());
+}
+
+#[test]
+fn checking_is_not_written_into_a_link_a_changed_or_without_the_log() {
+    let program = Path::new(HOOK);
+    let command = claude_hooks::check_command(program);
+    let (outer, file) = place();
+    let target = outer.path().join("dotfiles.json");
+    fs::write(&target, b"{}").unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    symlink(&target, &file).unwrap();
+    let loaded = load(&file);
+    let refused = claude_hooks::save_checking(
+        &file,
+        &loaded.seen,
+        true,
+        &command,
+        request(Which::User, Change::CheckingOn),
+        &Recorder::default(),
+    );
+    assert_eq!(refused, Err(SaveError::ReadOnly(ReadOnly::Link)));
+    assert_eq!(fs::read(&target).unwrap(), b"{}");
+    fs::remove_file(&file).unwrap();
+    put(&file, "{}\n");
+    let seen = load(&file).seen;
+    put(&file, "{\"model\":\"opus\"}\n");
+    let refused = claude_hooks::save_checking(
+        &file,
+        &seen,
+        true,
+        &command,
+        request(Which::User, Change::CheckingOn),
+        &Recorder::default(),
+    );
+    assert_eq!(refused, Err(SaveError::Changed));
+    let seen = load(&file).seen;
+    let refused = claude_hooks::save_checking(
+        &file,
+        &seen,
+        true,
+        &command,
+        request(Which::User, Change::CheckingOn),
+        &Broken,
+    );
+    assert_eq!(refused, Err(SaveError::Audit));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"model\":\"opus\"}\n");
 }

@@ -17,9 +17,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
+use crate::guard::{Decision, Verdict};
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
-use crate::hooks::{self, HookEvent, HookState};
+use crate::hooks::{self, HookEvent, HookEventName, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
@@ -36,7 +37,10 @@ use crate::sessions_on_host;
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
-use mimir_proto::{HostFileAfter, HostHooks, HostHooksChange, HostHooksForward};
+use mimir_proto::{
+    CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
+    PaneChecks,
+};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 
@@ -248,6 +252,13 @@ enum Envelope {
         pane: PaneId,
         mark: PaneMark,
     },
+    /// The checking hook of an agent in this pane asked about a call, and
+    /// this is what was decided: counted for the window, nothing of the
+    /// call kept.
+    Checked {
+        pane: PaneId,
+        verdict: Verdict,
+    },
     /// A plan for the hooks of a host was made: the core keeps it under its
     /// token until the user says yes or another plan replaces it.
     PlanMade {
@@ -305,6 +316,14 @@ impl CoreLink {
             core.send(asked).await.ok()?;
         }
         answer.await.ok().flatten()
+    }
+
+    /// Tells the core what the checking hook decided for the agent of a
+    /// pane.
+    pub(crate) async fn checked(&self, pane: PaneId, verdict: Verdict) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core.send(Envelope::Checked { pane, verdict }).await;
+        }
     }
 
     /// Hands the core an event of a hook on the host of this profile for a
@@ -374,10 +393,15 @@ impl Core {
         // named after this device, so that two devices with the same
         // profile never take each other's: without the id of the device
         // nothing is forwarded.
-        let device = options
+        // The same store holds the user's own dangerous patterns, which the
+        // checking hook judges with ("Hooks prüfen (PreToolUse)").
+        let store = options
             .data
             .as_deref()
             .and_then(|data| crate::store::Store::open(data).ok())
+            .map(Arc::new);
+        let device = store
+            .as_ref()
             .and_then(|store| remote_hooks::device_digits(store.device()));
         let hook_serving = hook_listener.as_ref().and_then(|listener| {
             Some(HookServing {
@@ -385,11 +409,12 @@ impl Core {
                 log: listener.log(),
                 directory: listener.path().parent()?.to_owned(),
                 device: device?,
+                store: store.clone(),
             })
         });
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
-            tokio::spawn(crate::hook_server::serve(listener, link))
+            tokio::spawn(crate::hook_server::serve(listener, link, store.clone()))
         });
         // One guard for the whole run, made here and nowhere else: it
         // counts the wrong PINs of the run, and a second guard for the
@@ -435,6 +460,7 @@ impl Core {
             local_marks: HashMap::new(),
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
+            check_counts: HashMap::new(),
             hook_socket,
             hook_serving,
             host_plans: HashMap::new(),
@@ -556,6 +582,10 @@ struct State {
     /// What the hooks of the agent in each pane on this machine said.
     /// Nothing that was said; it goes with the pane and with the agent.
     hook_states: HashMap<PaneId, HookState>,
+    /// What the checking hook decided for the agent of each pane in this
+    /// run: counts and the rule of the last decision, never a call. It goes
+    /// with the pane; only the window is told (`Request::ListChecks`).
+    check_counts: HashMap<PaneId, PaneChecks>,
     /// The socket of the hooks, if the core serves one.
     hook_socket: Option<PathBuf>,
     /// What the sockets for the hooks of SSH hosts need, if the core serves
@@ -630,6 +660,7 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
                 at_ms,
             }) => state.remote_hook_event(&profile, pane, &mark, &event, at_ms),
             Some(Envelope::SessionMark { pane, mark }) => state.session_mark(pane, mark),
+            Some(Envelope::Checked { pane, verdict }) => state.checked(pane, verdict),
             Some(Envelope::PlanMade { planned, reply }) => {
                 let response = Response::HostHooksPlan {
                     plan: Box::new(planned.plan.clone()),
@@ -1071,6 +1102,9 @@ impl State {
                             )
                         });
                     if let (Response::ProfileSaved { profile }, Some(host)) = (&saved, host) {
+                        // Whether the hooks also check is what the next
+                        // plan writes and what the window is told.
+                        host.switch_check(profile.hooks_check);
                         if profile.hooks && !host.hooks_wanted() {
                             host.switch_hooks(true);
                             tokio::spawn(async move {
@@ -1470,6 +1504,48 @@ impl State {
                 self.apply_host_hooks(profile, &plan, reply);
                 return;
             }
+            Request::ListChecks {} => {
+                let mut hosts: Vec<(String, Arc<SshHost>)> = self
+                    .ssh_hosts
+                    .iter()
+                    .map(|(id, (_, host))| (id.clone(), Arc::clone(host)))
+                    .collect();
+                hosts.sort_by(|one, other| one.0.cmp(&other.0));
+                let mut panes: Vec<PaneChecks> = self.check_counts.values().cloned().collect();
+                panes.sort_by_key(|seen| seen.pane);
+                tokio::spawn(async move {
+                    let mut listed = Vec::with_capacity(hosts.len());
+                    for (profile, host) in hosts {
+                        let connected = host.connected().await;
+                        let state = host.hooks_state();
+                        let switched_on = host.hooks_wanted() && host.check_wanted();
+                        let reaches = connected
+                            && state.forward == HostHooksForward::Up
+                            && state.socket.is_some()
+                            && state.checker.is_some();
+                        let problem = match state.forward {
+                            HostHooksForward::Failed { problem } => Some(problem),
+                            _ => None,
+                        };
+                        listed.push(HostChecking {
+                            profile,
+                            state: match (switched_on, reaches) {
+                                (false, _) => CheckState::Off,
+                                (true, true) => CheckState::On,
+                                (true, false) => CheckState::Unreachable,
+                            },
+                            problem: problem.filter(|_| switched_on && !reaches),
+                            connected,
+                            checker: state.checker.map(|checker| checker.kind),
+                        });
+                    }
+                    let _ = reply.send(Response::Checks {
+                        hosts: listed,
+                        panes,
+                    });
+                });
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -1493,6 +1569,7 @@ impl State {
         self.local_marks.remove(&pane);
         self.adopted_marks.remove(&pane);
         self.hook_states.remove(&pane);
+        self.check_counts.remove(&pane);
         self.processes.remove(&pane);
         self.pane_hosts.remove(&pane);
         // Nothing of the agent of a pane outlives the pane.
@@ -1849,6 +1926,52 @@ impl State {
         if let Some(kept) = hooks::apply(before, event, at_ms, home) {
             self.hook_states.insert(pane, kept);
         }
+        self.check_asked_over(pane, event);
+    }
+
+    /// What the checking hook decided for the agent of a pane: counted, and
+    /// whether Claude Code asks its user because of it now.
+    fn checked(&mut self, pane: PaneId, verdict: Verdict) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        let counts = self.check_counts.entry(pane).or_insert_with(|| PaneChecks {
+            pane,
+            denied: 0,
+            asked: 0,
+            rule: None,
+            asking: None,
+        });
+        match verdict.decision {
+            Decision::Deny => {
+                counts.denied = counts.denied.saturating_add(1);
+                counts.rule = Some(verdict.rule.to_owned());
+                counts.asking = None;
+            }
+            Decision::Ask => {
+                counts.asked = counts.asked.saturating_add(1);
+                counts.asking = Some(verdict.rule.to_owned());
+            }
+            Decision::None => counts.asking = None,
+        }
+    }
+
+    /// An event of a pane that is no question to the user ends what the
+    /// checking hook made Claude Code ask: the user has answered, or the
+    /// agent went on. `PreToolUse` does not: the reporting hook of the
+    /// same call runs beside the checking one and may come after it.
+    fn check_asked_over(&mut self, pane: PaneId, event: &HookEvent) {
+        if matches!(
+            event.name,
+            HookEventName::PermissionRequest
+                | HookEventName::Notification
+                | HookEventName::PreToolUse
+        ) {
+            return;
+        }
+        if let Some(counts) = self.check_counts.get_mut(&pane) {
+            counts.asking = None;
+        }
     }
 
     /// The host of a profile that a pane of this run has reached: only over
@@ -1957,6 +2080,7 @@ impl State {
         if let Some(kept) = hooks::apply_remote(before, event, at_ms) {
             self.hook_states.insert(pane, kept);
         }
+        self.check_asked_over(pane, event);
     }
 
     /// A pane on a host entered a session that was there already, and the
@@ -2245,6 +2369,7 @@ impl State {
                 } else {
                     stop_hooks(&host);
                 }
+                host.switch_check(profile.hooks_check);
                 if let Some((known, _)) = self.ssh_hosts.get_mut(&profile.id) {
                     *known = profile;
                 }
@@ -2392,8 +2517,27 @@ async fn make_plan(
     let (settings, sender) = read_on_host(host).await?;
     let token = crate::store::Store::new_id()
         .map_err(|failure| error(ErrorCode::Unavailable, failure.to_string()))?;
-    remote_hooks::plan(profile, &token, change, &settings, sender.as_ref())
-        .map_err(|refused| error(ErrorCode::Invalid, refused.to_string()))
+    // A setup also checks if the profile says so ("Hooks prüfen auch"),
+    // with the checker the host has.
+    let checker = if change == HostHooksChange::SetUp && host.check_wanted() {
+        Some(host.hook_checker().await.ok().flatten())
+    } else {
+        None
+    };
+    let checking = match &checker {
+        None => remote_hooks::Checking::Off,
+        Some(Some(checker)) => remote_hooks::Checking::With(checker),
+        Some(None) => remote_hooks::Checking::NoChecker,
+    };
+    remote_hooks::plan_checked(
+        profile,
+        &token,
+        change,
+        &settings,
+        sender.as_ref(),
+        checking,
+    )
+    .map_err(|refused| error(ErrorCode::Invalid, refused.to_string()))
 }
 
 /// Carries out a plan for the hooks of a host that the user said yes to:
@@ -2502,6 +2646,7 @@ fn same_way(known: &SshProfile, profile: &SshProfile) -> bool {
     let plain = |profile: &SshProfile| SshProfile {
         hooks: false,
         hooks_declined: false,
+        hooks_check: false,
         ..profile.clone()
     };
     plain(known) == plain(profile)

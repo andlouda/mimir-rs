@@ -99,6 +99,7 @@ fn lab() -> SshProfile {
         secret_source: Some("vault".into()),
         hooks: true,
         hooks_declined: true,
+        hooks_check: false,
     }
 }
 
@@ -2104,6 +2105,12 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     // new profile has no action to set them up yet: it is not saved.
     cx.simulate_keystrokes("tab space");
     assert!(draft(&page, cx).hooks);
+    // With them on, the switch "Hooks prüfen auch" follows (since the
+    // checking hook); on and off again.
+    cx.simulate_keystrokes("tab space");
+    assert!(draft(&page, cx).hooks_check);
+    cx.simulate_keystrokes("space");
+    assert!(!draft(&page, cx).hooks_check);
 
     // Then the shell. From this last stop of the main part Tab goes round
     // to the band, which is read first: Save, Cancel, the way back, and on

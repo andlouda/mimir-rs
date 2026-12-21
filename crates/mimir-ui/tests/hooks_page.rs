@@ -616,7 +616,7 @@ fn field_focused(cx: &mut VisualTestContext, index: usize) -> bool {
 }
 
 /// The links of the notes, in the order they stand.
-const DOC_LINKS: [&str; 11] = [
+const DOC_LINKS: [&str; 13] = [
     "hooks-doc-0-hooks",
     "hooks-doc-0-sessions",
     "hooks-doc-1-hooks",
@@ -628,6 +628,8 @@ const DOC_LINKS: [&str; 11] = [
     "hooks-doc-7-settings",
     "hooks-doc-8-env-vars",
     "hooks-doc-8-cross-session-messaging",
+    "hooks-doc-9-permissions",
+    "hooks-doc-9-sandboxing",
 ];
 
 /// A user's file with two hooks: the guard before a tool is the first row,
@@ -663,6 +665,7 @@ fn every_control(
         "hooks-mimir-copy",
         "hooks-mimir-set-up",
         "hooks-mimir-remove",
+        "hooks-mimir-checking",
     ]
     .map(String::from)
     .to_vec();
@@ -678,6 +681,7 @@ fn every_control(
             "hooks-form-cancel",
             "hooks-user-set-up",
             "hooks-user-remove",
+            "hooks-user-checking",
             "hooks-user-edit-0",
             "hooks-user-delete-0",
             "hooks-user-add",
@@ -783,10 +787,11 @@ fn enter_and_space_do_what_a_click_does(cx: &mut TestAppContext) {
     // The last link: back from the page itself.
     cx.focus(&page);
     cx.simulate_keystrokes("shift-tab enter");
+    // (Since the checking hook the last link is the page on sandboxing.)
     assert_eq!(
         *events.borrow(),
         [HooksPageEvent::LinkChosen(
-            "https://code.claude.com/docs/en/cross-session-messaging".to_owned()
+            "https://code.claude.com/docs/en/sandboxing".to_owned()
         )]
     );
 
@@ -804,9 +809,10 @@ fn the_form_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, home.setup());
     cx.focus(&page);
     let edit = "hooks-user-edit-1".to_owned();
-    // The band, Copy, the two recommended actions of each file and Add of
-    // Mimir's file stand before it, and the first row's two actions.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab");
+    // The band, Copy, the three recommended actions of each file (set up,
+    // remove, checking) and Add of Mimir's file stand before it, and the
+    // first row's two actions.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab tab tab");
     assert_eq!(
         ringed(cx, std::slice::from_ref(&edit)),
         std::slice::from_ref(&edit)
@@ -891,6 +897,9 @@ fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
         hooks_before: None,
         hooks_after: Some(r#"{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}"#.into()),
         file_after: HostFileAfter::Written,
+        checking: false,
+        permissions_before: None,
+        permissions_after: None,
     }
 }
 

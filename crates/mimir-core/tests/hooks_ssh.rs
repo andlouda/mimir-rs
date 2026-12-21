@@ -1297,3 +1297,389 @@ async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() 
         .await;
     timeout(PATIENCE, setup.core.stop()).await.expect("stops");
 }
+
+// Checking (docs/SPEC.md, "Hooks prüfen (PreToolUse)"): the hook of
+// `PreToolUse` on the host asks the core over the forwarded socket.
+
+/// Whether this machine (the "host") has a checker: python3, or perl with
+/// `JSON::PP`.
+fn has_checker() -> bool {
+    let python = ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"]
+        .iter()
+        .any(|program| Path::new(program).exists());
+    let perl = ["/usr/bin/perl", "/bin/perl", "/usr/local/bin/perl"]
+        .iter()
+        .any(|program| {
+            Command::new(program)
+                .args(["-MIO::Socket::UNIX", "-MJSON::PP", "-e", "1"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+    python || perl
+}
+
+impl Setup {
+    /// Stores a profile whose hooks, once set up, also check.
+    async fn store_checking(&self, name: &str, tmux: bool) -> SshProfile {
+        let profile = Box::new(SshProfile {
+            name: name.to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: self.server.port,
+            user: self.server.user.clone(),
+            auth: SshAuth::Key,
+            key_path: self.server.path("user_key").to_string_lossy().into_owned(),
+            tmux,
+            agent_host: true,
+            hooks: false,
+            hooks_check: true,
+            ..SshProfile::default()
+        });
+        match self.request(Request::SaveProfile { profile }).await {
+            Response::ProfileSaved { profile } => *profile,
+            other => panic!("not saved: {other:?}"),
+        }
+    }
+
+    /// What the window is told about checking.
+    async fn checks(&self) -> (Vec<mimir_proto::HostChecking>, Vec<mimir_proto::PaneChecks>) {
+        match self.request(Request::ListChecks {}).await {
+            Response::Checks { hosts, panes } => (hosts, panes),
+            other => panic!("no answer about checking: {other:?}"),
+        }
+    }
+
+    /// Every byte of every file below the directory of the logs.
+    fn all_logs(&self) -> String {
+        fn walk(path: &Path, into: &mut Vec<u8>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, into);
+                } else if let Ok(bytes) = std::fs::read(&path) {
+                    into.extend_from_slice(&bytes);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        walk(&self.server.path("audit"), &mut all);
+        String::from_utf8_lossy(&all).into_owned()
+    }
+}
+
+/// The command of the checking entry in the settings file of the host, as
+/// Mimir wrote it.
+fn check_command_on(home: &Path) -> String {
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let groups = written["hooks"]["PreToolUse"]
+        .as_array()
+        .expect("PreToolUse");
+    groups
+        .iter()
+        .find(|group| {
+            group.get("matcher").and_then(Value::as_str) == Some(mimir_core::guard::MATCHER)
+        })
+        .and_then(|group| group["hooks"][0]["command"].as_str())
+        .expect("the checking entry")
+        .to_owned()
+}
+
+/// Runs the checking hook on the host as Claude Code does: the event on
+/// its input, the mark and the socket of the pane in its environment.
+/// What it printed and how long it took.
+async fn check_on_host(
+    host: &SshHost,
+    command: &str,
+    mark: &str,
+    socket: &str,
+    tool: &str,
+    input: Value,
+) -> (Option<(String, String)>, Duration) {
+    let event = serde_json::json!({
+        "session_id": "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10",
+        "transcript_path": "",
+        "cwd": "/tmp",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": input,
+        "tool_use_id": "toolu_1",
+    });
+    let words = [
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        r#"printf '%s' "$1" | MIMIR_PANE_MARK="$2" MIMIR_HOOK_SOCKET="$3" /bin/sh -c "$4""#
+            .to_owned(),
+        "check".to_owned(),
+        event.to_string(),
+        mark.to_owned(),
+        socket.to_owned(),
+        command.to_owned(),
+    ];
+    let started = std::time::Instant::now();
+    let said = host.run(&words).await.expect("the hook ends with 0");
+    let took = started.elapsed();
+    if said.is_empty() {
+        return (None, took);
+    }
+    let said: Value = serde_json::from_slice(&said).expect("JSON for Claude Code");
+    let specific = &said["hookSpecificOutput"];
+    (
+        Some((
+            specific["permissionDecision"].as_str().unwrap().to_owned(),
+            specific["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )),
+        took,
+    )
+}
+
+/// The bound a check takes on the host, with room for the side channel.
+const CHECK_BOUND: Duration = Duration::from_secs(6);
+
+async fn checking_over_ssh(tmux: bool) {
+    if !has_sender() || !has_checker() {
+        eprintln!("skipped: no sender or no checker (python3, perl with JSON::PP)");
+        return;
+    }
+    let Some(mut setup) = Setup::start(tmux) else {
+        return;
+    };
+    let profile = setup.store_checking("checked", tmux).await;
+    let _first = setup.open(&profile).await;
+    setup.settings_file(&profile).await;
+    // The plan says that it checks, and shows the rules for permissions.
+    let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+    assert!(plan.checking);
+    let hooks: Value = serde_json::from_str(plan.hooks_after.as_deref().unwrap()).unwrap();
+    assert!(hooks["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|group| group["matcher"] == mimir_core::guard::MATCHER));
+    let permissions: Value =
+        serde_json::from_str(plan.permissions_after.as_deref().expect("deny rules")).unwrap();
+    assert_eq!(
+        permissions["deny"].as_array().unwrap().len(),
+        mimir_core::guard::DENY_RULES.len()
+    );
+    assert_eq!(setup.apply(&plan).await, Response::Done);
+    let pane = setup.open(&profile).await;
+    let (mark, socket) = setup.environment_of(pane).await;
+    let home = setup.server.home();
+    let command = check_command_on(&home);
+    let host = setup.side(&profile);
+
+    let (said, took) = check_on_host(
+        &host,
+        &command,
+        &mark,
+        &socket,
+        "Bash",
+        serde_json::json!({"command": "cat ~/.ssh/id_ed25519"}),
+    )
+    .await;
+    let (decision, reason) = said.expect("a decision");
+    assert_eq!(decision, "deny");
+    assert!(reason.contains("ssh_files"));
+    assert!(took < CHECK_BOUND, "{took:?}");
+    let (said, _) = check_on_host(
+        &host,
+        &command,
+        &mark,
+        &socket,
+        "Bash",
+        serde_json::json!({"command": "rm -rf x"}),
+    )
+    .await;
+    assert_eq!(said.map(|(decision, _)| decision).as_deref(), Some("ask"));
+    let (said, _) = check_on_host(
+        &host,
+        &command,
+        &mark,
+        &socket,
+        "Bash",
+        serde_json::json!({"command": "ls"}),
+    )
+    .await;
+    assert_eq!(said, None);
+    let (said, _) = check_on_host(
+        &host,
+        &command,
+        &mark,
+        &socket,
+        "Read",
+        serde_json::json!({"file_path": format!("{}/.ssh/id_rsa", home.display())}),
+    )
+    .await;
+    assert_eq!(said.map(|(decision, _)| decision).as_deref(), Some("deny"));
+
+    // The window hears of it, by the pane: counts and the rule, no text.
+    let (hosts, panes) = setup.checks().await;
+    let checking = hosts
+        .iter()
+        .find(|host| host.profile == profile.id)
+        .expect("the host is listed");
+    assert_eq!(checking.state, mimir_proto::CheckState::On);
+    let seen = panes
+        .iter()
+        .find(|seen| seen.pane == pane)
+        .expect("the pane is listed");
+    assert_eq!(seen.denied, 2);
+    assert_eq!(seen.asked, 1);
+    assert_eq!(seen.rule.as_deref(), Some("ssh_files"));
+
+    // The log has each check with tool, verdict and rule, and nothing of
+    // what the commands said.
+    let checked: Vec<ReadEntry> = setup
+        .hook_log()
+        .into_iter()
+        .filter(|entry| entry.tool == "hook_check")
+        .collect();
+    assert_eq!(checked.len(), 4, "{checked:?}");
+    for entry in &checked {
+        assert_eq!(entry.pane, Some(pane.0));
+        assert_eq!(entry.profile.as_deref(), Some(profile.id.as_str()));
+        assert!(entry.check.is_some(), "{entry:?}");
+    }
+    let logs = setup.all_logs();
+    for needle in ["id_ed25519", "rm -rf", "id_rsa"] {
+        assert!(!logs.contains(needle), "{needle} stands in a log");
+    }
+
+    // Mimir gone (the socket of the connection with it): Claude Code asks,
+    // in time. The "host" is this machine, so the hook runs here.
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+    let event = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls"},
+    });
+    let started = std::time::Instant::now();
+    let mut hook = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&command)
+        .env("MIMIR_PANE_MARK", &mark)
+        .env("MIMIR_HOOK_SOCKET", &socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = hook.stdin.take().unwrap();
+        stdin.write_all(event.to_string().as_bytes()).unwrap();
+    }
+    let output = hook.wait_with_output().unwrap();
+    let took = started.elapsed();
+    assert_eq!(output.status.code(), Some(0));
+    let said: Value = serde_json::from_slice(&output.stdout).expect("a decision");
+    assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "ask");
+    assert!(said["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+        .contains("mimir_"));
+    assert!(took < CHECK_BOUND, "{took:?}");
+}
+
+#[tokio::test]
+async fn checking_over_ssh_judges_in_the_core_without_tmux() {
+    checking_over_ssh(false).await;
+}
+
+#[tokio::test]
+async fn checking_over_ssh_judges_in_the_core_in_tmux() {
+    checking_over_ssh(true).await;
+}
+
+#[tokio::test]
+async fn the_setup_with_checking_and_its_removal_give_every_file_back_byte_for_byte() {
+    if !has_sender() || !has_checker() {
+        eprintln!("skipped: no sender or no checker (python3, perl with JSON::PP)");
+        return;
+    }
+    let Some(mut setup) = Setup::start(false) else {
+        return;
+    };
+    let profile = setup.store_checking("checked", false).await;
+    let _pane = setup.open(&profile).await;
+    setup.settings_file(&profile).await;
+    let home = setup.server.home();
+    let claude = home.join(".claude");
+    let file = claude.join("settings.json");
+    let backup = claude.join("settings.json.mimir-backup");
+    // The user's own file with permissions of their own, in a form serde
+    // would not write; with and without hooks of their own; and none.
+    let with_permissions = b"{\n  \"permissions\": { \"allow\": [\"Bash(git status)\"],\n    \"deny\": [\"Read(./.env)\"] },\n  \"model\":\"opus\"\n}\n".to_vec();
+    let with_hooks = br#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard"}]}]},"permissions":{"deny":["Read(./secrets/**)"]}}"#.to_vec();
+    for start in [None, Some(with_permissions), Some(with_hooks)] {
+        let _ = std::fs::remove_file(&backup);
+        match &start {
+            None => {
+                let _ = std::fs::remove_file(&file);
+            }
+            Some(bytes) => {
+                std::fs::create_dir_all(&claude).unwrap();
+                std::fs::write(&file, bytes).unwrap();
+            }
+        }
+        let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+        assert!(plan.checking);
+        assert_eq!(setup.apply(&plan).await, Response::Done);
+        let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let deny = written["permissions"]["deny"].as_array().unwrap();
+        for rule in mimir_core::guard::DENY_RULES {
+            assert!(deny.iter().any(|one| one == rule), "{rule}");
+        }
+        // Removed again: byte for byte what was there.
+        let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+        assert_eq!(setup.apply(&plan).await, Response::Done);
+        assert_eq!(std::fs::read(&file).ok(), start, "not given back as it was");
+        // And without the backup: only the members change, and back.
+        if let Some(bytes) = &start {
+            let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+            assert_eq!(setup.apply(&plan).await, Response::Done);
+            std::fs::remove_file(&backup).unwrap();
+            let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+            assert_eq!(setup.apply(&plan).await, Response::Done);
+            let left: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let before: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(left, before);
+        }
+    }
+    // A setup with the switch off takes the checking part out again and
+    // leaves the reporting.
+    std::fs::write(&file, b"{}\n").unwrap();
+    let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+    assert_eq!(setup.apply(&plan).await, Response::Done);
+    let mut off = profile.clone();
+    off.hooks = true;
+    off.hooks_check = false;
+    let saved = setup
+        .request(Request::SaveProfile {
+            profile: Box::new(off),
+        })
+        .await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+    let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+    assert!(!plan.checking);
+    assert_eq!(setup.apply(&plan).await, Response::Done);
+    let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(written.get("permissions").is_none(), "{written}");
+    assert!(!std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("mimir-check"));
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("mimir-hook"));
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}

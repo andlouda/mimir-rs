@@ -223,6 +223,11 @@ const HOOKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; MIMIR_HOOK_SOCKET=$2; export M
 /// the search path. One line, `perl <path>` or `python3 <path>`, or
 /// nothing.
 const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+/// Which checker the host has for the checking hook ("Hooks prüfen
+/// (PreToolUse)"): `perl` with `IO::Socket::UNIX` and `JSON::PP`, else
+/// `python3` with `json`, looked for as the sender is. One line, `perl
+/// <path>` or `python3 <path>`, or nothing.
+const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import json, socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
 /// Makes the directory `$1` below the home for the sockets, for the user
 /// alone, and takes away an old socket `$2` in it, which `sshd` cannot
 /// replace. The directory must be no link (46), a directory (47), the
@@ -442,6 +447,8 @@ pub struct SshHost {
     /// The switch of the profile: report the hooks of this host. Changed
     /// by the user while the host is in use.
     hooks_on: AtomicBool,
+    /// The switch of the profile: the hooks of this host also check.
+    check_on: AtomicBool,
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
@@ -464,6 +471,8 @@ struct Forwarding {
     state: Option<Result<Forwarded, HostHooksProblem>>,
     /// The sender of the host, once asked.
     sender: Option<HookSender>,
+    /// The checker of the host, once asked.
+    checker: Option<HookSender>,
     /// When the host was last asked whether the forwarded socket is still
     /// there; `None` since it was forwarded.
     checked: Option<Instant>,
@@ -589,6 +598,7 @@ impl SshHost {
             )));
         }
         let hooks_on = AtomicBool::new(profile.hooks);
+        let check_on = AtomicBool::new(profile.hooks_check);
         Ok(Self {
             profile,
             client,
@@ -601,6 +611,7 @@ impl SshHost {
             connecting: Arc::new(Mutex::new(())),
             turn: Arc::new(Mutex::new(())),
             hooks_on,
+            check_on,
             serving: None,
             hook_turn: Mutex::new(()),
             forwarding: std::sync::Mutex::new(Forwarding::default()),
@@ -623,6 +634,17 @@ impl SshHost {
     /// Whether the profile asks for the hooks of this host.
     pub(crate) fn hooks_wanted(&self) -> bool {
         self.hooks_on.load(Ordering::SeqCst)
+    }
+
+    /// Switches whether the hooks of this host also check, as the profile
+    /// now says: what the next plan writes, and what the window is told.
+    pub(crate) fn switch_check(&self, on: bool) {
+        self.check_on.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the profile asks for the hooks of this host to check too.
+    pub(crate) fn check_wanted(&self) -> bool {
+        self.check_on.load(Ordering::SeqCst)
     }
 
     /// Takes over what an older host of the same profile forwarded for the
@@ -847,6 +869,14 @@ impl SshHost {
         if sender.is_none() {
             return Err(HostHooksProblem::NoSender);
         }
+        // The checker too, whether or not the profile checks now: the page
+        // Hooks says what the host could do. A host that does not answer
+        // has none; the reporting goes on without it.
+        let checker = match self.side_on(carrier, HOOK_CHECKER, &[], None).await {
+            Ok(told) => parse_sender(&told),
+            Err(_) => None,
+        };
+        self.forwarding().checker = checker;
         // A socket of this device's own: another Mimir with the same
         // profile has another one, and neither removes the other's.
         let name = socket_name(&self.profile.id, &serving.device);
@@ -1772,6 +1802,16 @@ impl Host for SshHost {
         })
     }
 
+    fn hook_checker(&self) -> Answer<'_, Result<Option<HookSender>, HostError>> {
+        Box::pin(async move {
+            let most = Most::Whole(4096);
+            let told = self.side_within(HOOK_CHECKER, &[], None, most).await?;
+            let checker = parse_sender(&told);
+            self.forwarding().checker = checker.clone();
+            Ok(checker)
+        })
+    }
+
     fn read_claude_settings(&self) -> Answer<'_, Result<HostSettings, HostError>> {
         Box::pin(async move {
             // The file and its backup, each at most a settings file, and
@@ -1842,6 +1882,7 @@ impl Host for SshHost {
             sender: forwarding.sender.clone(),
             socket,
             dropped,
+            checker: forwarding.checker.clone(),
         }
     }
 

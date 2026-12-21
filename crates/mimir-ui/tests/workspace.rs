@@ -243,6 +243,9 @@ impl FakeCore {
                         // round of the agents, and the settings file on a
                         // host (counted in `host_files_asked`).
                         | Request::ListHostHooks {}
+                        // And how the checking hook stands, asked with
+                        // them ("Hooks prüfen (PreToolUse)").
+                        | Request::ListChecks {}
                         | Request::HostHooksFile { .. }
                         // Nor what this machine can do, asked with them.
                         | Request::Host {}
@@ -13554,6 +13557,9 @@ fn build_box_plan() -> HostHooksPlan {
         hooks_before: None,
         hooks_after: Some(r#"{"Stop":[]}"#.to_owned()),
         file_after: HostFileAfter::Written,
+        checking: false,
+        permissions_before: None,
+        permissions_after: None,
     }
 }
 

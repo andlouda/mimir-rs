@@ -105,6 +105,7 @@ fn read_done(time: u64) -> ReadEntry {
         address: None,
         allowed_by: None,
         named: false,
+        check: None,
     }
 }
 
@@ -481,6 +482,7 @@ fn what_is_read_back_is_what_was_written() {
                     address: None,
                     allowed_by: None,
                     named: false,
+                    check: None,
                 },
                 ReadEntry {
                     time: u64::MAX,
@@ -496,6 +498,7 @@ fn what_is_read_back_is_what_was_written() {
                     address: None,
                     allowed_by: None,
                     named: false,
+                    check: None,
                 },
                 ReadEntry {
                     time: START,
@@ -511,6 +514,7 @@ fn what_is_read_back_is_what_was_written() {
                     address: None,
                     allowed_by: None,
                     named: false,
+                    check: None,
                 },
             ],
             damaged: 0,

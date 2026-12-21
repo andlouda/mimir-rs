@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
 use mimir_proto::{
-    AgentKind, HostHooks, HostHooksChange, HostHooksForward, HostHooksPlan, HostSettingsFile,
-    PaneId, Request, Response,
+    AgentKind, HostChecking, HostHooks, HostHooksChange, HostHooksForward, HostHooksPlan,
+    HostSettingsFile, PaneChecks, PaneId, Request, Response,
 };
 use rust_i18n::t;
 
@@ -71,6 +71,12 @@ pub(super) struct HostHooksState {
     /// core says of this machine (`HostCapabilities::hooks`); `None` while
     /// it has not said.
     local: Option<bool>,
+    /// How the checking hook stands on each host, by the id of its
+    /// profile, as the core said last ("Hooks prüfen (PreToolUse)").
+    checks: HashMap<String, HostChecking>,
+    /// What the checking hook decided for the agent of each pane, as the
+    /// core said last. Counts and rules only.
+    pub(super) pane_checks: HashMap<PaneId, PaneChecks>,
 }
 
 impl Workspace {
@@ -82,14 +88,33 @@ impl Workspace {
         // This machine is asked as well: whether its hooks reach Mimir is
         // what the core says it can do, never assumed.
         let local = self.client.send(Request::Host {});
+        // And how the checking hook stands, with what it decided for the
+        // agents of the panes.
+        let checks = self.client.send(Request::ListChecks {});
         cx.spawn(async move |this, cx| {
             let response = response.await;
             let local = match local.await {
                 Response::Host { capabilities, .. } => Some(capabilities.hooks),
                 _ => None,
             };
+            let (host_checks, pane_checks) = match checks.await {
+                Response::Checks { hosts, panes } => (hosts, panes),
+                _ => (Vec::new(), Vec::new()),
+            };
             let _ = this.update(cx, |this, cx| {
                 this.host_hooks.local = local;
+                this.host_hooks.checks = host_checks
+                    .into_iter()
+                    .map(|checking| (checking.profile.clone(), checking))
+                    .collect();
+                let pane_checks: HashMap<PaneId, PaneChecks> = pane_checks
+                    .into_iter()
+                    .map(|seen| (seen.pane, seen))
+                    .collect();
+                if pane_checks != this.host_hooks.pane_checks {
+                    this.host_hooks.pane_checks = pane_checks;
+                    this.update_sidebar(cx);
+                }
                 this.host_hooks.listed = match response {
                     Response::HostHooksList { hosts } => hosts,
                     _ => Vec::new(),
@@ -100,6 +125,30 @@ impl Workspace {
                 }
                 this.tell_host_hooks(cx);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the core only what the checking hook decided for the agents of
+    /// the panes, and tells the sidebar, the overview and the inbox ("Hooks
+    /// prüfen (PreToolUse)"). An answer that is none takes away what stood.
+    pub(super) fn ask_checks(&mut self, cx: &mut Context<Self>) {
+        let checks = self.client.send(Request::ListChecks {});
+        cx.spawn(async move |this, cx| {
+            let panes = match checks.await {
+                Response::Checks { panes, .. } => panes,
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let pane_checks: HashMap<PaneId, PaneChecks> =
+                    panes.into_iter().map(|seen| (seen.pane, seen)).collect();
+                if pane_checks != this.host_hooks.pane_checks {
+                    this.host_hooks.pane_checks = pane_checks;
+                    this.update_sidebar(cx);
+                    this.tell_host_hooks(cx);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -465,6 +514,7 @@ impl Workspace {
             view.busy = state.busy > 0;
             view.outcome = state.outcome.clone();
         }
+        view.checking = self.host_hooks.checks.get(&view.hooks.profile).cloned();
         view
     }
 
@@ -517,7 +567,11 @@ impl Workspace {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_host_hooks(map, cx));
         if let Some((page, _)) = &self.overview {
-            page.update(cx, |page, cx| page.set_host_hooks(by_host, cx));
+            let checks = self.host_hooks.pane_checks.clone();
+            page.update(cx, |page, cx| {
+                page.set_host_hooks(by_host, cx);
+                page.set_checks(checks, cx);
+            });
         }
         if self.hooks.is_some() {
             let views = self.host_views();

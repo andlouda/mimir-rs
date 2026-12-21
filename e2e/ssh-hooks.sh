@@ -8,6 +8,11 @@
 # a made-up Claude Code (a script called "claude") that runs exactly the
 # hook commands Mimir wrote, the way Claude Code runs command hooks. The
 # sidebar, the overview and the agent panel must agree after every event.
+# The profile also checks ("Hooks prüfen (PreToolUse)"): made-up tool calls
+# go through the checking hook (a key is denied, rm is asked about, ls gets
+# no decision, each within six seconds), the sidebar counts the denial and
+# says when Mimir made Claude Code ask, no command stands in a file of
+# Mimir, and with Mimir stopped the hook makes Claude Code ask.
 # Last the hooks are removed through the page, and the settings file on the
 # host must be byte for byte what it was before.
 #
@@ -189,6 +194,33 @@ trigger() { # <line>
     record FAIL "trigger $1" "the made-up claude does not read"
 }
 
+# A tool call through the made-up Claude Code: the hooks of PreToolUse run,
+# and the decision the checking hook printed must be the expected one, with
+# its rule, within the bound (6 s: the hook's own 3 s and room for the
+# interpreter on a busy Pi).
+check_call() { # <name> <tool> <command> <deny|ask|none> <rule or ->
+  local hex before after=0 got tool decision rule ms i
+  hex="$(printf '%s' "$3" | od -An -tx1 | tr -d ' \n')"
+  before="$(cat "$W/h/decisions.log" 2>/dev/null | wc -l)"
+  trigger "PreToolUse $2 $hex"
+  for i in $(seq 60); do
+    after="$(cat "$W/h/decisions.log" 2>/dev/null | wc -l)"
+    [ "$after" -gt "$before" ] && break
+    sleep 0.25
+  done
+  if [ "$after" -le "$before" ]; then
+    record FAIL "$LABEL$1" "no decision was written"
+    return 1
+  fi
+  got="$(tail -n 1 "$W/h/decisions.log")"
+  read -r tool decision rule ms <<<"$got"
+  if [ "$tool $decision $rule" = "$2 $4 $5" ] && [ "$ms" -lt 6000 ]; then
+    record PASS "$LABEL$1" "$decision $rule in $ms ms"
+  else
+    record FAIL "$LABEL$1" "expected $2 $4 $5 within 6000 ms, got $got"
+  fi
+}
+
 # What the window must say of the pane of the agent, in the sidebar and in
 # the overview alike, and what the agent panel says.
 agrees() { # <name> <state> <waits_for or None> <subagents> <panel state>
@@ -295,7 +327,7 @@ EOF
   # Claude Code runs them: every matching command with `sh -c`, the event
   # as JSON on its input, in the directory of the session, with a timeout.
   cat >"$W/h/bin/run-hooks.py" <<EOF
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 
 SESSION = "$SESSION_ID"
 event = sys.argv[1]
@@ -324,6 +356,16 @@ elif event in ("Stop", "SubagentStop"):
     data.update(stop_hook_active=False)
 if event in ("SubagentStart", "SubagentStop"):
     data.update(agent_type=target or "general-purpose", agent_id=target or "a")
+if event == "PreToolUse":
+    # "PreToolUse <tool> <the command or path in hex>"
+    said = bytes.fromhex(sys.argv[3]).decode() if len(sys.argv) > 3 else ""
+    given = {"command": said, "description": "made-up"} if target == "Bash" else {"file_path": said}
+    data.update(tool_name=target, tool_input=given, tool_use_id="toolu_e2e")
+    # Where the hook of this pane sends, for the run without Mimir.
+    with open(os.path.join(os.environ["HOME"], "hook-env"), "w") as kept:
+        kept.write(os.environ.get("MIMIR_PANE_MARK", "") + "\n" + os.environ.get("MIMIR_HOOK_SOCKET", "") + "\n")
+decision, rule = "none", "-"
+started = time.monotonic()
 ran = 0
 for group in hooks.get(event, []):
     matcher = group.get("matcher", "")
@@ -337,13 +379,25 @@ for group in hooks.get(event, []):
         try:
             done = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(data).encode(),
                                   cwd=cwd, env=env, timeout=hook.get("timeout", 60),
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             code = done.returncode
+            printed = done.stdout.decode(errors="replace").strip()
+            if event == "PreToolUse" and code == 0 and printed:
+                specific = json.loads(printed).get("hookSpecificOutput", {})
+                decision = specific.get("permissionDecision", "unreadable")
+                found = re.search(r"\(rule ([a-z_]+)\)", specific.get("permissionDecisionReason", ""))
+                rule = found.group(1) if found else "-"
         except subprocess.TimeoutExpired:
             code = "timeout"
+        except ValueError:
+            decision = "unreadable"
         ran += 1
         log.write(f"{event} {target}: exit {code}\n")
 log.write(f"{event} {target}: {ran} command(s)\n")
+if event == "PreToolUse":
+    took = int((time.monotonic() - started) * 1000)
+    with open(os.path.join(os.environ["HOME"], "decisions.log"), "a") as decisions:
+        decisions.write(f"{target} {decision} {rule} {took}\n")
 EOF
 }
 
@@ -399,7 +453,8 @@ print(json.dumps({"type": "save_profile", "profile": {
     "id": "", "name": "Agent-VM", "host": "127.0.0.1", "port": int(sys.argv[1]),
     "user": sys.argv[2], "auth": "key", "key_path": sys.argv[3], "jump": None,
     "tmux": sys.argv[4] == "true", "agent_host": True, "layout_on_host": False,
-    "shell": "host", "shell_settings": "", "clipboard_write": False}}))' \
+    "shell": "host", "shell_settings": "", "clipboard_write": False,
+    "hooks_check": True}}))' \
     "$PORT" "$(id -un)" "$W/user_key" "$tmux")"
   id="$(ask "$profile" | "$PY" -I -c 'import json, sys
 print(json.load(sys.stdin).get("profile", {}).get("id", ""))')"
@@ -407,7 +462,7 @@ print(json.load(sys.stdin).get("profile", {}).get("id", ""))')"
     record FAIL "${LABEL}save the profile" "the core kept no profile"
     abort_series; return
   fi
-  record PASS "${LABEL}save the profile" "hooks off, tmux $tmux"
+  record PASS "${LABEL}save the profile" "hooks off, checking wanted, tmux $tmux"
 
   # The window reads the profiles when the page "SSH" opens: its key, then
   # back to the panes.
@@ -494,6 +549,40 @@ print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
   agrees "the subagents are done" done None 0 done
   until_look "${LABEL}the host says: hooks on" "panes[$AGENT_PANE]['host_tag']" "on" 10
 
+  # Checking (docs/SPEC.md, "Hooks prüfen (PreToolUse)"): the made-up
+  # Claude Code runs the hooks of PreToolUse as Claude Code does, and the
+  # decision each one printed is in ~/decisions.log of the host.
+  if grep -q 'mimir-check' "$W/h/.claude/settings.json" 2>/dev/null &&
+    grep -q 'Read(~/.ssh/\*\*)' "$W/h/.claude/settings.json"; then
+    record PASS "${LABEL}checking set up" "PreToolUse entry and deny rules on the host"
+  else
+    record FAIL "${LABEL}checking set up" "no checking entry or no deny rules in ~/.claude/settings.json"
+  fi
+  check_call "a key: denied" Bash 'cat ~/.ssh/id_ed25519' deny ssh_files
+  check_call "rm: asked" Bash 'rm -rf x' ask rm
+  check_call "ls: no decision" Bash 'ls' none -
+  until_look "${LABEL}the sidebar counts the denial" "panes[$AGENT_PANE]['check']" "denied 1 ssh_files" 15
+  check_call "rm again: asked" Bash 'rm -rf y' ask rm
+  until_look "${LABEL}the sidebar says Mimir asks" "panes[$AGENT_PANE]['check']" "asking rm" 15
+  pictures checking
+  ask '{"type":"show_page","page":"overview_agents"}' >/dev/null
+  until_look "${LABEL}the overview of the agents with the check" '(a["page"], a["overview_view"])' "('overview', 'agents')" 10
+  pictures overview-checking
+  ask '{"type":"show_page","page":"panes"}' >/dev/null
+  # The command of the checking entry, for the run without Mimir.
+  "$PY" -I -c 'import json, sys
+hooks = json.load(open(sys.argv[1])).get("hooks", {})
+for group in hooks.get("PreToolUse", []):
+    for hook in group.get("hooks", []):
+        if "mimir-check" in hook.get("command", ""):
+            print(hook["command"])' "$W/h/.claude/settings.json" >"$W/check-command"
+  # No command text in any log of Mimir.
+  if grep -rq -e 'id_ed25519' -e 'rm -rf' "$W/home" "$W/xdg" 2>/dev/null; then
+    record FAIL "${LABEL}no command in a log" "a command stands in a file of Mimir"
+  else
+    record PASS "${LABEL}no command in a log" "only verdicts and rules"
+  fi
+
   ask '{"type":"show_page","page":"overview_agents"}' >/dev/null
   until_look "${LABEL}the overview of the agents" '(a["page"], a["overview_view"])' "('overview', 'agents')" 10
   pictures overview-agents
@@ -512,6 +601,38 @@ print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
 
   trigger quit
   stop_app
+
+  # Mimir stopped: the checking hook of the pane (its command as it was
+  # written, its socket and mark as the pane had them) makes Claude Code
+  # ask, within the bound.
+  if [ -s "$W/check-command" ] && [ -s "$W/h/hook-env" ]; then
+    local stopped
+    stopped="$("$PY" -I -c 'import json, os, subprocess, sys, time
+command = open(sys.argv[1]).read().strip()
+mark, socket = (open(sys.argv[2]).read().split("\n") + ["", ""])[:2]
+event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+env = dict(os.environ, HOME=sys.argv[3], MIMIR_PANE_MARK=mark, MIMIR_HOOK_SOCKET=socket)
+started = time.monotonic()
+done = subprocess.run(["sh", "-c", command], input=json.dumps(event).encode(), env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+took = int((time.monotonic() - started) * 1000)
+said = json.loads(done.stdout or b"{}").get("hookSpecificOutput", {})
+print(done.returncode, said.get("permissionDecision", "none"), took)' \
+      "$W/check-command" "$W/h/hook-env" "$W/h" 2>&1)"
+    case "$stopped" in
+      "0 ask "*)
+        if [ "${stopped##* }" -lt 6000 ]; then
+          record PASS "${LABEL}Mimir stopped: asked" "$stopped"
+        else
+          record FAIL "${LABEL}Mimir stopped: asked" "too slow: $stopped"
+        fi
+        ;;
+      *) record FAIL "${LABEL}Mimir stopped: asked" "$stopped" ;;
+    esac
+  else
+    record FAIL "${LABEL}Mimir stopped: asked" "no checking command or no environment of the pane was kept"
+  fi
+
   stop_host_tmux
   stop_sshd
   stop_server

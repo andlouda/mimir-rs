@@ -1006,6 +1006,7 @@ fn bare() -> SshProfile {
         secret_source: None,
         hooks: false,
         hooks_declined: false,
+        hooks_check: false,
     }
 }
 

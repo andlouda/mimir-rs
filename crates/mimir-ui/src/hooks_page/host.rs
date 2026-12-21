@@ -18,8 +18,9 @@
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div};
 use mimir_proto::{
-    HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHooks, HostHooksChange,
-    HostHooksForward, HostHooksPlan, HostHooksProblem, HostSettingsFile,
+    CheckState, HookSenderKind, HostChecking, HostFileAfter, HostFileProblem, HostFileReadOnly,
+    HostHooks, HostHooksChange, HostHooksForward, HostHooksPlan, HostHooksProblem,
+    HostSettingsFile,
 };
 use rust_i18n::t;
 
@@ -48,6 +49,9 @@ pub struct HostView {
     pub busy: bool,
     /// What the last setup or removal came to.
     pub outcome: Option<HostOutcome>,
+    /// How the checking hook of the host stands, as the core said last;
+    /// `None` before it said ("Hooks prüfen (PreToolUse)").
+    pub checking: Option<HostChecking>,
 }
 
 impl HostView {
@@ -60,6 +64,7 @@ impl HostView {
             plan: None,
             busy: false,
             outcome: None,
+            checking: None,
         }
     }
 
@@ -117,6 +122,31 @@ pub fn host_state_text(hooks: &HostHooks) -> (&'static str, String) {
     };
     let said = t!("hooks.host_on_without_events", why = why).into_owned();
     (MISSING_MARK, said)
+}
+
+/// How the checking hook of a host stands, with the mark, in one sentence:
+/// on, on but not reaching Mimir (and why, and that Claude Code asks for
+/// every checked call meanwhile), or off.
+pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
+    match checking.state {
+        CheckState::On => (ON_MARK, t!("hooks.host_checking_on").into_owned()),
+        CheckState::Off => (MISSING_MARK, t!("hooks.host_checking_off").into_owned()),
+        CheckState::Unreachable => {
+            let why = if !checking.connected {
+                t!("hooks.host_off_not_connected").into_owned()
+            } else if let Some(problem) = checking.problem {
+                problem_text(problem)
+            } else if checking.checker.is_none() {
+                t!("hooks.host_checking_no_checker").into_owned()
+            } else {
+                t!("hooks.host_off_not_forwarded").into_owned()
+            };
+            (
+                FAILED_MARK,
+                t!("hooks.host_checking_unreachable", why = why).into_owned(),
+            )
+        }
+    }
 }
 
 /// What the sidebar and the overview say about the hooks of a host, as a
@@ -438,6 +468,18 @@ impl HooksPage {
                 blocks,
                 false,
                 value_row(title, div().child(value).debug_selector(move || selector)),
+            );
+        }
+        if let Some(checking) = &host.checking {
+            let (mark, state) = host_checking_text(checking);
+            let selector = name("checking");
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    t!("hooks.checking").into_owned(),
+                    marked(mark, state).debug_selector(move || selector),
+                ),
             );
         }
         self.host_file_blocks(index, host, stops, blocks);
@@ -773,6 +815,33 @@ impl HooksPage {
                 t!("hooks.host_plan_after").into_owned(),
                 json(&plan.hooks_after, "plan-hooks-after"),
             ))
+            // The checking hook and its rules for permissions, where the
+            // plan touches them: said in words, then shown as they are.
+            .when(plan.checking, |block| {
+                block.child(value_row(
+                    t!("hooks.checking").into_owned(),
+                    div()
+                        .child(t!("hooks.host_plan_checking").into_owned())
+                        .debug_selector({
+                            let selector = name("plan-checking");
+                            move || selector
+                        }),
+                ))
+            })
+            .when(
+                plan.permissions_before.is_some() || plan.permissions_after.is_some(),
+                |block| {
+                    block
+                        .child(value_row(
+                            t!("hooks.host_plan_permissions_before").into_owned(),
+                            json(&plan.permissions_before, "plan-permissions-before"),
+                        ))
+                        .child(value_row(
+                            t!("hooks.host_plan_permissions_after").into_owned(),
+                            json(&plan.permissions_after, "plan-permissions-after"),
+                        ))
+                },
+            )
             .child(
                 div()
                     .flex()

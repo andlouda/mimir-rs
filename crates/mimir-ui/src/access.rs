@@ -431,7 +431,15 @@ fn rows_of(
                     time: entry.time,
                     role: entry.role,
                     client: entry.client,
-                    tool: entry.tool,
+                    // A check of the checking hook says what was checked
+                    // and decided beside its word, in fixed words.
+                    tool: match &entry.check {
+                        Some(check) => format!(
+                            "{} {} {} {}",
+                            entry.tool, check.checked, check.verdict, check.rule
+                        ),
+                        None => entry.tool,
+                    },
                     level: entry.level,
                     pane: entry.pane,
                     profile: entry.profile,

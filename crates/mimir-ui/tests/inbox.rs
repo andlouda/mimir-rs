@@ -450,6 +450,7 @@ fn an_agent_waiting_on_a_host_is_in_the_inbox_within_three_seconds(cx: &mut Test
                 name: "Bash".to_owned(),
                 on: COMMAND.to_owned(),
             },
+            check: None,
         }]
     );
     for name in [

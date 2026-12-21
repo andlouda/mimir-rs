@@ -504,6 +504,8 @@ enum Switch {
     ClipboardWrite,
     /// Report the hooks of Claude Code on this host to Mimir.
     Hooks,
+    /// The hooks of this host also check ("Hooks prüfen (PreToolUse)").
+    HooksCheck,
 }
 
 impl Switch {
@@ -515,6 +517,7 @@ impl Switch {
             Switch::LayoutOnHost => "ssh-switch-layout",
             Switch::ClipboardWrite => "ssh-switch-clipboard",
             Switch::Hooks => "ssh-switch-hooks",
+            Switch::HooksCheck => "ssh-switch-hooks-check",
         }
     }
 
@@ -526,6 +529,7 @@ impl Switch {
             Switch::LayoutOnHost => t!("ssh.layout_on_host").into_owned(),
             Switch::ClipboardWrite => t!("ssh.clipboard_write").into_owned(),
             Switch::Hooks => t!("ssh.hooks").into_owned(),
+            Switch::HooksCheck => t!("ssh.hooks_check").into_owned(),
         }
     }
 }
@@ -820,6 +824,8 @@ struct Draft {
     /// the offer; kept as the profile had them.
     hooks: bool,
     hooks_declined: bool,
+    /// The hooks of the host also check; only with `hooks`.
+    hooks_check: bool,
 }
 
 impl Draft {
@@ -841,6 +847,7 @@ impl Draft {
             secret_source: profile.secret_source.clone(),
             hooks: profile.hooks,
             hooks_declined: profile.hooks_declined,
+            hooks_check: profile.hooks_check,
         }
     }
 
@@ -1315,6 +1322,7 @@ impl SshPage {
             secret_source: draft.secret_source.clone(),
             hooks: draft.hooks,
             hooks_declined: draft.hooks_declined,
+            hooks_check: draft.hooks_check,
         })
     }
 
@@ -1617,6 +1625,7 @@ impl SshPage {
             Switch::LayoutOnHost => draft.layout_on_host && draft.tmux,
             Switch::ClipboardWrite => draft.clipboard_write,
             Switch::Hooks => draft.hooks,
+            Switch::HooksCheck => draft.hooks && draft.hooks_check,
         }
     }
 
@@ -1630,6 +1639,8 @@ impl SshPage {
             | Switch::AgentHost
             | Switch::ClipboardWrite
             | Switch::Hooks => true,
+            // Checking needs the hooks that report: it uses their way.
+            Switch::HooksCheck => self.is_on(Switch::Hooks),
         }
     }
 
@@ -1659,7 +1670,18 @@ impl SshPage {
                 }
             }
             Switch::ClipboardWrite => draft.clipboard_write = !draft.clipboard_write,
-            Switch::Hooks => draft.hooks = !draft.hooks,
+            Switch::Hooks => {
+                draft.hooks = !draft.hooks;
+                // What is shown as off is off.
+                if !draft.hooks {
+                    draft.hooks_check = false;
+                }
+            }
+            Switch::HooksCheck => {
+                if draft.hooks {
+                    draft.hooks_check = !draft.hooks_check;
+                }
+            }
         }
         editor.refused = false;
         cx.notify();
@@ -2875,6 +2897,7 @@ impl SshPage {
                 .text_color(rgb(TEXT_FAINT))
                 .debug_selector(|| "ssh-hooks-save-first".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(hint));
+            self.check_switch_block(blocks, draft, window, cx);
             return;
         }
         let set_up = self.button(
@@ -2896,6 +2919,26 @@ impl SshPage {
             .child(set_up)
             .child(prose(t!("ssh.hooks_set_up_help").into_owned()).text_color(rgb(TEXT_MUTED)));
         self.push(blocks, block().mt(m(PAD_SMALL)).child(row));
+        self.check_switch_block(blocks, draft, window, cx);
+    }
+
+    /// The switch "check as well", after the way to set the hooks up (so
+    /// that the keyboard reaches that first), with what it does and that
+    /// it is a guard rail, not a wall. It can be used only while the hooks
+    /// report: checking goes their way.
+    fn check_switch_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let help = if draft.hooks {
+            t!("ssh.hooks_check_help").into_owned()
+        } else {
+            t!("ssh.hooks_check_needs_hooks").into_owned()
+        };
+        self.switch_block(blocks, Switch::HooksCheck, Some(help), window, cx);
     }
 
     /// The start of a group of the editor: its name on a rule.

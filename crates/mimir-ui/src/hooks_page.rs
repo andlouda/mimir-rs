@@ -117,7 +117,7 @@ const CONTROL_CONTEXT: &str = "HooksControl";
 
 /// The pages of the documentation of Claude Code the page links to, by a
 /// short name and their address.
-pub const DOCS: [(&str, &str); 6] = [
+pub const DOCS: [(&str, &str); 8] = [
     ("hooks", "https://code.claude.com/docs/en/hooks"),
     ("settings", "https://code.claude.com/docs/en/settings"),
     (
@@ -130,11 +130,14 @@ pub const DOCS: [(&str, &str); 6] = [
         "cross-session-messaging",
         "https://code.claude.com/docs/en/cross-session-messaging",
     ),
+    // Where the walls are that the checking hook is not.
+    ("permissions", "https://code.claude.com/docs/en/permissions"),
+    ("sandboxing", "https://code.claude.com/docs/en/sandboxing"),
 ];
 
 /// The notes in the rail: the key of the title, the key of the text and
 /// the pages of the documentation each one links to.
-const NOTES: [(&str, &str, &[&str]); 9] = [
+const NOTES: [(&str, &str, &[&str]); 10] = [
     (
         "hooks.note_what_title",
         "hooks.note_what",
@@ -163,6 +166,13 @@ const NOTES: [(&str, &str, &[&str]); 9] = [
         "hooks.note_more_title",
         "hooks.note_more",
         &["env-vars", "cross-session-messaging"],
+    ),
+    // The checking hook: a guard rail, and where the walls are
+    // ("Hooks prüfen (PreToolUse)").
+    (
+        "hooks.note_check_title",
+        "hooks.note_check",
+        &["permissions", "sandboxing"],
     ),
 ];
 
@@ -350,6 +360,9 @@ enum Stop {
     Copy,
     SetUp(Which),
     RemoveRecommended(Which),
+    /// Sets the checking hook of a file up, or takes it out where it is
+    /// on ("Hooks prüfen (PreToolUse)").
+    Checking(Which),
     /// The actions of a row of the table.
     Edit(Which, usize),
     Delete(Which, usize),
@@ -709,6 +722,73 @@ impl HooksPage {
         }
     }
 
+    /// The command of Mimir's checking hook, if the place of its program is
+    /// known.
+    pub fn check_command(&self) -> Option<String> {
+        self.setup
+            .hook_program
+            .as_deref()
+            .map(claude_hooks::check_command)
+    }
+
+    /// Whether Mimir's checking hook is in a file, as it was read.
+    pub fn checking_on(&self, which: Which) -> bool {
+        match (self.file(which), self.check_command()) {
+            (Some(file), Some(command)) => {
+                claude_hooks::is_checking_on(&file.loaded.hooks, &command)
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets Mimir's checking hook and its rules for permissions up in a
+    /// file (`on`), or takes both out, and writes it at once, as the
+    /// recommended hooks are written.
+    pub fn set_checking(&mut self, which: Which, on: bool, cx: &mut Context<Self>) {
+        let Some(command) = self.check_command() else {
+            self.tell(which, Outcome::NoProgram, cx);
+            return;
+        };
+        let Some(audit) = self.setup.audit.clone() else {
+            self.tell(which, Outcome::NoAudit, cx);
+            return;
+        };
+        let Some(file) = self.file(which) else {
+            return;
+        };
+        if file.dirty() {
+            self.tell(which, Outcome::SaveFirst, cx);
+            return;
+        }
+        let request = Request {
+            which,
+            change: if on {
+                Change::CheckingOn
+            } else {
+                Change::CheckingOff
+            },
+            time: now(),
+        };
+        let path = file.loaded.path.clone();
+        let had_file = file.loaded.seen.bytes().is_some();
+        let result =
+            claude_hooks::save_checking(&path, &file.loaded.seen, on, &command, request, &*audit);
+        let outcome = match result {
+            Ok(Saved::Written) => Outcome::Saved {
+                backup: had_file.then(|| claude_hooks::backup_path(&path)),
+            },
+            Ok(Saved::Unchanged) => Outcome::Unchanged,
+            Err(error) => Outcome::Save(error),
+        };
+        if matches!(outcome, Outcome::Saved { .. } | Outcome::Unchanged) {
+            if let Some(file) = self.file_mut(which) {
+                // What is on the disk now is what the page shows.
+                *file = FileView::read(which, &path);
+            }
+        }
+        self.tell(which, outcome, cx);
+    }
+
     /// Writes the draft of a file.
     pub fn save(&mut self, which: Which, cx: &mut Context<Self>) {
         let Some(hooks) = self.file(which).map(|file| file.draft.clone()) else {
@@ -1038,6 +1118,10 @@ impl HooksPage {
             Stop::Copy => self.copy_command(cx),
             Stop::SetUp(which) => self.set_up_recommended(which, cx),
             Stop::RemoveRecommended(which) => self.remove_recommended(which, cx),
+            Stop::Checking(which) => {
+                let on = !self.checking_on(which);
+                self.set_checking(which, on, cx);
+            }
             Stop::Edit(which, row) => self.start_edit(which, row, cx),
             Stop::Delete(which, row) => self.remove_row(which, row, cx),
             Stop::Event(event) => self.choose_event(event, cx),
@@ -1313,6 +1397,50 @@ impl HooksPage {
                 .gap(m(PAD))
                 .child(set_up)
                 .child(remove),
+        );
+        // The checking hook of this file: whether it is on, and the one
+        // action that sets it up or takes it out.
+        let checking = self.checking_on(which);
+        let (mark, state) = if checking {
+            (ON_MARK, t!("hooks.checking_on").into_owned())
+        } else {
+            (MISSING_MARK, t!("hooks.checking_off").into_owned())
+        };
+        stops.push(
+            blocks,
+            false,
+            value_row(t!("hooks.checking").into_owned(), marked(mark, state))
+                .mt(m(PAD))
+                .debug_selector(move || format!("hooks-{tag}-checking-state")),
+        );
+        let toggle = control(
+            stops,
+            Stop::Checking(which),
+            format!("hooks-{tag}-checking"),
+            if checking {
+                t!("hooks.checking_remove").into_owned()
+            } else {
+                t!("hooks.checking_set_up").into_owned()
+            },
+            Tone::Plain,
+            cx,
+        );
+        stops.push(
+            blocks,
+            false,
+            div()
+                .mt(m(PAD_SMALL))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(m(PAD))
+                .child(toggle)
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(t!("hooks.checking_help").into_owned()),
+                ),
         );
     }
 

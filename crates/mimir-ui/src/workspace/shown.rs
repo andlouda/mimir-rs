@@ -161,6 +161,21 @@ impl Workspace {
         }
     }
 
+    /// What the sidebar says of the checking hook for the agent of a pane,
+    /// in fixed words: `asking <rule>` or `denied <count> <rule>`, as its
+    /// tag shows it (`crate::tags::check_words`); `None` without a tag.
+    fn check_word(&self, pane: PaneId) -> Option<String> {
+        let checks = self.host_hooks.pane_checks.get(&pane)?;
+        if let Some(rule) = &checks.asking {
+            Some(format!("asking {rule}"))
+        } else if checks.denied > 0 {
+            let rule = checks.rule.as_deref().unwrap_or("");
+            Some(format!("denied {} {rule}", checks.denied))
+        } else {
+            None
+        }
+    }
+
     /// What the window shows of the panes and their agents, for the test
     /// interface. Isolated panes are left out.
     pub fn panes_shown(&self, window: &Window, cx: &App) -> UiResponse {
@@ -181,6 +196,7 @@ impl Workspace {
                     overview: line.map(|line| agent_shown(line.state, line.manager)),
                     source: line.map(|line| source_word(line.source).to_owned()),
                     host_tag: self.host_tag(pane).to_owned(),
+                    check: self.check_word(pane),
                 }
             })
             .collect();

@@ -1050,10 +1050,15 @@ pub enum Change {
     RecommendedOn,
     /// Removed Mimir's recommended hooks.
     RecommendedOff,
+    /// Set up Mimir's checking hook and its rules for permissions.
+    CheckingOn,
+    /// Removed them.
+    CheckingOff,
 }
 
 /// The word of the audit log for a write: one of
-/// [`crate::audit::HOOK_ACTIONS`].
+/// [`crate::audit::HOOK_ACTIONS`], or of [`crate::audit::CHECK_ACTIONS`]
+/// for the checking hook.
 pub fn action(which: Which, change: Change) -> &'static str {
     match (which, change) {
         (Which::User, Change::Written) => "hooks_user_written",
@@ -1062,7 +1067,211 @@ pub fn action(which: Which, change: Change) -> &'static str {
         (Which::User, Change::RecommendedOff) => "hooks_user_recommended_off",
         (Which::Mimir, Change::RecommendedOn) => "hooks_mimir_recommended_on",
         (Which::Mimir, Change::RecommendedOff) => "hooks_mimir_recommended_off",
+        (Which::User, Change::CheckingOn) => "hooks_user_checking_on",
+        (Which::User, Change::CheckingOff) => "hooks_user_checking_off",
+        (Which::Mimir, Change::CheckingOn) => "hooks_mimir_checking_on",
+        (Which::Mimir, Change::CheckingOff) => "hooks_mimir_checking_off",
     }
+}
+
+/// The command of Mimir's checking hook on this machine: `mimir-hook`
+/// with the word `check`, by its absolute path.
+pub fn check_command(program: &Path) -> String {
+    format!("{} check", hook_command(program))
+}
+
+/// Mimir's checking handler: its command with the timeout of
+/// [`crate::guard::HOOK_TIMEOUT`]. No `onFailure` (`docs/BLOCKED.md`,
+/// "Hooks prüfen (PreToolUse)", point 4).
+pub fn checking_handler(command: &str) -> Value {
+    json!({
+        "type": "command",
+        "command": command,
+        "timeout": crate::guard::HOOK_TIMEOUT,
+    })
+}
+
+/// Whether Mimir's checking hook with this command is in the hooks, in a
+/// group of `PreToolUse` with exactly the matcher of [`crate::guard`].
+pub fn is_checking_on(hooks: &Value, command: &str) -> bool {
+    hooks
+        .get("PreToolUse")
+        .and_then(Value::as_array)
+        .is_some_and(|groups| {
+            groups.iter().any(|group| {
+                group.get("matcher").and_then(Value::as_str) == Some(crate::guard::MATCHER)
+                    && group
+                        .get(HOOKS)
+                        .and_then(Value::as_array)
+                        .is_some_and(|handlers| handlers.iter().any(|one| is_own(one, command)))
+            })
+        })
+}
+
+/// The hooks with Mimir's checking hook (this command) in a group of its
+/// own at the end of `PreToolUse`, once; a handler with exactly this
+/// command anywhere else goes first. Nothing else changes.
+pub fn add_checking(hooks: &Value, command: &str) -> Result<Value, EditError> {
+    let mut new = remove_checking(hooks, command);
+    if new.is_null() {
+        new = Value::Object(Map::new());
+    }
+    events_mut(&mut new)?
+        .entry("PreToolUse".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or(EditError::NotEditable)?
+        .push(json!({
+            "matcher": crate::guard::MATCHER,
+            "hooks": [checking_handler(command)],
+        }));
+    Ok(new)
+}
+
+/// The hooks without Mimir's checking hook (every handler with exactly
+/// this command), by the rules of [`remove_recommended`].
+pub fn remove_checking(hooks: &Value, command: &str) -> Value {
+    remove_handlers(hooks, |handler| is_own(handler, command))
+}
+
+/// Sets Mimir's checking hook up in the file at `path` (`on`), with the
+/// rules of `permissions.deny` of [`crate::guard::DENY_RULES`], or takes
+/// both out again; on the user's action, as [`save`] writes. `seen` is
+/// what the page read of the file.
+///
+/// Taking out gives the file back byte for byte when the backup beside it
+/// is exactly what the file is to be (the backup the setup left);
+/// otherwise only the two members change.
+pub fn save_checking(
+    path: &Path,
+    seen: &Seen,
+    on: bool,
+    command: &str,
+    request: Request,
+    audit: &dyn AuditSink,
+) -> Result<Saved, SaveError> {
+    let named = match fs::symlink_metadata(path) {
+        Ok(named) => Some(named),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(named) = &named {
+        if named.file_type().is_symlink() {
+            return Err(SaveError::ReadOnly(ReadOnly::Link));
+        }
+        if !named.is_file() {
+            return Err(SaveError::FileInvalid(Invalid::NotRegularFile));
+        }
+        if named.uid() != own_user() {
+            return Err(SaveError::ReadOnly(ReadOnly::Foreign));
+        }
+    }
+    let current = read_file(path)
+        .map_err(SaveError::FileInvalid)?
+        .map(|(bytes, _)| bytes);
+    if current.as_deref() != seen.bytes() {
+        return Err(SaveError::Changed);
+    }
+    let object = match &current {
+        Some(bytes) => match serde_json::from_slice::<Value>(bytes) {
+            Ok(Value::Object(object)) => object,
+            Ok(_) => return Err(SaveError::FileInvalid(Invalid::NotObject)),
+            Err(error) => {
+                return Err(SaveError::FileInvalid(Invalid::NotJson {
+                    line: error.line(),
+                    column: error.column(),
+                }))
+            }
+        },
+        None => Map::new(),
+    };
+    let hooks = object.get(HOOKS).cloned().unwrap_or(Value::Null);
+    let permissions = object.get(PERMISSIONS).cloned().unwrap_or(Value::Null);
+    let (new_hooks, new_permissions) = if on {
+        let hooks = add_checking(&hooks, command).map_err(|_| SaveError::Ambiguous)?;
+        let permissions =
+            crate::guard::add_deny_rules(&permissions).map_err(|_| SaveError::Ambiguous)?;
+        (hooks, permissions)
+    } else {
+        let without = remove_checking(&hooks, command);
+        // The rules for permissions go only with Mimir's checking hook, so
+        // that rules the user wrote before stay where Mimir never checked.
+        let permissions = if without != hooks {
+            crate::guard::remove_deny_rules(&permissions)
+        } else {
+            permissions.clone()
+        };
+        (without, permissions)
+    };
+    let errors: Vec<Finding> = validate(&new_hooks)
+        .into_iter()
+        .filter(|finding| finding.problem.is_error())
+        .collect();
+    if !errors.is_empty() {
+        return Err(SaveError::Invalid(errors));
+    }
+    let mut expected = object.clone();
+    for (key, value) in [(HOOKS, &new_hooks), (PERMISSIONS, &new_permissions)] {
+        if is_empty(value) {
+            expected.remove(key);
+        } else {
+            expected.insert(key.to_owned(), value.clone());
+        }
+    }
+    if expected == object {
+        return Ok(Saved::Unchanged);
+    }
+    // The backup the setup left, if it is exactly what is to be: given
+    // back byte for byte.
+    let restored = if on {
+        None
+    } else {
+        fs::read(backup_path(path)).ok().filter(|backup| {
+            matches!(
+                serde_json::from_slice::<Value>(backup),
+                Ok(Value::Object(ref old)) if *old == expected
+            )
+        })
+    };
+    // A file Mimir made for its entries alone goes again with them.
+    let made_by_mimir = !on
+        && expected.is_empty()
+        && current.as_deref() == fresh_with(&hooks, &permissions).as_deref();
+    let content = match (&restored, &current) {
+        _ if made_by_mimir => None,
+        (Some(backup), _) => Some(backup.clone()),
+        (None, Some(bytes)) => replace_hooks_and_permissions(bytes, &new_hooks, &new_permissions)?,
+        (None, None) => fresh_with(&new_hooks, &new_permissions),
+    };
+    if content.is_none() && !made_by_mimir {
+        return Ok(Saved::Unchanged);
+    }
+    let mode = named.as_ref().map_or(0o600, |named| named.mode() & 0o777);
+    let entry = AuditEntry {
+        time: request.time,
+        role: USER,
+        client: crate::access::WINDOW.to_owned(),
+        tool: action(request.which, request.change),
+        level: None,
+        pane: None,
+        profile: None,
+        key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        named: false,
+        outcome: AuditOutcome::Done,
+    };
+    let Some(content) = content else {
+        // Nothing is changed that the log does not know of.
+        if audit.record(&entry).is_err() {
+            return Err(SaveError::Audit);
+        }
+        fs::remove_file(path)?;
+        return Ok(Saved::Written);
+    };
+    write(path, current.as_deref(), &content, mode, &entry, audit)?;
+    Ok(Saved::Written)
 }
 
 /// What [`save`] did.
@@ -1268,6 +1477,27 @@ pub(crate) fn fresh(hooks: &Value) -> Option<Vec<u8>> {
     Some(format!("{{\n  \"{HOOKS}\": {value}\n}}\n").into_bytes())
 }
 
+/// The member that holds the permissions of Claude Code.
+pub const PERMISSIONS: &str = "permissions";
+
+/// A file that holds nothing but these hooks and these permissions, in
+/// this order; `None` if both are empty. With no permissions it is
+/// [`fresh`] byte for byte.
+pub(crate) fn fresh_with(hooks: &Value, permissions: &Value) -> Option<Vec<u8>> {
+    if is_empty(permissions) {
+        return fresh(hooks);
+    }
+    let permissions_text = hooks_text(permissions, "  ")?;
+    if is_empty(hooks) {
+        return Some(format!("{{\n  \"{PERMISSIONS}\": {permissions_text}\n}}\n").into_bytes());
+    }
+    let hooks_text = hooks_text(hooks, "  ")?;
+    Some(
+        format!("{{\n  \"{HOOKS}\": {hooks_text},\n  \"{PERMISSIONS}\": {permissions_text}\n}}\n")
+            .into_bytes(),
+    )
+}
+
 /// The bytes of a settings file with `hooks` in the place of its `hooks`
 /// member, and every other byte as it was: the member is replaced, added
 /// before the closing brace, or removed when the new hooks are empty.
@@ -1276,6 +1506,33 @@ pub(crate) fn fresh(hooks: &Value) -> Option<Vec<u8>> {
 /// The result is parsed again and has to be the old object with only
 /// `hooks` changed; anything else is [`SaveError::Ambiguous`].
 pub fn replace_hooks(bytes: &[u8], hooks: &Value) -> Result<Option<Vec<u8>>, SaveError> {
+    replace_member(bytes, HOOKS, hooks)
+}
+
+/// [`replace_hooks`] for the members `hooks` and `permissions` at once:
+/// each is replaced, added or removed as [`replace_member`] does, and every
+/// other byte stays. `Ok(None)` if the file holds both already.
+pub fn replace_hooks_and_permissions(
+    bytes: &[u8],
+    hooks: &Value,
+    permissions: &Value,
+) -> Result<Option<Vec<u8>>, SaveError> {
+    let first = replace_member(bytes, HOOKS, hooks)?;
+    let between = first.as_deref().unwrap_or(bytes);
+    match replace_member(between, PERMISSIONS, permissions)? {
+        Some(both) => Ok(Some(both)),
+        None => Ok(first),
+    }
+}
+
+/// The bytes of a settings file with `value` in the place of its member
+/// `key` (`hooks` or `permissions`), and every other byte as it was; see
+/// [`replace_hooks`]. An empty value (`null`, `{}`) removes the member.
+pub fn replace_member(
+    bytes: &[u8],
+    key: &str,
+    hooks: &Value,
+) -> Result<Option<Vec<u8>>, SaveError> {
     let old = match serde_json::from_slice::<Value>(bytes) {
         Ok(Value::Object(old)) => old,
         Ok(_) => return Err(SaveError::FileInvalid(Invalid::NotObject)),
@@ -1286,7 +1543,7 @@ pub fn replace_hooks(bytes: &[u8], hooks: &Value) -> Result<Option<Vec<u8>>, Sav
             }))
         }
     };
-    let old_hooks = old.get(HOOKS).cloned().unwrap_or(Value::Null);
+    let old_hooks = old.get(key).cloned().unwrap_or(Value::Null);
     if old_hooks == *hooks || (is_empty(&old_hooks) && is_empty(hooks)) {
         return Ok(None);
     }
@@ -1295,7 +1552,7 @@ pub fn replace_hooks(bytes: &[u8], hooks: &Value) -> Result<Option<Vec<u8>>, Sav
         .members
         .iter()
         .enumerate()
-        .filter(|(_, member)| member.key == HOOKS)
+        .filter(|(_, member)| member.key == key)
         .map(|(place, _)| place)
         .collect();
     if found.len() > 1 {
@@ -1332,13 +1589,13 @@ pub fn replace_hooks(bytes: &[u8], hooks: &Value) -> Result<Option<Vec<u8>>, Sav
                 let indent = indent_of(bytes, members[0].key_start);
                 let value = hooks_text(hooks, &indent).ok_or(SaveError::Ambiguous)?;
                 out.extend_from_slice(&bytes[..last.value_end]);
-                out.extend_from_slice(format!(",\n{indent}\"{HOOKS}\": {value}").as_bytes());
+                out.extend_from_slice(format!(",\n{indent}\"{key}\": {value}").as_bytes());
                 out.extend_from_slice(&bytes[last.value_end..]);
             }
             None => {
                 let value = hooks_text(hooks, "  ").ok_or(SaveError::Ambiguous)?;
                 out.extend_from_slice(&bytes[..=layout.open]);
-                out.extend_from_slice(format!("\n  \"{HOOKS}\": {value}\n").as_bytes());
+                out.extend_from_slice(format!("\n  \"{key}\": {value}\n").as_bytes());
                 out.extend_from_slice(&bytes[layout.close..]);
             }
         },
@@ -1346,9 +1603,9 @@ pub fn replace_hooks(bytes: &[u8], hooks: &Value) -> Result<Option<Vec<u8>>, Sav
     }
     let mut expected = old;
     if is_empty(hooks) {
-        expected.remove(HOOKS);
+        expected.remove(key);
     } else {
-        expected.insert(HOOKS.to_owned(), hooks.clone());
+        expected.insert(key.to_owned(), hooks.clone());
     }
     match serde_json::from_slice::<Value>(&out) {
         Ok(parsed) if parsed == Value::Object(expected) => Ok(Some(out)),

@@ -1,6 +1,10 @@
 //! The small program that Claude Code runs as a hook, and that tells the
 //! Mimir of its pane what the agent does.
 //!
+//! With the word `check` it is the checking hook of `PreToolUse` instead
+//! ([`check`]): it asks Mimir about a tool call and hands Claude Code the
+//! verdict. Everything below is about the reporting hook.
+//!
 //! Claude Code starts it for an event of its session (a prompt, a tool call,
 //! a question to the user, the end of a turn) and hands it the event as a
 //! JSON object on standard input. The program passes on a handful of plain
@@ -56,6 +60,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+mod check;
+
 /// The variable with the path of the socket of Mimir.
 const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
 /// The variable with the mark of the pane.
@@ -89,6 +95,13 @@ const EVENTS: [&str; 12] = [
 fn main() -> ExitCode {
     // A panic prints nothing: Claude Code would read it.
     std::panic::set_hook(Box::new(|_| {}));
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|word| word == "check")
+    {
+        check::main();
+        return ExitCode::SUCCESS;
+    }
     let (done, finished) = mpsc::channel::<()>();
     let started = Instant::now();
     let worker = std::thread::Builder::new().spawn(move || {

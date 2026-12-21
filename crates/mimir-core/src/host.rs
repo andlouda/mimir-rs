@@ -424,6 +424,13 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("send the events of hooks")) })
     }
 
+    /// The program on the host that can run the checking hook: `perl` with
+    /// `IO::Socket::UNIX` and `JSON::PP`, else `python3`, by its absolute
+    /// path ("Hooks prüfen (PreToolUse)"). `None` if the host has neither.
+    fn hook_checker(&self) -> Answer<'_, Result<Option<HookSender>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("check the calls of agents")) })
+    }
+
     /// `~/.claude/settings.json` of the login user on the host and its
     /// backup, as they are, with the home of that user. Read with a fixed
     /// script; nothing is followed but the file itself, and nothing larger
@@ -478,6 +485,8 @@ pub struct HooksState {
     pub socket: Option<String>,
     /// Lines dropped by the limits since the socket was forwarded.
     pub dropped: u64,
+    /// The checker of the host, once it was asked for.
+    pub checker: Option<HookSender>,
 }
 
 impl Default for HooksState {
@@ -487,6 +496,7 @@ impl Default for HooksState {
             sender: None,
             socket: None,
             dropped: 0,
+            checker: None,
         }
     }
 }

@@ -532,6 +532,7 @@ fn the_test_interface_asks_the_window_what_it_shows_of_the_panes() {
             overview: None,
             source: Some("hooks".into()),
             host_tag: "on".into(),
+            check: None,
         }],
     });
     assert_eq!(

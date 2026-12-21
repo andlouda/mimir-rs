@@ -11,6 +11,7 @@ pub mod control;
 mod core;
 pub mod forge;
 pub mod git_head;
+pub mod guard;
 pub mod hardware_key;
 pub mod hook_server;
 pub mod hooks;

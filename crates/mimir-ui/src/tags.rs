@@ -23,7 +23,7 @@
 //! half.
 
 use gpui::{div, prelude::*, rgb, Div, FontWeight};
-use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, WaitsFor};
+use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, PaneChecks, WaitsFor};
 use rust_i18n::t;
 
 use crate::theme::{
@@ -170,6 +170,50 @@ fn load_number(hundredths: u32) -> String {
     } else {
         ((hundredths + 50) / 100).to_string()
     }
+}
+
+/// What the checking hook decided for the agent of a pane, in words: that
+/// Claude Code asks its user because of Mimir now ("Mimir asks · rm"), or
+/// how often Mimir denied and the rule of the last decision ("Mimir: 2
+/// denied · ssh_files"). Fixed words, never what the call said; nothing
+/// where nothing was decided ("Hooks prüfen (PreToolUse)").
+pub fn check_words(checks: Option<&PaneChecks>) -> Option<(String, TagLook)> {
+    let checks = checks?;
+    // A rule is a fixed word of the core; anything else is not shown.
+    let plain = |rule: Option<&str>| -> String {
+        rule.filter(|rule| {
+            (1..=32).contains(&rule.len())
+                && rule
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        })
+        .unwrap_or("")
+        .to_owned()
+    };
+    if checks.asking.is_some() {
+        let rule = plain(checks.asking.as_deref());
+        return Some((
+            t!("tag.check_asking", rule = rule).into_owned(),
+            TagLook::Waits,
+        ));
+    }
+    (checks.denied > 0).then(|| {
+        let rule = plain(checks.rule.as_deref());
+        (
+            t!("tag.check_denied", count = checks.denied, rule = rule).into_owned(),
+            TagLook::Quiet,
+        )
+    })
+}
+
+/// The tags of a pane with what the checking hook decided for its agent,
+/// right after the tag of the agent, so that it is among the first to fit.
+pub fn with_check_tag(mut tags: Vec<Tag>, checks: Option<&PaneChecks>) -> Vec<Tag> {
+    if let Some((text, look)) = check_words(checks) {
+        let at = tags.len().min(1);
+        tags.insert(at, Tag { text, look });
+    }
+    tags
 }
 
 /// One cell of the small type in pixels at the default text size, as a

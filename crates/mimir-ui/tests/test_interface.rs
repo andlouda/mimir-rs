@@ -363,6 +363,7 @@ fn the_window_tells_what_its_rows_say_of_each_pane_in_fixed_words(cx: &mut TestA
         overview: Some(waiting),
         source: Some("file".into()),
         host_tag: "none".into(),
+        check: None,
     };
     let shown = panes_shown(&workspace, cx);
     assert_eq!(shown.page, "none");

@@ -240,6 +240,7 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         secret_source,
         hooks: profile.hooks,
         hooks_declined: profile.hooks_declined,
+        hooks_check: profile.hooks_check,
     })
 }
 
@@ -437,6 +438,7 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         // profile.
         hooks: false,
         hooks_declined: false,
+        hooks_check: false,
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {

@@ -113,6 +113,10 @@ pub struct InboxEntry {
     /// The directory the agent works in, if the host told.
     pub directory: Option<String>,
     pub call: InboxCall,
+    /// What the checking hook decided for the agent, in fixed words: that
+    /// Claude Code asks because of Mimir, with the rule ("Hooks prüfen
+    /// (PreToolUse)"). `None` where it decided nothing that stands now.
+    pub check: Option<String>,
 }
 
 /// What the agent called last, as far as the inbox may show it.
@@ -300,6 +304,14 @@ impl Inbox {
                 .text_color(rgb(TEXT_MUTED))
                 .child(as_data(directory))
         });
+        // Why Claude Code asks, where Mimir made it ask: fixed words.
+        let check = entry.check.as_deref().map(|check| {
+            div()
+                .debug_selector(move || format!("inbox-check-{number}"))
+                .min_w_0()
+                .text_color(rgb(TEXT))
+                .child(check.to_owned())
+        });
         let call = match &entry.call {
             InboxCall::Isolated => div()
                 .debug_selector(move || format!("inbox-isolated-{number}"))
@@ -341,6 +353,7 @@ impl Inbox {
             .border_color(page::outline(on_cursor))
             .child(head)
             .children(directory)
+            .children(check)
             .child(call);
         div()
             .id(("inbox-entry", index))

@@ -605,6 +605,10 @@ impl Workspace {
         // (the core asks no host for it).
         if !self.pane_profiles.is_empty() {
             self.ask_host_hooks(cx);
+        } else {
+            // Only panes on this machine: what the checking hook decided
+            // for their agents comes with the agents all the same.
+            self.ask_checks(cx);
         }
         // An answer that is none says nothing about any pane. What stood
         // at the panes is then not left standing as if it were still true:
@@ -1129,12 +1133,18 @@ impl Workspace {
                         _ => InboxCall::Unknown,
                     }
                 };
+                // Why Claude Code asks, where the checking hook of Mimir made
+                // it ask now: the rule, in fixed words.
+                let check = crate::tags::check_words(self.host_hooks.pane_checks.get(&pane))
+                    .filter(|(_, look)| *look == crate::tags::TagLook::Waits)
+                    .map(|(words, _)| words);
                 Some(InboxEntry {
                     pane,
                     agent: name.into_owned(),
                     host,
                     directory: agent.directory.clone(),
                     call,
+                    check,
                 })
             })
             .collect();

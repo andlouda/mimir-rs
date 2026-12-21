@@ -147,6 +147,17 @@ pub const HOOK_ACTIONS: [&str; 6] = [
 /// entry names the profile of the host.
 pub const HOST_HOOK_ACTIONS: [&str; 2] =
     ["hooks_host_recommended_on", "hooks_host_recommended_off"];
+/// The words of the entries the window writes when the user set up or
+/// removed the checking hook of Mimir (`PreToolUse`, with the rules of
+/// `permissions.deny`) in a settings file of this machine
+/// (`crate::claude_hooks::save_checking`). Like [`HOOK_ACTIONS`], they
+/// belong to the role [`USER`] alone.
+pub const CHECK_ACTIONS: [&str; 4] = [
+    "hooks_user_checking_on",
+    "hooks_user_checking_off",
+    "hooks_mimir_checking_on",
+    "hooks_mimir_checking_off",
+];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
@@ -300,6 +311,78 @@ pub struct ReadEntry {
     /// The call gave the pane it opened a name, as `AuditEntry` takes it.
     pub named: bool,
     pub outcome: ReadOutcome,
+    /// What a check of the checking hook decided ([`HOOK_CHECK`] only).
+    pub check: Option<ReadCheck>,
+}
+
+/// What a check decided, as read back: the tool, the decision and the
+/// rule, each one of the fixed words of [`crate::guard`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadCheck {
+    pub checked: String,
+    pub verdict: String,
+    pub rule: String,
+}
+
+/// The tool of an entry of the hooks log for one check of the checking
+/// hook (`crate::guard`). Only [`AuditLog::record_check`] writes it.
+pub const HOOK_CHECK: &str = "hook_check";
+
+/// One check of the checking hook as the hooks log keeps it: when, for
+/// which pane (and the profile of an SSH host), the name of the tool, the
+/// decision and the rule. Fixed words only; never what the call said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRecord {
+    pub time: u64,
+    pub pane: Option<u64>,
+    /// The id of an SSH profile, in the form of one.
+    pub profile: Option<String>,
+    /// One of `crate::guard::TOOLS`, or `unknown` for a line that named
+    /// none of them.
+    pub checked: &'static str,
+    /// `deny`, `ask` or `none`.
+    pub verdict: &'static str,
+    /// One of `crate::guard::RULES`, or `none`.
+    pub rule: &'static str,
+}
+
+/// Whether the three words of a check are the fixed words they must be.
+fn check_words_fit(checked: &str, verdict: &str, rule: &str) -> bool {
+    (crate::guard::TOOLS.contains(&checked) || checked == "unknown")
+        && matches!(verdict, "deny" | "ask" | "none")
+        && (crate::guard::RULES.contains(&rule) || rule == "none")
+}
+
+impl AuditLog {
+    /// Writes the entry of one check and brings it to the disk. Fails, and
+    /// writes nothing, if a word is not one of the fixed words.
+    pub fn record_check(&self, record: &CheckRecord) -> Result<(), AuditError> {
+        let line = encode_check(record).ok_or(AuditError)?;
+        let mut state = self.state();
+        self.append(&mut state, line.as_bytes())
+            .map_err(|_| AuditError)
+    }
+}
+
+/// The line of a check, or nothing if it holds what the log does not take.
+fn encode_check(record: &CheckRecord) -> Option<String> {
+    if !check_words_fit(record.checked, record.verdict, record.rule) {
+        return None;
+    }
+    let pane = record
+        .pane
+        .map(|pane| format!(r#","pane":{pane}"#))
+        .unwrap_or_default();
+    let profile = match &record.profile {
+        Some(id) if is_profile_id(id) => format!(r#","profile":"{id}""#),
+        Some(_) => return None,
+        None => String::new(),
+    };
+    let line = format!(
+        "{{\"time\":{},\"role\":\"{HOOK}\",\"client\":\"{HOOK_CLIENT}\",\"tool\":\"{HOOK_CHECK}\"{pane}{profile},\"checked\":\"{}\",\"verdict\":\"{}\",\"rule\":\"{}\",\"outcome\":\"done\"}}\n",
+        record.time, record.checked, record.verdict, record.rule
+    );
+    (line.len() <= MAX_LINE_BYTES).then_some(line)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -680,6 +763,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
+            || CHECK_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {
@@ -839,6 +923,26 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     if !named_fits(named, &role, &tool) {
         return None;
     }
+    // The three words of a check stand beside `hook_check` and nowhere
+    // else, all three.
+    let is_check = role == HOOK && tool == HOOK_CHECK;
+    let check = match (
+        fields.remove("checked"),
+        fields.remove("verdict"),
+        fields.remove("rule"),
+    ) {
+        (None, None, None) if !is_check => None,
+        (Some(Value::String(checked)), Some(Value::String(verdict)), Some(Value::String(rule)))
+            if is_check && check_words_fit(&checked, &verdict, &rule) =>
+        {
+            Some(ReadCheck {
+                checked,
+                verdict,
+                rule,
+            })
+        }
+        _ => return None,
+    };
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -864,6 +968,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         allowed_by,
         named,
         outcome,
+        check,
     })
 }
 

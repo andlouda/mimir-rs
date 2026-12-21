@@ -604,6 +604,27 @@ struct PatternValue {
     words: Vec<String>,
 }
 
+/// The user's own dangerous patterns in a store, read from the disk now.
+/// An entry that is not a pattern that can be is left out. The one reading
+/// of them for the gate and for the checking hook of agents.
+pub(crate) fn own_patterns_in(store: &Store) -> Vec<OwnPattern> {
+    let Ok(listing) = store.list::<PatternValue>(DANGER_KIND) else {
+        return Vec::new();
+    };
+    let mut patterns: Vec<OwnPattern> = listing
+        .live()
+        .filter_map(|entry| {
+            let words = entry.value.as_ref()?.words.clone();
+            command::is_pattern_words(&words).then(|| OwnPattern {
+                id: entry.id.clone(),
+                words,
+            })
+        })
+        .collect();
+    patterns.sort_by(|a, b| (&a.words, &a.id).cmp(&(&b.words, &b.id)));
+    patterns
+}
+
 /// One of the user's own dangerous patterns: the id of its entry and its
 /// words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1404,21 +1425,7 @@ impl Gate {
         let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
             return Vec::new();
         };
-        let Ok(listing) = store.list::<PatternValue>(DANGER_KIND) else {
-            return Vec::new();
-        };
-        let mut patterns: Vec<OwnPattern> = listing
-            .live()
-            .filter_map(|entry| {
-                let words = entry.value.as_ref()?.words.clone();
-                command::is_pattern_words(&words).then(|| OwnPattern {
-                    id: entry.id.clone(),
-                    words,
-                })
-            })
-            .collect();
-        patterns.sort_by(|a, b| (&a.words, &a.id).cmp(&(&b.words, &b.id)));
-        patterns
+        own_patterns_in(&store)
     }
 
     /// Where the user's own patterns are kept on disk, if they are kept.

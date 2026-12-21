@@ -3969,14 +3969,15 @@ impl Workspace {
                     .cloned()
                     .unwrap_or_else(|| self.host.clone())
             }),
-            // What an AI may do here unasked comes first.
+            // What an AI may do here unasked comes first, then what the
+            // checking hook decided for the agent, as a tag of its own
+            // ("Hooks prüfen (PreToolUse)").
             tags: self
                 .simple_commands_tag(pane)
                 .into_iter()
-                .chain(tags::agent_tags(
-                    self.agents.get(&pane),
-                    self.can_detach(pane),
-                    None,
+                .chain(tags::with_check_tag(
+                    tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), None),
+                    self.host_hooks.pane_checks.get(&pane),
                 ))
                 .collect(),
             manager: self.manager_of(pane),
@@ -5135,7 +5136,10 @@ impl Workspace {
             .get(&pane)
             .filter(|_| self.names.contains_key(&pane))
             .map(String::as_str);
-        let mut wanted = tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host);
+        let mut wanted = tags::with_check_tag(
+            tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
+            self.host_hooks.pane_checks.get(&pane),
+        );
         wanted.extend(self.loads.get(&pane).and_then(tags::load_tag));
         tags::fitting(&wanted, room)
     }

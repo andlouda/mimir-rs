@@ -115,6 +115,7 @@ impl Request {
             | Request::HostHooksFile { .. }
             | Request::PlanHostHooks { .. }
             | Request::ApplyHostHooks { .. }
+            | Request::ListChecks {}
             | Request::ListPanes {} => None,
         }
     }
@@ -860,6 +861,65 @@ pub struct HostHooksPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_after: Option<String>,
     pub file_after: HostFileAfter,
+    /// The setup also checks: the checking hook of `PreToolUse` and the
+    /// rules of `permissions.deny` are part of what is written. Left out
+    /// of the message when it is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checking: bool,
+    /// The member `permissions` before and after, as JSON; `None` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions_after: Option<String>,
+}
+
+/// How the checking hook of a host stands ("Hooks prüfen (PreToolUse)").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    /// Switched on, the socket forwarded, a checker on the host: the hook
+    /// reaches Mimir.
+    On,
+    /// Switched on, but the hook does not reach Mimir now (no connection,
+    /// no forward, no checker): Claude Code asks for every checked call.
+    Unreachable,
+    /// The switch of the profile is off.
+    Off,
+}
+
+/// The checking hook of the host of an SSH profile, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostChecking {
+    pub profile: String,
+    pub state: CheckState,
+    /// Why it does not reach Mimir, for `Unreachable`: the problem of the
+    /// forward, or `None` where the host has no checker or is not
+    /// connected (see `connected`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<HostHooksProblem>,
+    pub connected: bool,
+    /// The checker the host has, once Mimir asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checker: Option<HookSenderKind>,
+}
+
+/// What the checking hook decided for the agent of one pane in this run:
+/// how often it denied and asked, the rule of the last denial, and the rule
+/// of the question Claude Code asks its user because of it right now, if it
+/// does. Fixed words and numbers; never what the call said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneChecks {
+    pub pane: PaneId,
+    pub denied: u32,
+    pub asked: u32,
+    /// The rule of the last denial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The rule of the question that stands now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1137,6 +1197,11 @@ pub enum Request {
         /// The `token` of the plan.
         plan: String,
     },
+    /// How the checking hook stands on the hosts of the SSH profiles this
+    /// run has reached, and what it decided for the agents of the panes:
+    /// `Response::Checks`. A question of the window: no tool of the control
+    /// interface asks it ("Hooks prüfen (PreToolUse)").
+    ListChecks {},
 }
 
 /// Why a request was not carried out.
@@ -1348,6 +1413,13 @@ pub enum Response {
     HostHooksPlan {
         plan: Box<HostHooksPlan>,
     },
+    /// The answer to `Request::ListChecks`: the hosts in the order of the
+    /// ids of their profiles, the panes in the order of their ids, only
+    /// panes for which something was decided.
+    Checks {
+        hosts: Vec<HostChecking>,
+        panes: Vec<PaneChecks>,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1517,6 +1589,11 @@ pub struct PaneShown {
     /// overview show it: `on`, `no_events`, `off`, or `none` where they
     /// show none.
     pub host_tag: String,
+    /// What the sidebar says of the checking hook for the agent of the
+    /// pane, in fixed words: `denied <count> <rule>`, `asking <rule>`, or
+    /// `None` where it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

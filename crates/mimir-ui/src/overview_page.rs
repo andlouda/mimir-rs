@@ -67,7 +67,7 @@ use gpui::{
     actions, div, prelude::*, rgb, transparent_black, App, Context, Div, EventEmitter, FocusHandle,
     Focusable, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful, Window,
 };
-use mimir_proto::PaneId;
+use mimir_proto::{PaneChecks, PaneId};
 use rust_i18n::t;
 
 use crate::ai_page::as_data;
@@ -533,6 +533,17 @@ pub fn waits_text(manager: Manager) -> Option<String> {
     .words()
 }
 
+/// What an agent waits for, and what the checking hook decided for it, in
+/// one cell: "waits for a permission · Mimir asks · rm".
+pub fn waits_and_checks(manager: Manager, checks: Option<&PaneChecks>) -> Option<String> {
+    let checked = crate::tags::check_words(checks).map(|(words, _)| words);
+    match (waits_text(manager), checked) {
+        (Some(waits), Some(checked)) => Some(format!("{waits} · {checked}")),
+        (one, None) => one,
+        (None, other) => other,
+    }
+}
+
 /// Since when an agent does what it does: the tool call that runs and how
 /// long it runs, as the sidebar computes it.
 pub fn since_text(tool: Option<&ToolCall>) -> Option<String> {
@@ -580,6 +591,9 @@ pub struct OverviewPage {
     /// How the hooks of each SSH host of the panes stand, by the name of
     /// the host, in the order of the sidebar.
     host_hooks: Vec<(String, HooksTag)>,
+    /// What the checking hook decided for the agent of each pane: said in
+    /// the column "waits for" beside what the agent waits for.
+    checks: std::collections::HashMap<PaneId, PaneChecks>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -594,6 +608,7 @@ impl OverviewPage {
             cursor: None,
             switch_focus: cx.focus_handle(),
             host_hooks: Vec::new(),
+            checks: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
@@ -667,6 +682,19 @@ impl OverviewPage {
     /// What the page says above the table about the hooks of the hosts.
     pub fn host_hooks(&self) -> &[(String, HooksTag)] {
         &self.host_hooks
+    }
+
+    /// Tells the page what the checking hook decided for the agents of the
+    /// panes ("Hooks prüfen (PreToolUse)").
+    pub fn set_checks(
+        &mut self,
+        checks: std::collections::HashMap<PaneId, PaneChecks>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.checks != checks {
+            self.checks = checks;
+            cx.notify();
+        }
     }
 
     /// The hosts and their hooks as quiet tags in a row, above the names of
@@ -947,7 +975,7 @@ impl OverviewPage {
             .map(|(index, row)| {
                 let cells = columns(OverviewView::Agents)
                     .iter()
-                    .map(|column| agent_cell(&row, column.tag))
+                    .map(|column| agent_cell(&row, column.tag, self.checks.get(&row.pane)))
                     .collect();
                 let on_cursor = focused && cursor == Some(row.pane);
                 let cells = line(OverviewView::Agents, cells);
@@ -1098,7 +1126,7 @@ fn terminal_cell(row: &TerminalRow, tag: &'static str) -> Div {
 }
 
 /// A cell of a row of the view "Agents".
-fn agent_cell(row: &AgentLine, tag: &'static str) -> Div {
+fn agent_cell(row: &AgentLine, tag: &'static str, checks: Option<&PaneChecks>) -> Div {
     let number = row.pane.0;
     let cell = match tag {
         "number" => number_cell(row.number),
@@ -1136,7 +1164,7 @@ fn agent_cell(row: &AgentLine, tag: &'static str) -> Div {
                 );
             return page::cell(AGENT_STATE_WIDTH).child(state);
         }
-        "waits" => text_cell(WAITS_WIDTH, waits_text(row.manager)),
+        "waits" => text_cell(WAITS_WIDTH, waits_and_checks(row.manager, checks)),
         "project" => {
             let project = row.project.as_ref().map(|project| match project {
                 Project::Folder(name) => format!("{FOLDER_MARK} {}", as_data(name)),

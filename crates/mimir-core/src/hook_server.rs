@@ -46,14 +46,18 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::access::own_patterns_in;
 use crate::access_server::remove_socket;
 use crate::agent::Root;
+use crate::audit::CheckRecord;
 use crate::audit::{
     AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, HOOK, HOOK_CLIENT,
 };
 use crate::core::CoreLink;
+use crate::guard::{self, Call, CheckLine, CheckRate, Verdict};
 use crate::hooks;
 use crate::pane_mark::PaneMark;
+use crate::store::Store;
 
 /// Hooks served at once. A further one is closed at once: its agent goes
 /// on, and its line is lost.
@@ -201,11 +205,131 @@ impl Drop for HookListener {
 struct Shared {
     link: CoreLink,
     log: Arc<AuditLog>,
+    checker: Checker,
+}
+
+/// What judges the checks of the checking hook on one socket
+/// (`crate::guard`): the store with the user's own dangerous patterns and
+/// the count of checks of each pane in the current second.
+pub(crate) struct Checker {
+    store: Option<Arc<Store>>,
+    rate: std::sync::Mutex<CheckRate>,
+}
+
+impl Checker {
+    pub(crate) fn new(store: Option<Arc<Store>>) -> Self {
+        Self {
+            store,
+            rate: std::sync::Mutex::new(CheckRate::default()),
+        }
+    }
+
+    /// The verdict on a call for a pane (`None`: no pane proven), written
+    /// into the log of hooks with the profile of the SSH host it came from,
+    /// and told to the core for the window. The text of the call is
+    /// dropped here; the log and the core get fixed words only.
+    pub(crate) async fn check(
+        &self,
+        call: Call,
+        pane: Option<PaneId>,
+        profile: Option<&str>,
+        log: &Arc<AuditLog>,
+        link: &CoreLink,
+    ) -> Verdict {
+        let tool = call.tool;
+        let room = self
+            .rate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(pane, std::time::Instant::now());
+        let verdict = if room {
+            let own = match &self.store {
+                Some(store) => {
+                    let store = Arc::clone(store);
+                    tokio::task::spawn_blocking(move || {
+                        own_patterns_in(&store)
+                            .into_iter()
+                            .map(|own| own.words)
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default()
+                }
+                None => Vec::new(),
+            };
+            guard::verdict_within(call, own, guard::JUDGE_PATIENCE).await
+        } else {
+            Verdict::ask("rate")
+        };
+        record_check(log, tool, &verdict, pane, profile).await;
+        if let Some(pane) = pane {
+            link.checked(pane, verdict).await;
+        }
+        verdict
+    }
+}
+
+/// Writes the entry of one check into the log, away from the runtime.
+/// False if it could not be written; the verdict stands all the same: it
+/// only ever makes Claude Code stricter, or leaves it to its own rules.
+pub(crate) async fn record_check(
+    log: &Arc<AuditLog>,
+    tool: &'static str,
+    verdict: &Verdict,
+    pane: Option<PaneId>,
+    profile: Option<&str>,
+) -> bool {
+    let record = CheckRecord {
+        time: now_ms(),
+        pane: pane.map(|pane| pane.0),
+        profile: profile.map(str::to_owned),
+        checked: if tool.is_empty() { "unknown" } else { tool },
+        verdict: verdict.decision.word(),
+        rule: verdict.rule,
+    };
+    let log = Arc::clone(log);
+    matches!(
+        tokio::task::spawn_blocking(move || log.record_check(&record)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// The answer to a line that is a check, as it was read
+/// ([`guard::read_check_line`]): the verdict, after the pane was found by
+/// `find_pane` for the mark the line names. `None` for a line that is no
+/// check.
+pub(crate) async fn answer_check<F, P>(
+    line: &[u8],
+    find_pane: F,
+    checker: &Checker,
+    profile: Option<&str>,
+    log: &Arc<AuditLog>,
+    link: &CoreLink,
+) -> Option<Verdict>
+where
+    F: FnOnce(PaneMark) -> P,
+    P: std::future::Future<Output = Option<PaneId>>,
+{
+    match guard::read_check_line(line) {
+        CheckLine::NotACheck => None,
+        CheckLine::Unreadable(verdict) => {
+            record_check(log, "", &verdict, None, profile).await;
+            Some(verdict)
+        }
+        CheckLine::Check { mark, call } => {
+            let pane = match mark {
+                Some(mark) => find_pane(mark).await,
+                None => None,
+            };
+            Some(checker.check(call, pane, profile, log, link).await)
+        }
+    }
 }
 
 /// Serves the socket until the core stops (and drops this). The socket is
-/// removed when this ends.
-pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink) {
+/// removed when this ends. `store` holds the user's own dangerous patterns
+/// for the checking hook.
+pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option<Arc<Store>>) {
     let Some(listener) = hooks
         .listener
         .take()
@@ -217,6 +341,7 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink) {
     let shared = Arc::new(Shared {
         link,
         log: Arc::clone(&hooks.log),
+        checker: Checker::new(store),
     });
     let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
@@ -282,12 +407,44 @@ async fn connection(
             )
             .await;
         }
-        Line::Complete(line) => take(&line, sender, &shared).await,
+        Line::Complete(line) => {
+            // A check is answered with its verdict instead of the one byte.
+            let link = shared.link.clone();
+            let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };
+            let checked = answer_check(
+                &line,
+                find_pane,
+                &shared.checker,
+                None,
+                &shared.log,
+                &shared.link,
+            )
+            .await;
+            if let Some(verdict) = checked {
+                let answer = verdict.answer_line();
+                let _ = timeout(WRITE_PATIENCE, stream.write_all(answer.as_bytes())).await;
+                return;
+            }
+            take(&line, sender, &shared).await;
+        }
     }
     let _ = timeout(WRITE_PATIENCE, stream.write_all(ACK)).await;
 }
 
-/// Reads up to the first line break, and never more than a line may have.
+/// The pane of this machine a line with this mark from this sender is
+/// for, proven by the processes, as for an event.
+async fn proven_pane(sender: u32, mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+    let chain = tokio::task::spawn_blocking(move || hooks::ancestry(sender, hooks::parent_in_proc))
+        .await
+        .ok()
+        .flatten()?;
+    pane_of(&chain, mark, link).await
+}
+
+/// Reads up to the first line break, and never more than a line may have:
+/// a line of a check ([`guard::MAX_CHECK_LINE`]) at most; a line of an
+/// event is held to [`hooks::MAX_LINE`] when it is read
+/// ([`hooks::parse_line`]).
 pub(crate) async fn read_line(stream: &mut UnixStream) -> Line {
     let mut line = Vec::new();
     let mut buffer = [0_u8; 1024];
@@ -302,7 +459,7 @@ pub(crate) async fn read_line(stream: &mut UnixStream) -> Line {
         let end = part.iter().position(|byte| *byte == b'\n');
         let part = &part[..end.unwrap_or(part.len())];
         // The line break is one of the bytes a line may have.
-        if line.len() + part.len() >= hooks::MAX_LINE {
+        if line.len() + part.len() > guard::MAX_CHECK_LINE {
             return Line::Invalid;
         }
         line.extend_from_slice(part);

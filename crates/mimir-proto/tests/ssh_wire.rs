@@ -41,6 +41,7 @@ fn through_a_bastion() -> SshProfile {
         secret_source: Some("vault".into()),
         hooks: true,
         hooks_declined: true,
+        hooks_check: false,
     }
 }
 
@@ -148,6 +149,7 @@ fn a_new_profile_asks_the_agent_on_port_22_and_keeps_its_sessions_in_tmux() {
             secret_source: None,
             hooks: false,
             hooks_declined: false,
+            hooks_check: false,
         }
     );
 }

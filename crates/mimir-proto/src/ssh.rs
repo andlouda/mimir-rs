@@ -100,6 +100,12 @@ pub struct SshProfile {
     /// out of the message when it is off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hooks_declined: bool,
+    /// The hooks of this host also check ("Hooks prüfen auch"): the setup
+    /// writes the checking hook of `PreToolUse` and the rules of
+    /// `permissions.deny` as well. Needs `hooks`; off by default and left
+    /// out of the message when it is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks_check: bool,
 }
 
 impl Default for SshProfile {
@@ -124,6 +130,7 @@ impl Default for SshProfile {
             secret_source: None,
             hooks: false,
             hooks_declined: false,
+            hooks_check: false,
         }
     }
 }
