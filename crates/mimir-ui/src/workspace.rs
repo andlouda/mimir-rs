@@ -4978,7 +4978,12 @@ impl Workspace {
     }
 
     /// The page "SSH" asks to end a forward.
-    fn remove_forward_from_page(&mut self, profile: String, local_port: u16, cx: &mut Context<Self>) {
+    fn remove_forward_from_page(
+        &mut self,
+        profile: String,
+        local_port: u16,
+        cx: &mut Context<Self>,
+    ) {
         let response = self.client.send(Request::RemoveForward {
             profile,
             local_port,

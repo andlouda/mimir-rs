@@ -2322,6 +2322,8 @@ impl State {
                     allowed_by: None,
                     named: false,
                     outcome: AuditOutcome::Done,
+                    local_port: None,
+                    remote_port: None,
                 };
                 tokio::spawn(async move {
                     let deleted = tokio::task::spawn_blocking(move || {
@@ -2395,6 +2397,8 @@ impl State {
                     allowed_by: None,
                     named: false,
                     outcome: AuditOutcome::Done,
+                    local_port: None,
+                    remote_port: None,
                 };
                 if log.record(&entry).is_err() {
                     let _ = reply.send(error(

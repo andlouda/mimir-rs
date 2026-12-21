@@ -496,7 +496,10 @@ pub trait Host: Send + Sync + 'static {
     /// host reaches, over the connection that stands (`docs/SPEC.md`,
     /// "Port-Weiterleitung"). Never makes a connection for it: without one
     /// it is refused. The forward lives as long as that connection.
-    fn add_forward<'a>(&'a self, _forward: &'a PortForward) -> Answer<'a, Result<(), ForwardProblem>> {
+    fn add_forward<'a>(
+        &'a self,
+        _forward: &'a PortForward,
+    ) -> Answer<'a, Result<(), ForwardProblem>> {
         Box::pin(async { Err(ForwardProblem::NotSupported) })
     }
 

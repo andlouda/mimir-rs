@@ -3005,7 +3005,12 @@ const BAD_FORWARD_HOST: &str = "The host a forward leads to is a name or an IPv4
      letters, digits, - and dots, at most 253 characters; left out, it is localhost of the host.";
 
 /// A forward as the call asks for it, with the host it leads to filled in.
-pub fn forward_of(profile: &str, local_port: u16, remote_host: Option<&str>, remote_port: u16) -> PortForward {
+pub fn forward_of(
+    profile: &str,
+    local_port: u16,
+    remote_host: Option<&str>,
+    remote_port: u16,
+) -> PortForward {
     PortForward {
         profile: profile.to_owned(),
         local_port,

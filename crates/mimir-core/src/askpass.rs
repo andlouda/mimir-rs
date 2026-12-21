@@ -788,6 +788,8 @@ async fn record(log: &Arc<AuditLog>, login: Option<&Login>, refusal: Option<Refu
             Some(code) => AuditOutcome::Refused(code),
             None => AuditOutcome::Done,
         },
+        local_port: None,
+        remote_port: None,
     };
     let log = Arc::clone(log);
     matches!(
