@@ -755,3 +755,78 @@ async fn the_question_and_the_log_do_not_print_the_command() {
     assert!(!printed.contains("s3cr3t-token"), "{printed}");
     assert!(!format!("{:?}", entries(&setup)).contains("s3cr3t-token"));
 }
+
+/// A login that releases a stored secret goes through `connect_profile`
+/// (`docs/SPEC.md`, "Gespeichertes Passwort oder Passphrase", "KI-Clients"):
+/// the gate does not know whether the profile has one, so its question is
+/// the same either way. It is asked every time with "once" and "no" only;
+/// the developer mode with its switch SSH is the one rule that lets it pass
+/// unasked, as it was before the helper, and the log says so.
+#[tokio::test]
+async fn connect_profile_is_asked_every_time_and_only_the_developer_switch_ssh_skips_the_question()
+{
+    let setup = setup();
+    let connect = || Tool::ConnectProfile {
+        profile: PROFILE.to_owned(),
+        name: None,
+    };
+    answer_with(&setup, Verdict::Once);
+    for round in 1..=2 {
+        assert!(
+            matches!(call(&setup, connect()).await, ServerMessage::Opened { .. }),
+            "round {round}"
+        );
+        assert_eq!(asked(&setup), round);
+    }
+    // Only "once" and "no" were offered: nothing that would stay.
+    assert!(setup
+        .window
+        .offers
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|offer| *offer == Offer::Once));
+    // An answer the question did not offer lets nothing through.
+    answer_with(&setup, Verdict::Always);
+    assert_eq!(
+        code_of(&call(&setup, connect()).await),
+        RefusalCode::NotConfirmed
+    );
+    answer_with(&setup, Verdict::ForPane);
+    assert_eq!(
+        code_of(&call(&setup, connect()).await),
+        RefusalCode::NotConfirmed
+    );
+    // The developer mode without its switch SSH asks all the same.
+    answer_with(&setup, Verdict::Refuse);
+    setup.gate.set_developer(DeveloperMode {
+        on: true,
+        ssh: false,
+        off_at_start: false,
+    });
+    let before = asked(&setup);
+    assert_eq!(
+        code_of(&call(&setup, connect()).await),
+        RefusalCode::NotConfirmed
+    );
+    assert_eq!(asked(&setup), before + 1);
+    // With it, the call passes unasked, and the log names the reason.
+    setup.gate.set_developer(DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    let before = asked(&setup);
+    assert!(matches!(
+        call(&setup, connect()).await,
+        ServerMessage::Opened { .. }
+    ));
+    assert_eq!(asked(&setup), before);
+    let last = entries(&setup)
+        .into_iter()
+        .rev()
+        .find(|entry| entry.tool == "connect_profile")
+        .expect("logged");
+    assert_eq!(last.allowed_by.as_deref(), Some(DEVELOPER_SSH));
+    assert_eq!(last.profile.as_deref(), Some(PROFILE));
+}

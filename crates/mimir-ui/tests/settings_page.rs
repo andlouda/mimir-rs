@@ -816,6 +816,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::SshSockets,
         PlaceKind::ControlSocket,
         PlaceKind::HookSocket,
+        PlaceKind::AskpassSocket,
         PlaceKind::AuditLog,
         PlaceKind::HostSessions,
         PlaceKind::PaneNames,

@@ -396,15 +396,20 @@ pub fn mcp_command(program: &Path) -> String {
 fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
     let (mut rows, mut damaged) = rows_of(access.log.recent(count));
     // The events of hooks stand in a log of their own beside it
-    // (`mimir_core::hook_server::LOG_DIRECTORY`). It is there once a run
-    // took hooks; a log that was never made is no damage.
-    let hooks = access
-        .log
-        .directory()
-        .join(mimir_core::hook_server::LOG_DIRECTORY);
-    if hooks.is_dir() {
+    // (`mimir_core::hook_server::LOG_DIRECTORY`), and so do the stored
+    // secrets the password helper gave `ssh` or withheld
+    // (`mimir_core::askpass::LOG_DIRECTORY`). Each is there once a run
+    // wrote into it; a log that was never made is no damage.
+    for beside in [
+        mimir_core::hook_server::LOG_DIRECTORY,
+        mimir_core::askpass::LOG_DIRECTORY,
+    ] {
+        let other = access.log.directory().join(beside);
+        if !other.is_dir() {
+            continue;
+        }
         let (more, broken) =
-            rows_of(mimir_core::audit::AuditLog::open(&hooks).and_then(|log| log.recent(count)));
+            rows_of(mimir_core::audit::AuditLog::open(&other).and_then(|log| log.recent(count)));
         rows.extend(more);
         damaged += broken;
         // The newest last, and no more than one log would give.

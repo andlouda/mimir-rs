@@ -15521,3 +15521,76 @@ fn the_tag_of_a_server_is_painted_at_both_text_sizes(cx: &mut TestAppContext) {
         );
     }
 }
+
+// A login with a stored secret that waits for the vault (`docs/SPEC.md`,
+// "Gespeichertes Passwort oder Passphrase", "Tresor zu").
+
+#[gpui::test]
+fn a_login_that_waits_for_the_vault_is_said_in_the_window_until_it_waits_no_longer(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    assert_eq!(notice_of(&mut setup), None);
+
+    setup.event(Event::LoginWantsVault {
+        pane: PaneId(3),
+        waits: true,
+    });
+
+    // The window says which pane waits, on which host, and where the vault
+    // is opened; it is no failure, and nothing goes to a program.
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("pane 3"), "{said}");
+    assert!(
+        said.contains("10.0.0.5") || said.contains("Build box"),
+        "{said}"
+    );
+    assert!(said.contains("Vault"), "{said}");
+    let failure = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.notice_is_failure());
+    assert!(!failure);
+    // The page does not open by itself: the keyboard stays where it was.
+    let vault_open = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.vault_page().is_some());
+    assert!(!vault_open);
+    assert!(setup
+        .core
+        .take()
+        .iter()
+        .all(|request| !matches!(request, Request::Input { .. })));
+
+    // The login has what it waited for, or gave up: the line goes.
+    setup.event(Event::LoginWantsVault {
+        pane: PaneId(3),
+        waits: false,
+    });
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_word_about_the_vault_for_a_pane_that_is_not_there_changes_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::LoginWantsVault {
+        pane: PaneId(9),
+        waits: true,
+    });
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_waiting_login_whose_pane_is_closed_leaves_no_word_behind(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::LoginWantsVault {
+        pane: PaneId(3),
+        waits: true,
+    });
+    assert!(notice_of(&mut setup).is_some());
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    assert_eq!(notice_of(&mut setup), None);
+}

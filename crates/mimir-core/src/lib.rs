@@ -3,6 +3,7 @@
 pub mod access;
 pub mod access_server;
 mod agent;
+pub mod askpass;
 pub mod audit;
 pub mod claude_hooks;
 pub mod command;

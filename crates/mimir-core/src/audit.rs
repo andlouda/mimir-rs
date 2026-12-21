@@ -36,7 +36,12 @@
 //! tool is one of `HOOK_EVENTS`, they name at most the pane the event was
 //! taken for and, for a hook on an SSH host, the profile of that host, and
 //! have none of the other fields; no session, no tool of the agent and
-//! nothing it said. `code` stands behind a refusal and nowhere else, as
+//! nothing it said. Entries with the role `login` and the client `ssh` say
+//! that Mimir, as the password helper of `ssh`, gave a stored secret for the
+//! login of a profile in a pane or withheld it (`crate::askpass`): their
+//! tool is one of `LOGIN_EVENTS`, they name the profile and the pane (or
+//! neither, for a token nobody knows) and nothing else; never the secret and
+//! never what `ssh` asked. `code` stands behind a refusal and nowhere else, as
 //! `RefusalCode` is written on the wire.
 //!
 //! `address` is the one place where the text of a call stands, because the
@@ -169,6 +174,15 @@ pub const RECORD_ACTIONS: [&str; 4] = [
     "record_local_actions",
     "record_local_prompts",
 ];
+/// The role of an entry the core writes when Mimir, as the password helper
+/// of `ssh`, gave a stored secret for a login or withheld it
+/// (`crate::askpass`), the only client such an entry may name, and the only
+/// words it may have as its tool. Such an entry names the profile and the
+/// pane, or neither for a token nobody knows, and nothing else: never the
+/// secret, never the question of `ssh`.
+pub const LOGIN: &str = "login";
+pub const LOGIN_CLIENT: &str = "ssh";
+pub const LOGIN_EVENTS: [&str; 2] = ["login_secret_given", "login_secret_withheld"];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
@@ -768,8 +782,12 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let by_user = role == USER;
     // What a hook said has its own role and its own words too.
     let by_hook = role == HOOK;
-    let role_is_known = (ROLES.contains(&role) || by_user || by_hook) && is_word(role);
-    let tool_is_known = if by_user {
+    // And what the password helper did with a stored secret.
+    let by_login = role == LOGIN;
+    let role_is_known = (ROLES.contains(&role) || by_user || by_hook || by_login) && is_word(role);
+    let tool_is_known = if by_login {
+        LOGIN_EVENTS.contains(&tool)
+    } else if by_user {
         USER_ACTIONS.contains(&tool)
             || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
             || HOOK_ACTIONS.contains(&tool)
@@ -792,7 +810,16 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             && entry.size.is_none()
             && entry.address.is_none()
             && entry.allowed_by.is_none());
-    if !hook_is_plain || !named_fits(entry.named, role, tool) {
+    // An entry of a login names the profile and the pane, and nothing
+    // else either.
+    let login_is_plain = !by_login
+        || (entry.client == LOGIN_CLIENT
+            && entry.level.is_none()
+            && entry.key.is_none()
+            && entry.size.is_none()
+            && entry.address.is_none()
+            && entry.allowed_by.is_none());
+    if !hook_is_plain || !login_is_plain || !named_fits(entry.named, role, tool) {
         return None;
     }
     let level_is_known = entry.level.is_none_or(|level| (1..=4).contains(&level));

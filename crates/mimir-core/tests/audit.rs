@@ -2494,3 +2494,129 @@ fn only_the_tools_that_open_a_pane_may_say_that_they_named_it() {
     std::fs::write(&file, format!("{line}\n")).unwrap();
     assert_eq!(setup.log.recent(10).unwrap().damaged, 1);
 }
+
+// What the password helper of `ssh` did with a stored secret
+// (`docs/SPEC.md`, "Gespeichertes Passwort oder Passphrase"): the profile and
+// the pane, never the secret and never the question.
+
+/// A stored secret given to `ssh` for the login of a profile in pane 3.
+fn login_given(time: u64) -> AuditEntry {
+    AuditEntry {
+        time,
+        role: mimir_core::audit::LOGIN,
+        client: mimir_core::audit::LOGIN_CLIENT.to_owned(),
+        tool: "login_secret_given",
+        level: None,
+        pane: Some(3),
+        profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        key: None,
+        size: None,
+        outcome: AuditOutcome::Done,
+        address: None,
+        allowed_by: None,
+        named: false,
+    }
+}
+
+#[test]
+fn a_stored_secret_given_or_withheld_is_a_line_with_the_profile_and_the_pane() {
+    let setup = setup();
+
+    setup.log.record(&login_given(START)).unwrap();
+    let withheld = AuditEntry {
+        tool: "login_secret_withheld",
+        outcome: AuditOutcome::Refused(RefusalCode::Barred),
+        ..login_given(START + 1)
+    };
+    setup.log.record(&withheld).unwrap();
+    // A token nobody knows names no profile.
+    let unknown = AuditEntry {
+        profile: None,
+        pane: None,
+        outcome: AuditOutcome::Refused(RefusalCode::Protocol),
+        ..withheld.clone()
+    };
+    setup.log.record(&unknown).unwrap();
+
+    assert_eq!(
+        text(&setup.root.join(CURRENT)),
+        format!(
+            "{{\"time\":{START},\"role\":\"login\",\"client\":\"ssh\",\"tool\":\"login_secret_given\",\"pane\":3,\"profile\":\"0123456789abcdef0123456789abcdef\",\"outcome\":\"done\"}}\n\
+             {{\"time\":{},\"role\":\"login\",\"client\":\"ssh\",\"tool\":\"login_secret_withheld\",\"pane\":3,\"profile\":\"0123456789abcdef0123456789abcdef\",\"outcome\":\"refused\",\"code\":\"barred\"}}\n\
+             {{\"time\":{},\"role\":\"login\",\"client\":\"ssh\",\"tool\":\"login_secret_withheld\",\"outcome\":\"refused\",\"code\":\"protocol\"}}\n",
+            START + 1,
+            START + 1,
+        )
+    );
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(read.damaged, 0);
+    assert_eq!(read.entries.len(), 3);
+    assert_eq!(read.entries[0].role, "login");
+    assert_eq!(read.entries[0].tool, "login_secret_given");
+}
+
+#[test]
+fn an_entry_of_a_login_has_its_own_words_and_nothing_beside_them() {
+    let setup = setup();
+    // Only its two words, only under its own role and client.
+    for wrong in [
+        AuditEntry {
+            tool: "read_pane",
+            ..login_given(START)
+        },
+        AuditEntry {
+            tool: "hook_stop",
+            ..login_given(START)
+        },
+        AuditEntry {
+            client: "claude-code".to_owned(),
+            ..login_given(START)
+        },
+        AuditEntry {
+            role: "mcp",
+            ..login_given(START)
+        },
+        AuditEntry {
+            role: HOOK,
+            client: HOOK_CLIENT.to_owned(),
+            ..login_given(START)
+        },
+        // Nothing of a call of a client beside it.
+        AuditEntry {
+            level: Some(4),
+            ..login_given(START)
+        },
+        AuditEntry {
+            address: Some("https://example.org/".to_owned()),
+            ..login_given(START)
+        },
+        AuditEntry {
+            allowed_by: Some("developer_ssh".to_owned()),
+            ..login_given(START)
+        },
+        AuditEntry {
+            key: Some("escape"),
+            ..login_given(START)
+        },
+        AuditEntry {
+            named: true,
+            ..login_given(START)
+        },
+        // A profile is an id and nothing else.
+        AuditEntry {
+            profile: Some("dev@build.example's password: ".to_owned()),
+            ..login_given(START)
+        },
+    ] {
+        assert!(setup.log.record(&wrong).is_err(), "{wrong:?}");
+    }
+    // A client cannot write the words of a login either.
+    for tool in mimir_core::audit::LOGIN_EVENTS {
+        let by_client = AuditEntry {
+            tool,
+            ..done(START)
+        };
+        assert!(setup.log.record(&by_client).is_err(), "{tool}");
+    }
+    assert!(setup.log.recent(10).unwrap().entries.is_empty());
+}

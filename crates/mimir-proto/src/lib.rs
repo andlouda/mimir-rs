@@ -1725,6 +1725,16 @@ pub enum Event {
     /// every time, so a request that asks the key twice says it twice. It
     /// carries nothing: not the PIN, not the key, not the request.
     KeyWaits {},
+    /// The login in a pane on a host would use a secret of its profile from
+    /// the vault, and the vault is locked (`waits`), or that login waits no
+    /// longer: it has the secret now, or it gave up and its question stands
+    /// in the pane. The window says so; the vault is opened on its page as
+    /// always. It carries the pane and nothing else: no profile, no host,
+    /// no question of `ssh`, nothing of the secret.
+    LoginWantsVault {
+        pane: PaneId,
+        waits: bool,
+    },
 }
 
 /// A request to the window instead of the core. Only the test interface of

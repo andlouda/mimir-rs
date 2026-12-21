@@ -201,6 +201,8 @@ pub enum PlaceKind {
     ControlSocket,
     /// The socket the hooks of agents in the panes send to.
     HookSocket,
+    /// The socket `ssh` asks through Mimir as its password helper.
+    AskpassSocket,
     /// The log of what AI clients did.
     AuditLog,
     /// The sessions on SSH hosts that the next start opens again, one
@@ -238,6 +240,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::SshSockets => "settings.place_ssh",
         PlaceKind::ControlSocket => "settings.place_control",
         PlaceKind::HookSocket => "settings.place_hook",
+        PlaceKind::AskpassSocket => "settings.place_askpass",
         PlaceKind::AuditLog => "settings.place_audit",
         PlaceKind::HostSessions => "settings.place_host_sessions",
         PlaceKind::PaneNames => "settings.place_pane_names",

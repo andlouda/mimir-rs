@@ -16,6 +16,7 @@ use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
+use crate::askpass::{AskpassListener, AskpassServer, Ticket};
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
 use crate::guard::{Call, Decision, Verdict};
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
@@ -113,6 +114,11 @@ pub struct CoreOptions {
     /// der Agenten", [`crate::record`]), beside the data and never in it.
     /// Without it nothing is recorded, and the window is told so.
     pub record: Option<PathBuf>,
+    /// The socket of Mimir as the password helper of `ssh`
+    /// ([`crate::askpass`]), bound already. With it and a vault, a profile
+    /// whose password or passphrase is in the vault logs in with it. Without
+    /// it `ssh` asks in the pane, as for every other profile.
+    pub askpass: Option<AskpassListener>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -136,6 +142,7 @@ impl fmt::Debug for CoreOptions {
             .field("hardware_key", &self.hardware_key.is_some())
             .field("hooks", &self.hooks.as_ref().map(HookListener::path))
             .field("record", &self.record)
+            .field("askpass", &self.askpass.as_ref().map(AskpassListener::path))
             .finish()
     }
 }
@@ -183,6 +190,7 @@ impl Default for CoreOptions {
             hardware_key: None,
             hooks: None,
             record: None,
+            askpass: None,
         }
     }
 }
@@ -521,6 +529,19 @@ impl Core {
         });
         // Above every number an earlier run on this device gave.
         let numbers = PaneNumbers::open(options.data.as_deref());
+        let vault = options
+            .vault
+            .as_deref()
+            .map(|directory| Arc::new(Vault::open(directory)));
+        // Mimir as the password helper of `ssh`, with the secrets of this
+        // vault; the window hears when a login waits for it to be opened.
+        let askpass = options.askpass.take().map(|listener| {
+            Arc::new(crate::askpass::start(
+                listener,
+                vault.clone(),
+                events.clone(),
+            ))
+        });
         let state = State {
             key,
             back: envelopes.downgrade(),
@@ -531,10 +552,8 @@ impl Core {
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
-            vault: options
-                .vault
-                .as_deref()
-                .map(|directory| Arc::new(Vault::open(directory))),
+            vault,
+            askpass,
             options,
             host,
             events,
@@ -674,6 +693,9 @@ struct State {
     go_profiles: Option<PathBuf>,
     /// The vault of secrets, if the core has a place for one.
     vault: Option<Arc<Vault>>,
+    /// Mimir as the password helper of `ssh`, if the core serves its
+    /// socket. It ends with the core.
+    askpass: Option<Arc<AskpassServer>>,
     /// The hardware key of this run behind its one guard, if the run can
     /// talk to one. Whoever holds the lock is at the key, for as long as
     /// the key takes: never the core's own task.
@@ -2711,6 +2733,27 @@ impl State {
         });
     }
 
+    /// What the login to the host of this profile needs for the password
+    /// helper: only with the helper's socket and a vault, and only for a
+    /// profile that names no other source of secrets than the vault. A
+    /// source that is not there yet gets no stand-in: `ssh` asks in the
+    /// pane.
+    fn login_plan(&self, host: &SshHost) -> Option<LoginPlan> {
+        let server = self.askpass.clone()?;
+        let vault = self.vault.clone()?;
+        let (profile, _) = self.ssh_hosts.get(host.profile_id())?;
+        let local = profile
+            .secret_source
+            .as_deref()
+            .is_none_or(|source| source == SecretSource::name(&*vault));
+        local.then(|| LoginPlan {
+            server,
+            vault,
+            profile: profile.id.clone(),
+            home: self.options.home.clone(),
+        })
+    }
+
     /// Opens a pane with a shell on the host of a profile. The first pane
     /// of a host logs in in its own terminal; the later ones share its
     /// connection.
@@ -2835,6 +2878,7 @@ impl State {
                 pane,
                 back: self.back.clone(),
                 mark,
+                login: self.login_plan(&host),
                 own_settings: own_settings.clone(),
                 wants_session: true,
                 session,
@@ -2861,6 +2905,7 @@ impl State {
             pane,
             back: self.back.clone(),
             mark,
+            login: self.login_plan(&host),
             own_settings,
             wants_session: false,
             session: String::new(),
@@ -3171,17 +3216,8 @@ async fn fail(pane: &mpsc::Sender<PtyEvent>, failure: &HostError) {
 /// The name under which a secret of a profile is kept. `None` if this
 /// cannot be the id of a profile.
 fn secret_of(profile: &str, slot: SecretSlot) -> Option<SecretId> {
-    let slot = match slot {
-        SecretSlot::Login => "login",
-        SecretSlot::Jump => "jump",
-    };
-    let hexadecimal = profile.len() == 32
-        && profile
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    hexadecimal
-        .then(|| SecretId::new(&format!("ssh/{profile}/{slot}")))
-        .flatten()
+    // The password helper finds it under the same name.
+    crate::askpass::secret_id(profile, slot)
 }
 
 /// What a typed secret becomes on its way into the vault.
@@ -3706,6 +3742,47 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
     }
 }
 
+/// What the login of a connection needs to get a stored secret of its
+/// profile through the password helper (`crate::askpass`).
+struct LoginPlan {
+    server: Arc<AskpassServer>,
+    vault: Arc<Vault>,
+    profile: String,
+    /// The home of the user: a key path of the profile that starts with
+    /// `~/` is below it.
+    home: Option<PathBuf>,
+}
+
+impl LoginPlan {
+    /// A ticket for the login of the connection of this place, if the vault
+    /// holds a secret of the profile (only its names are looked at; a
+    /// locked vault has them too) and `ssh` may be given one there.
+    async fn ticket(
+        &self,
+        host: &SshHost,
+        place: &crate::ssh::Place,
+        pane: PaneId,
+    ) -> Option<Ticket> {
+        let vault = Arc::clone(&self.vault);
+        let kept = tokio::task::spawn_blocking(move || vault.kept())
+            .await
+            .ok()?
+            .ok()?;
+        let has = |slot| secret_of(&self.profile, slot).is_some_and(|name| kept.contains(&name));
+        let (own, jump) = (has(SecretSlot::Login), has(SecretSlot::Jump));
+        if !own && !jump {
+            return None;
+        }
+        let hops = host
+            .login_hops(place, own, jump, self.home.as_deref())
+            .await;
+        if hops.is_empty() {
+            return None;
+        }
+        self.server.issue(&self.profile, pane, hops)
+    }
+}
+
 /// What the steps of a pane on a host need to know.
 struct Plan {
     /// The pane the steps are for.
@@ -3717,6 +3794,9 @@ struct Plan {
     /// session; with the hooks of the host forwarded, for a new session
     /// too.
     mark: Option<PaneMark>,
+    /// What the login of the connection needs to get a stored secret of the
+    /// profile through the password helper, if the core serves one.
+    login: Option<LoginPlan>,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
     own_settings: Option<PathBuf>,
@@ -3749,7 +3829,12 @@ async fn on_disk(work: impl FnOnce() + Send + 'static) {
 /// its program ended, or its pane was closed. A session that was lost, or
 /// left because the core stops, stays remembered: the next run takes it
 /// up.
-async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEvent>, plan: Plan) {
+async fn run_stages(
+    host: Arc<SshHost>,
+    stages: Stages,
+    pane: mpsc::Sender<PtyEvent>,
+    mut plan: Plan,
+) {
     // One pane at a time is on its way to a host.
     let turn = host.turn().await;
     // The pane's place on one of the shared connections of the host, kept
@@ -3758,9 +3843,19 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         Ok(place) => place,
         Err(failure) => return fail(&pane, &failure).await,
     };
+    let login = plan.login.take();
     // A connection that stands is used as it is, without a word.
     if !host.stands(&place).await {
-        let connecting = match host.connect_for(&place, stages.size()).await {
+        // A token for the password helper, if the vault holds a secret of
+        // the profile: good for this step alone, and gone with it.
+        let ticket = match &login {
+            Some(login) => login.ticket(&host, &place, plan.pane).await,
+            None => None,
+        };
+        let connecting = match host
+            .connect_with_ticket(&place, stages.size(), ticket.as_ref())
+            .await
+        {
             Ok(connecting) => connecting,
             Err(failure) => return fail(&pane, &failure).await,
         };
@@ -3790,6 +3885,7 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         pane: pane_id,
         back,
         mark,
+        login: _,
         own_settings,
         wants_session,
         session,

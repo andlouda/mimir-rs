@@ -1,0 +1,1010 @@
+//! Mimir as the password helper of `ssh` (`docs/SPEC.md`, "Gespeichertes
+//! Passwort oder Passphrase"): a profile with a password or a passphrase in
+//! the vault logs in with the system's `ssh`, and `ssh` gets the secret from
+//! Mimir instead of from the user.
+//!
+//! # The way of a secret
+//!
+//! 1. The core starts the `ssh` that makes the shared connection of a host
+//!    with `SSH_ASKPASS` set to the program `mimir`, `SSH_ASKPASS_REQUIRE`
+//!    set to `force`, and the path of this socket and a one-time token in
+//!    its environment ([`Ticket::environment`]); nowhere else, never on a
+//!    command line. The token is good for this one step and is gone when it
+//!    ends ([`Ticket`] is dropped).
+//! 2. `ssh` starts `mimir` with its question as the one argument. `mimir`
+//!    sees the token in its environment and is the helper and nothing else
+//!    ([`helper_if_asked`]): it sends token and question to the socket
+//!    ([`ask_core`]).
+//! 3. The core answers only a process of this user that descends from the
+//!    `ssh` the token was given to, and only a question it recognises as the
+//!    one `ssh` itself asks for the password or the passphrase of this
+//!    profile and its host ([`recognise`]). Each secret is given once per
+//!    token. A locked vault is said to the window (`Event::LoginWantsVault`)
+//!    and waited for; nothing else is tried. Every secret given or withheld
+//!    is in the audit log first ([`LOG_DIRECTORY`]), with the profile and the
+//!    pane, never with the secret or the question.
+//! 4. Whatever the core does not answer, the helper asks in the pane, as
+//!    `ssh` would have: the question of a host key, a PIN, a question it
+//!    does not know, the second question after a wrong secret. It never
+//!    answers such a question itself.
+//!
+//! The secret is only ever in memory that is wiped when it is let go:
+//! between the vault and the socket here, and between the socket and the
+//! standard output of the helper. The helper allows no core dump and no
+//! reading of its memory by other processes of the user.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use mimir_proto::control::RefusalCode;
+use mimir_proto::{Event, PaneId, SecretSlot};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::OwnedReadHalf;
+use tokio::net::UnixListener;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
+use zeroize::Zeroizing;
+
+use crate::access_server::remove_socket;
+use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_CLIENT};
+use crate::hook_server::{now_ms, HookError, ACCEPT_PAUSE};
+use crate::secrets::{SecretError, SecretId, SecretSource, Vault, VaultState};
+
+/// The variable with the path of the socket, in the environment of `ssh`.
+pub const SOCKET_VARIABLE: &str = "MIMIR_ASKPASS_SOCKET";
+/// The variable with the one-time token, in the environment of `ssh`. With
+/// it in its environment the program `mimir` is the helper.
+pub const TOKEN_VARIABLE: &str = "MIMIR_ASKPASS_TOKEN";
+/// The directory below the audit directory with the log of the logins.
+pub const LOG_DIRECTORY: &str = "logins";
+/// How long a login waits for the user to open a locked vault.
+pub const UNLOCK_PATIENCE: Duration = Duration::from_secs(120);
+/// The most bytes of a secret `ssh` takes whole from its helper: it reads
+/// 1023 and cuts at the first line break.
+pub const MAX_SECRET_BYTES: usize = 1023;
+/// How many hexadecimal digits a token has: 256 bits.
+pub const TOKEN_LENGTH: usize = 64;
+/// The longest path of a key `ssh` writes whole into its question
+/// (`%.100s`).
+const MAX_KEY_IN_QUESTION: usize = 100;
+/// The longest line of a helper: a token and a question of `ssh` as JSON.
+const MAX_LINE: usize = 16 << 10;
+/// Helpers served at once. A further one is closed at once: its question
+/// goes to the pane.
+const MAX_CONNECTIONS: usize = 8;
+/// How long a helper may take for its line.
+const READ_PATIENCE: Duration = Duration::from_secs(2);
+/// How long a helper may take to take its answer.
+const WRITE_PATIENCE: Duration = Duration::from_secs(2);
+/// How often a login that waits for the vault looks whether it is open.
+const VAULT_LOOK: Duration = Duration::from_millis(100);
+/// How long the helper waits for the core: longer than any login waits for
+/// the vault.
+const HELPER_PATIENCE: Duration = Duration::from_secs(150);
+/// What the core answers: the secret follows, or the question goes to the
+/// pane.
+const GIVE: u8 = b'S';
+const PANE: &[u8] = b"P\n";
+
+/// Where the socket of the running Mimir is:
+/// `$XDG_RUNTIME_DIR/mimir-rs/askpass.sock`, beside the control socket.
+/// `None` without an absolute `XDG_RUNTIME_DIR`.
+pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let runtime = variable("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())?;
+    Some(runtime.join("mimir-rs").join("askpass.sock"))
+}
+
+/// The name under which the vault keeps a secret of a profile:
+/// `ssh/<profile>/login` or `ssh/<profile>/jump`. `None` if this cannot be
+/// the id of a profile (32 characters of 0-9 and a-f).
+pub fn secret_id(profile: &str, slot: SecretSlot) -> Option<SecretId> {
+    let slot = match slot {
+        SecretSlot::Login => "login",
+        SecretSlot::Jump => "jump",
+    };
+    crate::audit::is_profile_id(profile)
+        .then(|| SecretId::new(&format!("ssh/{profile}/{slot}")))
+        .flatten()
+}
+
+// Which question gets the secret.
+
+/// One `ssh` of a login that may get a secret: the one to the host of the
+/// profile, or the one to its jump host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hop {
+    /// Which secret of the profile is this hop's.
+    pub slot: SecretSlot,
+    /// The user `ssh` logs in as, exactly.
+    pub user: String,
+    /// The names `ssh` may write for the host in its question, in any case
+    /// of letters.
+    pub hosts: Vec<String>,
+    /// What `ssh` asks for.
+    pub asks: Asks,
+}
+
+/// What the secret of a hop is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asks {
+    /// The password of the user on the host.
+    Password,
+    /// The passphrase of this key file, by its path as `ssh` writes it.
+    Passphrase { key: String },
+}
+
+/// Which hop a question is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recognised {
+    /// The question `ssh` asks for the secret of this hop.
+    Hop(usize),
+    /// None of them: the question is the user's.
+    Nothing,
+    /// More than one: nobody can tell which `ssh` asks.
+    Several,
+}
+
+/// Which hop asks this question, compared with what `ssh` itself writes,
+/// to the byte:
+///
+/// - a password: `<user>@<host>'s password: `, or, over
+///   keyboard-interactive, `(<user>@<host>) Password: ` (since OpenSSH 8.4
+///   `ssh` puts user and host before every question of a server, so a
+///   server cannot send one that reads as the question of `ssh`);
+/// - a passphrase: `Enter passphrase for key '<path>': `, for a path of at
+///   most 100 bytes without `%` or `$`, which `ssh` writes as it is.
+///
+/// The host is compared without regard to the case of its letters, the user
+/// exactly. Anything else is no question for a secret.
+pub fn recognise(asked: &str, hops: &[Hop]) -> Recognised {
+    let mut fitting = hops
+        .iter()
+        .enumerate()
+        .filter(|(_, hop)| fits(asked, hop))
+        .map(|(index, _)| index);
+    match (fitting.next(), fitting.next()) {
+        (None, _) => Recognised::Nothing,
+        (Some(index), None) => Recognised::Hop(index),
+        (Some(_), Some(_)) => Recognised::Several,
+    }
+}
+
+fn fits(asked: &str, hop: &Hop) -> bool {
+    match &hop.asks {
+        Asks::Password => password_fits(asked, hop),
+        Asks::Passphrase { key } => {
+            passphrase_question(key).is_some_and(|question| question == asked)
+        }
+    }
+}
+
+fn password_fits(asked: &str, hop: &Hop) -> bool {
+    let named = match asked.strip_suffix("'s password: ") {
+        Some(named) => named,
+        None => match asked
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(") Password: "))
+        {
+            Some(named) => named,
+            None => return false,
+        },
+    };
+    if hop.user.is_empty() {
+        return false;
+    }
+    let Some(host) = named
+        .strip_prefix(hop.user.as_str())
+        .and_then(|rest| rest.strip_prefix('@'))
+    else {
+        return false;
+    };
+    let plain = !host.is_empty()
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:%-".contains(&byte));
+    plain
+        && hop
+            .hosts
+            .iter()
+            .any(|known| !known.is_empty() && known.eq_ignore_ascii_case(host))
+}
+
+/// The question `ssh` asks for the passphrase of this key, if it writes the
+/// path as it is.
+fn passphrase_question(key: &str) -> Option<String> {
+    let as_it_is = !key.is_empty()
+        && key.len() <= MAX_KEY_IN_QUESTION
+        && !key.contains(['%', '$'])
+        && !key.chars().any(char::is_control);
+    as_it_is.then(|| format!("Enter passphrase for key '{key}': "))
+}
+
+// The logins that wait for a secret.
+
+/// The logins under way, by their token.
+#[derive(Default)]
+struct Logins(Mutex<HashMap<String, Arc<Login>>>);
+
+impl Logins {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Login>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn find(&self, token: &str) -> Option<Arc<Login>> {
+        self.lock().get(token).cloned()
+    }
+}
+
+/// One login: one `ssh` that makes a connection, with its jump host.
+struct Login {
+    profile: String,
+    pane: PaneId,
+    hops: Vec<Hop>,
+    /// The `ssh` the token was given to. Only what descends from it is
+    /// answered.
+    ssh: OnceLock<u32>,
+    /// Which hops had their one try.
+    tried: Mutex<Vec<bool>>,
+    /// The step of `ssh` is over: whoever still waits gives up.
+    over: AtomicBool,
+}
+
+impl Login {
+    /// Takes the one try of this hop: false if it was taken before.
+    fn take_try(&self, hop: usize) -> bool {
+        let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        match tried.get_mut(hop) {
+            Some(taken) if !*taken => {
+                *taken = true;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The token of one login, for the environment of its `ssh`. The login is
+/// over when this is dropped: the token is good for nothing after.
+pub struct Ticket {
+    token: String,
+    login: Arc<Login>,
+    logins: Arc<Logins>,
+    socket: PathBuf,
+    program: PathBuf,
+}
+
+impl Ticket {
+    /// The token: 64 hexadecimal digits.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Names the `ssh` the token is given to, once it runs. Only a process
+    /// that descends from it is answered; before it is named, none.
+    pub fn bind(&self, ssh: u32) {
+        let _ = self.login.ssh.set(ssh);
+    }
+
+    /// What goes into the environment of `ssh`: the program `mimir` as its
+    /// helper for every question, the socket, the token. Nothing of the
+    /// secret.
+    pub fn environment(&self) -> Vec<(&'static str, OsString)> {
+        vec![
+            ("SSH_ASKPASS", self.program.clone().into_os_string()),
+            ("SSH_ASKPASS_REQUIRE", OsString::from("force")),
+            (SOCKET_VARIABLE, self.socket.clone().into_os_string()),
+            (TOKEN_VARIABLE, OsString::from(&self.token)),
+        ]
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.login.over.store(true, Ordering::SeqCst);
+        self.logins.lock().remove(&self.token);
+    }
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Ticket(..)")
+    }
+}
+
+/// A new token from the random source of the system.
+fn new_token() -> Option<String> {
+    let first = crate::store::Store::new_id().ok()?;
+    let second = crate::store::Store::new_id().ok()?;
+    let token = first + &second;
+    (token.len() == TOKEN_LENGTH).then_some(token)
+}
+
+fn is_token(text: &str) -> bool {
+    text.len() == TOKEN_LENGTH
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+// The socket.
+
+/// The socket of the helper, bound and not yet served, with the log of the
+/// logins. Dropping it removes the socket.
+pub struct AskpassListener {
+    path: PathBuf,
+    /// Device and inode of the socket made here. Only that one is removed.
+    socket: (u64, u64),
+    listener: Option<std::os::unix::net::UnixListener>,
+    log: Arc<AuditLog>,
+    program: PathBuf,
+    patience: Duration,
+}
+
+impl std::fmt::Debug for AskpassListener {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AskpassListener")
+            .field("path", &self.path)
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AskpassListener {
+    /// Binds `path` for the helper `program` (the absolute path of the
+    /// program `mimir`) and opens the log of the logins in
+    /// [`LOG_DIRECTORY`] below `audit_directory`.
+    ///
+    /// Only the user who runs the program can connect: the directory of the
+    /// socket must be this user's and closed to everyone else, and the
+    /// socket is made for its owner alone. What is at `path` already is
+    /// never removed or replaced.
+    pub fn bind(path: &Path, audit_directory: &Path, program: &Path) -> Result<Self, HookError> {
+        if !path.is_absolute() {
+            return Err(HookError::PathNotAbsolute(path.to_owned()));
+        }
+        if !program.is_absolute() {
+            return Err(HookError::PathNotAbsolute(program.to_owned()));
+        }
+        let io = |source| HookError::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let me = rustix::process::getuid().as_raw();
+        let directory = path
+            .parent()
+            .ok_or_else(|| HookError::PathNotAbsolute(path.to_owned()))?;
+        let around = std::fs::metadata(directory).map_err(io)?;
+        if !around.is_dir() || around.uid() != me || around.mode() & 0o077 != 0 {
+            return Err(HookError::DirectoryNotPrivate(directory.to_owned()));
+        }
+        if path.symlink_metadata().is_ok() {
+            return Err(HookError::PathExists(path.to_owned()));
+        }
+        // The log first: without it no secret is given.
+        let log = Arc::new(AuditLog::open(&audit_directory.join(LOG_DIRECTORY))?);
+        let listener = std::os::unix::net::UnixListener::bind(path).map_err(io)?;
+        let made = match std::fs::symlink_metadata(path) {
+            Ok(made) if made.file_type().is_socket() && made.uid() == me => made,
+            Ok(_) => return Err(HookError::PathExists(path.to_owned())),
+            Err(source) => return Err(io(source)),
+        };
+        let socket = (made.dev(), made.ino());
+        let closed = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .and_then(|()| listener.set_nonblocking(true));
+        if let Err(source) = closed {
+            remove_socket(path, socket);
+            return Err(io(source));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            socket,
+            listener: Some(listener),
+            log,
+            program: program.to_owned(),
+            patience: UNLOCK_PATIENCE,
+        })
+    }
+
+    /// Where the socket is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// How long a login waits for a locked vault to be opened; tests wait
+    /// less than [`UNLOCK_PATIENCE`].
+    pub fn with_patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
+        self
+    }
+}
+
+impl Drop for AskpassListener {
+    fn drop(&mut self) {
+        remove_socket(&self.path, self.socket);
+    }
+}
+
+/// The socket served, and the logins it answers. Dropping it ends the
+/// serving and removes the socket.
+pub struct AskpassServer {
+    logins: Arc<Logins>,
+    socket: PathBuf,
+    program: PathBuf,
+    task: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for AskpassServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AskpassServer")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for AskpassServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl AskpassServer {
+    /// A token for one login of `profile` in `pane`, with the hops that may
+    /// get a secret. `None` without the random source of the system.
+    pub fn issue(&self, profile: &str, pane: PaneId, hops: Vec<Hop>) -> Option<Ticket> {
+        let token = new_token()?;
+        let login = Arc::new(Login {
+            profile: profile.to_owned(),
+            pane,
+            tried: Mutex::new(vec![false; hops.len()]),
+            hops,
+            ssh: OnceLock::new(),
+            over: AtomicBool::new(false),
+        });
+        self.logins.lock().insert(token.clone(), Arc::clone(&login));
+        Some(Ticket {
+            token,
+            login,
+            logins: Arc::clone(&self.logins),
+            socket: self.socket.clone(),
+            program: self.program.clone(),
+        })
+    }
+}
+
+/// What the connections share.
+struct Shared {
+    logins: Arc<Logins>,
+    vault: Option<Arc<Vault>>,
+    events: mpsc::Sender<Event>,
+    log: Arc<AuditLog>,
+    patience: Duration,
+}
+
+/// Serves the socket on the current runtime, with the secrets of `vault`;
+/// the window hears through `events` when a login waits for the vault.
+pub fn start(
+    listener: AskpassListener,
+    vault: Option<Arc<Vault>>,
+    events: mpsc::Sender<Event>,
+) -> AskpassServer {
+    let logins = Arc::new(Logins::default());
+    let shared = Arc::new(Shared {
+        logins: Arc::clone(&logins),
+        vault,
+        events,
+        log: Arc::clone(&listener.log),
+        patience: listener.patience,
+    });
+    let (socket, program) = (listener.path.clone(), listener.program.clone());
+    let task = tokio::spawn(serve(listener, shared));
+    AskpassServer {
+        logins,
+        socket,
+        program,
+        task,
+    }
+}
+
+async fn serve(mut bound: AskpassListener, shared: Arc<Shared>) {
+    // `bound` stays here: the socket is removed when this ends.
+    let Some(listener) = bound
+        .listener
+        .take()
+        .and_then(|listener| UnixListener::from_std(listener).ok())
+    else {
+        return;
+    };
+    let me = rustix::process::getuid().as_raw();
+    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else {
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
+                // Only this user, and only a process the system names: who
+                // it descends from is asked by its number.
+                let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
+                let Some(sender) = peer
+                    .and_then(|peer| peer.pid())
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0)
+                else {
+                    continue;
+                };
+                if let Ok(slot) = Arc::clone(&free).try_acquire_owned() {
+                    connections.spawn(connection(stream, sender, Arc::clone(&shared), slot));
+                }
+            }
+        }
+    }
+}
+
+/// The line of a helper.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskLine<'a> {
+    token: std::borrow::Cow<'a, str>,
+    prompt: std::borrow::Cow<'a, str>,
+}
+
+/// One helper, from its line to its answer.
+async fn connection(
+    stream: tokio::net::UnixStream,
+    sender: u32,
+    shared: Arc<Shared>,
+    _slot: OwnedSemaphorePermit,
+) {
+    let (mut reader, mut writer) = stream.into_split();
+    let line = timeout(READ_PATIENCE, read_line(&mut reader))
+        .await
+        .ok()
+        .flatten();
+    let answer = match line {
+        Some(line) => match serde_json::from_slice::<AskLine<'_>>(&line) {
+            Ok(asked) => decide(&asked.token, &asked.prompt, sender, &shared, &mut reader).await,
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let bytes: Zeroizing<Vec<u8>> = match answer {
+        Some(secret) => {
+            let mut bytes = Zeroizing::new(Vec::with_capacity(secret.len() + 2));
+            bytes.push(GIVE);
+            bytes.extend_from_slice(&secret);
+            bytes.push(b'\n');
+            bytes
+        }
+        None => Zeroizing::new(PANE.to_vec()),
+    };
+    let _ = timeout(WRITE_PATIENCE, writer.write_all(&bytes)).await;
+    let _ = timeout(WRITE_PATIENCE, writer.shutdown()).await;
+}
+
+/// Reads up to the first line break, at most [`MAX_LINE`] bytes.
+async fn read_line(reader: &mut OwnedReadHalf) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    loop {
+        let read = reader.read(&mut buffer).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        let part = &buffer[..read];
+        let end = part.iter().position(|byte| *byte == b'\n');
+        let part = &part[..end.unwrap_or(part.len())];
+        if line.len() + part.len() > MAX_LINE {
+            return None;
+        }
+        line.extend_from_slice(part);
+        if end.is_some() {
+            return Some(line);
+        }
+    }
+}
+
+/// The secret for this question, or `None`: then it goes to the pane.
+async fn decide(
+    token: &str,
+    asked: &str,
+    sender: u32,
+    shared: &Shared,
+    reader: &mut OwnedReadHalf,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let login = if is_token(token) {
+        shared.logins.find(token)
+    } else {
+        None
+    };
+    let Some(login) = login else {
+        record(&shared.log, None, Some(RefusalCode::Protocol)).await;
+        return None;
+    };
+    let withhold = |code| {
+        let log = Arc::clone(&shared.log);
+        let login = Arc::clone(&login);
+        async move {
+            record(&log, Some(&*login), Some(code)).await;
+            None::<Zeroizing<Vec<u8>>>
+        }
+    };
+    // Only the ssh the token was given to and what it started: a process
+    // that read the token elsewhere is not one of them.
+    let descends = match login.ssh.get().copied() {
+        Some(ssh) => tokio::task::spawn_blocking(move || {
+            crate::hooks::ancestry(sender, crate::hooks::parent_in_proc)
+                .is_some_and(|chain| chain.contains(&ssh))
+        })
+        .await
+        .unwrap_or(false),
+        None => false,
+    };
+    if !descends {
+        return withhold(RefusalCode::Protocol).await;
+    }
+    let hop = match recognise(asked, &login.hops) {
+        // The user's question: no secret is near it, and nothing to log.
+        Recognised::Nothing => return None,
+        Recognised::Several => return withhold(RefusalCode::Invalid).await,
+        Recognised::Hop(hop) => hop,
+    };
+    if !login.take_try(hop) {
+        return withhold(RefusalCode::Barred).await;
+    }
+    let Some(id) = secret_id(&login.profile, login.hops[hop].slot) else {
+        return withhold(RefusalCode::Invalid).await;
+    };
+    let secret = match fetch(shared, &login, id, reader).await {
+        Ok(secret) => secret,
+        Err(code) => return withhold(code).await,
+    };
+    let whole = !secret.is_empty()
+        && secret.len() <= MAX_SECRET_BYTES
+        && !secret.iter().any(|byte| matches!(byte, b'\n' | b'\r' | 0));
+    if !whole {
+        return withhold(RefusalCode::Invalid).await;
+    }
+    // In the log before it leaves, or it does not leave.
+    if !record(&shared.log, Some(&*login), None).await {
+        return None;
+    }
+    Some(secret)
+}
+
+/// The secret out of the vault. A locked vault is said to the window and
+/// waited for, until it is open, the login is over, the helper has gone or
+/// the patience is at its end.
+async fn fetch(
+    shared: &Shared,
+    login: &Login,
+    id: SecretId,
+    reader: &mut OwnedReadHalf,
+) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    let Some(vault) = shared.vault.clone() else {
+        return Err(RefusalCode::Busy);
+    };
+    match read_secret(&vault, &id).await {
+        Err(SecretError::Locked) => {}
+        other => return other.map_err(|_| RefusalCode::Busy),
+    }
+    let pane = login.pane;
+    let _ = shared
+        .events
+        .send(Event::LoginWantsVault { pane, waits: true })
+        .await;
+    let waited = wait_for_vault(shared, login, &vault, &id, reader).await;
+    let _ = shared
+        .events
+        .send(Event::LoginWantsVault { pane, waits: false })
+        .await;
+    waited
+}
+
+async fn wait_for_vault(
+    shared: &Shared,
+    login: &Login,
+    vault: &Arc<Vault>,
+    id: &SecretId,
+    reader: &mut OwnedReadHalf,
+) -> Result<Zeroizing<Vec<u8>>, RefusalCode> {
+    let until = Instant::now() + shared.patience;
+    let mut byte = [0_u8; 1];
+    loop {
+        tokio::select! {
+            // The helper sends nothing after its line: anything, or its
+            // end, means it has gone.
+            _ = reader.read(&mut byte) => return Err(RefusalCode::NotConfirmed),
+            () = tokio::time::sleep(VAULT_LOOK) => {}
+        }
+        if login.over.load(Ordering::SeqCst) {
+            return Err(RefusalCode::NotConfirmed);
+        }
+        if vault.state() == VaultState::Unlocked {
+            match read_secret(vault, id).await {
+                Err(SecretError::Locked) => {}
+                other => return other.map_err(|_| RefusalCode::Busy),
+            }
+        }
+        if Instant::now() >= until {
+            return Err(RefusalCode::NotConfirmed);
+        }
+    }
+}
+
+/// One secret, read away from the runtime. A secret that is not there is
+/// no secret.
+async fn read_secret(vault: &Arc<Vault>, id: &SecretId) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+    let (vault, id) = (Arc::clone(vault), id.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        vault
+            .get(&id)
+            .map(|secret| secret.map(|secret| Zeroizing::new(secret.expose().to_vec())))
+    })
+    .await
+    .map_err(|_| SecretError::Damaged)?;
+    read?.ok_or(SecretError::Damaged)
+}
+
+/// Writes the entry of a secret given (`refusal` is `None`) or withheld into
+/// the log of the logins, away from the runtime. False if it could not be
+/// written.
+async fn record(log: &Arc<AuditLog>, login: Option<&Login>, refusal: Option<RefusalCode>) -> bool {
+    let entry = AuditEntry {
+        time: now_ms(),
+        role: LOGIN,
+        client: LOGIN_CLIENT.to_owned(),
+        tool: if refusal.is_none() {
+            "login_secret_given"
+        } else {
+            "login_secret_withheld"
+        },
+        level: None,
+        pane: login.map(|login| login.pane.0),
+        profile: login.map(|login| login.profile.clone()),
+        key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        named: false,
+        outcome: match refusal {
+            Some(code) => AuditOutcome::Refused(code),
+            None => AuditOutcome::Done,
+        },
+    };
+    let log = Arc::clone(log);
+    matches!(
+        tokio::task::spawn_blocking(move || log.record(&entry)).await,
+        Ok(Ok(()))
+    )
+}
+
+// The helper.
+
+/// What the core answered a helper.
+pub enum Reply {
+    /// The secret, for `ssh`.
+    Secret(Zeroizing<Vec<u8>>),
+    /// Nothing: the question is asked in the pane.
+    Pane,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Secret(_) => formatter.write_str("Secret(..)"),
+            Self::Pane => formatter.write_str("Pane"),
+        }
+    }
+}
+
+/// Asks the core at `socket` for the answer to the question of `ssh`, with
+/// the token of the login, and waits at most `patience`. Anything but a
+/// whole answer of the core is [`Reply::Pane`].
+pub fn ask_core(socket: &Path, token: &str, asked: &str, patience: Duration) -> Reply {
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
+        return Reply::Pane;
+    };
+    let _ = stream.set_read_timeout(Some(patience));
+    let _ = stream.set_write_timeout(Some(WRITE_PATIENCE));
+    let line = AskLine {
+        token: token.into(),
+        prompt: asked.into(),
+    };
+    let Ok(mut line) = serde_json::to_vec(&line) else {
+        return Reply::Pane;
+    };
+    line.push(b'\n');
+    if stream.write_all(&line).is_err() {
+        return Reply::Pane;
+    }
+    let mut answer = Zeroizing::new(Vec::with_capacity(MAX_SECRET_BYTES + 2));
+    let mut buffer = Zeroizing::new([0_u8; 256]);
+    loop {
+        match stream.read(&mut buffer[..]) {
+            Ok(0) => break,
+            Ok(read) => {
+                if answer.len() + read > MAX_SECRET_BYTES + 2 {
+                    return Reply::Pane;
+                }
+                answer.extend_from_slice(&buffer[..read]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Reply::Pane,
+        }
+    }
+    match answer.split_first() {
+        Some((&GIVE, rest)) => match rest.split_last() {
+            Some((&b'\n', secret))
+                if !secret.is_empty()
+                    && !secret.iter().any(|byte| matches!(byte, b'\n' | b'\r' | 0)) =>
+            {
+                Reply::Secret(Zeroizing::new(secret.to_vec()))
+            }
+            _ => Reply::Pane,
+        },
+        _ => Reply::Pane,
+    }
+}
+
+/// If `ssh` started this process as its helper (the token is in its
+/// environment), does what the helper does and gives the code to end with;
+/// the process does nothing else. `None` for any other start.
+pub fn helper_if_asked() -> Option<u8> {
+    let token = std::env::var_os(TOKEN_VARIABLE)?;
+    Some(help(
+        &token,
+        std::env::var_os(SOCKET_VARIABLE),
+        std::env::args_os().nth(1).unwrap_or_default(),
+        std::env::var_os("SSH_ASKPASS_PROMPT"),
+    ))
+}
+
+/// The helper: the core first, then the user in the pane. 0 with an answer
+/// on the standard output, 1 without one.
+fn help(token: &OsStr, socket: Option<OsString>, asked: OsString, hint: Option<OsString>) -> u8 {
+    // Nothing of a secret in a core dump, and no other process of the user
+    // reads this one's memory.
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+    let _ = rustix::process::setrlimit(
+        rustix::process::Resource::Core,
+        rustix::process::Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        },
+    );
+    let asked = asked.as_bytes();
+    match hint.as_deref().and_then(OsStr::to_str) {
+        // A notice: shown, nothing to answer.
+        Some("none") => {
+            show_on_terminal(asked);
+            return 0;
+        }
+        // A yes or a no, by the code.
+        Some("confirm") => {
+            return match ask_on_terminal(asked, true) {
+                Some(answer) if answer.eq_ignore_ascii_case(b"yes") => 0,
+                _ => 1,
+            };
+        }
+        _ => {}
+    }
+    if let (Some(socket), Some(token), Ok(text)) =
+        (socket, token.to_str(), std::str::from_utf8(asked))
+    {
+        if let Reply::Secret(secret) = ask_core(Path::new(&socket), token, text, HELPER_PATIENCE) {
+            return u8::from(!give(&secret));
+        }
+    }
+    // A question with a yes or no in it is answered with what the user
+    // types shown, as `ssh` does; anything else without.
+    let shown = contains(asked, b"(yes/no");
+    match ask_on_terminal(asked, shown) {
+        Some(answer) => u8::from(!give(&answer)),
+        None => 1,
+    }
+}
+
+/// Writes the answer and a line break to the standard output, in one write
+/// and without a buffer that keeps a copy.
+fn give(answer: &[u8]) -> bool {
+    let Ok(output) = std::io::stdout().as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    let mut output = File::from(output);
+    let mut line = Zeroizing::new(Vec::with_capacity(answer.len() + 1));
+    line.extend_from_slice(answer);
+    line.push(b'\n');
+    output.write_all(&line).is_ok()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// Shows a notice of `ssh` in the terminal.
+fn show_on_terminal(notice: &[u8]) {
+    if let Ok(mut terminal) = OpenOptions::new().read(true).write(true).open("/dev/tty") {
+        let _ = terminal.write_all(b"\r");
+        let _ = terminal.write_all(notice);
+        let _ = terminal.write_all(b"\n");
+    }
+}
+
+/// Asks the question of `ssh` in the terminal of `ssh` (the pane), as
+/// `ssh` would: the question as it is, then a line from the user, shown or
+/// not. `None` without a terminal, without a way to hide what is typed, or
+/// at its end.
+fn ask_on_terminal(asked: &[u8], shown: bool) -> Option<Zeroizing<Vec<u8>>> {
+    use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
+
+    let mut terminal = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()?;
+    let before = tcgetattr(&terminal).ok();
+    if !shown {
+        // What is typed is not shown, or it is not asked.
+        let mut hidden = before.clone()?;
+        hidden
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHOE | LocalModes::ECHOK | LocalModes::ECHONL);
+        tcsetattr(&terminal, OptionalActions::Flush, &hidden).ok()?;
+    }
+    let _ = terminal.write_all(b"\r");
+    let _ = terminal.write_all(asked);
+    let answer = read_answer(&mut terminal);
+    if !shown {
+        if let Some(before) = &before {
+            let _ = tcsetattr(&terminal, OptionalActions::Flush, before);
+        }
+        let _ = terminal.write_all(b"\n");
+    }
+    answer
+}
+
+/// One line from the terminal, without its end, at most
+/// [`MAX_SECRET_BYTES`] bytes of it kept. `None` at the end of the
+/// terminal before anything came, or when it cannot be read.
+fn read_answer(terminal: &mut File) -> Option<Zeroizing<Vec<u8>>> {
+    let mut answer = Zeroizing::new(Vec::with_capacity(64));
+    let mut byte = Zeroizing::new([0_u8; 1]);
+    let mut anything = false;
+    loop {
+        match terminal.read(&mut byte[..]) {
+            Ok(0) if anything => return Some(answer),
+            Ok(0) => return None,
+            Ok(_) => {
+                anything = true;
+                if matches!(byte[0], b'\n' | b'\r') {
+                    return Some(answer);
+                }
+                if answer.len() < MAX_SECRET_BYTES {
+                    answer.push(byte[0]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}

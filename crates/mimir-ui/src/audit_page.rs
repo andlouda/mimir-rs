@@ -475,6 +475,14 @@ fn none_text(filter: AuditFilter, with_text: bool) -> String {
 /// Claude Code (the page "Hooks") or switched about simple AI commands in a
 /// pane what that was, in words.
 pub fn tool_text(entry: &LogRow) -> String {
+    // What the password helper did with a stored secret, in words.
+    if entry.role == mimir_core::audit::LOGIN {
+        return match entry.tool.as_str() {
+            "login_secret_given" => t!("audit.tool_login_secret_given").into_owned(),
+            "login_secret_withheld" => t!("audit.tool_login_secret_withheld").into_owned(),
+            _ => as_data(&entry.tool),
+        };
+    }
     if entry.role != mimir_core::audit::USER {
         return as_data(&entry.tool);
     }

@@ -69,7 +69,7 @@ Mehr Sync-Vorbereitung ist nicht nötig: kein Netzwerkcode, keine Verschlüsselu
 | Terminal-Zustand | `alacritty_terminal` (Parser und Gitter, kennt weiche Umbrüche) |
 | Terminal-Element | Eigenbau auf GPUI mit eigener Auswahl und eigenem Verlauf |
 | SSH, Standard | System-OpenSSH in einem PTY, ControlMaster als Seitenkanal |
-| SSH, eingebaut | `russh`, nur für Profile mit gespeichertem Passwort |
+| SSH, gespeichertes Passwort | System-OpenSSH mit Mimir als Passwort-Helfer (`SSH_ASKPASS`), kein `russh` |
 | Laufzeit und Daten | `tokio`, SQLite für Zeitleiste und Sitzungsindex, Dateien für Einstellungen |
 
 GPUI ist noch vor Version 1.0 und verlangt das jeweils neueste stabile Rust. Die Version ist fest gepinnt; ein Update von GPUI ist eine eigene, bewusste Änderung.

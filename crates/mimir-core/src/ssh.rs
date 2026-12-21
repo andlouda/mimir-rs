@@ -28,6 +28,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
+use crate::askpass::{Asks, Hop, Ticket};
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
     FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
@@ -456,6 +457,8 @@ pub struct SshHost {
     /// The program that carries the connection through the jump host of
     /// the profile, as `ssh` wants it for `ProxyCommand`.
     jump: Option<String>,
+    /// The same as words, without what it is to do: for `ssh -G`.
+    jump_words: Option<Vec<String>>,
     /// Held while a connection is being made, so that two panes do not
     /// make two.
     connecting: Arc<Mutex<()>>,
@@ -584,9 +587,12 @@ impl SshHost {
         for file in files.into_iter().flatten() {
             option_path(file)?;
         }
-        let jump = match &profile.jump {
-            Some(jump) => Some(jump_command(&profile, jump, &client)?),
-            None => None,
+        let (jump, jump_words) = match &profile.jump {
+            Some(jump) => (
+                Some(jump_command(&profile, jump, &client)?),
+                Some(jump_words(&profile, jump, &client)?),
+            ),
+            None => (None, None),
         };
         // The name of the socket says which profile it belongs to and how
         // that profile connects: a profile that was changed does not find
@@ -630,6 +636,7 @@ impl SshHost {
                 limit: PANES_PER_CONNECTION,
             })),
             jump,
+            jump_words,
             connecting: Arc::new(Mutex::new(())),
             turn: Arc::new(Mutex::new(())),
             hooks_on,
@@ -1087,13 +1094,19 @@ impl SshHost {
     /// end hangs up the terminal, and the hangup signal reaches the copy
     /// if that has not left the terminal yet (probe 9: 20 of 30 lost under
     /// load, none with the signal ignored).
+    ///
+    /// `environment` goes into the environment of this `ssh` alone: the
+    /// password helper of a login (`crate::askpass::Ticket::environment`).
+    /// The number of the `ssh` comes back beside the terminal, which
+    /// forgets it.
     fn spawn_in_terminal(
         &self,
         carrier: usize,
         arguments: Vec<OsString>,
         size: PtySize,
         outlives_terminal: bool,
-    ) -> Result<(Pty, mpsc::Receiver<PtyEvent>), HostError> {
+        environment: &[(&str, OsString)],
+    ) -> Result<(Pty, mpsc::Receiver<PtyEvent>, Option<u32>), HostError> {
         let start = if outlives_terminal {
             // A signal that is ignored stays ignored in the program that
             // takes the place of this shell. Its words are arguments of
@@ -1112,12 +1125,16 @@ impl SshHost {
             .chain(arguments)
             .fold(start, |command, word| command.arg(word))
             .env("TERM", "xterm-256color");
+        let command = environment
+            .iter()
+            .fold(command, |command, (name, value)| command.env(name, value));
         let (pty, events) =
             Pty::spawn(command, size).map_err(|failure| HostError::Spawn(failure.to_string()))?;
+        let ssh = pty.process_id();
         // The program in this terminal is `ssh`, a process of this
         // machine. Its number says nothing about what runs on the host,
         // and nobody may look for it among the processes there.
-        Ok((pty.without_process_id(), events))
+        Ok((pty.without_process_id(), events, ssh))
     }
 
     /// A session of Mimir's own tmux server on the host: started if there
@@ -1395,7 +1412,8 @@ impl SshHost {
         arguments.extend(remote.map(OsString::from));
         // This one stays for as long as its program runs and has to end
         // with its terminal.
-        let (pty, events) = self.spawn_in_terminal(place.carrier, arguments, spec.size, false)?;
+        let (pty, events, _) =
+            self.spawn_in_terminal(place.carrier, arguments, spec.size, false, &[])?;
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
@@ -1542,7 +1560,7 @@ impl SshHost {
     /// Two calls at the same time make one connection: the second waits
     /// for the first to end.
     pub async fn connect(&self, size: PtySize) -> Result<Session, HostError> {
-        self.connect_on(0, size).await
+        self.connect_on(0, size, None).await
     }
 
     /// Why a connection was not made, in Mimir's words: from what the
@@ -1564,15 +1582,89 @@ impl SshHost {
 
     /// Makes the shared connection of a place, the same way.
     pub async fn connect_for(&self, place: &Place, size: PtySize) -> Result<Session, HostError> {
-        self.connect_on(place.carrier, size).await
+        self.connect_on(place.carrier, size, None).await
     }
 
-    async fn connect_on(&self, carrier: usize, size: PtySize) -> Result<Session, HostError> {
+    /// The same, with Mimir as the password helper of the `ssh` that makes
+    /// the connection, if there is a ticket for its login
+    /// (`crate::askpass`). Only that `ssh` gets it, and only when it makes
+    /// the connection: one that stands asks nothing.
+    pub(crate) async fn connect_with_ticket(
+        &self,
+        place: &Place,
+        size: PtySize,
+        ticket: Option<&Ticket>,
+    ) -> Result<Session, HostError> {
+        self.connect_on(place.carrier, size, ticket).await
+    }
+
+    /// Who may get a stored secret when the connection of this place is
+    /// made: the `ssh` to the host if `own`, the one to the jump host if
+    /// `jump` (and the profile has one). A hop is left out where the way
+    /// of logging in asks for no secret (the agent), where `ssh -G` cannot
+    /// be asked or says that host keys are not checked: a changed host key
+    /// must stop a connection before any secret is given.
+    pub(crate) async fn login_hops(
+        &self,
+        place: &Place,
+        own: bool,
+        jump: bool,
+        home: Option<&Path>,
+    ) -> Vec<Hop> {
+        let mut hops = Vec::new();
+        if own {
+            let profile = &self.profile;
+            if let Some(asks) = asks_of(profile.auth, &profile.key_path, home) {
+                let mut words = self.options_on(place.carrier);
+                words.extend(self.making());
+                let configured = configured_by(&self.client.program, words, &profile.host).await;
+                if let Some(configured) = configured.filter(|found| !found.checks_off) {
+                    hops.push(Hop {
+                        slot: mimir_proto::SecretSlot::Login,
+                        user: profile.user.clone(),
+                        hosts: names_in_question(&configured, &profile.host),
+                        asks,
+                    });
+                }
+            }
+        }
+        let way = self.profile.jump.as_ref().zip(self.jump_words.as_ref());
+        if let (true, Some((to_jump, words))) = (jump, way) {
+            let user = if to_jump.user.is_empty() {
+                &self.profile.user
+            } else {
+                &to_jump.user
+            };
+            let asks = asks_of(to_jump.auth, &to_jump.key_path, home);
+            if let (Some(asks), Some((program, options))) = (asks, words.split_first()) {
+                let options = options.iter().map(OsString::from).collect();
+                let configured = configured_by(Path::new(program), options, &to_jump.host).await;
+                if let Some(configured) = configured.filter(|found| !found.checks_off) {
+                    hops.push(Hop {
+                        slot: mimir_proto::SecretSlot::Jump,
+                        user: user.clone(),
+                        hosts: names_in_question(&configured, &to_jump.host),
+                        asks,
+                    });
+                }
+            }
+        }
+        hops
+    }
+
+    async fn connect_on(
+        &self,
+        carrier: usize,
+        size: PtySize,
+        ticket: Option<&Ticket>,
+    ) -> Result<Session, HostError> {
         let turn = Arc::clone(&self.connecting).lock_owned().await;
+        let mut helper = None;
         let arguments: Vec<OsString> = if self.control(carrier, "check").await {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
         } else {
+            helper = ticket;
             // What a connection that ended badly left behind would keep
             // the new one from being shared.
             let _ = std::fs::remove_file(self.socket_of(carrier));
@@ -1587,7 +1679,13 @@ impl SshHost {
             .into_iter()
             .chain([OsString::from(&self.profile.host)])
             .collect();
-        let (pty, mut events) = self.spawn_in_terminal(carrier, arguments, size, true)?;
+        let environment = helper.map(Ticket::environment).unwrap_or_default();
+        let (pty, mut events, ssh) =
+            self.spawn_in_terminal(carrier, arguments, size, true, &environment)?;
+        // Only what descends from this `ssh` gets an answer of the helper.
+        if let (Some(ticket), Some(ssh)) = (helper, ssh) {
+            ticket.bind(ssh);
+        }
         // The turn is kept until this attempt has ended, whoever reads it.
         let (forward, forwarded) = mpsc::channel(64);
         tokio::spawn(async move {
@@ -2298,6 +2396,25 @@ fn listed_file(line: &str) -> Option<FileInfo> {
     })
 }
 
+/// What `ssh` with these options makes of its configuration for `host`,
+/// asked with `ssh -G`, which reads the configuration and connects to
+/// nothing. `None` if it does not answer in time or not in full.
+async fn configured_by(program: &Path, options: Vec<OsString>, host: &str) -> Option<Configured> {
+    let mut ssh = tokio::process::Command::new(program);
+    ssh.args(options)
+        .args(["-G", "--"])
+        .arg(host)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let printed = timeout(CHECK_PATIENCE, ssh.output()).await.ok()?.ok()?;
+    if !printed.status.success() {
+        return None;
+    }
+    read_configured(&printed.stdout)
+}
+
 fn invalid(message: impl Into<String>) -> HostError {
     HostError::Invalid(message.into())
 }
@@ -2376,6 +2493,27 @@ fn jump_command(
     jump: &SshJump,
     client: &SshClient,
 ) -> Result<String, HostError> {
+    let words = jump_words(profile, jump, client)?;
+    let mut line = String::new();
+    for word in &words {
+        line.push_str(&proxy_word(word)?);
+        line.push(' ');
+    }
+    // The target, as `ssh` fills it in: the only tokens of the line.
+    line.push_str("'-W' '[%h]:%p' '--' ");
+    line.push_str(&proxy_word(&jump.host)?);
+    Ok(line)
+}
+
+/// The words of the program for the jump host before what it is to do: the
+/// program, then its options. [`jump_command`] makes its line of them, and
+/// the password helper asks `ssh -G` with them what `ssh` will make of the
+/// jump host (`SshHost::login_hops`).
+fn jump_words(
+    profile: &SshProfile,
+    jump: &SshJump,
+    client: &SshClient,
+) -> Result<Vec<String>, HostError> {
     check_word("jump host", &jump.host, 253, host_byte)?;
     // Without a user of its own the jump host is asked as the target's.
     let user = if jump.user.is_empty() {
@@ -2437,15 +2575,77 @@ fn jump_command(
         "-l".to_owned(),
         user.clone(),
     ]);
-    let mut line = String::new();
-    for word in &words {
-        line.push_str(&proxy_word(word)?);
-        line.push(' ');
+    Ok(words)
+}
+
+/// What `ssh` makes of its configuration for a host, as `ssh -G` says it:
+/// the name it writes into its questions, and whether it checks host keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Configured {
+    /// `hostname`: the host after `HostName` of the configuration.
+    pub(crate) hostname: String,
+    /// `hostkeyalias`, if one is set: `ssh` names the host so then.
+    pub(crate) alias: Option<String>,
+    /// `stricthostkeychecking` is off: a changed host key would not stop
+    /// the connection.
+    pub(crate) checks_off: bool,
+}
+
+/// Reads what `ssh -G` printed. `None` if it does not say the host name
+/// and whether host keys are checked: then nothing is known.
+pub(crate) fn read_configured(printed: &[u8]) -> Option<Configured> {
+    let text = std::str::from_utf8(printed).ok()?;
+    let (mut hostname, mut alias, mut checking) = (None, None, None);
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        let value = value.trim();
+        match key {
+            "hostname" if !value.is_empty() => hostname = Some(value.to_owned()),
+            "hostkeyalias" if !value.is_empty() => alias = Some(value.to_owned()),
+            "stricthostkeychecking" => checking = Some(value.to_owned()),
+            _ => {}
+        }
     }
-    // The target, as `ssh` fills it in: the only tokens of the line.
-    line.push_str("'-W' '[%h]:%p' '--' ");
-    line.push_str(&proxy_word(&jump.host)?);
-    Ok(line)
+    let checking = checking?;
+    Some(Configured {
+        hostname: hostname?,
+        alias,
+        checks_off: matches!(checking.as_str(), "false" | "no" | "off"),
+    })
+}
+
+/// The names `ssh` may write for a host in its question: the alias of its
+/// host key if one is set, otherwise the host name it resolved and the
+/// name in the profile. In small letters.
+fn names_in_question(configured: &Configured, in_profile: &str) -> Vec<String> {
+    let mut names = match &configured.alias {
+        Some(alias) => vec![alias.to_ascii_lowercase()],
+        None => vec![
+            configured.hostname.to_ascii_lowercase(),
+            in_profile.to_ascii_lowercase(),
+        ],
+    };
+    names.dedup();
+    names
+}
+
+/// What `ssh` asks for when it logs in this way: a password, or the
+/// passphrase of the key at this path (`~/` is the home of the user).
+/// `None` for the agent: its keys have no passphrase to ask for.
+fn asks_of(auth: SshAuth, key_path: &str, home: Option<&Path>) -> Option<Asks> {
+    match auth {
+        SshAuth::Password => Some(Asks::Password),
+        SshAuth::Key => {
+            let key = match key_path.strip_prefix("~/") {
+                Some(below) => home?.join(below).to_str()?.to_owned(),
+                None => key_path.to_owned(),
+            };
+            Some(Asks::Passphrase { key })
+        }
+        SshAuth::Agent => None,
+    }
 }
 
 /// A word of the program for the jump host. It stands in single quotes,
@@ -2529,6 +2729,100 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What the password helper learns from `ssh -G` (`crate::askpass`).
+
+    #[test]
+    fn what_ssh_g_says_of_a_host_is_read_for_its_name_alias_and_host_key_checks() {
+        let printed = b"user dev\nhostname build.example\nport 22\nstricthostkeychecking ask\n";
+        assert_eq!(
+            read_configured(printed),
+            Some(Configured {
+                hostname: "build.example".to_owned(),
+                alias: None,
+                checks_off: false,
+            })
+        );
+        let aliased = b"hostname 10.0.0.5\nhostkeyalias build\nstricthostkeychecking true\n";
+        let configured = read_configured(aliased).expect("read");
+        assert_eq!(configured.alias.as_deref(), Some("build"));
+        // ssh names the host by its alias then, and by nothing else.
+        assert_eq!(names_in_question(&configured, "Build.Example"), ["build"]);
+        let plain = read_configured(printed).unwrap();
+        assert_eq!(
+            names_in_question(&plain, "Build.Example"),
+            ["build.example"]
+        );
+        let other = read_configured(b"hostname 10.0.0.5\nstricthostkeychecking ask\n").unwrap();
+        assert_eq!(
+            names_in_question(&other, "Build.Example"),
+            ["10.0.0.5", "build.example"]
+        );
+        // Host keys not checked: a changed key would not stop the login.
+        for off in ["false", "no", "off"] {
+            let printed = format!("hostname h\nstricthostkeychecking {off}\n");
+            assert!(
+                read_configured(printed.as_bytes()).unwrap().checks_off,
+                "{off}"
+            );
+        }
+        for on in ["true", "yes", "ask", "accept-new"] {
+            let printed = format!("hostname h\nstricthostkeychecking {on}\n");
+            assert!(
+                !read_configured(printed.as_bytes()).unwrap().checks_off,
+                "{on}"
+            );
+        }
+        // What does not say both is nothing known.
+        assert_eq!(read_configured(b"hostname h\n"), None);
+        assert_eq!(read_configured(b"stricthostkeychecking ask\n"), None);
+        assert_eq!(read_configured(b"\xff\xfe"), None);
+        assert_eq!(read_configured(b""), None);
+    }
+
+    #[test]
+    fn what_ssh_asks_for_follows_the_way_of_logging_in() {
+        let home = Path::new("/home/dev");
+        assert_eq!(
+            asks_of(SshAuth::Password, "", Some(home)),
+            Some(Asks::Password)
+        );
+        assert_eq!(
+            asks_of(SshAuth::Key, "/keys/id_ed25519", Some(home)),
+            Some(Asks::Passphrase {
+                key: "/keys/id_ed25519".to_owned()
+            })
+        );
+        assert_eq!(
+            asks_of(SshAuth::Key, "~/.ssh/id_ed25519", Some(home)),
+            Some(Asks::Passphrase {
+                key: "/home/dev/.ssh/id_ed25519".to_owned()
+            })
+        );
+        // Without a home a path below it is not known.
+        assert_eq!(asks_of(SshAuth::Key, "~/.ssh/id_ed25519", None), None);
+        // The agent holds its keys; there is nothing to ask for.
+        assert_eq!(asks_of(SshAuth::Agent, "", Some(home)), None);
+    }
+
+    #[test]
+    fn the_words_for_the_jump_host_are_those_of_its_proxy_command() {
+        let host = behind_a_jump_host(SshJump {
+            host: "jump.invalid".to_owned(),
+            port: 2222,
+            user: "gate".to_owned(),
+            auth: SshAuth::Password,
+            key_path: String::new(),
+        });
+        let words = host.jump_words.clone().expect("words");
+        let line = host.jump.clone().expect("a line");
+        assert_eq!(words.first().map(String::as_str), Some("ssh"));
+        for word in &words {
+            assert!(line.contains(&proxy_word(word).unwrap()), "{word}");
+        }
+        assert!(!words.iter().any(|word| word == "-W"));
+        assert!(words.ends_with(&["-l".to_owned(), "gate".to_owned()]));
+    }
 
     fn behind_a_jump_host(jump: SshJump) -> SshHost {
         let profile = SshProfile {

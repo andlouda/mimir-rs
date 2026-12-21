@@ -26,9 +26,9 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Baustein | Crate | Version | Ab | Bemerkung |
 | --- | --- | --- | --- | --- |
 | Fehlerbehandlung in Programmen | `anyhow` | 1.0.105 | M1 | In Programmen und Tests. |
-| Diagnose-Ausgaben | `log` | 0.4.35 | M1 | GPUI, `alacritty_terminal` und `russh` schreiben ebenfalls über `log`. |
+| Diagnose-Ausgaben | `log` | 0.4.35 | M1 | GPUI und `alacritty_terminal` schreiben ebenfalls über `log`. |
 | Link-Erkennung, Schwärzung | `regex` | 1.13.2 | M1 |  |
-| SSH, eingebaut | `russh` | 0.66.2 | M2 | Ohne Standard-Features, Krypto über `aws-lc-rs`. Altverfahren (AES-CBC, SHA-1-Verfahren, DSA, 3DES) werden nicht mitgebaut. |
+| ~~SSH, eingebaut~~ | ~~`russh`~~ | ~~0.66.2~~ | – | **Wird nicht verwendet** (Entscheidung des Eigentümers vom 21. Dezember 2026: "openssh mit hilf"). Profile mit gespeichertem Passwort melden sich über das System-OpenSSH mit Mimir als Passwort-Helfer an (`docs/SPEC.md`, "Gespeichertes Passwort oder Passphrase"; `docs/BLOCKED.md`). Kommt nicht nach `[workspace.dependencies]`. |
 | System-Schlüsselbund | `oo7` | 0.7.3 | M2 | Features `async-std` und `native_crypto`, genau wie GPUI sie einschaltet. Mit `tokio` daneben bricht der Build ab (`compile_error!` in der Crate). |
 | Master-Passwort | `argon2` | 0.6.0 | M2 | Argon2id. |
 | Verschlüsselung der Vault-Datei | `chacha20poly1305` | 0.11.0 | M2 | XChaCha20-Poly1305. |
@@ -48,7 +48,6 @@ Die Einträge mit ihren Feature-Listen, so wie sie geprüft wurden. Sie wandern 
 anyhow = "=1.0.105"
 log = "=0.4.35"
 regex = "=1.13.2"
-russh = { version = "=0.66.2", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption"] }
 oo7 = { version = "=0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
@@ -74,7 +73,6 @@ sha2 = "=0.11.3"
 
 - Ein vollständiger Build mit Linken und alles auf x86-64. Das liefert die CI, sobald das Repository ein Remote hat.
 - Ob `oo7` mit `async-std` aus dem tokio-Kern heraus sauber arbeitet. Das klärt ein Test in Meilenstein 2.
-- Ob `russh` mit der gekürzten Feature-Liste alle Hosts des Nutzers erreicht.
 - Die Begründungen im nächsten Abschnitt stammen aus der Recherche vom 18. Dezember und sind nicht erneut nachgeprüft.
 
 ## Warum diese Crate und nicht eine andere

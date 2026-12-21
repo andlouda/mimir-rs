@@ -481,6 +481,10 @@ pub struct Workspace {
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
     note: Option<String>,
+    /// The panes whose login waits for the vault to be opened, with what
+    /// the window says about it: it goes when the login waits no longer or
+    /// the pane goes.
+    vault_wanted: HashMap<PaneId, String>,
     /// The room all panes share, as painted in the last frame. Where each
     /// pane, header and border is follows from it and the tree.
     ///
@@ -811,6 +815,7 @@ impl Workspace {
             placements: HashMap::new(),
             notice: None,
             note: None,
+            vault_wanted: HashMap::new(),
             room: None,
             drag: None,
             persistence,
@@ -2165,6 +2170,32 @@ impl Workspace {
                     page.update(cx, |page, cx| page.key_waits(cx));
                 }
             }
+            // The login in a pane on a host would use a stored secret and
+            // the vault is locked: the user is told which pane waits and
+            // where the vault is opened. The page does not open by itself;
+            // whoever types goes on typing where they were.
+            Event::LoginWantsVault { pane, waits } => {
+                if !waits {
+                    self.vault_waits_no_longer(pane);
+                } else if self.panes.contains_key(&pane) {
+                    let host = self.pane_hosts.get(&pane).cloned().unwrap_or_default();
+                    let said =
+                        t!("notice.login_wants_vault", pane = pane.0, host = host).into_owned();
+                    self.note = Some(said.clone());
+                    self.vault_wanted.insert(pane, said);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// The login in this pane waits for the vault no longer: what the
+    /// window said about it goes, if it still says it.
+    fn vault_waits_no_longer(&mut self, pane: PaneId) {
+        if let Some(said) = self.vault_wanted.remove(&pane) {
+            if self.note.as_deref() == Some(said.as_str()) {
+                self.note = None;
+            }
         }
     }
 
@@ -2470,6 +2501,7 @@ impl Workspace {
     }
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.vault_waits_no_longer(id);
         self.not_kept.remove(&id);
         self.unclaimed.remove(&id);
         self.answered.remove(&id);

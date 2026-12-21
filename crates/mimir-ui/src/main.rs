@@ -71,6 +71,12 @@ const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // Started by `ssh` as its password helper (the token of a login is in
+    // the environment): that and nothing else, before anything is read or
+    // opened.
+    if let Some(code) = mimir_core::askpass::helper_if_asked() {
+        return ExitCode::from(code);
+    }
     let variable = |name: &str| std::env::var(name).ok();
     rust_i18n::set_locale(mimir_ui::locale_from(variable));
 
@@ -176,6 +182,21 @@ fn main() -> ExitCode {
     core_options.hooks = hook_socket;
     let hook_place = core_options
         .hooks
+        .as_ref()
+        .map(|listener| listener.path().to_owned());
+    // The socket of Mimir as the password helper of `ssh`, with this very
+    // program as the helper. A run that cannot offer it goes on without it:
+    // `ssh` then asks for every password in the pane.
+    core_options.askpass = match (
+        mimir_core::askpass::socket_path(variable),
+        &audit_directory,
+        std::env::current_exe().ok(),
+    ) {
+        (Some(socket), Some(audit), Some(program)) => listen_for_logins(&socket, audit, &program),
+        _ => None,
+    };
+    let askpass_place = core_options
+        .askpass
         .as_ref()
         .map(|listener| listener.path().to_owned());
     let mut software = false;
@@ -338,6 +359,7 @@ fn main() -> ExitCode {
         place(PlaceKind::AuditLog, Some(access.log.directory().to_owned()));
     }
     place(PlaceKind::HookSocket, hook_place);
+    place(PlaceKind::AskpassSocket, askpass_place);
     // What the page "Hooks" works with. Mimir's hook is the program beside
     // this one. A write of hooks is one entry of the audit log; without a
     // log in this run the page writes nothing.
@@ -1228,4 +1250,23 @@ fn listen_for_hooks(socket: &Path, audit: &Path) -> Option<mimir_core::hook_serv
         .ok()?;
     claim_socket(socket).ok()?;
     mimir_core::hook_server::HookListener::bind(socket, audit).ok()
+}
+
+/// Binds the socket of the password helper the same way, for `program` as
+/// the helper. `None` if that cannot be done: the run goes on without it.
+fn listen_for_logins(
+    socket: &Path,
+    audit: &Path,
+    program: &Path,
+) -> Option<mimir_core::askpass::AskpassListener> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let directory = socket.parent()?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .ok()?;
+    claim_socket(socket).ok()?;
+    mimir_core::askpass::AskpassListener::bind(socket, audit, program).ok()
 }
