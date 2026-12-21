@@ -14,12 +14,12 @@ use gpui::{
 };
 use mimir_proto::{PaneId, WaitsFor};
 use mimir_ui::overview_page::{
-    self, AgentLine, OverviewPage, OverviewPageEvent, OverviewRows, OverviewView, PaneMark,
-    Project, Source, TerminalRow,
+    self, columns, AgentLine, OverviewPage, OverviewPageEvent, OverviewRows, OverviewView,
+    PaneMark, Project, Source, TerminalRow,
 };
 use mimir_ui::page::WIDE_FROM;
 use mimir_ui::sidebar::{Manager, ToolCall};
-use mimir_ui::theme::{AgentKind, AgentState};
+use mimir_ui::theme::{self, AgentKind, AgentState, TextSize, INDENT};
 
 type Events = Rc<RefCell<Vec<OverviewPageEvent>>>;
 
@@ -310,4 +310,214 @@ fn every_text_of_the_page_is_there_in_german_and_english() {
     }
     assert_eq!(mimir_ui::text("overview.title", "de"), "Übersicht");
     assert_eq!(mimir_ui::text("overview.view_agents", "de"), "Agenten");
+}
+
+/// The window width of a small laptop screen split in two, and one of the
+/// usual size to compare.
+const NARROW: f32 = 640.;
+const USUAL: f32 = 1200.;
+
+/// Opens the page in a window of this width, at this text size.
+fn open_at(
+    cx: &mut TestAppContext,
+    view: OverviewView,
+    width: f32,
+    text_size: u32,
+) -> (Entity<OverviewPage>, &mut VisualTestContext, Events) {
+    let (page, cx, events) = open(cx, view, rows());
+    let size_of_text = TextSize::from_pixels(text_size).expect("a step");
+    cx.update(|window, _| theme::apply_text_size(size_of_text, window));
+    cx.simulate_resize(size(px(width), px(900.)));
+    cx.run_until_parked();
+    (page, cx, events)
+}
+
+/// Whether the first lies inside the second, from top to bottom, give or
+/// take a part of a pixel.
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    f32::from(inner.top()) >= f32::from(outer.top()) - 0.5
+        && f32::from(inner.bottom()) <= f32::from(outer.bottom()) + 0.5
+}
+
+/// The columns a row of the view shows, by their tags, read from where
+/// they were painted. On the way it checks what holds in every width: the
+/// names above the rows show the same columns at the same places, a column
+/// with a width has it whole, no cell lies over the one before or beyond
+/// its row.
+fn shown_columns(cx: &mut VisualTestContext, view: OverviewView, pane: u64) -> Vec<&'static str> {
+    let scale = cx.update(|window, _| theme::scale(window));
+    let row = row(cx, pane).unwrap_or_else(|| panic!("row {pane}"));
+    let head = bounds(cx, "overview-head").expect("the names of the columns");
+    let mut shown = Vec::new();
+    let mut right_before: Option<f32> = None;
+    for column in columns(view) {
+        let tag = column.tag;
+        let in_head = bounds(cx, &format!("overview-head-{tag}"));
+        let in_row = bounds(cx, &format!("overview-{tag}-{pane}"));
+        let head_shows = in_head.is_some_and(|cell| inside(cell, head));
+        let row_shows = in_row.is_some_and(|cell| inside(cell, row));
+        assert_eq!(head_shows, row_shows, "{tag}: the names and the row agree");
+        let (Some(name), Some(cell)) = (in_head, in_row) else {
+            continue;
+        };
+        if !row_shows {
+            continue;
+        }
+        let (left, width) = (f32::from(cell.left()), f32::from(cell.size.width));
+        assert!(
+            (f32::from(name.left()) - left).abs() <= 1.
+                && (f32::from(name.size.width) - width).abs() <= 1.,
+            "{tag}: the name stands over its cells ({name:?}, {cell:?})"
+        );
+        if let Some(fixed) = column.width {
+            assert!(
+                (width - fixed * scale).abs() <= 1.,
+                "{tag} is cut: {width} of {}",
+                fixed * scale
+            );
+        }
+        assert!(
+            left >= f32::from(row.left()) && left + width <= f32::from(row.right()) + 0.5,
+            "{tag} lies beyond its row"
+        );
+        if let Some(before) = right_before {
+            assert!(left >= before - 0.5, "{tag} lies over the column before");
+        }
+        right_before = Some(left + width);
+        shown.push(tag);
+    }
+    shown
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_terminals_leave_out_whole_columns_in_the_stated_order(
+    cx: &mut TestAppContext,
+) {
+    let (_page, cx, _events) = open_at(cx, OverviewView::Terminals, NARROW, 14);
+    for pane in 1..=3 {
+        assert_eq!(
+            shown_columns(cx, OverviewView::Terminals, pane),
+            ["number", "label", "state", "directory"],
+            "row {pane}"
+        );
+    }
+}
+
+#[gpui::test]
+fn at_the_largest_text_the_terminals_keep_number_label_and_state(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open_at(cx, OverviewView::Terminals, NARROW, 20);
+    assert_eq!(
+        shown_columns(cx, OverviewView::Terminals, 1),
+        ["number", "label", "state"]
+    );
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_agents_keep_what_they_do_and_wait_for(cx: &mut TestAppContext) {
+    let (_page, cx, _events) = open_at(cx, OverviewView::Agents, NARROW, 14);
+    assert_eq!(
+        shown_columns(cx, OverviewView::Agents, 3),
+        ["number", "label", "agent-state", "waits"]
+    );
+}
+
+#[gpui::test]
+fn at_the_largest_text_the_agents_keep_the_same_columns(cx: &mut TestAppContext) {
+    // Even these do not fit beside a label of its least width: the label
+    // gets narrower, and the columns that stay keep their widths.
+    let (_page, cx, _events) = open_at(cx, OverviewView::Agents, NARROW, 20);
+    assert_eq!(
+        shown_columns(cx, OverviewView::Agents, 3),
+        ["number", "label", "agent-state", "waits"]
+    );
+}
+
+#[gpui::test]
+fn in_a_window_of_the_usual_size_every_column_is_shown(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open_at(cx, OverviewView::Terminals, USUAL, 14);
+    let every = |view| {
+        columns(view)
+            .iter()
+            .map(|column| column.tag)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown_columns(cx, OverviewView::Terminals, 1),
+        every(OverviewView::Terminals)
+    );
+    page.update(cx, |page, cx| page.set_view(OverviewView::Agents, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        shown_columns(cx, OverviewView::Agents, 3),
+        every(OverviewView::Agents)
+    );
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_rows_are_still_reached_with_the_keys(cx: &mut TestAppContext) {
+    let (page, cx, events) = open_at(cx, OverviewView::Terminals, NARROW, 20);
+    give_keyboard(&page, cx);
+    cx.simulate_keystrokes("down down");
+    assert_eq!(page.read_with(cx, |page, _| page.cursor()), Some(PaneId(3)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [OverviewPageEvent::Chosen(PaneId(3))]);
+    // And with the pointer: the row is as wide as the table.
+    let second = row(cx, 2).expect("the second row");
+    click(cx, second);
+    assert_eq!(
+        events.borrow().last(),
+        Some(&OverviewPageEvent::Chosen(PaneId(2)))
+    );
+}
+
+#[test]
+fn the_columns_that_stay_come_first_and_every_name_fits_its_column_in_both_languages() {
+    // One cell of the terminal's type is half an indent.
+    let cell = INDENT / 2.;
+    for view in OverviewView::ALL {
+        let columns = columns(view);
+        let first_other = columns
+            .iter()
+            .position(|column| !column.stays)
+            .expect("a column that can be left out");
+        assert!(
+            columns[first_other..].iter().all(|column| !column.stays),
+            "{view:?}: the columns that stay stand before the others"
+        );
+        for tag in ["number", "label"] {
+            assert!(columns[..first_other]
+                .iter()
+                .any(|column| column.tag == tag));
+        }
+        for column in columns {
+            let Some(width) = column.width else {
+                continue;
+            };
+            for locale in ["de", "en"] {
+                let name = mimir_ui::text(column.name, locale);
+                let room = (width / cell).floor() as usize;
+                assert!(
+                    name.chars().count() <= room,
+                    "{view:?}: \"{name}\" ({locale}) has {room} cells"
+                );
+            }
+        }
+    }
+    // The order of leaving out, from the right end.
+    let order = |view| {
+        columns(view)
+            .iter()
+            .rev()
+            .take_while(|column| !column.stays)
+            .map(|column| column.tag)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(OverviewView::Terminals),
+        ["tmux", "folder", "program", "host", "directory"]
+    );
+    assert_eq!(
+        order(OverviewView::Agents),
+        ["source", "subagents", "since", "project"]
+    );
 }

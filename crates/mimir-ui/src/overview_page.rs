@@ -29,9 +29,9 @@
 //! +----------------------------------------------------------------------+
 //! | Overview          [Terminals] [Agents]           [Back to the panes] |
 //! +-----------------------------------------------------+----------------+
-//! | No. Pane            Host   Directory  Program tmux  | What the       |
-//! | 1   Claude Code     pi5    ~/mimir    claude  yes   | overview shows |
-//! | 2   bash · ~        pi5    ~          bash    no    | ...            |
+//! | No. Pane          State  Directory  Host  Program  | What the       |
+//! | 1   Claude Code   open   ~/mimir    pi5   claude   | overview shows |
+//! | 2   bash · ~      open   ~          pi5   bash     | ...            |
 //! +-----------------------------------------------------+----------------+
 //! ```
 //!
@@ -43,6 +43,17 @@
 //! alone. The state of an agent has the mark of the sidebar (ring, disc,
 //! tick); only an agent that waits for the user is amber.
 //!
+//! # A narrow window
+//!
+//! Every column but the label has a width of its own and keeps it. Where a
+//! row has no room for all of them, columns are left out whole, never cut,
+//! in a fixed order ([`columns`]): the columns that always stay stand first
+//! (number, label, state, and for an agent what it waits for), the others
+//! after them, the one left out first at the right end. The names above the
+//! rows are laid out the same way, so they leave out the same columns. The
+//! label takes the room the others leave; only where even the columns that
+//! always stay do not fit does it get narrower than its least width.
+//!
 //! # The keyboard
 //!
 //! The page has the keyboard when the user opened it. Up and down move the
@@ -51,8 +62,8 @@
 //! switch them, and back; Escape leaves the page.
 
 use gpui::{
-    actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful, Window,
+    actions, div, prelude::*, rgb, transparent_black, App, Context, Div, EventEmitter, FocusHandle,
+    Focusable, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful, Window,
 };
 use mimir_proto::PaneId;
 use rust_i18n::t;
@@ -104,7 +115,8 @@ const NOTHING: &str = "\u{2013}";
 // The widths of the columns, in steps of the terminal's cell (half an
 // indent). The label of the pane takes the room the others leave.
 const NUMBER_WIDTH: f32 = INDENT * 1.5;
-const LABEL_LEAST: f32 = INDENT * 8.;
+/// The least room of the label before a column is left out: 20 cells.
+const LABEL_LEAST: f32 = INDENT * 10.;
 const HOST_WIDTH: f32 = INDENT * 6.;
 const DIRECTORY_WIDTH: f32 = INDENT * 9.;
 const PROGRAM_WIDTH: f32 = INDENT * 5.;
@@ -113,10 +125,105 @@ const FOLDER_WIDTH: f32 = INDENT * 6.;
 const STATE_WIDTH: f32 = INDENT * 7.;
 const PROJECT_WIDTH: f32 = INDENT * 7.;
 const AGENT_STATE_WIDTH: f32 = INDENT * 8.;
-const SUBAGENTS_WIDTH: f32 = INDENT * 3.;
+/// 13 cells: room for its name, "Unteragenten".
+const SUBAGENTS_WIDTH: f32 = INDENT * 6.5;
 const WAITS_WIDTH: f32 = INDENT * 9.;
 const SINCE_WIDTH: f32 = INDENT * 7.;
 const SOURCE_WIDTH: f32 = INDENT * 6.;
+
+/// A column of a view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Column {
+    /// What it is called in the names for tests: `overview-head-<tag>`
+    /// above the rows, `overview-<tag>-<pane>` in a row.
+    pub tag: &'static str,
+    /// The key of its name.
+    pub name: &'static str,
+    /// How wide it is; `None` for the label, which takes the room the
+    /// others leave.
+    pub width: Option<f32>,
+    /// Whether it stays in every width. The others are left out from the
+    /// right end where they do not fit.
+    pub stays: bool,
+}
+
+const fn column(tag: &'static str, name: &'static str, width: f32, stays: bool) -> Column {
+    Column {
+        tag,
+        name,
+        width: Some(width),
+        stays,
+    }
+}
+
+const LABEL: Column = Column {
+    tag: "label",
+    name: "overview.column_pane",
+    width: None,
+    stays: true,
+};
+
+/// The columns of the view "Terminals", in the order they stand. Left out
+/// first: tmux, then the folder, the program, the host, the directory.
+const TERMINAL_COLUMNS: [Column; 8] = [
+    column("number", "overview.column_number", NUMBER_WIDTH, true),
+    LABEL,
+    column("state", "overview.column_state", STATE_WIDTH, true),
+    column(
+        "directory",
+        "overview.column_directory",
+        DIRECTORY_WIDTH,
+        false,
+    ),
+    column("host", "overview.column_host", HOST_WIDTH, false),
+    column("program", "overview.column_program", PROGRAM_WIDTH, false),
+    column("folder", "overview.column_folder", FOLDER_WIDTH, false),
+    column("tmux", "overview.column_tmux", TMUX_WIDTH, false),
+];
+
+/// The columns of the view "Agents", in the order they stand. Left out
+/// first: the source, then the subagents, since when, the project.
+const AGENT_COLUMNS: [Column; 8] = [
+    column("number", "overview.column_number", NUMBER_WIDTH, true),
+    LABEL,
+    column(
+        "agent-state",
+        "overview.column_state",
+        AGENT_STATE_WIDTH,
+        true,
+    ),
+    column("waits", "overview.column_waits_for", WAITS_WIDTH, true),
+    column("project", "overview.column_project", PROJECT_WIDTH, false),
+    column("since", "overview.column_since", SINCE_WIDTH, false),
+    column(
+        "subagents",
+        "overview.column_subagents",
+        SUBAGENTS_WIDTH,
+        false,
+    ),
+    column("source", "overview.column_source", SOURCE_WIDTH, false),
+];
+
+/// The columns of a view, in the order they stand: those that stay first,
+/// then the others, the one left out first at the end.
+pub fn columns(view: OverviewView) -> &'static [Column] {
+    match view {
+        OverviewView::Terminals => &TERMINAL_COLUMNS,
+        OverviewView::Agents => &AGENT_COLUMNS,
+    }
+}
+
+/// How wide the columns that stay are together, the label at its least,
+/// with the room between them.
+fn staying_width(view: OverviewView) -> f32 {
+    let staying: Vec<f32> = columns(view)
+        .iter()
+        .filter(|column| column.stays)
+        .map(|column| column.width.unwrap_or(LABEL_LEAST))
+        .collect();
+    let gaps = staying.len().saturating_sub(1) as f32;
+    staying.iter().sum::<f32>() + gaps * COLUMN_GAP
+}
 
 /// Registers the key bindings of the page. They apply only while the page
 /// has the keyboard, so the keys stay input for a pane elsewhere.
@@ -654,7 +761,7 @@ impl OverviewPage {
         index: usize,
         pane: PaneId,
         on_cursor: bool,
-        cells: Vec<Div>,
+        cells: Div,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let number = pane.0;
@@ -666,7 +773,6 @@ impl OverviewPage {
             .px(m(PAD - 1.))
             .flex()
             .items_center()
-            .gap(m(COLUMN_GAP))
             .overflow_hidden()
             .border_1()
             .border_color(page::outline(on_cursor))
@@ -685,30 +791,42 @@ impl OverviewPage {
                     }
                 }),
             )
-            .children(cells)
+            .child(cells)
     }
 
-    /// The names of the columns above the table.
-    /// A column without a width is the label's.
-    fn head(names: Vec<(Option<f32>, String)>) -> Div {
-        let mut head = div()
+    /// The names of the columns above the table. Its cells stand where
+    /// those of the rows stand: the same room at the sides (the frame of a
+    /// row is there, unseen), the same columns left out.
+    fn head(view: OverviewView) -> Div {
+        let cells = columns(view)
+            .iter()
+            .map(|column| {
+                let tag = column.tag;
+                let cell = match column.width {
+                    Some(width) => page::cell(width),
+                    None => label_cell(),
+                };
+                cell.debug_selector(move || format!("overview-head-{tag}"))
+                    .child(page::column_head(t!(column.name).into_owned()))
+            })
+            .collect();
+        div()
             .debug_selector(|| "overview-head".into())
-            .h(m(ROW_HEIGHT))
             .flex_none()
-            .px(m(PAD))
             .flex()
-            .items_center()
-            .gap(m(COLUMN_GAP))
+            .flex_col()
             .border_b_1()
-            .border_color(rgb(LINE));
-        for (width, name) in names {
-            let cell = match width {
-                Some(width) => page::cell(width),
-                None => label_cell(),
-            };
-            head = head.child(cell.child(page::column_head(name)));
-        }
-        head
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .h(m(ROW_HEIGHT))
+                    .px(m(PAD - 1.))
+                    .border_x_1()
+                    .border_color(transparent_black())
+                    .flex()
+                    .items_center()
+                    .child(line(view, cells)),
+            )
     }
 
     /// The table of the terminals.
@@ -718,45 +836,12 @@ impl OverviewPage {
         rows.into_iter()
             .enumerate()
             .map(|(index, row)| {
-                let number = row.pane.0;
-                let isolated = row.marks.contains(&PaneMark::Isolated);
-                let state = div()
-                    .debug_selector(move || format!("overview-state-{number}"))
-                    .truncate()
-                    .text_color(rgb(if row.marks.is_empty() {
-                        TEXT_FAINT
-                    } else {
-                        TEXT
-                    }))
-                    .child(marks_text(&row.marks));
-                let cells = vec![
-                    number_cell(row.number),
-                    label_cell()
-                        .debug_selector(move || format!("overview-label-{number}"))
-                        .truncate()
-                        .text_color(rgb(TEXT))
-                        .when(isolated, |cell| cell.font_weight(gpui::FontWeight::BOLD))
-                        .child(as_data(&row.label)),
-                    text_cell(HOST_WIDTH, Some(as_data(&row.host))),
-                    text_cell(DIRECTORY_WIDTH, row.directory.as_deref().map(as_data)),
-                    text_cell(PROGRAM_WIDTH, row.program.as_deref().map(as_data)),
-                    text_cell(
-                        TMUX_WIDTH,
-                        Some(if row.tmux {
-                            t!("overview.tmux_yes").into_owned()
-                        } else {
-                            t!("overview.tmux_no").into_owned()
-                        }),
-                    ),
-                    text_cell(
-                        FOLDER_WIDTH,
-                        row.folder
-                            .as_deref()
-                            .map(|folder| format!("{FOLDER_MARK} {}", as_data(folder))),
-                    ),
-                    page::cell(STATE_WIDTH).child(state),
-                ];
+                let cells = columns(OverviewView::Terminals)
+                    .iter()
+                    .map(|column| terminal_cell(&row, column.tag))
+                    .collect();
                 let on_cursor = focused && cursor == Some(row.pane);
+                let cells = line(OverviewView::Terminals, cells);
                 self.row(index, row.pane, on_cursor, cells, cx)
             })
             .collect()
@@ -769,57 +854,12 @@ impl OverviewPage {
         rows.into_iter()
             .enumerate()
             .map(|(index, row)| {
-                let number = row.pane.0;
-                // The mark of the state, and its colour where it lights a
-                // lamp: amber only for an agent that waits for the user.
-                let (mark, colour) = match row.state {
-                    Some(state) => (state.mark(), state.text()),
-                    None => (NOTHING, TEXT_FAINT),
-                };
-                let state = div()
-                    .debug_selector(move || format!("overview-agent-state-{number}"))
-                    .flex()
-                    .items_center()
-                    .gap(m(PAD_SMALL))
-                    .overflow_hidden()
-                    .child(div().flex_none().text_color(rgb(colour)).child(mark))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(TEXT))
-                            .child(agent_state_text(row.state)),
-                    );
-                let project = row.project.as_ref().map(|project| match project {
-                    Project::Folder(name) => format!("{FOLDER_MARK} {}", as_data(name)),
-                    Project::Directory(directory) => as_data(directory),
-                });
-                // The label of an isolated pane says so already, as it
-                // does in the sidebar; the weight of its words marks it too.
-                let label = as_data(&row.label);
-                let subagents =
-                    (row.manager.subagents > 0).then(|| row.manager.subagents.to_string());
-                let cells = vec![
-                    number_cell(row.number),
-                    label_cell()
-                        .debug_selector(move || format!("overview-label-{number}"))
-                        .truncate()
-                        .text_color(rgb(TEXT))
-                        .when(row.isolated, |cell| {
-                            cell.font_weight(gpui::FontWeight::BOLD)
-                        })
-                        .child(label),
-                    text_cell(PROJECT_WIDTH, project),
-                    page::cell(AGENT_STATE_WIDTH).child(state),
-                    text_cell(SUBAGENTS_WIDTH, subagents)
-                        .debug_selector(move || format!("overview-subagents-{number}")),
-                    text_cell(WAITS_WIDTH, waits_text(row.manager))
-                        .debug_selector(move || format!("overview-waits-{number}")),
-                    text_cell(SINCE_WIDTH, since_text(row.tool.as_ref())),
-                    text_cell(SOURCE_WIDTH, Some(source_text(row.source)))
-                        .debug_selector(move || format!("overview-source-{number}")),
-                ];
+                let cells = columns(OverviewView::Agents)
+                    .iter()
+                    .map(|column| agent_cell(&row, column.tag))
+                    .collect();
                 let on_cursor = focused && cursor == Some(row.pane);
+                let cells = line(OverviewView::Agents, cells);
                 self.row(index, row.pane, on_cursor, cells, cx)
             })
             .collect()
@@ -874,9 +914,153 @@ fn chosen_bar(tag: &'static str) -> Div {
         .bg(rgb(TEXT))
 }
 
-/// The cell of the label: the room the other columns leave.
+/// The cell of the label: the room the other columns leave. Its least
+/// width is kept by [`line`], which leaves other columns out first.
 fn label_cell() -> Div {
-    div().flex_1().min_w(m(LABEL_LEAST))
+    div().flex_1().min_w_0()
+}
+
+/// The cells of a row, or the names above the rows, in the order of
+/// [`columns`], one line high. The columns that stay are one group that
+/// takes the room the others leave. Each of the others follows on the same
+/// line where it fits whole; where it does not, it and those after it go
+/// to a second line, which is not shown.
+fn line(view: OverviewView, cells: Vec<Div>) -> Div {
+    let mut staying = div()
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .flex_basis(m(staying_width(view)))
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(m(COLUMN_GAP));
+    let mut others = Vec::new();
+    for (column, cell) in columns(view).iter().zip(cells) {
+        if column.stays {
+            staying = staying.child(cell);
+        } else {
+            others.push(cell);
+        }
+    }
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(m(TEXT_LINE))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(m(COLUMN_GAP))
+        // The second line starts well below the first: nothing of it
+        // shows in the row.
+        .gap_y(m(ROW_HEIGHT))
+        .overflow_hidden()
+        .child(staying)
+        .children(others)
+}
+
+/// A cell of a row of the view "Terminals".
+fn terminal_cell(row: &TerminalRow, tag: &'static str) -> Div {
+    let number = row.pane.0;
+    let cell = match tag {
+        "number" => number_cell(row.number),
+        "label" => {
+            let isolated = row.marks.contains(&PaneMark::Isolated);
+            label_cell()
+                .truncate()
+                .text_color(rgb(TEXT))
+                .when(isolated, |cell| cell.font_weight(gpui::FontWeight::BOLD))
+                .child(as_data(&row.label))
+        }
+        "state" => {
+            // The name for tests is on the text, which is as wide as the
+            // cell.
+            let state = div()
+                .debug_selector(move || format!("overview-state-{number}"))
+                .truncate()
+                .text_color(rgb(if row.marks.is_empty() {
+                    TEXT_FAINT
+                } else {
+                    TEXT
+                }))
+                .child(marks_text(&row.marks));
+            return page::cell(STATE_WIDTH).child(state);
+        }
+        "directory" => text_cell(DIRECTORY_WIDTH, row.directory.as_deref().map(as_data)),
+        "host" => text_cell(HOST_WIDTH, Some(as_data(&row.host))),
+        "program" => text_cell(PROGRAM_WIDTH, row.program.as_deref().map(as_data)),
+        "folder" => text_cell(
+            FOLDER_WIDTH,
+            row.folder
+                .as_deref()
+                .map(|folder| format!("{FOLDER_MARK} {}", as_data(folder))),
+        ),
+        _ => text_cell(
+            TMUX_WIDTH,
+            Some(if row.tmux {
+                t!("overview.tmux_yes").into_owned()
+            } else {
+                t!("overview.tmux_no").into_owned()
+            }),
+        ),
+    };
+    cell.debug_selector(move || format!("overview-{tag}-{number}"))
+}
+
+/// A cell of a row of the view "Agents".
+fn agent_cell(row: &AgentLine, tag: &'static str) -> Div {
+    let number = row.pane.0;
+    let cell = match tag {
+        "number" => number_cell(row.number),
+        // The label of an isolated pane says so already, as it does in the
+        // sidebar; the weight of its words marks it too.
+        "label" => label_cell()
+            .truncate()
+            .text_color(rgb(TEXT))
+            .when(row.isolated, |cell| {
+                cell.font_weight(gpui::FontWeight::BOLD)
+            })
+            .child(as_data(&row.label)),
+        "agent-state" => {
+            // The mark of the state, and its colour where it lights a
+            // lamp: amber only for an agent that waits for the user.
+            let (mark, colour) = match row.state {
+                Some(state) => (state.mark(), state.text()),
+                None => (NOTHING, TEXT_FAINT),
+            };
+            // The name for tests is on what the cell holds, which is as
+            // wide as the cell.
+            let state = div()
+                .debug_selector(move || format!("overview-agent-state-{number}"))
+                .flex()
+                .items_center()
+                .gap(m(PAD_SMALL))
+                .overflow_hidden()
+                .child(div().flex_none().text_color(rgb(colour)).child(mark))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .child(agent_state_text(row.state)),
+                );
+            return page::cell(AGENT_STATE_WIDTH).child(state);
+        }
+        "waits" => text_cell(WAITS_WIDTH, waits_text(row.manager)),
+        "project" => {
+            let project = row.project.as_ref().map(|project| match project {
+                Project::Folder(name) => format!("{FOLDER_MARK} {}", as_data(name)),
+                Project::Directory(directory) => as_data(directory),
+            });
+            text_cell(PROJECT_WIDTH, project)
+        }
+        "since" => text_cell(SINCE_WIDTH, since_text(row.tool.as_ref())),
+        "subagents" => {
+            let subagents = (row.manager.subagents > 0).then(|| row.manager.subagents.to_string());
+            text_cell(SUBAGENTS_WIDTH, subagents)
+        }
+        _ => text_cell(SOURCE_WIDTH, Some(source_text(row.source))),
+    };
+    cell.debug_selector(move || format!("overview-{tag}-{number}"))
 }
 
 /// The cell of the number of a row.
@@ -911,66 +1095,17 @@ impl Render for OverviewPage {
             .child(page::band_title(t!("overview.title").into_owned()))
             .child(self.views(window, cx))
             .child(Self::back(cx));
-        let (head, rows, empty) = match self.view {
+        let (rows, empty) = match self.view {
             OverviewView::Terminals => (
-                Self::head(vec![
-                    (
-                        Some(NUMBER_WIDTH),
-                        t!("overview.column_number").into_owned(),
-                    ),
-                    (None, t!("overview.column_pane").into_owned()),
-                    (Some(HOST_WIDTH), t!("overview.column_host").into_owned()),
-                    (
-                        Some(DIRECTORY_WIDTH),
-                        t!("overview.column_directory").into_owned(),
-                    ),
-                    (
-                        Some(PROGRAM_WIDTH),
-                        t!("overview.column_program").into_owned(),
-                    ),
-                    (Some(TMUX_WIDTH), t!("overview.column_tmux").into_owned()),
-                    (
-                        Some(FOLDER_WIDTH),
-                        t!("overview.column_folder").into_owned(),
-                    ),
-                    (Some(STATE_WIDTH), t!("overview.column_state").into_owned()),
-                ]),
                 self.terminals(focused, cx),
                 t!("overview.no_panes").into_owned(),
             ),
             OverviewView::Agents => (
-                Self::head(vec![
-                    (
-                        Some(NUMBER_WIDTH),
-                        t!("overview.column_number").into_owned(),
-                    ),
-                    (None, t!("overview.column_pane").into_owned()),
-                    (
-                        Some(PROJECT_WIDTH),
-                        t!("overview.column_project").into_owned(),
-                    ),
-                    (
-                        Some(AGENT_STATE_WIDTH),
-                        t!("overview.column_state").into_owned(),
-                    ),
-                    (
-                        Some(SUBAGENTS_WIDTH),
-                        t!("overview.column_subagents").into_owned(),
-                    ),
-                    (
-                        Some(WAITS_WIDTH),
-                        t!("overview.column_waits_for").into_owned(),
-                    ),
-                    (Some(SINCE_WIDTH), t!("overview.column_since").into_owned()),
-                    (
-                        Some(SOURCE_WIDTH),
-                        t!("overview.column_source").into_owned(),
-                    ),
-                ]),
                 self.agents(focused, cx),
                 t!("overview.no_agents").into_owned(),
             ),
         };
+        let head = Self::head(self.view);
         let is_empty = rows.is_empty();
         // The table: the names of the columns, then a row each. The rows
         // are children of the part that scrolls, so that the cursor can be
