@@ -4853,3 +4853,46 @@ fn the_keyboard_reaches_the_choices_of_a_folder(cx: &mut TestAppContext) {
         })
     );
 }
+
+/// The heading of a host wears a quiet tag for its hooks in one of three
+/// states, as the owner tells them: on, on without events, off. A host the
+/// owner says nothing about wears none.
+#[gpui::test]
+fn the_heading_of_a_host_says_whether_its_hooks_are_on_on_without_events_or_off(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::hooks_page::HooksTag;
+    use std::collections::BTreeMap;
+
+    let (sidebar, cx, _events) = open(cx, overview());
+    cx.run_until_parked();
+    // Nothing told: no tag at either host.
+    assert!(named(cx, "sidebar-host-hooks-0".into()).is_none());
+    assert!(named(cx, "sidebar-host-hooks-6".into()).is_none());
+
+    for (pi5, build) in [
+        (HooksTag::On, HooksTag::OnWithoutEvents),
+        (HooksTag::OnWithoutEvents, HooksTag::Off),
+        (HooksTag::Off, HooksTag::On),
+    ] {
+        let told = BTreeMap::from([("pi5".to_owned(), pi5), ("build".to_owned(), build)]);
+        sidebar.update(cx, |sidebar, cx| sidebar.set_host_hooks(told, cx));
+        cx.run_until_parked();
+        sidebar.read_with(cx, |sidebar, _| {
+            assert_eq!(sidebar.host_hooks("pi5"), Some(pi5));
+            assert_eq!(sidebar.host_hooks("build"), Some(build));
+            assert_eq!(sidebar.host_hooks("elsewhere"), None);
+        });
+        // Each on the line of its host: pi5 is line 0, build line 6.
+        let tag = named(cx, "sidebar-host-hooks-0".into()).expect("the tag of pi5");
+        assert!(inside(tag, line_row(cx, 0)));
+        let tag = named(cx, "sidebar-host-hooks-6".into()).expect("the tag of build");
+        assert!(inside(tag, line_row(cx, 6)));
+    }
+    // Told nothing more: nothing is left standing.
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.set_host_hooks(BTreeMap::new(), cx)
+    });
+    cx.run_until_parked();
+    assert!(named(cx, "sidebar-host-hooks-0".into()).is_none());
+}

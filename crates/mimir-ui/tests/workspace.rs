@@ -33,6 +33,7 @@ use mimir_proto::{
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
+use mimir_ui::hooks_page::HooksTag;
 use mimir_ui::layout::PanelPlace;
 use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
@@ -13174,14 +13175,14 @@ fn claude_code_found_in_a_pane_brings_the_offer_and_not_for_this_host_is_kept(
 }
 
 /// What the heading of a host in the sidebar says about its hooks.
-fn sidebar_host_hooks(setup: &mut Setup, host: &str) -> Option<bool> {
+fn sidebar_host_hooks(setup: &mut Setup, host: &str) -> Option<HooksTag> {
     setup.workspace.read_with(setup.cx, |workspace, cx| {
         workspace.sidebar().read(cx).host_hooks(host)
     })
 }
 
 /// What the overview says about the hooks of the hosts, while it is shown.
-fn overview_host_hooks(setup: &mut Setup) -> Option<Vec<(String, bool)>> {
+fn overview_host_hooks(setup: &mut Setup) -> Option<Vec<(String, HooksTag)>> {
     setup.workspace.read_with(setup.cx, |workspace, cx| {
         workspace
             .overview_page()
@@ -13201,7 +13202,7 @@ fn the_sidebar_and_the_overview_say_at_each_host_whether_its_hooks_are_on(cx: &m
         },
     );
     let host = build_box().label();
-    assert_eq!(sidebar_host_hooks(&mut setup, &host), Some(true));
+    assert_eq!(sidebar_host_hooks(&mut setup, &host), Some(HooksTag::On));
     // This machine is no SSH host: its heading says nothing about hooks.
     assert_eq!(sidebar_host_hooks(&mut setup, "pi5"), None);
     let tagged = (0..8).any(|line| {
@@ -13213,12 +13214,13 @@ fn the_sidebar_and_the_overview_say_at_each_host_whether_its_hooks_are_on(cx: &m
     choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
     assert_eq!(
         overview_host_hooks(&mut setup),
-        Some(vec![(host.clone(), true)])
+        Some(vec![(host.clone(), HooksTag::On)])
     );
     assert!(painted(&mut setup, "overview-host-hooks-0"));
 
     // The forwarding fails: the next answer of the core says so, and both
-    // say it, never what was true before.
+    // say it, never what was true before. The switch is still on: not
+    // "Hooks off", but on without events.
     *setup.core.host_hooks.borrow_mut() = vec![HostHooks {
         active: false,
         forward: HostHooksForward::Failed {
@@ -13227,10 +13229,21 @@ fn the_sidebar_and_the_overview_say_at_each_host_whether_its_hooks_are_on(cx: &m
         ..build_box_hooks(true, true)
     }];
     a_round(&mut setup);
-    assert_eq!(sidebar_host_hooks(&mut setup, &host), Some(false));
+    assert_eq!(
+        sidebar_host_hooks(&mut setup, &host),
+        Some(HooksTag::OnWithoutEvents)
+    );
     assert_eq!(
         overview_host_hooks(&mut setup),
-        Some(vec![(host.clone(), false)])
+        Some(vec![(host.clone(), HooksTag::OnWithoutEvents)])
+    );
+    // The switch goes off: off.
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(false, false)];
+    a_round(&mut setup);
+    assert_eq!(sidebar_host_hooks(&mut setup, &host), Some(HooksTag::Off));
+    assert_eq!(
+        overview_host_hooks(&mut setup),
+        Some(vec![(host.clone(), HooksTag::Off)])
     );
 
     // The core cannot say: nothing is left standing.
@@ -13258,7 +13271,8 @@ fn this_machine_says_whether_its_hooks_reach_mimir_as_the_core_tells(cx: &mut Te
                 ..build_box()
             },
         );
-        assert_eq!(sidebar_host_hooks(&mut setup, "pi5"), Some(told));
+        let tag = if told { HooksTag::On } else { HooksTag::Off };
+        assert_eq!(sidebar_host_hooks(&mut setup, "pi5"), Some(tag));
     }
 }
 

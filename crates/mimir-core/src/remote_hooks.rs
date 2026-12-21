@@ -7,12 +7,18 @@
 //! off by default) does Mimir touch the host for it:
 //!
 //! - **The way of an event.** On connect the master of the connection
-//!   forwards a Unix socket on the host (`$HOME/.mimir-rs/hook-<profile>.sock`,
-//!   one per profile, the directory 0700) to a socket of this machine in the
+//!   forwards a Unix socket on the host to a socket of this machine in the
 //!   private directory beside `hook.sock` (one per connection,
 //!   [`RemoteHookServer`]). No port, no service, nothing that listens but
 //!   that socket. The panes of the host get its path in
 //!   `MIMIR_HOOK_SOCKET` beside their mark `MIMIR_PANE_MARK`.
+//! - **One socket per profile and device** ([`socket_name`]):
+//!   `$HOME/.mimir-rs/hook-<profile>-<device>.sock`, the directory 0700.
+//!   Fixed for a profile on this device, so that a session in tmux on the
+//!   host, which keeps its environment, finds the way again after a new
+//!   connect; another Mimir with the same profile (another device) has a
+//!   socket of its own, and no Mimir ever removes another device's. The
+//!   events of a pane go to the Mimir that opened it.
 //! - **The command on the host is no program of Mimir's** ([`hook_command`]):
 //!   it throws the input of Claude Code away unread and sends one line of
 //!   fixed words that Mimir wrote at setup, with the mark of the pane, by
@@ -88,9 +94,34 @@ pub const NOTICE_KINDS: [&str; 4] = [
 /// The longest path of a sender that is written into a command.
 const MAX_SENDER_PATH: usize = 255;
 
-/// The name of the socket of a profile on its host.
-pub fn socket_name(profile: &str) -> String {
+/// How many hex digits of the id of a device name its socket on a host:
+/// 64 bits tell the devices of one user apart, and the path stays short
+/// enough for a Unix socket below a home of usual length.
+pub const DEVICE_DIGITS: usize = 16;
+
+/// The name of the socket of a profile on its host, for the device with
+/// this id (the start of it, [`DEVICE_DIGITS`]).
+pub fn socket_name(profile: &str, device: &str) -> String {
+    let device: String = device.chars().take(DEVICE_DIGITS).collect();
+    format!("hook-{profile}-{device}.sock")
+}
+
+/// The name the earlier build gave the socket of a profile, the same for
+/// every device. Only a removal of the hooks with their directory takes it
+/// away.
+pub fn old_socket_name(profile: &str) -> String {
     format!("hook-{profile}.sock")
+}
+
+/// The part of the id of a device that names its sockets on hosts: the
+/// first [`DEVICE_DIGITS`] of an id of lowercase hex digits, `None` for
+/// anything else.
+pub(crate) fn device_digits(device: &str) -> Option<String> {
+    let start = device.get(..DEVICE_DIGITS)?;
+    start
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        .then(|| start.to_owned())
 }
 
 /// The program on the host that hands a line to the socket.
@@ -656,13 +687,16 @@ pub fn plan(
 }
 
 /// What a socket of this machine for the hooks of SSH hosts needs: the way
-/// into the core, the log of hook events, and the private directory the
-/// sockets are made in (that of `hook.sock`).
+/// into the core, the log of hook events, the private directory the
+/// sockets are made in (that of `hook.sock`), and the start of the id of
+/// this device ([`device_digits`]), which names its sockets on the hosts.
+/// Without the id of the device there is none: no forward.
 #[derive(Clone)]
 pub(crate) struct HookServing {
     pub(crate) link: CoreLink,
     pub(crate) log: Arc<AuditLog>,
     pub(crate) directory: PathBuf,
+    pub(crate) device: String,
 }
 
 /// The socket of this machine that the forwarded socket of one connection
@@ -1303,6 +1337,32 @@ mod tests {
                 "{:?}",
                 String::from_utf8_lossy(wrong)
             );
+        }
+    }
+
+    #[test]
+    fn a_socket_is_named_after_its_profile_and_the_start_of_its_device() {
+        let profile = "5f0c2a9e7b3d41c8a6e2f90b1d47c3aa";
+        let device = "c41d8e0f6a2b4937b5d1e8f20a6c9b34";
+        assert_eq!(device_digits(device).as_deref(), Some("c41d8e0f6a2b4937"));
+        let name = socket_name(profile, "c41d8e0f6a2b4937");
+        assert_eq!(name, format!("hook-{profile}-c41d8e0f6a2b4937.sock"));
+        // Another device, another socket; the old name is neither.
+        assert_ne!(name, socket_name(profile, "0000000000000000"));
+        assert_ne!(name, old_socket_name(profile));
+        assert_eq!(old_socket_name(profile), format!("hook-{profile}.sock"));
+        // Below a home of usual length the path has room.
+        let path = join("/home/someone-with-a-long-name", &[REMOTE_DIRECTORY, &name]);
+        assert!(path.len() <= MAX_SOCKET_PATH, "{path}");
+        // Only an id of hex digits names a device.
+        for wrong in [
+            "",
+            "c41d8e0f6a2b493",
+            "C41D8E0F6A2B4937",
+            "c41d8e0f6a2b493/",
+            "c41d8e0f6a2b493ä",
+        ] {
+            assert_eq!(device_digits(wrong), None, "{wrong:?}");
         }
     }
 

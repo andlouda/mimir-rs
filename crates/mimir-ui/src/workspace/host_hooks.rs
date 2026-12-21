@@ -38,7 +38,7 @@ use mimir_proto::{
 use rust_i18n::t;
 
 use super::Workspace;
-use crate::hooks_page::{HostOutcome, HostView};
+use crate::hooks_page::{HooksTag, HostOutcome, HostView};
 use crate::theme;
 
 /// What the window knows about the hooks of one host besides what the
@@ -478,29 +478,32 @@ impl Workspace {
             .unwrap_or_else(|| profile.to_owned())
     }
 
-    /// Whether the hooks of this machine and of each SSH host of the panes
-    /// reach Mimir, by the name of the host in the sidebar, in its order. A
-    /// host the core said nothing about says nothing.
-    fn hooks_by_host(&self) -> Vec<(String, bool)> {
-        let mut hosts: Vec<(String, bool)> = Vec::new();
+    /// How the hooks of this machine and of each SSH host of the panes
+    /// stand, by the name of the host in the sidebar, in its order. A host
+    /// the core said nothing about says nothing.
+    fn hooks_by_host(&self) -> Vec<(String, HooksTag)> {
+        let mut hosts: Vec<(String, HooksTag)> = Vec::new();
         let by_host = self.panes_by_host();
         // This machine first, where it has panes and the core has said.
         if let (Some((host, panes)), Some(local)) = (by_host.first(), self.host_hooks.local) {
             if !panes.is_empty() {
-                hosts.push((host.clone(), local));
+                // This machine has no switch: its hooks are on where the
+                // core serves their socket, and off where it does not.
+                let tag = if local { HooksTag::On } else { HooksTag::Off };
+                hosts.push((host.clone(), tag));
             }
         }
         for (host, panes) in by_host.into_iter().skip(1) {
-            let active = panes.iter().find_map(|pane| {
+            let tag = panes.iter().find_map(|pane| {
                 let profile = self.pane_profiles.get(pane)?;
                 self.host_hooks
                     .listed
                     .iter()
                     .find(|listed| listed.profile == *profile)
-                    .map(|listed| listed.active)
+                    .map(HooksTag::of)
             });
-            if let Some(active) = active {
-                hosts.push((host, active));
+            if let Some(tag) = tag {
+                hosts.push((host, tag));
             }
         }
         hosts
@@ -510,7 +513,7 @@ impl Workspace {
     /// sidebar, the overview and the page "Hooks".
     pub(super) fn tell_host_hooks(&mut self, cx: &mut Context<Self>) {
         let by_host = self.hooks_by_host();
-        let map: BTreeMap<String, bool> = by_host.iter().cloned().collect();
+        let map: BTreeMap<String, HooksTag> = by_host.iter().cloned().collect();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_host_hooks(map, cx));
         if let Some((page, _)) = &self.overview {

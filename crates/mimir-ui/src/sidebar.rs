@@ -1359,10 +1359,10 @@ pub struct Sidebar {
     naming: Option<FolderNaming>,
     /// How wide the sidebar is, in pixels.
     width: f32,
-    /// Whether the hooks of an SSH host reach Mimir, by the name the host
-    /// has in the list, as the core said last. A host that is not in it
-    /// says nothing about its hooks.
-    host_hooks: BTreeMap<String, bool>,
+    /// How the hooks of an SSH host stand, by the name the host has in
+    /// the list, as the core said last. A host that is not in it says
+    /// nothing about its hooks.
+    host_hooks: BTreeMap<String, crate::hooks_page::HooksTag>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -1392,19 +1392,24 @@ impl Sidebar {
         }
     }
 
-    /// Tells the sidebar for every SSH host whether its hooks reach Mimir,
-    /// by the name the host has in the list. Its heading says "Hooks on"
-    /// or "Hooks off", quietly; a host the owner names not says nothing.
-    pub fn set_host_hooks(&mut self, hooks: BTreeMap<String, bool>, cx: &mut Context<Self>) {
+    /// Tells the sidebar for every SSH host how its hooks stand, by the
+    /// name the host has in the list. Its heading says "Hooks on", "Hooks
+    /// on, no events" or "Hooks off", quietly; a host the owner names not
+    /// says nothing.
+    pub fn set_host_hooks(
+        &mut self,
+        hooks: BTreeMap<String, crate::hooks_page::HooksTag>,
+        cx: &mut Context<Self>,
+    ) {
         if self.host_hooks != hooks {
             self.host_hooks = hooks;
             cx.notify();
         }
     }
 
-    /// Whether the heading of a host says that its hooks are on, off, or
-    /// nothing about them.
-    pub fn host_hooks(&self, host: &str) -> Option<bool> {
+    /// What the heading of a host says about its hooks, or `None` for
+    /// nothing.
+    pub fn host_hooks(&self, host: &str) -> Option<crate::hooks_page::HooksTag> {
         self.host_hooks.get(host).copied()
     }
 
@@ -2514,9 +2519,9 @@ impl Sidebar {
                 // Whether the hooks of an SSH host reach Mimir: a quiet tag
                 // after its name. It stays whole; a long name is cut first.
                 let hooks = match line {
-                    Line::Host { host, .. } => self.host_hooks(host).map(|active| {
+                    Line::Host { host, .. } => self.host_hooks(host).map(|hooks| {
                         let tag = Tag {
-                            text: crate::hooks_page::host_tag_text(active),
+                            text: hooks.text(),
                             look: tags::TagLook::Quiet,
                         };
                         tags::chip(&tag, format!("sidebar-host-hooks-{index}")).ml(m(tags::TAG_GAP))

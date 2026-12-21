@@ -87,7 +87,7 @@ mod host;
 
 pub use host::{
     file_after_text, forward_text, host_file_text, host_outcome_text, host_state_text,
-    host_tag_text, problem_text, sender_text, HostOutcome, HostView,
+    host_tag_text, plan_socket_text, problem_text, sender_text, HooksTag, HostOutcome, HostView,
 };
 
 use crate::page::{self, Tone};

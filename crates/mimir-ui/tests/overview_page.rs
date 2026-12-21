@@ -521,3 +521,40 @@ fn the_columns_that_stay_come_first_and_every_name_fits_its_column_in_both_langu
         ["source", "subagents", "since", "project"]
     );
 }
+
+/// Above the table each host says how its hooks stand, in one of three
+/// states: on, on without events, off.
+#[gpui::test]
+fn above_the_table_each_host_says_whether_its_hooks_are_on_on_without_events_or_off(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::hooks_page::HooksTag;
+
+    let (page, cx, _events) = open(cx, OverviewView::Terminals, rows());
+    assert!(bounds(cx, "overview-host-hooks").is_none(), "no hosts told");
+
+    let told = vec![
+        ("pi5".to_owned(), HooksTag::On),
+        ("agent-vm".to_owned(), HooksTag::OnWithoutEvents),
+        ("build".to_owned(), HooksTag::Off),
+    ];
+    page.update(cx, |page, cx| page.set_host_hooks(told.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        page.read_with(cx, |page, _| page.host_hooks().to_vec()),
+        told
+    );
+    let row = bounds(cx, "overview-host-hooks").expect("the row of the hosts");
+    for place in 0..3 {
+        let tag = bounds(cx, &format!("overview-host-hooks-{place}"))
+            .unwrap_or_else(|| panic!("the tag of host {place}"));
+        assert!(tag.top() >= row.top() - px(1.) && tag.bottom() <= row.bottom() + px(1.));
+    }
+    // It stands above the names of the columns.
+    let head = bounds(cx, "overview-head").expect("the names of the columns");
+    assert!(row.bottom() <= head.top() + px(1.));
+
+    page.update(cx, |page, cx| page.set_host_hooks(Vec::new(), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "overview-host-hooks").is_none());
+}

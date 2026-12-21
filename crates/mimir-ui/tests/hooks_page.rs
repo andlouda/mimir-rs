@@ -27,8 +27,9 @@ use mimir_proto::{
     HostHooksPlan, HostHooksProblem, HostSettingsFile,
 };
 use mimir_ui::hooks_page::{
-    self, file_after_text, forward_text, host_state_text, host_tag_text, sender_text, HooksPage,
-    HooksPageEvent, HooksSetup, HostOutcome, HostView, Outcome, DOCS, MISSING_MARK, ON_MARK,
+    self, file_after_text, forward_text, host_state_text, host_tag_text, plan_socket_text,
+    problem_text, sender_text, HooksPage, HooksPageEvent, HooksSetup, HooksTag, HostOutcome,
+    HostView, Outcome, DOCS, MISSING_MARK, ON_MARK,
 };
 use mimir_ui::theme::TEXT;
 use serde_json::{json, Value};
@@ -1008,8 +1009,9 @@ fn a_host_section_says_in_words_how_its_hooks_stand_for_every_forward_state(
     off.connected = false;
     assert!(host_state_text(&off).1.contains("no connection"));
     assert_eq!(sender_text(Some(HookSenderKind::Perl)), "perl");
-    assert_eq!(host_tag_text(true), "Hooks on");
-    assert_eq!(host_tag_text(false), "Hooks off");
+    assert_eq!(host_tag_text(&vm_hooks(HostHooksForward::Up)), "Hooks on");
+    off.switched_on = false;
+    assert_eq!(host_tag_text(&off), "Hooks off");
 
     // The hosts stand above the files of this machine.
     let host = bounds_if_any(cx, "hooks-host-0-section").unwrap();
@@ -1019,6 +1021,243 @@ fn a_host_section_says_in_words_how_its_hooks_stand_for_every_forward_state(
     // Showing writes nothing and asks nothing.
     assert!(events.borrow().is_empty());
     assert!(home.logged().is_empty());
+}
+
+/// The tag of a host in the sidebar and the overview has three states:
+/// events reach Mimir; the switch is on, but none do; the switch is off.
+/// A switched-on host never says "Hooks off".
+#[gpui::test]
+fn the_tag_of_a_host_says_on_on_without_events_or_off(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (_page, _cx, _events) = open(cx, home.setup());
+
+    let on = vm_hooks(HostHooksForward::Up);
+    assert_eq!(HooksTag::of(&on), HooksTag::On);
+    assert_eq!(host_tag_text(&on), "Hooks on");
+
+    // Switched on, and no events, whatever the reason.
+    let failed = |problem| HostHooksForward::Failed { problem };
+    let mut silent = vec![
+        vm_hooks(HostHooksForward::Off),
+        vm_hooks(failed(HostHooksProblem::ForwardRefused)),
+        vm_hooks(failed(HostHooksProblem::DirectoryUnsafe)),
+        vm_hooks(failed(HostHooksProblem::NoSender)),
+        vm_hooks(failed(HostHooksProblem::SocketGone)),
+        vm_hooks(failed(HostHooksProblem::NotConnected)),
+    ];
+    let mut lost = vm_hooks(HostHooksForward::Up);
+    lost.connected = false;
+    lost.active = false;
+    silent.push(lost);
+    let mut without_sender = vm_hooks(HostHooksForward::Up);
+    without_sender.active = false;
+    without_sender.sender = None;
+    silent.push(without_sender);
+    for hooks in silent {
+        assert_eq!(HooksTag::of(&hooks), HooksTag::OnWithoutEvents, "{hooks:?}");
+        assert_eq!(host_tag_text(&hooks), "Hooks on, no events", "{hooks:?}");
+    }
+
+    // The switch is off: off, connected or not.
+    for connected in [true, false] {
+        let mut off = vm_hooks(HostHooksForward::Off);
+        off.switched_on = false;
+        off.connected = connected;
+        assert_eq!(HooksTag::of(&off), HooksTag::Off);
+        assert_eq!(host_tag_text(&off), "Hooks off");
+    }
+
+    // The words, in both languages.
+    for (tag, key, german, english) in [
+        (HooksTag::On, "hooks.host_tag_on", "Hooks an", "Hooks on"),
+        (
+            HooksTag::OnWithoutEvents,
+            "hooks.host_tag_no_events",
+            "Hooks an, keine Ereignisse",
+            "Hooks on, no events",
+        ),
+        (
+            HooksTag::Off,
+            "hooks.host_tag_off",
+            "Hooks aus",
+            "Hooks off",
+        ),
+    ] {
+        assert_eq!(mimir_ui::text(key, "de"), german);
+        assert_eq!(mimir_ui::text(key, "en"), english);
+        assert_eq!(tag.text(), english);
+    }
+}
+
+/// A host whose switch is on but whose events do not reach Mimir says so
+/// in one sentence on the page: why, and that Mimir reads the session
+/// files of the agents meanwhile.
+#[gpui::test]
+fn a_switched_on_host_without_events_says_why_and_that_the_session_files_are_read(
+    cx: &mut TestAppContext,
+) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+
+    let failed = |problem| HostHooksForward::Failed { problem };
+    let mut lost = vm_hooks(HostHooksForward::Up);
+    lost.connected = false;
+    lost.active = false;
+    let cases = [
+        (
+            vm_hooks(HostHooksForward::Off),
+            "the socket is not forwarded on this connection yet",
+        ),
+        (
+            vm_hooks(failed(HostHooksProblem::ForwardRefused)),
+            "AllowStreamLocalForwarding no",
+        ),
+        (
+            vm_hooks(failed(HostHooksProblem::DirectoryUnsafe)),
+            "~/.mimir-rs on the host is not safe",
+        ),
+        (
+            vm_hooks(failed(HostHooksProblem::PathUnusable)),
+            "at most 100 bytes",
+        ),
+        (
+            vm_hooks(failed(HostHooksProblem::SocketGone)),
+            "the socket on the host has gone; Mimir sets it up anew on the next connect",
+        ),
+        (lost, "no connection to the host"),
+    ];
+    for (hooks, why) in cases {
+        let (mark, text) = host_state_text(&hooks);
+        assert_eq!(mark, MISSING_MARK, "{hooks:?}");
+        assert!(
+            text.starts_with("Hooks on, but no events: "),
+            "{hooks:?}: {text}"
+        );
+        assert!(text.contains(why), "{hooks:?}: {text}");
+        assert!(
+            text.ends_with(". Until then Mimir reads the session files of the agents."),
+            "{hooks:?}: {text}"
+        );
+        // It stands in the section of the host.
+        let mut view = HostView::new("agent-vm".into(), hooks);
+        view.file = Some(vm_file());
+        with_hosts(&page, cx, vec![view]);
+        assert!(shown(cx, "hooks-host-0-state"));
+    }
+    // The reason a socket went has words of its own.
+    assert_eq!(
+        problem_text(HostHooksProblem::SocketGone),
+        "the socket on the host has gone; Mimir sets it up anew on the next connect"
+    );
+    assert_eq!(
+        mimir_ui::text("hooks.host_problem_socket_gone", "de"),
+        "der Socket auf dem Host ist verschwunden; Mimir richtet ihn beim nächsten Verbinden neu ein"
+    );
+    assert_eq!(
+        mimir_ui::text("hooks.host_on_without_events", "de"),
+        "Hooks an, aber keine Ereignisse: %{why}. Bis dahin liest Mimir die Sitzungsdateien der Agenten."
+    );
+    // Events that reach Mimir, and a switch that is off, say nothing of
+    // the session files.
+    let (_, on) = host_state_text(&vm_hooks(HostHooksForward::Up));
+    assert!(!on.contains("session files"), "{on}");
+    let mut off = vm_hooks(HostHooksForward::Off);
+    off.switched_on = false;
+    let (_, off) = host_state_text(&off);
+    assert!(
+        off.starts_with("off: the switch of the profile is off"),
+        "{off}"
+    );
+}
+
+/// A host with neither perl nor python3: hooks stay off there. The page
+/// says why, that Mimir installs nothing, and what it does instead.
+#[gpui::test]
+fn a_host_without_perl_or_python3_says_mimir_installs_nothing_and_reads_the_session_files(
+    cx: &mut TestAppContext,
+) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+
+    let mut hooks = vm_hooks(HostHooksForward::Failed {
+        problem: HostHooksProblem::NoSender,
+    });
+    hooks.sender = None;
+    let (mark, text) = host_state_text(&hooks);
+    assert_eq!(mark, MISSING_MARK);
+    for words in [
+        "Hooks on, but no events: ",
+        "neither perl with IO::Socket::UNIX nor python3",
+        "Mimir installs nothing there",
+        "reads the session files of the agents instead",
+        "\"Look for coding agents on this host\"",
+    ] {
+        assert!(text.contains(words), "{words:?} in {text}");
+    }
+    // Never "until then": nothing comes by itself.
+    assert!(!text.contains("Until then"), "{text}");
+    for (locale, words) in [
+        (
+            "de",
+            [
+                "Mimir installiert dort nichts",
+                "Sitzungsdateien der Agenten",
+            ],
+        ),
+        (
+            "en",
+            [
+                "Mimir installs nothing there",
+                "session files of the agents",
+            ],
+        ),
+    ] {
+        let said = mimir_ui::text("hooks.host_on_no_sender", locale);
+        for word in words {
+            assert!(said.contains(word), "{locale}: {said}");
+        }
+    }
+
+    // The section: the state, and under the actions the same, because the
+    // host offers no entries.
+    let mut view = HostView::new("agent-vm".into(), hooks);
+    let mut file = vm_file();
+    file.entries.clear();
+    view.file = Some(file);
+    with_hosts(&page, cx, vec![view]);
+    assert!(shown(cx, "hooks-host-0-state"));
+    assert!(shown(cx, "hooks-host-0-no-sender"));
+    assert!(!shown(cx, "hooks-host-0-set-up"));
+    for key in ["hooks.host_no_sender_offer", "hooks.host_no_entries"] {
+        let said = mimir_ui::text(key, "en");
+        assert!(said.contains("installs nothing"), "{key}: {said}");
+    }
+    let offer = mimir_ui::text("hooks.host_no_sender_offer", "en");
+    assert!(
+        offer.contains("\"Look for coding agents on this host\""),
+        "{offer}"
+    );
+}
+
+/// A removal takes the directory of the socket off the host only if
+/// nothing else is in it: another device's socket keeps it, and the plan
+/// says so before anything is written.
+#[gpui::test]
+fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (_page, _cx, _events) = open(cx, home.setup());
+
+    let set_up = plan_socket_text(&vm_plan(HostHooksChange::SetUp));
+    assert!(set_up.starts_with("/home/dev/.mimir-rs"), "{set_up}");
+    let removal = plan_socket_text(&vm_plan(HostHooksChange::Remove));
+    assert!(removal.starts_with("/home/dev/.mimir-rs"), "{removal}");
+    for words in [
+        "this device",
+        "only if nothing else is in it",
+        "another device",
+    ] {
+        assert!(removal.contains(words), "{words:?} in {removal}");
+    }
 }
 
 #[gpui::test]

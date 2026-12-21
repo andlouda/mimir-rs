@@ -88,13 +88,25 @@ pub(super) struct ShownHost {
 }
 
 /// Whether the hooks of a host reach Mimir, with the mark, and why not.
+///
+/// Switched on without events, the sentence says why and that Mimir reads
+/// the session files of the agents meanwhile; on a host without a sender
+/// that stays so, and the sentence says that Mimir installs nothing there.
 pub fn host_state_text(hooks: &HostHooks) -> (&'static str, String) {
     if hooks.active {
         return (ON_MARK, t!("hooks.host_on").into_owned());
     }
-    let why = if !hooks.switched_on {
-        t!("hooks.host_off_switch").into_owned()
-    } else if !hooks.connected {
+    if !hooks.switched_on {
+        let why = t!("hooks.host_off_switch").into_owned();
+        return (MISSING_MARK, t!("hooks.host_off", why = why).into_owned());
+    }
+    let no_sender = HostHooksForward::Failed {
+        problem: HostHooksProblem::NoSender,
+    };
+    if hooks.connected && hooks.forward == no_sender {
+        return (MISSING_MARK, t!("hooks.host_on_no_sender").into_owned());
+    }
+    let why = if !hooks.connected {
         t!("hooks.host_off_not_connected").into_owned()
     } else {
         match hooks.forward {
@@ -103,17 +115,50 @@ pub fn host_state_text(hooks: &HostHooks) -> (&'static str, String) {
             HostHooksForward::Up => t!("hooks.host_off_no_sender").into_owned(),
         }
     };
-    (MISSING_MARK, t!("hooks.host_off", why = why).into_owned())
+    let said = t!("hooks.host_on_without_events", why = why).into_owned();
+    (MISSING_MARK, said)
 }
 
-/// The short words "Hooks on" or "Hooks off" of a host, as the sidebar and
-/// the overview show them.
-pub fn host_tag_text(active: bool) -> String {
-    if active {
-        t!("hooks.host_tag_on").into_owned()
-    } else {
-        t!("hooks.host_tag_off").into_owned()
+/// What the sidebar and the overview say about the hooks of a host, as a
+/// quiet tag at its heading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HooksTag {
+    /// Events of the host reach Mimir.
+    On,
+    /// The switch of the profile is on, but no events reach Mimir; the
+    /// page "Hooks" says why.
+    OnWithoutEvents,
+    /// The switch of the profile is off.
+    Off,
+}
+
+impl HooksTag {
+    /// The tag of a host as the core listed it. A switched-on host never
+    /// says "off": that its events do not arrive is its own state.
+    pub fn of(hooks: &HostHooks) -> Self {
+        if !hooks.switched_on {
+            Self::Off
+        } else if hooks.active {
+            Self::On
+        } else {
+            Self::OnWithoutEvents
+        }
     }
+
+    /// The short words of the tag.
+    pub fn text(self) -> String {
+        match self {
+            Self::On => t!("hooks.host_tag_on").into_owned(),
+            Self::OnWithoutEvents => t!("hooks.host_tag_no_events").into_owned(),
+            Self::Off => t!("hooks.host_tag_off").into_owned(),
+        }
+    }
+}
+
+/// The short words of a host's hooks, as the sidebar and the overview
+/// show them.
+pub fn host_tag_text(hooks: &HostHooks) -> String {
+    HooksTag::of(hooks).text()
 }
 
 /// Whether the socket is forwarded, in words.
@@ -138,6 +183,7 @@ pub fn problem_text(problem: HostHooksProblem) -> String {
         HostHooksProblem::ForwardRefused => "hooks.host_problem_forward_refused",
         HostHooksProblem::NotConnected => "hooks.host_problem_not_connected",
         HostHooksProblem::HostFailed => "hooks.host_problem_host_failed",
+        HostHooksProblem::SocketGone => "hooks.host_problem_socket_gone",
     };
     t!(key).into_owned()
 }
@@ -203,6 +249,20 @@ pub fn host_outcome_text(outcome: &HostOutcome) -> String {
         HostOutcome::Failed(reason) => {
             let reason = as_data(reason);
             t!("hooks.host_failed", reason = reason).into_owned()
+        }
+    }
+}
+
+/// What a plan does with the directory of the socket on the host, in
+/// words. A removal takes this device's socket out and the directory only
+/// if nothing else is in it: another device's socket keeps it, and the
+/// plan does not say otherwise.
+pub fn plan_socket_text(plan: &HostHooksPlan) -> String {
+    let directory = as_data(&plan.socket_directory);
+    match plan.change {
+        HostHooksChange::SetUp => directory,
+        HostHooksChange::Remove => {
+            t!("hooks.host_plan_socket_remove", directory = directory).into_owned()
         }
     }
 }
@@ -667,12 +727,10 @@ impl HooksPage {
             ))
             .child(value_row(
                 t!("hooks.host_plan_socket").into_owned(),
-                div()
-                    .child(as_data(&plan.socket_directory))
-                    .debug_selector({
-                        let selector = name("plan-socket");
-                        move || selector
-                    }),
+                div().child(plan_socket_text(plan)).debug_selector({
+                    let selector = name("plan-socket");
+                    move || selector
+                }),
             ))
             .child(value_row(
                 t!("hooks.host_plan_file").into_owned(),

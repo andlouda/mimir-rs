@@ -70,6 +70,7 @@ use rust_i18n::t;
 
 use crate::ai_page::as_data;
 use crate::distinct::{self, Facts};
+use crate::hooks_page::HooksTag;
 use crate::page::{self, Tone};
 use crate::sidebar::{format_duration, Manager, ToolCall, FOLDER_MARK};
 use crate::theme::{
@@ -552,9 +553,9 @@ pub struct OverviewPage {
     cursor: Option<PaneId>,
     /// The keyboard on the two views.
     switch_focus: FocusHandle,
-    /// Whether the hooks of each SSH host of the panes reach Mimir, by the
-    /// name of the host, in the order of the sidebar.
-    host_hooks: Vec<(String, bool)>,
+    /// How the hooks of each SSH host of the panes stand, by the name of
+    /// the host, in the order of the sidebar.
+    host_hooks: Vec<(String, HooksTag)>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -629,10 +630,10 @@ impl OverviewPage {
         cx.notify();
     }
 
-    /// Tells the page for every SSH host of the panes whether its hooks
-    /// reach Mimir. Above the table each host says "Hooks on" or "Hooks
-    /// off", quietly; without hosts nothing stands there.
-    pub fn set_host_hooks(&mut self, hooks: Vec<(String, bool)>, cx: &mut Context<Self>) {
+    /// Tells the page for every SSH host of the panes how its hooks
+    /// stand. Above the table each host says "Hooks on", "Hooks on, no
+    /// events" or "Hooks off", quietly; without hosts nothing stands there.
+    pub fn set_host_hooks(&mut self, hooks: Vec<(String, HooksTag)>, cx: &mut Context<Self>) {
         if self.host_hooks != hooks {
             self.host_hooks = hooks;
             cx.notify();
@@ -640,7 +641,7 @@ impl OverviewPage {
     }
 
     /// What the page says above the table about the hooks of the hosts.
-    pub fn host_hooks(&self) -> &[(String, bool)] {
+    pub fn host_hooks(&self) -> &[(String, HooksTag)] {
         &self.host_hooks
     }
 
@@ -654,9 +655,9 @@ impl OverviewPage {
             .host_hooks
             .iter()
             .enumerate()
-            .map(|(place, (host, active))| {
+            .map(|(place, (host, hooks))| {
                 let host = as_data(host);
-                let state = crate::hooks_page::host_tag_text(*active);
+                let state = hooks.text();
                 let tag = crate::tags::Tag {
                     text: t!("overview.host_hooks", host = host, state = state).into_owned(),
                     look: crate::tags::TagLook::Quiet,

@@ -86,6 +86,25 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
     };
     assert_eq!(as_json(&up)["forward"], json!({"state": "up"}));
     assert_eq!(as_json(&up).get("sender"), None);
+    // Every reason has a fixed word of its own, and is read back from it.
+    for (problem, word) in [
+        (HostHooksProblem::NoHookServer, "no_hook_server"),
+        (HostHooksProblem::NoSender, "no_sender"),
+        (HostHooksProblem::DirectoryUnsafe, "directory_unsafe"),
+        (HostHooksProblem::PathUnusable, "path_unusable"),
+        (HostHooksProblem::ForwardRefused, "forward_refused"),
+        (HostHooksProblem::NotConnected, "not_connected"),
+        (HostHooksProblem::HostFailed, "host_failed"),
+        (HostHooksProblem::SocketGone, "socket_gone"),
+    ] {
+        let forward = HostHooksForward::Failed { problem };
+        let form = json!({"state": "failed", "problem": word});
+        assert_eq!(as_json(&forward), form);
+        assert_eq!(
+            serde_json::from_value::<HostHooksForward>(form).unwrap(),
+            forward
+        );
+    }
 
     let file = HostSettingsFile {
         profile: "p".into(),

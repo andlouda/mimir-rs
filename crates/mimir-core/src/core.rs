@@ -368,12 +368,21 @@ impl Core {
             .as_ref()
             .map(|listener| listener.path().to_owned());
         // The hooks of SSH hosts reach the core by sockets beside it, and
-        // are written into the same log.
+        // are written into the same log. Their sockets on the hosts are
+        // named after this device, so that two devices with the same
+        // profile never take each other's: without the id of the device
+        // nothing is forwarded.
+        let device = options
+            .data
+            .as_deref()
+            .and_then(|data| crate::store::Store::open(data).ok())
+            .and_then(|store| remote_hooks::device_digits(store.device()));
         let hook_serving = hook_listener.as_ref().and_then(|listener| {
             Some(HookServing {
                 link: CoreLink(envelopes.downgrade()),
                 log: listener.log(),
                 directory: listener.path().parent()?.to_owned(),
+                device: device?,
             })
         });
         let hook_task = hook_listener.map(|listener| {
@@ -1319,8 +1328,13 @@ impl State {
                     let mut listed = Vec::with_capacity(hosts.len());
                     for (profile, declined, host) in hosts {
                         let connected = host.connected().await;
-                        let state = host.hooks_state();
                         let switched_on = host.hooks_wanted();
+                        // Whether the forwarded socket is still there, now
+                        // and then: one that went is told, not assumed.
+                        if connected && switched_on {
+                            host.check_hooks_socket().await;
+                        }
+                        let state = host.hooks_state();
                         listed.push(HostHooks {
                             profile,
                             switched_on,

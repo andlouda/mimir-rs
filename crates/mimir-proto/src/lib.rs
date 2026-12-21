@@ -646,6 +646,10 @@ pub enum HostHooksProblem {
     NotConnected,
     /// The host did not answer as asked.
     HostFailed,
+    /// The socket was forwarded, but is no longer a socket on the host
+    /// (taken away by someone, or by a cleaning of the host). Not tried
+    /// again on this connection; set up anew on the next connect.
+    SocketGone,
 }
 
 /// Whether the socket of the hooks of an SSH host is forwarded.

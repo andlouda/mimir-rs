@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mimir_proto::ssh::{SshAuth, SshJump, SshProfile, SshShell};
 use mimir_proto::{HostHooksForward, HostHooksProblem};
@@ -37,9 +37,9 @@ use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
 use crate::remote_hooks::{
-    self, parse_sender, parse_settings, socket_name, usable_in_forward, HookSender, HookServing,
-    HostSettings, RemoteHookServer, CLAUDE_DIRECTORY, MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH,
-    REMOTE_DIRECTORY, SETTINGS_FILE,
+    self, old_socket_name, parse_sender, parse_settings, socket_name, usable_in_forward,
+    HookSender, HookServing, HostSettings, RemoteHookServer, CLAUDE_DIRECTORY,
+    MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, REMOTE_DIRECTORY, SETTINGS_FILE,
 };
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
@@ -220,10 +220,15 @@ const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PAT
 /// user's own (49) and closed to everyone else (50); at the place of the
 /// socket only a socket is removed (51 for anything else). Prints the home.
 const PREPARE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; d=./$1; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; case $(LC_ALL=C ls -ld -- "$d") in "drwx------ "*|"drwx------. "*) ;; *) exit 50;; esac; s=$d/$2; if [ -L "$s" ]; then exit 51; fi; if [ -e "$s" ]; then [ -S "$s" ] || exit 51; rm -f -- "$s" || exit 1; fi; printf "%s\n" "$HOME""#;
-/// Takes the socket `$2` out of the directory `$1` below the home, if it is
-/// a socket, and with `$3` = `dir` the directory too if nothing else is in
-/// it. Nothing else is touched, and a link is not followed.
-const REMOVE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; d=./$1; if [ -L "$d" ]; then exit 0; fi; s=$d/$2; if [ -L "$s" ]; then :; elif [ -S "$s" ]; then rm -f -- "$s"; fi; case $3 in dir) rmdir -- "$d" 2>/dev/null;; esac; exit 0"#;
+/// Takes the sockets `$2` and `$4` (either may be empty) out of the
+/// directory `$1` below the home, each only if it is a socket, and with `$3`
+/// = `dir` the directory too if nothing else is in it: a socket of another
+/// device keeps it. Nothing else is touched, and a link is not followed.
+const REMOVE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; d=./$1; if [ -L "$d" ]; then exit 0; fi; for n in "$2" "$4"; do [ -n "$n" ] || continue; s=$d/$n; if [ -L "$s" ]; then :; elif [ -S "$s" ]; then rm -f -- "$s"; fi; done; case $3 in dir) rmdir -- "$d" 2>/dev/null;; esac; exit 0"#;
+/// Whether the absolute path `$1` on the host is a socket (and no link to
+/// one): 0 if it is, [`NOT_THERE`] if not.
+const CHECK_HOOK_SOCKET: &str =
+    r#"if [ -L "$1" ]; then exit 44; fi; if [ -S "$1" ]; then exit 0; fi; exit 44"#;
 /// What `crate::remote_hooks::parse_settings` reads: the home, whether
 /// Claude Code is there, then the file `$1/$2` below the home and its
 /// backup, each as `<file|backup> <kind> <length>` and its bytes. Only a
@@ -450,6 +455,27 @@ struct Forwarding {
     state: Option<Result<Forwarded, HostHooksProblem>>,
     /// The sender of the host, once asked.
     sender: Option<HookSender>,
+    /// When the host was last asked whether the forwarded socket is still
+    /// there; `None` since it was forwarded.
+    checked: Option<Instant>,
+}
+
+/// How often at most a host is asked whether the forwarded socket of its
+/// hooks is still there. The window asks how the hooks stand with every
+/// round of the agents; one command over the side channel every half
+/// minute is cheap, and a socket that went is noticed soon enough for a
+/// state that the session files stand in for meanwhile.
+pub const SOCKET_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Whether the socket of the hooks on a host is due to be checked now,
+/// when it was checked last at `checked`: at the first question after it
+/// was forwarded, then once the interval is over. A time later than now
+/// makes nothing due.
+fn socket_check_due(checked: Option<Instant>, now: Instant) -> bool {
+    checked.is_none_or(|at| {
+        now.checked_duration_since(at)
+            .is_some_and(|since| since >= SOCKET_CHECK_INTERVAL)
+    })
 }
 
 /// The process of a master as `ssh -O check` names it on its standard
@@ -691,6 +717,7 @@ impl SshHost {
                 let mut forwarding = self.forwarding();
                 forwarding.carrier = None;
                 forwarding.master = None;
+                forwarding.checked = None;
                 forwarding.state.take()
             };
             drop(gone);
@@ -714,7 +741,64 @@ impl SshHost {
         forwarding.carrier = Some(carrier);
         forwarding.master = Some(master);
         forwarding.state = Some(outcome);
+        forwarding.checked = None;
         forward_of(&forwarding)
+    }
+
+    /// Asks the host whether the forwarded socket of the hooks is still a
+    /// socket: at the first question after it was forwarded, then at most
+    /// once every [`SOCKET_CHECK_INTERVAL`]. One that went (taken away by
+    /// someone, or by a cleaning of the host) is noted as
+    /// [`HostHooksProblem::SocketGone`] and its forward ends; nothing is
+    /// tried again on this connection, the next connect sets it up anew.
+    /// While the forward is set up or ended, or the connection is not the
+    /// one it was made on, nothing is asked.
+    pub(crate) async fn check_hooks_socket(&self) {
+        let Ok(_turn) = self.hook_turn.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        let asked = {
+            let mut forwarding = self.forwarding();
+            let remote = match &forwarding.state {
+                Some(Ok(forwarded)) => forwarded.remote.clone(),
+                _ => return,
+            };
+            if !socket_check_due(forwarding.checked, now) {
+                return;
+            }
+            forwarding.checked = Some(now);
+            forwarding
+                .carrier
+                .zip(forwarding.master)
+                .map(|(carrier, master)| (carrier, master, remote))
+        };
+        let Some((carrier, master, remote)) = asked else {
+            return;
+        };
+        if self.master(carrier).await != Some(master) {
+            return;
+        }
+        // Only a clear "no socket there" counts; a host that did not answer
+        // leaves the state as it was.
+        let words = [remote.as_str()];
+        match self.side_on(carrier, CHECK_HOOK_SOCKET, &words, None).await {
+            Err(HostError::Failed(NOT_THERE)) => {}
+            _ => return,
+        }
+        let gone = {
+            let mut forwarding = self.forwarding();
+            if forwarding.master != Some(master) {
+                return;
+            }
+            forwarding.state.replace(Err(HostHooksProblem::SocketGone))
+        };
+        if let Some(Ok(forwarded)) = gone {
+            let (remote, local) = (&forwarded.remote, forwarded.server.path());
+            let _ = self.forward_control(carrier, "cancel", remote, local).await;
+            // The socket here goes with it.
+            drop(forwarded);
+        }
     }
 
     /// The process of the master of one of the shared connections, as it
@@ -754,7 +838,9 @@ impl SshHost {
         if sender.is_none() {
             return Err(HostHooksProblem::NoSender);
         }
-        let name = socket_name(&self.profile.id);
+        // A socket of this device's own: another Mimir with the same
+        // profile has another one, and neither removes the other's.
+        let name = socket_name(&self.profile.id, &serving.device);
         let words = [REMOTE_DIRECTORY, name.as_str()];
         let prepared = self
             .side_on(carrier, PREPARE_HOOK_SOCKET, &words, None)
@@ -791,11 +877,23 @@ impl SshHost {
         let (carrier, state) = {
             let mut forwarding = self.forwarding();
             forwarding.master = None;
+            forwarding.checked = None;
             (forwarding.carrier.take(), forwarding.state.take())
         };
-        let name = socket_name(&self.profile.id);
-        let how = if remove_directory { "dir" } else { "socket" };
-        let words = [REMOTE_DIRECTORY, name.as_str(), how];
+        // Only this device's socket; with the directory also one of the
+        // name the earlier build gave every device alike. The directory
+        // goes only if nothing else is in it.
+        let name = self
+            .serving
+            .as_ref()
+            .map(|serving| socket_name(&self.profile.id, &serving.device))
+            .unwrap_or_default();
+        let (how, old) = if remove_directory {
+            ("dir", old_socket_name(&self.profile.id))
+        } else {
+            ("socket", String::new())
+        };
+        let words = [REMOTE_DIRECTORY, name.as_str(), how, old.as_str()];
         match (carrier, state) {
             (Some(carrier), Some(Ok(forwarded))) => {
                 let (remote, local) = (&forwarded.remote, forwarded.server.path());
@@ -2586,6 +2684,7 @@ mod tests {
             HOOK_SENDER,
             PREPARE_HOOK_SOCKET,
             REMOVE_HOOK_SOCKET,
+            CHECK_HOOK_SOCKET,
             READ_SETTINGS,
             WRITE_SETTINGS,
             SESSION_MARK,
@@ -2610,6 +2709,29 @@ mod tests {
         assert!(WRITE_SETTINGS.contains("if [ -L \"$d\" ]; then exit 46; fi;"));
         assert!(WRITE_SETTINGS.contains("if [ -L \"$f\" ]; then exit 46; fi;"));
         assert!(WRITE_SETTINGS.contains("cmp -s -- \"$t.old\" \"$f\" || exit 48"));
+    }
+
+    #[test]
+    fn the_socket_of_the_hooks_is_checked_at_the_first_question_then_every_thirty_seconds() {
+        assert_eq!(SOCKET_CHECK_INTERVAL, Duration::from_secs(30));
+        let start = Instant::now();
+        // Never checked since it was forwarded: at once.
+        assert!(socket_check_due(None, start));
+        // Then not before the interval is over, and then again.
+        assert!(!socket_check_due(Some(start), start));
+        let almost = start + SOCKET_CHECK_INTERVAL - Duration::from_millis(1);
+        assert!(!socket_check_due(Some(start), almost));
+        assert!(socket_check_due(Some(start), start + SOCKET_CHECK_INTERVAL));
+        assert!(socket_check_due(
+            Some(start),
+            start + 3 * SOCKET_CHECK_INTERVAL
+        ));
+        // A check that is later than now (it cannot be, but if it were)
+        // does not make one due.
+        assert!(!socket_check_due(
+            Some(start + Duration::from_secs(5)),
+            start
+        ));
     }
 
     #[test]

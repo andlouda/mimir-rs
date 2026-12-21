@@ -483,12 +483,15 @@ impl Setup {
         SshHost::new(profile.clone(), self.server.client()).expect("a host")
     }
 
-    /// The socket of the hooks of a profile on the host.
+    /// The socket of the hooks of a profile on the host, for this core:
+    /// its name holds the id of the device of the core's data.
     fn socket_of(&self, profile: &SshProfile) -> PathBuf {
+        let device = std::fs::read_to_string(self.server.path("data").join("device"))
+            .expect("the core made the id of its device");
         self.server
             .home()
             .join(".mimir-rs")
-            .join(remote_hooks::socket_name(&profile.id))
+            .join(remote_hooks::socket_name(&profile.id, device.trim()))
     }
 
     /// Starts the "agent" of the tests in a pane, in the home of the host,
@@ -1259,8 +1262,18 @@ async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() 
     if !is_socket(&socket) {
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
     }
-    // Nobody listens on the old socket.
-    assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
+    // Nobody listens on the old socket, once the server's side of the lost
+    // connection has ended too: the pane ends with the client, and `sshd`
+    // may hold the forwarded socket a moment longer (seen under load).
+    let mut listened = true;
+    for _ in 0..100 {
+        listened = std::os::unix::net::UnixStream::connect(&socket).is_ok();
+        if !listened {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!listened, "the old socket is still listened on after 10 s");
 
     // The next pane connects anew, and the hooks are forwarded again.
     let pane = setup.open(&profile).await;
