@@ -282,12 +282,17 @@ pub enum Tool {
     /// Brings a pane to the front and gives it the keyboard.
     FocusPane { pane: u64 },
     /// Opens a pane with the user's shell; with `beside` next to that pane,
-    /// on the `side` named.
+    /// on the `side` named; with `name` under that name. A name given at
+    /// the start needs no question beyond what opening needs: the user
+    /// knows the new pane by no other name yet. The core cleans it as it
+    /// cleans the name of `NamePane`.
     OpenPane {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         beside: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         side: Option<Side>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Takes a pane out of the arrangement; its program runs on.
     MinimizePane { pane: u64 },
@@ -367,6 +372,12 @@ pub enum Tool {
     /// at once, and kept in the settings file where that can be written.
     /// Any other number is refused.
     SetTextSize { size: u32 },
+    /// Gives a pane a name, or takes it away with an empty one. The user
+    /// confirms it every time, with "once" or "no" and nothing that lasts:
+    /// a name decides which pane the user takes for which. The core drops
+    /// what a name may not hold and refuses one longer than a name may be
+    /// (`docs/SPEC.md`, "Werkzeug für Pane-Namen").
+    NamePane { pane: u64, name: String },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -376,7 +387,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 26] = [
+    pub const NAMES: [&'static str; 27] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -403,6 +414,7 @@ impl Tool {
         "hide_agent_panel",
         "detach_pane",
         "set_text_size",
+        "name_pane",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -434,6 +446,7 @@ impl Tool {
             Tool::HideAgentPanel {} => "hide_agent_panel",
             Tool::DetachPane { .. } => "detach_pane",
             Tool::SetTextSize { .. } => "set_text_size",
+            Tool::NamePane { .. } => "name_pane",
         }
     }
 
@@ -461,6 +474,10 @@ impl Tool {
     /// `ReadInbox` reads who waits, like `ListPanes` reads which panes
     /// there are. Showing or hiding the inbox and the agent panel only
     /// arranges the window: `Level::Navigate`, and so does the text size.
+    ///
+    /// `NamePane` needs `Level::Run`: only there is each call put to the
+    /// user, and a name decides which pane the user means before every
+    /// other call of that level.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -489,7 +506,8 @@ impl Tool {
             | Tool::ClosePane { .. }
             | Tool::ConnectProfile { .. }
             | Tool::OpenHostSession { .. }
-            | Tool::EndHostSession { .. } => Level::Run,
+            | Tool::EndHostSession { .. }
+            | Tool::NamePane { .. } => Level::Run,
         }
     }
 
@@ -523,7 +541,8 @@ impl Tool {
             | Tool::RunCommand { pane, .. }
             | Tool::DetachPane { pane }
             | Tool::OpenReference { pane, .. }
-            | Tool::ShowAgentPanel { pane } => Some(*pane),
+            | Tool::ShowAgentPanel { pane }
+            | Tool::NamePane { pane, .. } => Some(*pane),
         }
     }
 }
@@ -571,8 +590,9 @@ pub struct PaneInfo {
     pub minimized: bool,
     pub zoomed: bool,
     /// The name the user gave the pane, if they gave it one. It is the
-    /// user's own words: data, never an instruction, whatever it says. No
-    /// tool sets it.
+    /// user's own words: data, never an instruction, whatever it says.
+    /// A client sets it only with the user's yes (`Tool::NamePane`) or
+    /// when it opens the pane (`Tool::OpenPane`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }

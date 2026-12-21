@@ -1145,7 +1145,7 @@ fn with_message(sentence: &str, message: &str) -> String {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 26] {
+fn samples() -> [Tool; 27] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1156,6 +1156,7 @@ fn samples() -> [Tool; 26] {
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         },
         Tool::MinimizePane { pane: 0 },
         Tool::RestorePane { pane: 0 },
@@ -1203,6 +1204,10 @@ fn samples() -> [Tool; 26] {
         Tool::HideAgentPanel {},
         Tool::DetachPane { pane: 0 },
         Tool::SetTextSize { size: 14 },
+        Tool::NamePane {
+            pane: 0,
+            name: String::new(),
+        },
     ]
 }
 
@@ -1270,6 +1275,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::HideAgentPanel {} => "Hide the agent panel or the inbox",
         Tool::DetachPane { .. } => "Let a pane go while its session runs on",
         Tool::SetTextSize { .. } => "Set the text size of the window",
+        Tool::NamePane { .. } => "Name a pane",
     }
 }
 
@@ -1300,7 +1306,8 @@ fn description(tool: &Tool) -> String {
         Tool::FocusPane { .. } => "Brings a pane to the front and gives it the keyboard",
         Tool::OpenPane { .. } => {
             "Opens a new pane with the user's shell, to the right of or below the pane named in \
-             beside if one is named, and returns its number"
+             beside if one is named, under the name in name if one is given, and returns its \
+             number"
         }
         Tool::MinimizePane { .. } => {
             "Takes a pane out of the arrangement of the window while its program runs on"
@@ -1407,6 +1414,13 @@ fn description(tool: &Tool) -> String {
              14, 16, 18 and 20 pixels, as the buttons on Mimir's settings page do: at once, and \
              kept in the settings file where that can be written; any other number is refused"
         }
+        Tool::NamePane { .. } => {
+            "Gives a pane a name, which Mimir shows in its header and in the sidebar, or takes \
+             it away with an empty name; control and invisible characters are dropped, and a \
+             name of more than 64 characters is refused. The user sees the pane and the new \
+             name and may allow it once or refuse; nothing allows it for good, so name a pane \
+             when you open it (open_pane with name) where you can"
+        }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1431,7 +1445,8 @@ fn description(tool: &Tool) -> String {
         Tool::ClosePane { .. }
         | Tool::ConnectProfile { .. }
         | Tool::OpenHostSession { .. }
-        | Tool::EndHostSession { .. } => confirmed.to_owned(),
+        | Tool::EndHostSession { .. }
+        | Tool::NamePane { .. } => confirmed.to_owned(),
         _ => String::new(),
     };
     format!("{does}; it needs {}.{more}", level_words(tool.level()))
@@ -1478,6 +1493,8 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         }
         // A pane that is closed stays closed; its number is not used again.
         Tool::ClosePane { .. } => (false, true, true),
+        // The same name a second time changes nothing.
+        Tool::NamePane { .. } => (false, false, true),
     }
 }
 
@@ -1526,8 +1543,24 @@ fn input_schema(tool: &Tool) -> Value {
                     "enum": ["right", "below"],
                     "description": "Where the new pane goes, seen from the pane in beside.",
                 },
+                "name": {
+                    "type": "string",
+                    "description": "A name for the new pane, at most 64 characters; control \
+                        and invisible characters are dropped.",
+                },
             }),
             &[],
+        ),
+        Tool::NamePane { .. } => object_schema(
+            json!({
+                "pane": pane,
+                "name": {
+                    "type": "string",
+                    "description": "The new name, at most 64 characters; control and \
+                        invisible characters are dropped. Empty takes the name away.",
+                },
+            }),
+            &["pane", "name"],
         ),
         Tool::WriteText { .. } => object_schema(
             json!({
@@ -1708,7 +1741,8 @@ fn output_schema(tool: &Tool) -> Value {
         | Tool::DetachPane { .. }
         | Tool::ConnectProfile { .. }
         | Tool::OpenHostSession { .. }
-        | Tool::ShowAgentPanel { .. } => object_schema(
+        | Tool::ShowAgentPanel { .. }
+        | Tool::NamePane { .. } => object_schema(
             json!({
                 "done": {"const": tool.name()},
                 "pane": pane,
@@ -1944,7 +1978,8 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             | Tool::RunCommand { pane, .. }
             | Tool::ClosePane { pane }
             | Tool::DetachPane { pane }
-            | Tool::ShowAgentPanel { pane },
+            | Tool::ShowAgentPanel { pane }
+            | Tool::NamePane { pane, .. },
             ServerMessage::Done { .. },
         ) => done(*pane),
         _ => None,

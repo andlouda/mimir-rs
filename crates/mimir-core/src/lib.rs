@@ -15,6 +15,7 @@ mod host_sessions;
 pub mod mcp;
 mod pane;
 pub mod pane_mark;
+pub mod pane_name;
 mod profiles;
 pub mod pty;
 pub mod secrets;

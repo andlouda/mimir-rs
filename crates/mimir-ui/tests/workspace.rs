@@ -6218,6 +6218,7 @@ fn a_pane_opened_for_a_client_is_reported_with_its_number(cx: &mut TestAppContex
     let tool = Tool::OpenPane {
         beside: Some(1),
         side: Some(Side::Below),
+        name: None,
     };
 
     setup
@@ -6240,6 +6241,122 @@ fn a_pane_opened_for_a_client_is_reported_with_its_number(cx: &mut TestAppContex
     );
 }
 
+fn name_of(setup: &mut Setup, pane: u64) -> Option<String> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_name(PaneId(pane)).map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+fn a_pane_opened_for_a_client_with_a_name_carries_it_before_the_client_hears_of_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::OpenPane {
+        beside: Some(1),
+        side: None,
+        name: Some("logs".to_owned()),
+    };
+
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.announce(3);
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 3 })
+    );
+    assert_eq!(name_of(&mut setup, 3).as_deref(), Some("logs"));
+    let told = panes_for_the_gate(&mut setup);
+    let new = told.iter().find(|info| info.pane == 3).expect("listed");
+    assert_eq!(new.name.as_deref(), Some("logs"));
+    // The panes there were keep what they had.
+    assert_eq!(name_of(&mut setup, 1), None);
+}
+
+#[gpui::test]
+fn a_name_the_gate_did_not_clean_is_not_given_to_a_new_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::OpenPane {
+        beside: Some(1),
+        side: None,
+        name: Some("a\u{202e}b".to_owned()),
+    };
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.announce(3);
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 3 })
+    );
+    assert_eq!(name_of(&mut setup, 3), None);
+}
+
+#[gpui::test]
+fn a_pane_is_named_for_a_client_and_an_empty_name_takes_it_away(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::NamePane {
+                pane: 1,
+                name: "build".into()
+            }
+        ),
+        Ok(Carried::Done)
+    );
+    assert_eq!(name_of(&mut setup, 1).as_deref(), Some("build"));
+    let heading = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pane_heading(PaneId(1)));
+    assert!(heading.expect("a heading").contains("build"));
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    assert!(notice.expect("the user sees it").contains('1'));
+
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::NamePane {
+                pane: 1,
+                name: String::new()
+            }
+        ),
+        Ok(Carried::Done)
+    );
+    assert_eq!(name_of(&mut setup, 1), None);
+
+    // A name the gate would not have let through is refused here too.
+    let wrong = carry(
+        &mut setup,
+        Tool::NamePane {
+            pane: 1,
+            name: "a\u{200b}b".into(),
+        },
+    );
+    assert!(
+        matches!(&wrong, Err(refusal) if refusal.code == RefusalCode::Invalid),
+        "{wrong:?}"
+    );
+    assert_eq!(name_of(&mut setup, 1), None);
+    assert_eq!(setup.core.take(), [], "nothing reached a program");
+}
+
 #[gpui::test]
 fn a_pane_that_cannot_be_opened_for_a_client_is_an_answer(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -6250,6 +6367,7 @@ fn a_pane_that_cannot_be_opened_for_a_client_is_an_answer(cx: &mut TestAppContex
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         },
     );
 
@@ -6542,6 +6660,11 @@ fn a_pane_that_is_isolated_or_not_there_is_refused_alike_and_nothing_happens(
             Tool::OpenPane {
                 beside: Some(pane),
                 side: None,
+                name: None,
+            },
+            Tool::NamePane {
+                pane,
+                name: "build".into(),
             },
         ]
     };
@@ -6659,6 +6782,53 @@ fn the_question_for_a_key_names_the_key_and_the_pane(cx: &mut TestAppContext) {
     assert!(!asked.contains("send_key"), "{asked}");
     drop(verdict);
     assert_eq!(setup.core.take(), [], "nothing was sent to a program");
+}
+
+#[gpui::test]
+fn the_question_for_a_name_shows_the_pane_the_old_and_the_new_name_and_two_answers(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::{offer_for, Check, Verdict as Answer};
+    let mut setup = open_two(cx);
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::NamePane {
+                pane: 2,
+                name: "db-test".into()
+            }
+        ),
+        Ok(Carried::Done)
+    );
+    let tool = Tool::NamePane {
+        pane: 2,
+        name: "db-prod".into(),
+    };
+    let offer = offer_for(&tool);
+    let mut verdict = ask_with_check(&mut setup, 1, tool, Check::default(), offer);
+
+    let asked = question(&mut setup).expect("the window asks");
+    for part in ["claude-code", "2", "db-test", "db-prod"] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
+    // Once and no, nothing for the pane and nothing for good.
+    assert!(setup.cx.debug_bounds("ai-question-allow").is_some());
+    assert!(setup.cx.debug_bounds("ai-question-refuse").is_some());
+    assert!(setup.cx.debug_bounds("ai-question-pane").is_none());
+    assert!(setup.cx.debug_bounds("ai-question-always").is_none());
+    press(&mut setup, "ai-question-allow");
+    assert_eq!(verdict.try_recv().ok(), Some(Answer::Once));
+
+    // Taking a name away says so.
+    let tool = Tool::NamePane {
+        pane: 1,
+        name: String::new(),
+    };
+    let offer = offer_for(&tool);
+    let _verdict = ask_with_check(&mut setup, 2, tool, Check::default(), offer);
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("take the name away"), "{asked}");
+    assert_eq!(setup.core.take(), [], "the window only answers");
 }
 
 #[gpui::test]

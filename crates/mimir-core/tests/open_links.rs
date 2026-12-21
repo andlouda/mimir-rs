@@ -935,7 +935,7 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     }
     // Every name there is parses to a tool that is not one of these.
     let value: Value = serde_json::json!(Tool::NAMES);
-    assert_eq!(value.as_array().unwrap().len(), 26);
+    assert_eq!(value.as_array().unwrap().len(), 27);
 }
 
 #[tokio::test]
@@ -1548,4 +1548,248 @@ async fn a_permission_for_a_pane_or_a_rule_for_a_tool_never_lets_a_link_to_an_un
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(questions(&setup), before + 1);
     assert!(!carried(&setup).contains(&link("https://unknown.example.com/a")));
+}
+
+// The tool that names a pane (`docs/SPEC.md`, "Werkzeug für Pane-Namen").
+
+fn name(pane: u64, name: &str) -> Tool {
+    Tool::NamePane {
+        pane,
+        name: name.to_owned(),
+    }
+}
+
+/// The question the window was shown last.
+fn last_question(setup: &Setup) -> Confirmation {
+    setup
+        .window
+        .questions
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("a question")
+}
+
+#[tokio::test]
+async fn naming_a_pane_needs_level_four_and_nothing_is_asked_below_it() {
+    let setup = setup();
+    assert_eq!(name(1, "build").level(), Level::Run);
+    for lower in [Level::Read, Level::Navigate, Level::Write] {
+        setup.gate.set_settings(AccessSettings {
+            enabled: true,
+            levels: Levels {
+                read: lower >= Level::Read,
+                navigate: lower >= Level::Navigate,
+                write: lower >= Level::Write,
+                run: false,
+            },
+        });
+        let answer = call(&setup, name(1, "build")).await;
+        assert_eq!(code_of(&answer), RefusalCode::Level, "{lower:?}");
+    }
+    assert_eq!(questions(&setup), 0);
+    assert!(carried(&setup).is_empty());
+}
+
+#[tokio::test]
+async fn naming_a_pane_offers_once_and_no_and_is_carried_out_only_on_the_users_yes() {
+    let setup = setup();
+    run_on(&setup);
+    let tool = name(1, "build");
+    assert_eq!(mimir_core::access::offer_for(&tool), Offer::Once);
+    assert!(mimir_core::access::names_pane(&tool));
+
+    says(&setup, Verdict::Refuse);
+    let answer = call(&setup, tool.clone()).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert!(carried(&setup).is_empty());
+
+    says(&setup, Verdict::Once);
+    for _ in 0..2 {
+        let answer = call(&setup, tool.clone()).await;
+        assert!(is_done(&answer), "{answer:?}");
+    }
+    // Asked every time, and only ever with two answers.
+    assert_eq!(questions(&setup), 3);
+    assert_eq!(carried(&setup), vec![tool.clone(), tool.clone()]);
+    assert!(setup
+        .window
+        .offers
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|offer| *offer == Offer::Once));
+    // The question names the pane and the name.
+    assert_eq!(last_question(&setup).tool, tool);
+}
+
+#[tokio::test]
+async fn a_window_that_answers_more_than_once_or_no_is_not_believed_and_nothing_stays() {
+    let setup = setup();
+    run_on(&setup);
+    for verdict in [Verdict::Always, Verdict::ForPane] {
+        says(&setup, verdict);
+        let answer = call(&setup, name(1, "build")).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{verdict:?}");
+    }
+    assert!(carried(&setup).is_empty());
+    assert!(setup.gate.rules().is_empty());
+    // Nothing was kept for the pane: the next call is asked again.
+    says(&setup, Verdict::Refuse);
+    let answer = call(&setup, name(1, "build")).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(questions(&setup), 3);
+}
+
+#[tokio::test]
+async fn no_rule_in_the_file_and_no_permission_for_the_pane_covers_naming() {
+    let setup = setup();
+    run_on(&setup);
+    let store = Store::open(setup.directory.path()).unwrap();
+    let id = Store::new_id().unwrap();
+    store
+        .put(RULE_KIND, &id, &serde_json::json!({"tool": "name_pane"}))
+        .unwrap();
+    // The hand-made rule is dropped for itself and allows nothing.
+    assert!(setup.gate.rules().is_empty());
+    assert!(!setup.gate.add_rule(&Allows::Tool("name_pane".to_owned())));
+    // A permission for the pane of another tool does not reach it either.
+    says(&setup, Verdict::ForPane);
+    let close = Tool::ClosePane { pane: 1 };
+    assert!(is_done(&call(&setup, close).await));
+    says(&setup, Verdict::Refuse);
+    let answer = call(&setup, name(1, "build")).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(questions(&setup), 2);
+    // And the developer mode with its switch SSH lets nothing through.
+    setup.gate.set_developer(mimir_core::access::DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    let answer = call(&setup, name(1, "build")).await;
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(questions(&setup), 3);
+    assert_eq!(carried(&setup), vec![Tool::ClosePane { pane: 1 }]);
+}
+
+#[tokio::test]
+async fn naming_an_isolated_pane_is_refused_like_naming_a_missing_one_before_any_question() {
+    let setup = setup();
+    run_on(&setup);
+    setup.gate.set_isolated(1, true);
+
+    let isolated = call(&setup, name(1, "build")).await;
+    let missing = call(&setup, name(9, "build")).await;
+    // Also with a name that is wrong in itself.
+    let long = "x".repeat(65);
+    let isolated_long = call(&setup, name(1, &long)).await;
+    let missing_long = call(&setup, name(9, &long)).await;
+
+    for answer in [&isolated, &missing, &isolated_long, &missing_long] {
+        assert_eq!(code_of(answer), RefusalCode::UnknownPane);
+        assert_eq!(message_of(answer), message_of(&missing));
+    }
+    assert_eq!(questions(&setup), 0);
+    assert!(carried(&setup).is_empty());
+}
+
+#[tokio::test]
+async fn the_name_is_cleaned_before_the_question_and_a_long_one_is_refused() {
+    let setup = setup();
+    run_on(&setup);
+    says(&setup, Verdict::Once);
+
+    // Control, invisible and direction characters fall away, and space at
+    // the edges; what is asked is what is carried out.
+    let answer = call(&setup, name(1, "  db\u{202e}-prod\u{200b}\u{1b}[31m \n")).await;
+    assert!(is_done(&answer), "{answer:?}");
+    assert_eq!(last_question(&setup).tool, name(1, "db-prod[31m"));
+    assert_eq!(carried(&setup), vec![name(1, "db-prod[31m")]);
+
+    // An empty name, or one of nothing but such characters, takes the name
+    // away.
+    let answer = call(&setup, name(1, " \u{200b}\t")).await;
+    assert!(is_done(&answer), "{answer:?}");
+    assert_eq!(carried(&setup).last(), Some(&name(1, "")));
+
+    // 64 characters are a name; 65 are refused, not cut, before anybody is
+    // asked. Dropped characters do not count.
+    let longest = "ä".repeat(64);
+    let answer = call(&setup, name(1, &format!("{longest}\u{200b}"))).await;
+    assert!(is_done(&answer), "{answer:?}");
+    assert_eq!(carried(&setup).last(), Some(&name(1, &longest)));
+    let asked = questions(&setup);
+    let answer = call(&setup, name(1, &format!("{longest}x"))).await;
+    assert_eq!(code_of(&answer), RefusalCode::Invalid);
+    assert!(message_of(&answer).contains("64"), "{answer:?}");
+    assert_eq!(questions(&setup), asked);
+    assert_eq!(carried(&setup).len(), 3);
+}
+
+#[tokio::test]
+async fn the_log_names_the_tool_and_the_pane_and_not_the_name() {
+    let setup = setup();
+    run_on(&setup);
+    says(&setup, Verdict::Once);
+
+    let answer = call(&setup, name(2, "secret-project-x")).await;
+    assert!(is_done(&answer));
+
+    let logged = entries(&setup);
+    assert_eq!(logged.len(), 2);
+    for entry in &logged {
+        assert_eq!(entry.tool, "name_pane");
+        assert_eq!(entry.pane, Some(2));
+        assert_eq!(entry.level, Some(4));
+        assert_eq!(entry.allowed_by, None);
+        assert!(
+            !format!("{entry:?}").contains("secret-project-x"),
+            "{entry:?}"
+        );
+    }
+    assert_eq!(logged[0].outcome, AuditOutcome::Allowed);
+    assert_eq!(logged[1].outcome, AuditOutcome::Done);
+}
+
+#[tokio::test]
+async fn a_pane_opened_with_a_name_is_asked_nothing_more_and_the_name_is_cleaned() {
+    let setup = setup();
+    // Navigating only: what opening a pane needs.
+    let open = |name: &str| Tool::OpenPane {
+        beside: Some(1),
+        side: None,
+        name: Some(name.to_owned()),
+    };
+
+    let answer = call(&setup, open(" logs\u{202e} ")).await;
+    // The window of these tests says done to every call.
+    assert_eq!(code_of(&answer), RefusalCode::Busy, "{answer:?}");
+    assert_eq!(questions(&setup), 0);
+    assert_eq!(
+        carried(&setup),
+        vec![Tool::OpenPane {
+            beside: Some(1),
+            side: None,
+            name: Some("logs".to_owned()),
+        }]
+    );
+
+    // Nothing left of it is no name.
+    let _ = call(&setup, open("\u{200b} ")).await;
+    assert_eq!(
+        carried(&setup).last(),
+        Some(&Tool::OpenPane {
+            beside: Some(1),
+            side: None,
+            name: None,
+        })
+    );
+
+    // Too long is refused before the window hears of it.
+    let answer = call(&setup, open(&"y".repeat(65))).await;
+    assert_eq!(code_of(&answer), RefusalCode::Invalid);
+    assert_eq!(carried(&setup).len(), 2);
+    assert_eq!(questions(&setup), 0);
 }

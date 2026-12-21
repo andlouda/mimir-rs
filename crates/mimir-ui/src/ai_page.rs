@@ -449,6 +449,7 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         },
         Tool::MinimizePane { pane: 0 },
         Tool::RestorePane { pane: 0 },
@@ -538,6 +539,17 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             words: tool_words(command.name()),
         });
     }
+    // A name for a pane, asked every time: last, after the commands.
+    let naming = Tool::NamePane {
+        pane: 0,
+        name: String::new(),
+    };
+    if naming.level() == level {
+        lines.push(ToolLine {
+            name: naming.name(),
+            words: tool_words(naming.name()),
+        });
+    }
     lines
 }
 
@@ -571,6 +583,7 @@ fn tool_words(name: &str) -> String {
         "list_host_sessions" => t!("ai.tool_list_host_sessions").into_owned(),
         "open_host_session" => t!("ai.tool_open_host_session").into_owned(),
         "end_host_session" => t!("ai.tool_end_host_session").into_owned(),
+        "name_pane" => t!("ai.tool_name_pane").into_owned(),
         _ => String::new(),
     }
 }

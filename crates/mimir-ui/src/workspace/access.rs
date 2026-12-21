@@ -32,6 +32,7 @@ use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Window};
 
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
+use crate::ai_page::as_data;
 use crate::pane_names;
 use crate::split::Edge;
 use crate::theme;
@@ -477,6 +478,30 @@ impl Workspace {
             Tool::ClosePane { .. } => {
                 t!("question.close", client = client, pane = pane).into_owned()
             }
+            // The pane by its number and the name it has, and the new name
+            // as it will stand: cleaned by the gate, shown as data.
+            Tool::NamePane { pane: number, name } => {
+                let old = self.pane_name(PaneId(*number)).map(as_data);
+                let mut text = match old {
+                    Some(old) => {
+                        t!(
+                            "question.name_pane_named",
+                            client = client,
+                            pane = pane,
+                            old = old
+                        )
+                    }
+                    None => t!("question.name_pane", client = client, pane = pane),
+                }
+                .into_owned();
+                text.push(' ');
+                if name.is_empty() {
+                    text.push_str(&t!("question.name_pane_remove"));
+                } else {
+                    text.push_str(&t!("question.name_pane_new", name = as_data(name)));
+                }
+                text
+            }
             Tool::ConnectProfile { profile } => {
                 // By what the user calls the profile. One that is not
                 // there has no name: the call is refused when it is
@@ -810,14 +835,57 @@ impl Workspace {
                 self.toggle_zoom(pane, window, cx);
                 let _ = reply.send(Ok(Carried::Done));
             }
-            Tool::OpenPane { beside, side } => {
+            Tool::OpenPane { beside, side, name } => {
                 let edge = match side {
                     Some(Side::Below) => Edge::Bottom,
                     Some(Side::Right) | None => Edge::Right,
                 };
                 let placement = beside.map(PaneId).or(self.active).map(|pane| (pane, edge));
-                self.open_pane_for(placement, Some(reply), window, cx);
+                // Only a name as the field for names would leave it; the
+                // gate has cleaned it already.
+                let name = name.and_then(|name| pane_names::normalized(&name).ok().flatten());
+                match name {
+                    None => self.open_pane_for(placement, Some(reply), window, cx),
+                    Some(name) => {
+                        // The name is the new pane's once it stands, before
+                        // the client hears its number.
+                        let (opened, answered) = oneshot::channel();
+                        self.open_pane_for(placement, Some(opened), window, cx);
+                        cx.spawn_in(window, async move |this, cx| {
+                            let answer = answered.await.unwrap_or_else(|_| {
+                                Err(refusal(RefusalCode::Busy, "The pane was not opened."))
+                            });
+                            if let Ok(Carried::Opened { pane }) = &answer {
+                                let pane = PaneId(*pane);
+                                let _ = this.update(cx, |this, cx| {
+                                    if !this.isolated.contains(&pane) {
+                                        this.name_new_pane(pane, name, cx);
+                                    }
+                                });
+                            }
+                            let _ = reply.send(answer);
+                        })
+                        .detach();
+                    }
+                }
             }
+            Tool::NamePane { pane, name } => match pane_names::normalized(&name) {
+                // The user has said yes to this name, as the question showed
+                // it; an empty one takes the name away.
+                Ok(name) => {
+                    self.note = Some(t!("notice.ai_named", pane = pane).into_owned());
+                    self.set_pane_name(PaneId(pane), name, cx);
+                    let _ = reply.send(Ok(Carried::Done));
+                }
+                // The gate lets no such name through.
+                Err(_) => {
+                    let _ = reply.send(Err(refusal(
+                        RefusalCode::Invalid,
+                        "A pane name has at most 64 characters, without control or invisible \
+                         characters.",
+                    )));
+                }
+            },
             Tool::ListProfiles {} => {
                 // Which profile, and what the user calls it. Nothing of
                 // how it logs in.

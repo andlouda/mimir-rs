@@ -35,7 +35,8 @@
 //! [`offer_for`], next to the levels: a tool that reaches another machine
 //! (`connect_profile`, `open_host_session`, `end_host_session`) offers
 //! once and no, and no rule or pane permission ever applies to it, whatever
-//! a file says. The order of the gate: level; isolated pane (no rule
+//! a file says. So does `name_pane`: a name decides which pane the user
+//! takes for which, and the owner wants each one confirmed. The order of the gate: level; isolated pane (no rule
 //! reaches one); a rule or a pane permission that covers the call lets it
 //! through without a question, and the audit entry says by which; else the
 //! user is asked. No answer is no. Rules are entries in the store
@@ -119,6 +120,7 @@ use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
 use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
+use crate::pane_name;
 use crate::store::Store;
 
 /// The most bytes the text of a `Tool::WriteText` may have.
@@ -262,7 +264,7 @@ impl Offer {
 /// Which answers the question before this call offers. The one place that
 /// says which tools never get more than once and no.
 pub fn offer_for(tool: &Tool) -> Offer {
-    if reaches_machine(tool) || is_enter(tool) {
+    if reaches_machine(tool) || is_enter(tool) || names_pane(tool) {
         Offer::Once
     } else if matches!(tool, Tool::OpenLink { .. }) {
         Offer::Host
@@ -278,6 +280,14 @@ pub fn offer_for(tool: &Tool) -> Offer {
 pub fn is_enter(tool: &Tool) -> bool {
     matches!(tool, Tool::SendEnter { .. } | Tool::RunCommand { .. })
         || (matches!(tool, Tool::WriteText { .. }) && tool.level() == Level::Run)
+}
+
+/// Whether a tool gives a pane a name, or takes it away (`name_pane`).
+/// Asked once, every time, and nothing lasting covers it: a name decides
+/// which pane the user takes for which. A name given when a pane is
+/// opened is not this: the new pane has no other name yet.
+pub fn names_pane(tool: &Tool) -> bool {
+    matches!(tool, Tool::NamePane { .. })
 }
 
 /// Whether a tool reaches another machine.
@@ -375,6 +385,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "send_enter"
                 | "write_text"
                 | "run_command"
+                | "name_pane"
         )
 }
 
@@ -1126,6 +1137,8 @@ impl Gate {
             self.note(&record, AuditOutcome::Refused(refusal.code));
             return Err(refusal);
         }
+        // A name is asked about and carried out as it will stand.
+        let tool = with_clean_name(tool);
 
         // Step 4b: an address is made and judged before anything is
         // recorded as allowed or asked.
@@ -1338,7 +1351,8 @@ impl Gate {
             | Tool::HideAgentPanel {}
             | Tool::SetTextSize { .. }
             | Tool::ClosePane { .. }
-            | Tool::DetachPane { .. } => Expected::Done,
+            | Tool::DetachPane { .. }
+            | Tool::NamePane { .. } => Expected::Done,
         };
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
         match (expected, carried) {
@@ -1471,7 +1485,8 @@ impl Gate {
                 })
                 .map(|rule| rule.id);
         }
-        if tool.level() != Level::Run || reaches_machine(tool) || is_enter(tool) {
+        if tool.level() != Level::Run || reaches_machine(tool) || is_enter(tool) || names_pane(tool)
+        {
             return None;
         }
         if let Some(pane) = tool.pane() {
@@ -1985,6 +2000,10 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
 /// What `Tool::SetTextSize` is told when its number is no text size.
 const NOT_A_TEXT_SIZE: &str = "A text size is one of 12, 14, 16, 18 and 20 (pixels).";
 
+/// What a name is told that is longer than a name may be.
+const LONG_NAME: &str = "A pane name has at most 64 characters, once control and invisible \
+     characters are dropped.";
+
 /// What `Tool::ConnectProfile` is told when it names no id.
 const NO_PROFILE_ID: &str =
     "A profile is named by its id, as list_profiles gives it: 32 characters of 0-9 and a-f.";
@@ -2011,6 +2030,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         Tool::OpenPane {
             beside: None,
             side: Some(_),
+            ..
         } => SIDE_WITHOUT_PANE,
         Tool::OpenReference { number, .. }
             if !(1..=forge::MAX_REFERENCE_NUMBER).contains(number) =>
@@ -2031,9 +2051,32 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             NO_SESSION_OF_PROFILE
         }
         Tool::SetTextSize { size } if !TEXT_SIZES.contains(size) => NOT_A_TEXT_SIZE,
+        // The one rule for a name, the same as for a name the user types.
+        Tool::NamePane { name, .. }
+        | Tool::OpenPane {
+            name: Some(name), ..
+        } if pane_name::cleaned(name).is_err() => LONG_NAME,
         _ => return Ok(()),
     };
     Err(fixed(RefusalCode::Invalid, wrong))
+}
+
+/// The call with the name it gives as it will stand: without what a name
+/// may not hold and without space at its edges. Empty for `NamePane` takes
+/// the name away; for `OpenPane` it is no name. Called after `valid`.
+fn with_clean_name(tool: Tool) -> Tool {
+    match tool {
+        Tool::NamePane { pane, name } => Tool::NamePane {
+            pane,
+            name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),
+        },
+        Tool::OpenPane { beside, side, name } => Tool::OpenPane {
+            beside,
+            side,
+            name: name.and_then(|name| pane_name::cleaned(&name).ok().flatten()),
+        },
+        other => other,
+    }
 }
 
 /// Whether what the executor says of an agent is what a client may get:

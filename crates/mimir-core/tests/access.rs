@@ -514,10 +514,12 @@ fn tools_on(pane: u64) -> Vec<Tool> {
         Tool::OpenPane {
             beside: Some(pane),
             side: Some(Side::Right),
+            name: None,
         },
         Tool::OpenPane {
             beside: Some(pane),
             side: None,
+            name: None,
         },
         Tool::MinimizePane { pane },
         Tool::RestorePane { pane },
@@ -548,6 +550,10 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             command: "make test && make install".to_owned(),
         },
         Tool::ShowAgentPanel { pane },
+        Tool::NamePane {
+            pane,
+            name: "build".to_owned(),
+        },
     ]
 }
 
@@ -559,6 +565,7 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         },
         Tool::ListProfiles {},
         Tool::ConnectProfile {
@@ -1099,6 +1106,7 @@ async fn a_call_that_is_wrong_in_itself_is_refused() {
         Tool::OpenPane {
             beside: None,
             side: Some(Side::Below),
+            name: None,
         },
     ];
 
@@ -1187,8 +1195,8 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // Enter, Escape (a key that triggers something), closing a pane, text
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
-    // And a command, which is a chain here.
-    assert_eq!(expected.len(), 8);
+    // And a command, which is a chain here, and a name for a pane.
+    assert_eq!(expected.len(), 9);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -1620,6 +1628,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
         Tool::OpenPane {
             beside: Some(1),
             side: Some(Side::Below),
+            name: None,
         },
     )
     .await;
@@ -1667,6 +1676,7 @@ async fn an_answer_that_does_not_fit_the_call_is_not_passed_on() {
     let open = Tool::OpenPane {
         beside: None,
         side: None,
+        name: None,
     };
     let cases = [
         (read(1), Carried::Opened { pane: 1 }),
@@ -1732,6 +1742,7 @@ async fn a_new_pane_that_is_marked_isolated_is_not_named_to_the_client() {
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         },
     )
     .await;

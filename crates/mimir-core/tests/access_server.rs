@@ -927,14 +927,14 @@ async fn a_line_that_is_no_message_is_refused_and_the_connection_closed() {
             r#"{"type":"call","id":7,"tool":{"type":"send_key","pane":1}}"#,
             Some(7),
         ),
-        // A text size is a number, no tool sets the name of a pane, and
-        // who waits is read without arguments.
+        // A text size is a number, a name is given with the pane it is
+        // for, and who waits is read without arguments.
         (
             r#"{"type":"call","id":8,"tool":{"type":"set_text_size","size":"16"}}"#,
             Some(8),
         ),
         (
-            r#"{"type":"call","id":10,"tool":{"type":"name_pane","pane":1,"name":"x"}}"#,
+            r#"{"type":"call","id":10,"tool":{"type":"name_pane","name":"x"}}"#,
             Some(10),
         ),
         (
@@ -1533,6 +1533,7 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
     let tool = Tool::OpenPane {
         beside: Some(3),
         side: Some(Side::Right),
+        name: None,
     };
     let open = ClientMessage::Call {
         id: 1,

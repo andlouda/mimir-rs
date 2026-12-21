@@ -13,13 +13,13 @@
 //! Nothing in here knows a window, so it is tested without one; the store
 //! is handed in.
 
+// The one rule for a name, the same for a name a client gives.
+pub use mimir_core::pane_name::{accepted, is_refused, normalized, NameRefusal, MAX_NAME_CHARS};
 use mimir_core::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 /// The kind of the entries in the store.
 pub const KIND: &str = "pane_name";
-/// The most characters a name has.
-pub const MAX_NAME_CHARS: usize = 64;
 /// The most characters a session or a profile id read from the disk may
 /// have. Mimir's own are far shorter; anything longer is not one of them.
 const MAX_KEY_CHARS: usize = 256;
@@ -87,72 +87,6 @@ impl NameValue {
         let name_is_sound = normalized(&self.name) == Ok(Some(self.name.clone()));
         (key.is_sound() && name_is_sound).then_some((key, self.name.as_str()))
     }
-}
-
-/// Why a name is not taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NameRefusal {
-    /// It has more than [`MAX_NAME_CHARS`] characters.
-    TooLong,
-    /// It has a control character, a character without width, or one that
-    /// turns the direction of writing.
-    RefusedCharacter,
-}
-
-/// Whether a name may not hold this character: a control character, a
-/// character without width (that hides what is there), or one that turns
-/// the direction of writing (that shows something else than is there). A
-/// line or paragraph separator is a control character here too.
-pub fn is_refused(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            u32::from(character),
-            // Soft hyphen, combining grapheme joiner, Arabic letter mark.
-            0x00AD | 0x034F | 0x061C
-            // Hangul fillers, which show as nothing.
-            | 0x115F | 0x1160 | 0x3164 | 0xFFA0
-            // Khmer vowels without form, Mongolian selectors and separator.
-            | 0x17B4 | 0x17B5 | 0x180B..=0x180F
-            // Zero width space, joiners, marks of direction.
-            | 0x200B..=0x200F
-            // Line and paragraph separator, embeddings and overrides.
-            | 0x2028..=0x202E
-            // Word joiner, invisible operators, isolates, old controls.
-            | 0x2060..=0x206F
-            // Variation selectors.
-            | 0xFE00..=0xFE0F
-            // Byte order mark, interlinear annotation.
-            | 0xFEFF | 0xFFF9..=0xFFFB
-            // Musical formatting without width.
-            | 0x1D173..=0x1D17A
-            // Tags and the supplement of variation selectors.
-            | 0xE0000..=0xE007F | 0xE0100..=0xE01EF
-        )
-}
-
-/// What the field keeps of what was typed or pasted into it: every
-/// character the rule refuses is dropped, and no more than
-/// [`MAX_NAME_CHARS`] characters stay. Space at the edges stays while the
-/// user types; [`normalized`] takes it away.
-pub fn accepted(text: &str) -> String {
-    text.chars()
-        .filter(|character| !is_refused(*character))
-        .take(MAX_NAME_CHARS)
-        .collect()
-}
-
-/// A name as it is kept: without space at its edges. `None` if nothing is
-/// left, which removes the name. A name with a refused character or with
-/// more than [`MAX_NAME_CHARS`] characters is refused, not cut.
-pub fn normalized(text: &str) -> Result<Option<String>, NameRefusal> {
-    let name = text.trim();
-    if name.chars().any(is_refused) {
-        return Err(NameRefusal::RefusedCharacter);
-    }
-    if name.chars().count() > MAX_NAME_CHARS {
-        return Err(NameRefusal::TooLong);
-    }
-    Ok((!name.is_empty()).then(|| name.to_owned()))
 }
 
 /// Why a name could not be kept.

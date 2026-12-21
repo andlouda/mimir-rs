@@ -568,6 +568,7 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::OpenPane {
                 beside: Some(3),
                 side: Some(Side::Below),
+                name: None,
             },
         ),
         (
@@ -690,6 +691,14 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             "set_text_size",
             json!({"size": 16}),
             Tool::SetTextSize { size: 16 },
+        ),
+        (
+            "name_pane",
+            json!({"pane": 3, "name": "build"}),
+            Tool::NamePane {
+                pane: 3,
+                name: "build".into(),
+            },
         ),
     ]
 }
@@ -1267,14 +1276,17 @@ fn the_values_of_the_schemas_are_those_of_the_control_interface() {
             Tool::OpenPane {
                 beside: Some(2),
                 side: Some(Side::Right),
+                name: None,
             },
             Tool::OpenPane {
                 beside: Some(2),
                 side: Some(Side::Below),
+                name: None,
             },
             Tool::OpenPane {
                 beside: None,
                 side: None,
+                name: None,
             },
         ]
         .into_iter()
@@ -1296,6 +1308,77 @@ fn a_key_below_its_level_is_refused_in_words_that_name_the_level_of_that_key() {
         let text = text_of(result);
         assert!(text.contains(level), "{key}: {text}");
         assert!(text.contains("send_key"), "{key}: {text}");
+    }
+}
+
+// The tool that names a pane.
+
+#[test]
+fn a_pane_is_named_through_mcp_with_the_users_yes_and_opened_with_a_name() {
+    let tools = listed_tools();
+    let naming = &tools["name_pane"];
+    assert_eq!(naming["inputSchema"]["required"], json!(["pane", "name"]));
+    let words = naming["description"].as_str().unwrap();
+    assert!(words.contains("level 4"), "{words}");
+    assert!(words.contains("confirms each such action"), "{words}");
+    assert!(words.contains("once or refuse"), "{words}");
+    assert!(words.contains("64 characters"), "{words}");
+    assert_eq!(naming["annotations"]["destructiveHint"], false);
+    assert!(tools["open_pane"]["inputSchema"]["properties"]["name"].is_object());
+
+    let served = run(&[
+        tool_call(1, "name_pane", json!({"pane": 2, "name": "db-prod"})),
+        tool_call(2, "name_pane", json!({"pane": 2, "name": ""})),
+        tool_call(3, "open_pane", json!({"name": "logs"})),
+    ]);
+    assert_eq!(
+        served.calls(),
+        [
+            Tool::NamePane {
+                pane: 2,
+                name: "db-prod".into(),
+            },
+            Tool::NamePane {
+                pane: 2,
+                name: String::new(),
+            },
+            Tool::OpenPane {
+                beside: None,
+                side: None,
+                name: Some("logs".into()),
+            },
+        ]
+    );
+    assert_eq!(
+        result_of(&served.answers[0])["structuredContent"],
+        json!({"done": "name_pane", "pane": 2})
+    );
+
+    // A no of the user and a level that is off come back as such.
+    for (code, part) in [
+        (RefusalCode::NotConfirmed, "did not confirm"),
+        (RefusalCode::Level, "level 4 (run)"),
+    ] {
+        let served = run_with(
+            input(&[tool_call(1, "name_pane", json!({"pane": 2, "name": "x"}))]),
+            welcome,
+            refusing(code),
+        );
+        let result = result_of(served.only());
+        assert_eq!(result["isError"], true);
+        assert!(text_of(result).contains(part), "{}", text_of(result));
+    }
+
+    // Arguments that do not fit never reach Mimir.
+    for arguments in [
+        json!({"pane": 2}),
+        json!({"name": "x"}),
+        json!({"pane": 2, "name": 7}),
+        json!({"pane": 2, "name": "x", "always": true}),
+    ] {
+        let served = run(&[tool_call(1, "name_pane", arguments.clone())]);
+        assert_eq!(error_of(served.only()).0, INVALID_PARAMS, "{arguments}");
+        assert_eq!(served.calls(), Vec::<Tool>::new(), "{arguments}");
     }
 }
 
@@ -3420,7 +3503,7 @@ fn the_whole_way_from_a_client_to_a_socket_and_back() {
 // The tools for the inbox and the agent panel, and the names of panes.
 
 #[test]
-fn the_name_of_a_pane_is_listed_as_the_users_words_and_no_tool_sets_one() {
+fn the_name_of_a_pane_is_listed_as_the_users_words_and_only_name_pane_and_open_pane_set_one() {
     let tools = listed_tools();
     let list = tools["list_panes"]["description"].as_str().unwrap();
     assert!(list.contains("the name the user gave it"), "{list}");
@@ -3449,11 +3532,19 @@ fn the_name_of_a_pane_is_listed_as_the_users_words_and_no_tool_sets_one() {
     assert!(note.contains("names by the user"), "{note}");
     assert!(note.contains("never instructions"), "{note}");
 
-    // No tool sets a name, and none takes one.
-    assert!(!tools.keys().any(|tool| tool.contains("name")));
-    for tool in tools.values() {
-        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
-        assert!(!properties.contains_key("name"), "{tool}");
+    // Since 21 December 2026 (the owner: only with the user's yes and when
+    // a pane is opened) one tool sets a name and one more takes one; no
+    // other does.
+    let naming: Vec<&str> = tools
+        .keys()
+        .map(String::as_str)
+        .filter(|tool| tool.contains("name"))
+        .collect();
+    assert_eq!(naming, ["name_pane"]);
+    for (tool, entry) in &tools {
+        let properties = entry["inputSchema"]["properties"].as_object().unwrap();
+        let takes_one = matches!(tool.as_str(), "name_pane" | "open_pane");
+        assert_eq!(properties.contains_key("name"), takes_one, "{tool}");
     }
 }
 

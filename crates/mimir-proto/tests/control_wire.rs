@@ -60,6 +60,7 @@ fn place(tool: &Tool) -> usize {
         Tool::HideAgentPanel {} => 23,
         Tool::DetachPane { .. } => 24,
         Tool::SetTextSize { .. } => 25,
+        Tool::NamePane { .. } => 26,
     }
 }
 
@@ -82,6 +83,7 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             Tool::OpenPane {
                 beside: Some(3),
                 side: Some(Side::Right),
+                name: None,
             },
             r#"{"type":"open_pane","beside":3,"side":"right"}"#,
         ),
@@ -186,6 +188,13 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             Tool::SetTextSize { size: 16 },
             r#"{"type":"set_text_size","size":16}"#,
         ),
+        (
+            Tool::NamePane {
+                pane: 3,
+                name: "build".to_owned(),
+            },
+            r#"{"type":"name_pane","pane":3,"name":"build"}"#,
+        ),
     ]
 }
 
@@ -234,6 +243,7 @@ fn the_other_forms_of_the_tools() {
         &Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         },
         r#"{"type":"open_pane"}"#,
     );
@@ -241,6 +251,7 @@ fn the_other_forms_of_the_tools() {
         &Tool::OpenPane {
             beside: Some(3),
             side: Some(Side::Below),
+            name: None,
         },
         r#"{"type":"open_pane","beside":3,"side":"below"}"#,
     );
@@ -248,15 +259,31 @@ fn the_other_forms_of_the_tools() {
         &Tool::OpenPane {
             beside: Some(3),
             side: None,
+            name: None,
         },
         r#"{"type":"open_pane","beside":3}"#,
     );
+    // A pane opened under a name.
+    pinned(
+        &Tool::OpenPane {
+            beside: None,
+            side: None,
+            name: Some("logs".to_owned()),
+        },
+        r#"{"type":"open_pane","name":"logs"}"#,
+    );
+    // A name is a pane's and nothing else; one without its pane or its
+    // name is not understood.
+    refused::<Tool>(r#"{"type":"name_pane","name":"x"}"#);
+    refused::<Tool>(r#"{"type":"name_pane","pane":1}"#);
+    refused::<Tool>(r#"{"type":"name_pane","pane":1,"name":"x","always":true}"#);
     // Said aloud, "nowhere" reads the same as left out.
     assert_eq!(
         serde_json::from_str::<Tool>(r#"{"type":"open_pane","beside":null,"side":null}"#).unwrap(),
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         }
     );
     pinned(
@@ -293,6 +320,7 @@ fn the_level_of_every_tool() {
             Tool::OpenPane {
                 beside: None,
                 side: None,
+                name: None,
             },
             Level::Navigate,
         ),
@@ -300,6 +328,7 @@ fn the_level_of_every_tool() {
             Tool::OpenPane {
                 beside: Some(1),
                 side: Some(Side::Below),
+                name: None,
             },
             Level::Navigate,
         ),
@@ -420,6 +449,30 @@ fn the_level_of_every_tool() {
         (Tool::DetachPane { pane: 1 }, Level::Navigate),
         // The text size arranges the window as well.
         (Tool::SetTextSize { size: 18 }, Level::Navigate),
+        // A name decides which pane the user takes for which: asked every
+        // time, at the highest level. One given at the start is opening.
+        (
+            Tool::NamePane {
+                pane: 1,
+                name: "build".to_owned(),
+            },
+            Level::Run,
+        ),
+        (
+            Tool::NamePane {
+                pane: 1,
+                name: String::new(),
+            },
+            Level::Run,
+        ),
+        (
+            Tool::OpenPane {
+                beside: Some(1),
+                side: None,
+                name: Some("build".to_owned()),
+            },
+            Level::Navigate,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -440,6 +493,7 @@ fn the_pane_a_tool_touches() {
         Tool::OpenPane {
             beside: None,
             side: None,
+            name: None,
         }
         .pane(),
         None
@@ -448,6 +502,7 @@ fn the_pane_a_tool_touches() {
         Tool::OpenPane {
             beside: Some(8),
             side: Some(Side::Right),
+            name: None,
         }
         .pane(),
         Some(8)
@@ -1267,11 +1322,21 @@ fn a_pane_the_user_named_carries_its_name_beside_the_title() {
 }
 
 #[test]
-fn no_tool_sets_the_name_of_a_pane() {
-    for name in Tool::NAMES {
-        assert!(!name.contains("name"), "{name}");
-    }
-    refused::<Tool>(r#"{"type":"name_pane","pane":1,"name":"build"}"#);
+fn only_name_pane_and_open_pane_set_the_name_of_a_pane() {
+    // Since 21 December 2026: `name_pane`, asked every time, and a name
+    // given when a pane is opened. No other tool and no other form.
+    let naming: Vec<&str> = Tool::NAMES
+        .into_iter()
+        .filter(|name| name.contains("name"))
+        .collect();
+    assert_eq!(naming, ["name_pane"]);
+    assert_eq!(
+        serde_json::from_str::<Tool>(r#"{"type":"name_pane","pane":1,"name":"build"}"#).unwrap(),
+        Tool::NamePane {
+            pane: 1,
+            name: "build".to_owned()
+        }
+    );
     refused::<Tool>(r#"{"type":"rename_pane","pane":1,"name":"build"}"#);
     refused::<Tool>(r#"{"type":"focus_pane","pane":1,"name":"build"}"#);
 }

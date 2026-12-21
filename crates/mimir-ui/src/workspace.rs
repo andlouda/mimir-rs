@@ -1189,6 +1189,18 @@ impl Workspace {
         if !self.panes.contains_key(&pane) {
             return;
         }
+        self.give_name(pane, name, cx);
+    }
+
+    /// Gives a pane the core has just opened for a client the name the
+    /// client asked for. The core has answered with its number; its view
+    /// may come a moment later, and the name waits for it.
+    fn name_new_pane(&mut self, pane: PaneId, name: String, cx: &mut Context<Self>) {
+        self.give_name(pane, Some(name), cx);
+    }
+
+    /// The name of a pane in memory and, with its session, on the disk.
+    fn give_name(&mut self, pane: PaneId, name: Option<String>, cx: &mut Context<Self>) {
         match &name {
             Some(name) => self.names.insert(pane, name.clone()),
             None => self.names.remove(&pane),

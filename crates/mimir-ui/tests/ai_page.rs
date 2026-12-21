@@ -396,9 +396,16 @@ fn each_level_names_the_tools_it_covers() {
             "end_host_session",
             "write_text",
             "send_key",
-            "run_command"
+            "run_command",
+            "name_pane"
         ]
     );
+    // A name for a pane is asked every time, once or no; its words say so
+    // in both languages.
+    let naming = level_tools(Level::Run).pop().expect("a line");
+    assert_eq!(naming.name, "name_pane");
+    assert!(naming.words.contains("every time"), "{naming:?}");
+    assert!(mimir_ui::text("ai.tool_name_pane", "de").contains("jedes Mal"));
     let writing = level_tools(Level::Write);
     let running = level_tools(Level::Run);
     let (plain, with_keys) = (&writing[0], &running[5]);

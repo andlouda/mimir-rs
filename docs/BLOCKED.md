@@ -457,3 +457,20 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 
 - Der Kern begrenzt nicht, wie viele Fragen `PaneBranches` gleichzeitig laufen; das Fenster stellt immer nur eine. Über die Testschnittstelle (nur im Testmodus) könnten viele gleichzeitig laufen, jede höchstens acht Sekunden je Host. Vorschlag, falls nötig: wie bei `Agents` eine Runde, auf die weitere Frager warten.
 - Die Gruppierung nach Git-Verzeichnis im Fenster ist noch nicht gebaut (alle Panes stehen unter einem leeren Verzeichnis ihres Hosts); der Branch je Zeile hängt nicht davon ab.
+
+## Werkzeug für Pane-Namen: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Panes" (Name), "Werkzeug für Pane-Namen", "Erlaubnisse, die bleiben"; `crates/mimir-proto/src/control.rs`, `crates/mimir-core/src/pane_name.rs`, `access.rs`, `mcp.rs`, `guide.md`; `crates/mimir-ui/src/pane_names.rs`, `workspace/access.rs`, `ai_page.rs`, Übersetzungen.
+
+**Ersetzt** die Entscheidung "Kein Werkzeug setzt einen Namen" (oben, "Werkzeuge für Inbox, Agent-Panel, Schriftgröße und Pane-Namen", Punkt 2) und beantwortet die Frage an den Eigentümer darunter. Seine Worte vom 21. Dezember 2026: "DIe KI darf die Pane nur unbenennne mit bestätigung und bei erstellung der pane."
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. **`name_pane` gehört zu Stufe 4.** Nur dort fragt der Kern je Werkzeug den Nutzer; eine eigene Rückfrage auf einer niedrigeren Stufe wäre ein zweiter Weg durch das Tor. Ein Name entscheidet mit, welches Pane der Nutzer vor einer Aktion der Stufe 4 für gemeint hält; Stufe 4 ist ab Werk aus.
+2. **Nur "einmal" und "ablehnen"**, an der einen Stelle, die das entscheidet (`offer_for` in `crates/mimir-core/src/access.rs`, über `asks_every_time`): wie die Werkzeuge, die einen anderen Rechner erreichen. Keine Erlaubnis für ein Pane, keine Regel (`is_ruleable` nimmt den Namen nicht; ein von Hand geschriebener Eintrag erlaubt nichts), und der Entwicklermodus lässt es nicht durch.
+3. **Bereinigen statt Ablehnen bei Zeichen, Ablehnen bei Länge.** Die Regel für Namen liegt jetzt in `mimir-core` (`pane_name.rs`), das Fenster nutzt dieselbe (`pane_names` reicht sie weiter). Zeichen, die das Feld nicht annimmt, fallen weg, wie beim Tippen; Leerraum am Rand fällt weg. Hat der Rest mehr als 64 Zeichen, lehnt der Kern als `invalid` ab, bevor jemand gefragt wird: Gekürzt könnte ein Name etwas anderes sagen, als der Client meinte. Die Frage zeigt den bereinigten Namen, also genau den, der danach am Pane steht; das Fenster prüft ihn vor dem Setzen noch einmal.
+4. **Der Name steht nicht im Audit-Log.** Das Log hält feste Wörter, Zahlen, IDs und Adressen (eine Adresse, weil sie Daten hinaustragen kann), aber keinen Text eines Aufrufs (`write_text`, `run_command`). Ein Name ist Text des Clients wie dieser; er steht nach dem Ja sichtbar am Pane. Das Log nennt Werkzeug und Pane.
+5. **`open_pane` mit Namen** braucht nichts über Stufe 2 hinaus: Ein neues Pane kennt der Nutzer noch unter keinem anderen Namen. Der Name wird gesetzt, nachdem das Pane steht; ein leerer Name heißt kein Name.
+
+**Offen:** Die Kopfzeile sagt nicht, dass ein Name von einer KI stammt (die Meldungszeile sagt es einmal). Ein Vorschlag für später ist ein Zeichen am Namen, bis der Nutzer ihn einmal selbst bestätigt.
