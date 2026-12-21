@@ -108,6 +108,10 @@ impl Request {
             | Request::ChangeMasterPassword { .. }
             | Request::DeleteVault { .. }
             | Request::OpenSshPane { .. }
+            | Request::ListHostHooks {}
+            | Request::HostHooksFile { .. }
+            | Request::PlanHostHooks { .. }
+            | Request::ApplyHostHooks { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -610,6 +614,193 @@ pub struct HostCapabilities {
     pub run: bool,
 }
 
+/// The program on an SSH host that hands the line of a hook to the
+/// forwarded socket (a shell alone cannot open a Unix socket).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookSenderKind {
+    /// `perl` with its core module `IO::Socket::UNIX`.
+    Perl,
+    Python3,
+}
+
+/// Why the hooks of an SSH host do not reach Mimir although its profile
+/// asks for them. Fixed words; nothing of the host is in them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostHooksProblem {
+    /// This run of Mimir has no socket for hooks and no log for them.
+    NoHookServer,
+    /// The host has neither `perl` with `IO::Socket::UNIX` nor `python3`.
+    NoSender,
+    /// `~/.mimir-rs` on the host is a link, no directory, another user's,
+    /// open to others, or something else stands where the socket goes.
+    DirectoryUnsafe,
+    /// The path of a socket is too long for a Unix socket or holds a
+    /// character `ssh` would read as something else.
+    PathUnusable,
+    /// The SSH server refused to forward the socket (for example
+    /// `AllowStreamLocalForwarding no`). Tried again on the next connect.
+    ForwardRefused,
+    /// There is no connection to the host.
+    NotConnected,
+    /// The host did not answer as asked.
+    HostFailed,
+}
+
+/// Whether the socket of the hooks of an SSH host is forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostHooksForward {
+    /// Not asked for, or not tried yet on this connection.
+    Off,
+    /// The socket is forwarded over the connection that stands.
+    Up,
+    /// It was tried on this connection and did not work, for this reason.
+    /// Tried again only on the next connect, never in a loop.
+    Failed { problem: HostHooksProblem },
+}
+
+/// What Mimir knows about the hooks of the host of an SSH profile in this
+/// run. Nothing of it comes from the host but whether a sender is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostHooks {
+    /// The id of the profile.
+    pub profile: String,
+    /// The switch of the profile ("report the hooks of this host").
+    pub switched_on: bool,
+    /// The user said "not for this host" to the offer.
+    pub declined: bool,
+    /// Whether the connection to the host stands.
+    pub connected: bool,
+    /// Whether events of this host reach Mimir right now: switched on,
+    /// forwarded and a sender there (`HostCapabilities::hooks`).
+    pub active: bool,
+    pub forward: HostHooksForward,
+    /// The sender the host has, once Mimir asked; `None` before that or if
+    /// it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<HookSenderKind>,
+    /// Lines of this host dropped by the limits (rate, connections) since
+    /// the socket was forwarded.
+    pub dropped: u64,
+}
+
+/// What the user asks of the hooks of a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostHooksChange {
+    /// Mimir's recommended entries into `~/.claude/settings.json` of the
+    /// host, and the switch of the profile on.
+    SetUp,
+    /// Exactly Mimir's entries out of that file and the directory of the
+    /// socket off the host, and the switch of the profile off.
+    Remove,
+}
+
+/// Why the settings file on a host is no settings file Mimir writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostFileProblem {
+    /// Larger than 1 MiB.
+    TooLarge,
+    /// No JSON.
+    NotJson,
+    /// JSON, but no object.
+    NotObject,
+    /// A directory or something else that is no regular file.
+    NotRegularFile,
+    /// The host would not let it be read.
+    Unreadable,
+}
+
+/// Why the settings file on a host is shown and never written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostFileReadOnly {
+    /// The file, or `~/.claude`, is a symbolic link.
+    Link,
+    /// The file belongs to another user.
+    Foreign,
+}
+
+/// One of Mimir's recommended entries for a host, and whether it is in
+/// the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostHookEntry {
+    pub event: String,
+    /// The matcher of its group: the kind of notice for `Notification`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
+    pub on: bool,
+}
+
+/// `~/.claude/settings.json` of a host as Mimir read it. Everything in it
+/// comes from the host: data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSettingsFile {
+    /// The id of the profile.
+    pub profile: String,
+    /// Where the file is on the host.
+    pub path: String,
+    /// Whether there is a file: `false` for none (no hooks).
+    pub exists: bool,
+    /// Why it is no settings file, if it is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<HostFileProblem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<HostFileReadOnly>,
+    /// The member `hooks` as JSON, if the file has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<String>,
+    /// Mimir's recommended entries for this host and which are there. Empty
+    /// if the host has no sender: then Mimir offers none.
+    pub entries: Vec<HostHookEntry>,
+    /// Whether Mimir found Claude Code on the host (the program or
+    /// `~/.claude`): the pane offers the setup only then.
+    pub claude_found: bool,
+}
+
+/// What a write to the hooks of a host does to its settings file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostFileAfter {
+    /// Only the member `hooks` is replaced, added or taken out.
+    Written,
+    /// The backup beside it is exactly the file as it is to be: it comes
+    /// back byte for byte.
+    Restored,
+    /// Mimir's entries were all the file held, in a file Mimir made: it
+    /// goes.
+    Removed,
+    /// The file is as it is to be already: nothing is written.
+    Unchanged,
+}
+
+/// Exactly what a setup or a removal would write where on a host, shown
+/// before the user confirms it. `token` names this plan: the core carries
+/// out exactly this one, and only while the file is as it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostHooksPlan {
+    pub profile: String,
+    pub token: String,
+    pub change: HostHooksChange,
+    /// The settings file on the host.
+    pub path: String,
+    /// The directory for the socket on the host, made on connect.
+    pub socket_directory: String,
+    /// The member `hooks` before and after, as JSON; `None` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_after: Option<String>,
+    pub file_after: HostFileAfter,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -824,6 +1015,34 @@ pub enum Request {
     /// asked and seen in the pane. Mimir gives no password. Not a tool of
     /// the control interface.
     InstallTmux { pane: PaneId },
+    /// The hooks of the hosts of the SSH profiles this run has reached:
+    /// switch, forwarding, sender, dropped lines. Asks no host anything
+    /// but whether its connection stands. For the window only: no tool of
+    /// the control interface reads or changes hooks.
+    ListHostHooks {},
+    /// Reads `~/.claude/settings.json` of the host of a profile over the
+    /// connection that stands, with a fixed script. Answer:
+    /// `Response::HostHooksFile`.
+    HostHooksFile {
+        /// The id of the profile.
+        profile: String,
+    },
+    /// What a setup or a removal of Mimir's hooks would write where on the
+    /// host of a profile, read now. Nothing is written. Answer:
+    /// `Response::HostHooksPlan`.
+    PlanHostHooks {
+        profile: String,
+        change: HostHooksChange,
+    },
+    /// The user's yes to a plan: the core writes exactly that plan, if the
+    /// file on the host is still as it was read, with an entry in the audit
+    /// log first, and switches the hooks of the profile on (setup) or off
+    /// (removal).
+    ApplyHostHooks {
+        profile: String,
+        /// The `token` of the plan.
+        plan: String,
+    },
 }
 
 /// Why a request was not carried out.
@@ -997,6 +1216,18 @@ pub enum Response {
     /// could not be read.
     TmuxOffer {
         offer: Option<TmuxOffer>,
+    },
+    /// The answer to `Request::ListHostHooks`, in the order of the ids.
+    HostHooksList {
+        hosts: Vec<HostHooks>,
+    },
+    /// The answer to `Request::HostHooksFile`.
+    HostHooksFile {
+        file: Box<HostSettingsFile>,
+    },
+    /// The answer to `Request::PlanHostHooks`.
+    HostHooksPlan {
+        plan: Box<HostHooksPlan>,
     },
     Error {
         code: ErrorCode,

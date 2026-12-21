@@ -354,6 +354,10 @@ pub(crate) struct HookState {
     /// The ids of the subagents that have started and not stopped, at most
     /// [`MAX_OPEN`].
     pub(crate) subagents: Vec<String>,
+    /// Subagents that have started and not stopped, counted without ids:
+    /// over SSH the events carry none ([`apply_remote`]). At most
+    /// [`MAX_OPEN`], never below 0.
+    pub(crate) counted: u32,
     /// What the agent waits for, if anything: a permission, an input, or
     /// its subagents.
     pub(crate) waits_for: Option<WaitsFor>,
@@ -372,19 +376,27 @@ impl HookState {
             last_ms: 0,
             open_tasks: Vec::new(),
             subagents: Vec::new(),
+            counted: 0,
             waits_for: None,
             turn_ended: false,
         }
+    }
+
+    /// Whether this is what the hooks of an agent on an SSH host said
+    /// ([`apply_remote`]): no session, no tool names, subagents counted.
+    pub(crate) fn is_remote(&self) -> bool {
+        self.session_id == REMOTE_SESSION
     }
 
     /// How many subagents run: the larger of the open calls of `Agent` or
     /// `Task` and the subagents that have started and not stopped, so that
     /// one subagent is not counted twice. At most [`MAX_OPEN`].
     pub(crate) fn subagent_count(&self) -> u32 {
+        let counted = usize::try_from(self.counted).unwrap_or(MAX_OPEN);
         let count = self
             .open_tasks
             .len()
-            .max(self.subagents.len())
+            .max(self.subagents.len().saturating_add(counted))
             .min(MAX_OPEN);
         u32::try_from(count).unwrap_or(0)
     }
@@ -401,6 +413,7 @@ impl HookState {
                 .filter(|_| state == AgentState::Working),
             subagents: self.subagent_count(),
             waits_for: self.waits_for,
+            tool_from_file: self.is_remote(),
         })
     }
 }
@@ -450,7 +463,7 @@ pub(crate) fn apply(
         // Without a session: the end of the one kept, or for it.
         return match event.name {
             HookEventName::SessionEnd => None,
-            _ => before.map(|kept| change(kept, event, now_ms)),
+            _ => before.map(|kept| change(kept, event, now_ms, false)),
         };
     };
     if event.name == HookEventName::SessionEnd {
@@ -470,19 +483,64 @@ pub(crate) fn apply(
     {
         kept.transcript = Some(file);
     }
-    Some(change(kept, event, now_ms))
+    Some(change(kept, event, now_ms, false))
+}
+
+/// The session a [`HookState`] of a pane on an SSH host is kept under: the
+/// hooks there send no session id. No id of Claude Code has this form.
+pub(crate) const REMOTE_SESSION: &str = "~ssh";
+
+/// Whether a line from an SSH host is one Mimir's command there sends: the
+/// name of the event and, for a notice, its kind, and nothing else. A line
+/// with a session, a path, a tool or an id is not Mimir's and is dropped
+/// whole.
+pub(crate) fn is_remote_event(event: &HookEvent) -> bool {
+    event.session_id.is_none()
+        && event.transcript_path.is_none()
+        && event.tool_name.is_none()
+        && event.tool_use_id.is_none()
+        && event.agent_id.is_none()
+        && event.source.is_none()
+        && event.reason.is_none()
+        && (event.notification_type.is_none() || event.name == HookEventName::Notification)
+}
+
+/// What the core keeps of a pane on an SSH host after an event of its
+/// hooks, from what it kept before. The events there carry no session and
+/// no ids ([`is_remote_event`]):
+///
+/// - `SessionStart` starts anew, `SessionEnd` keeps nothing.
+/// - Subagents are counted from `SubagentStart` and `SubagentStop`, at
+///   most [`MAX_OPEN`] and never below 0; not paired by id.
+/// - After the turn of the agent ended while subagents ran, every tool
+///   event is one of a subagent (the agent itself calls no tool until the
+///   next prompt): it leaves the agent waiting for its subagents.
+/// - Everything else as [`apply`] says.
+pub(crate) fn apply_remote(
+    before: Option<HookState>,
+    event: &HookEvent,
+    now_ms: u64,
+) -> Option<HookState> {
+    let kept = match (event.name, before) {
+        (HookEventName::SessionEnd, _) => return None,
+        (HookEventName::SessionStart, _) | (_, None) => HookState::new(REMOTE_SESSION),
+        (_, Some(kept)) => kept,
+    };
+    Some(change(kept, event, now_ms, true))
 }
 
 /// The notices of Claude Code that ask the user for a permission.
 const ASKING_PERMISSION: &str = "permission_prompt";
 
 /// The change an event makes to what is kept of its session.
-fn change(mut kept: HookState, event: &HookEvent, now_ms: u64) -> HookState {
+fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> HookState {
     kept.last_ms = now_ms;
     // An event of a tool that a subagent calls, after the turn of the agent
     // ended: the agent itself does nothing new, it still waits for its
     // subagents (a permission the subagent asked for has been answered).
-    let of_a_subagent = event.agent_id.is_some()
+    // Over SSH there is no id to tell: after the end of the turn every tool
+    // event is a subagent's.
+    let of_a_subagent = (remote || event.agent_id.is_some())
         && matches!(
             event.name,
             HookEventName::PreToolUse
@@ -552,14 +610,19 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64) -> HookState {
             Some("idle_prompt") => end_turn(&mut kept),
             _ => {}
         },
-        HookEventName::SubagentStart => {
-            if let Some(id) = &event.agent_id {
-                add(&mut kept.subagents, id);
+        HookEventName::SubagentStart => match &event.agent_id {
+            Some(id) => add(&mut kept.subagents, id),
+            None if remote => {
+                let most = u32::try_from(MAX_OPEN).unwrap_or(u32::MAX);
+                kept.counted = kept.counted.saturating_add(1).min(most);
             }
-        }
+            None => {}
+        },
         HookEventName::SubagentStop => {
-            if let Some(id) = &event.agent_id {
-                kept.subagents.retain(|open| open != id);
+            match &event.agent_id {
+                Some(id) => kept.subagents.retain(|open| open != id),
+                None if remote => kept.counted = kept.counted.saturating_sub(1),
+                None => {}
             }
             if kept.turn_ended {
                 end_turn(&mut kept);
@@ -1345,6 +1408,197 @@ mod tests {
         assert_eq!(kept.transcript, None);
         let kept = apply(None, &named, 1, Some(home)).unwrap();
         assert_eq!(kept.transcript, Some(taken));
+    }
+
+    /// An event as Mimir's command on an SSH host sends it: the name and,
+    /// for a notice, its kind.
+    fn remote(name: HookEventName) -> HookEvent {
+        HookEvent {
+            session_id: None,
+            ..event(name)
+        }
+    }
+
+    fn remote_notice(kind: &str) -> HookEvent {
+        HookEvent {
+            notification_type: Some(kind.to_owned()),
+            ..remote(HookEventName::Notification)
+        }
+    }
+
+    fn after_remote(events: &[HookEvent]) -> Option<HookState> {
+        events.iter().enumerate().fold(None, |kept, (at, event)| {
+            apply_remote(kept, event, 1000 + at as u64)
+        })
+    }
+
+    fn told_remote(events: &[HookEvent]) -> (Option<AgentState>, u32, Option<WaitsFor>) {
+        let kept = after_remote(events).expect("something is kept");
+        assert!(kept.is_remote());
+        (kept.state, kept.subagent_count(), kept.waits_for)
+    }
+
+    #[test]
+    fn only_the_name_and_the_kind_of_a_notice_come_from_an_ssh_host() {
+        use HookEventName as E;
+        for name in HookEventName::ALL {
+            assert!(is_remote_event(&remote(name)), "{name:?}");
+        }
+        assert!(is_remote_event(&remote_notice("permission_prompt")));
+        // A kind of notice on another event, a session, a path, a tool, an
+        // id: no line Mimir's command sends.
+        let not_mimirs = [
+            HookEvent {
+                notification_type: Some("idle_prompt".to_owned()),
+                ..remote(E::Stop)
+            },
+            event(E::Stop),
+            HookEvent {
+                transcript_path: Some("/home/u/x.jsonl".to_owned()),
+                ..remote(E::Stop)
+            },
+            HookEvent {
+                tool_name: Some("Bash".to_owned()),
+                ..remote(E::PreToolUse)
+            },
+            HookEvent {
+                tool_use_id: Some("t1".to_owned()),
+                ..remote(E::PreToolUse)
+            },
+            HookEvent {
+                agent_id: Some("a1".to_owned()),
+                ..remote(E::SubagentStart)
+            },
+            HookEvent {
+                source: Some("startup".to_owned()),
+                ..remote(E::SessionStart)
+            },
+            HookEvent {
+                reason: Some("other".to_owned()),
+                ..remote(E::SessionEnd)
+            },
+        ];
+        for event in not_mimirs {
+            assert!(!is_remote_event(&event), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn events_from_an_ssh_host_say_what_the_agent_does_without_a_session() {
+        use HookEventName as E;
+        // Without a session id an event is taken all the same.
+        assert_eq!(
+            told_remote(&[remote(E::UserPromptSubmit)]),
+            (Some(AgentState::Working), 0, None)
+        );
+        let works = [remote(E::SessionStart), remote(E::UserPromptSubmit)];
+        let then = |last: HookEvent| {
+            let mut events = works.to_vec();
+            events.push(last);
+            told_remote(&events)
+        };
+        assert_eq!(
+            then(remote_notice("permission_prompt")),
+            (Some(AgentState::Waiting), 0, Some(WaitsFor::Permission))
+        );
+        assert_eq!(
+            then(remote(E::PermissionRequest)),
+            (Some(AgentState::Waiting), 0, Some(WaitsFor::Permission))
+        );
+        for asking in ["elicitation_dialog", "agent_needs_input"] {
+            assert_eq!(
+                then(remote_notice(asking)),
+                (Some(AgentState::Waiting), 0, Some(WaitsFor::Input)),
+                "{asking}"
+            );
+        }
+        assert_eq!(
+            then(remote_notice("idle_prompt")),
+            (Some(AgentState::Done), 0, None)
+        );
+        assert_eq!(then(remote(E::Stop)), (Some(AgentState::Done), 0, None));
+        // No tool name comes over SSH: none is shown from the hooks.
+        let kept = after_remote(&[remote(E::UserPromptSubmit), remote(E::PreToolUse)]).unwrap();
+        assert_eq!(kept.running, None);
+        let seen = kept.seen().unwrap();
+        assert!(seen.tool_from_file);
+        // The end of the session keeps nothing; a new start forgets the
+        // count.
+        assert_eq!(
+            after_remote(&[remote(E::UserPromptSubmit), remote(E::SessionEnd)]),
+            None
+        );
+        let restarted = [
+            remote(E::SubagentStart),
+            remote(E::SubagentStart),
+            remote(E::SessionStart),
+        ];
+        assert_eq!(told_remote(&restarted), (Some(AgentState::Done), 0, None));
+        // What hooks on this machine say is not taken for a host's.
+        assert!(!after(&[event(E::Stop)]).unwrap().is_remote());
+    }
+
+    #[test]
+    fn subagents_on_an_ssh_host_are_counted_without_ids_from_0_to_64() {
+        use HookEventName as E;
+        let mut events = vec![remote(E::SessionStart), remote(E::UserPromptSubmit)];
+        events.push(remote(E::SubagentStart));
+        events.push(remote(E::SubagentStart));
+        assert_eq!(told_remote(&events).1, 2);
+        // The turn ends while they run: working, for them.
+        events.push(remote(E::Stop));
+        assert_eq!(
+            told_remote(&events),
+            (Some(AgentState::Working), 2, Some(WaitsFor::Subagents))
+        );
+        // Tool events after the end of the turn are the subagents'.
+        events.push(remote(E::PreToolUse));
+        assert_eq!(
+            told_remote(&events),
+            (Some(AgentState::Working), 2, Some(WaitsFor::Subagents))
+        );
+        // One of them asks for a permission; answered, it waits for them
+        // again.
+        events.push(remote(E::PermissionRequest));
+        assert_eq!(
+            told_remote(&events),
+            (Some(AgentState::Waiting), 2, Some(WaitsFor::Permission))
+        );
+        events.push(remote(E::PostToolUse));
+        assert_eq!(
+            told_remote(&events),
+            (Some(AgentState::Working), 2, Some(WaitsFor::Subagents))
+        );
+        events.push(remote(E::SubagentStop));
+        assert_eq!(
+            told_remote(&events),
+            (Some(AgentState::Working), 1, Some(WaitsFor::Subagents))
+        );
+        // The last one stops: done.
+        events.push(remote(E::SubagentStop));
+        assert_eq!(told_remote(&events), (Some(AgentState::Done), 0, None));
+        // More stops than starts never count below 0.
+        events.push(remote(E::SubagentStop));
+        events.push(remote(E::SubagentStop));
+        assert_eq!(told_remote(&events), (Some(AgentState::Done), 0, None));
+        // And more starts than may be counted stop at 64.
+        let mut many = vec![remote(E::UserPromptSubmit)];
+        many.extend((0..100).map(|_| remote(E::SubagentStart)));
+        let kept = after_remote(&many).unwrap();
+        assert_eq!(kept.counted, 64);
+        assert_eq!(kept.subagent_count(), 64);
+        many.push(remote(E::SubagentStop));
+        assert_eq!(told_remote(&many).1, 63);
+        // On this machine an event without an id counts nothing, as before.
+        let unnamed = after(&[
+            event(E::UserPromptSubmit),
+            HookEvent {
+                agent_id: None,
+                ..event(E::SubagentStart)
+            },
+        ])
+        .unwrap();
+        assert_eq!(unnamed.subagent_count(), 0);
     }
 
     #[test]

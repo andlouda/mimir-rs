@@ -89,6 +89,17 @@ pub struct SshProfile {
     /// The source of the secrets of this profile; the local one if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_source: Option<String>,
+    /// Report the hooks of Claude Code on this host to Mimir: on connect
+    /// Mimir forwards a socket over the connection and the panes get its
+    /// path. Off by default; left out of the message when it is off, so
+    /// that a profile without it reads as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks: bool,
+    /// The user said "not for this host" to the offer to set up the hooks:
+    /// the pane does not offer it again (the page Hooks still does). Left
+    /// out of the message when it is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks_declined: bool,
 }
 
 impl Default for SshProfile {
@@ -111,6 +122,8 @@ impl Default for SshProfile {
             shell_settings: String::new(),
             clipboard_write: false,
             secret_source: None,
+            hooks: false,
+            hooks_declined: false,
         }
     }
 }

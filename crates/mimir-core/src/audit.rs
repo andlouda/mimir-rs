@@ -25,10 +25,12 @@
 //! question. Entries with the role `user` and the client
 //! `window` say what the user switched about the developer mode, or which
 //! settings file of Claude Code the user had Mimir write hooks into; their
-//! tool is one of `USER_ACTIONS` or `HOOK_ACTIONS`. Entries with the role
+//! tool is one of `USER_ACTIONS` or `HOOK_ACTIONS`, or `HOST_HOOK_ACTIONS`
+//! with the profile of the SSH host whose file it was. Entries with the role
 //! `hook` and the client `claude-code` say that a hook of Claude Code told
-//! Mimir about an agent (`crate::hook_server`): their tool is one of
-//! `HOOK_EVENTS`, they name at most the pane the event was taken for and
+//! Mimir about an agent (`crate::hook_server`, `crate::remote_hooks`): their
+//! tool is one of `HOOK_EVENTS`, they name at most the pane the event was
+//! taken for and, for a hook on an SSH host, the profile of that host, and
 //! have none of the other fields; no session, no tool of the agent and
 //! nothing it said. `code` stands behind a refusal and nowhere else, as
 //! `RefusalCode` is written on the wire.
@@ -130,6 +132,12 @@ pub const HOOK_ACTIONS: [&str; 6] = [
     "hooks_mimir_recommended_on",
     "hooks_mimir_recommended_off",
 ];
+/// The words of the entries the core writes when the user had Mimir set up
+/// or remove its hooks in `~/.claude/settings.json` of an SSH host
+/// (`crate::remote_hooks`). They belong to the role [`USER`] alone, and the
+/// entry names the profile of the host.
+pub const HOST_HOOK_ACTIONS: [&str; 2] =
+    ["hooks_host_recommended_on", "hooks_host_recommended_off"];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
@@ -649,18 +657,21 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let by_hook = role == HOOK;
     let role_is_known = (ROLES.contains(&role) || by_user || by_hook) && is_word(role);
     let tool_is_known = if by_user {
-        USER_ACTIONS.contains(&tool) || HOOK_ACTIONS.contains(&tool)
+        USER_ACTIONS.contains(&tool)
+            || HOOK_ACTIONS.contains(&tool)
+            || HOST_HOOK_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {
         tool == HELLO || Tool::NAMES.contains(&tool)
     } && is_word(tool);
-    // An entry of a hook names the event and the pane and nothing else: no
-    // level, no profile, no key, no size, no address, and no other client.
+    // An entry of a hook names the event, the pane and, for a hook on an SSH
+    // host, the profile of that host (in the form of an id, checked below),
+    // and nothing else: no level, no key, no size, no address, and no
+    // other client.
     let hook_is_plain = !by_hook
         || (entry.client == HOOK_CLIENT
             && entry.level.is_none()
-            && entry.profile.is_none()
             && entry.key.is_none()
             && entry.size.is_none()
             && entry.address.is_none()

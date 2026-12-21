@@ -64,11 +64,11 @@ pub const READ_PATIENCE: Duration = Duration::from_secs(1);
 /// panes a line may be for.
 const FIRST_PATIENCE: Duration = Duration::from_secs(1);
 /// How long a hook may take to take its answer.
-const WRITE_PATIENCE: Duration = Duration::from_millis(500);
+pub(crate) const WRITE_PATIENCE: Duration = Duration::from_millis(500);
 /// How long accepting rests after it failed.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+pub(crate) const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// What a hook is answered: one byte.
-const ACK: &[u8] = b"\n";
+pub(crate) const ACK: &[u8] = b"\n";
 
 /// Where the socket of the hooks of the running Mimir is:
 /// `$XDG_RUNTIME_DIR/mimir-rs/hook.sock`, beside the control socket.
@@ -182,6 +182,13 @@ impl HookListener {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The audit log of the events of hooks: the hooks of SSH hosts are
+    /// written into it as well, and what the user had Mimir write into
+    /// their settings files.
+    pub(crate) fn log(&self) -> Arc<AuditLog> {
+        Arc::clone(&self.log)
+    }
 }
 
 impl Drop for HookListener {
@@ -242,7 +249,7 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink) {
 }
 
 /// How reading the line of a hook ended.
-enum Line {
+pub(crate) enum Line {
     /// The line, without its line break.
     Complete(Vec<u8>),
     /// More than a line may have, or no line break before the end: no
@@ -271,6 +278,7 @@ async fn connection(
                 hooks::INVALID_WORD,
                 None,
                 Some(RefusalCode::Protocol),
+                None,
             )
             .await;
         }
@@ -280,7 +288,7 @@ async fn connection(
 }
 
 /// Reads up to the first line break, and never more than a line may have.
-async fn read_line(stream: &mut UnixStream) -> Line {
+pub(crate) async fn read_line(stream: &mut UnixStream) -> Line {
     let mut line = Vec::new();
     let mut buffer = [0_u8; 1024];
     loop {
@@ -313,6 +321,7 @@ async fn take(line: &[u8], sender: u32, shared: &Shared) {
             hooks::INVALID_WORD,
             None,
             Some(RefusalCode::Protocol),
+            None,
         )
         .await;
         return;
@@ -330,7 +339,7 @@ async fn take(line: &[u8], sender: u32, shared: &Shared) {
     };
     let word = event.name.audit_word();
     let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
-    if !record(&shared.log, word, pane, refusal).await {
+    if !record(&shared.log, word, pane, refusal, None).await {
         return;
     }
     if let Some(pane) = pane {
@@ -364,13 +373,15 @@ async fn pane_of(chain: &[u32], mark: PaneMark, link: &CoreLink) -> Option<PaneI
     hooks::proven_among(chain, candidates.claimed, &roots)
 }
 
-/// Writes the entry of a line into the log, away from the runtime. False if
-/// it could not be written.
-async fn record(
+/// Writes the entry of a line into the log, away from the runtime, with the
+/// profile of the SSH host the line came from, if it came from one. False
+/// if it could not be written.
+pub(crate) async fn record(
     log: &Arc<AuditLog>,
     word: &'static str,
     pane: Option<PaneId>,
     refusal: Option<RefusalCode>,
+    profile: Option<&str>,
 ) -> bool {
     let entry = AuditEntry {
         time: now_ms(),
@@ -379,7 +390,7 @@ async fn record(
         tool: word,
         level: None,
         pane: pane.map(|pane| pane.0),
-        profile: None,
+        profile: profile.map(str::to_owned),
         key: None,
         size: None,
         address: None,
@@ -397,7 +408,7 @@ async fn record(
 }
 
 /// Milliseconds since the Unix epoch.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {

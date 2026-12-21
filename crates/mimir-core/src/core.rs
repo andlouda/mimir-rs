@@ -16,6 +16,7 @@ use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
+use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookEvent, HookState};
@@ -25,6 +26,7 @@ use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
 use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
+use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::secrets::{
     KeyQuestion, Secret, SecretError, SecretId, SecretSource, Vault, VaultState, WayKind,
     RELYING_PARTY,
@@ -32,6 +34,7 @@ use crate::secrets::{
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
+use mimir_proto::{HostFileAfter, HostHooks, HostHooksChange, HostHooksForward};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 
@@ -221,6 +224,34 @@ enum Envelope {
         event: HookEvent,
         at_ms: u64,
     },
+    /// The socket of the hooks of a connection to the host of this profile
+    /// asks which pane of that host has this mark.
+    RemotePane {
+        profile: String,
+        mark: PaneMark,
+        reply: oneshot::Sender<Option<PaneId>>,
+    },
+    /// A line of a hook on the host of this profile is for this pane and is
+    /// in the audit log: the core takes what it says.
+    RemoteHookEvent {
+        profile: String,
+        pane: PaneId,
+        mark: PaneMark,
+        event: HookEvent,
+        at_ms: u64,
+    },
+    /// A pane on a host entered a session that was there already, with
+    /// this mark in its environment: the hooks in it name that mark.
+    SessionMark {
+        pane: PaneId,
+        mark: PaneMark,
+    },
+    /// A plan for the hooks of a host was made: the core keeps it under its
+    /// token until the user says yes or another plan replaces it.
+    PlanMade {
+        planned: Box<Planned>,
+        reply: oneshot::Sender<Response>,
+    },
     Stop(oneshot::Sender<()>),
 }
 
@@ -249,6 +280,45 @@ impl CoreLink {
         if let Some(core) = self.0.upgrade() {
             let _ = core
                 .send(Envelope::HookEvent {
+                    pane,
+                    mark,
+                    event,
+                    at_ms,
+                })
+                .await;
+        }
+    }
+
+    /// The pane of the host of this profile with exactly this mark, if
+    /// there is exactly one. `None` if the core has stopped.
+    pub(crate) async fn remote_pane(&self, profile: &str, mark: PaneMark) -> Option<PaneId> {
+        let (reply, answer) = oneshot::channel();
+        {
+            let core = self.0.upgrade()?;
+            let asked = Envelope::RemotePane {
+                profile: profile.to_owned(),
+                mark,
+                reply,
+            };
+            core.send(asked).await.ok()?;
+        }
+        answer.await.ok().flatten()
+    }
+
+    /// Hands the core an event of a hook on the host of this profile for a
+    /// pane of that host.
+    pub(crate) async fn deliver_remote(
+        &self,
+        profile: &str,
+        pane: PaneId,
+        mark: PaneMark,
+        event: HookEvent,
+        at_ms: u64,
+    ) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core
+                .send(Envelope::RemoteHookEvent {
+                    profile: profile.to_owned(),
                     pane,
                     mark,
                     event,
@@ -297,6 +367,15 @@ impl Core {
         let hook_socket = hook_listener
             .as_ref()
             .map(|listener| listener.path().to_owned());
+        // The hooks of SSH hosts reach the core by sockets beside it, and
+        // are written into the same log.
+        let hook_serving = hook_listener.as_ref().and_then(|listener| {
+            Some(HookServing {
+                link: CoreLink(envelopes.downgrade()),
+                log: listener.log(),
+                directory: listener.path().parent()?.to_owned(),
+            })
+        });
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
             tokio::spawn(crate::hook_server::serve(listener, link))
@@ -344,6 +423,8 @@ impl Core {
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
             hook_socket,
+            hook_serving,
+            host_plans: HashMap::new(),
             hook_task,
             processes: HashMap::new(),
             sessions: HashMap::new(),
@@ -463,6 +544,12 @@ struct State {
     hook_states: HashMap<PaneId, HookState>,
     /// The socket of the hooks, if the core serves one.
     hook_socket: Option<PathBuf>,
+    /// What the sockets for the hooks of SSH hosts need, if the core serves
+    /// hooks at all.
+    hook_serving: Option<HookServing>,
+    /// The last plan for the hooks of the host of each profile, by profile,
+    /// with its token: what the user's yes carries out.
+    host_plans: HashMap<String, Planned>,
     /// The server of the hooks, until the core stops.
     hook_task: Option<tokio::task::JoinHandle<()>>,
     /// The program of every pane that the core started itself in a
@@ -507,6 +594,30 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
                 event,
                 at_ms,
             }) => state.hook_event(pane, mark, &event, at_ms),
+            Some(Envelope::RemotePane {
+                profile,
+                mark,
+                reply,
+            }) => {
+                let _ = reply.send(state.remote_pane(&profile, &mark));
+            }
+            Some(Envelope::RemoteHookEvent {
+                profile,
+                pane,
+                mark,
+                event,
+                at_ms,
+            }) => state.remote_hook_event(&profile, pane, &mark, &event, at_ms),
+            Some(Envelope::SessionMark { pane, mark }) => state.session_mark(pane, mark),
+            Some(Envelope::PlanMade { planned, reply }) => {
+                let response = Response::HostHooksPlan {
+                    plan: Box::new(planned.plan.clone()),
+                };
+                state
+                    .host_plans
+                    .insert(planned.plan.profile.clone(), *planned);
+                let _ = reply.send(response);
+            }
             Some(Envelope::Stop(done)) => break Some(done),
             // The last handle is gone.
             None => break None,
@@ -860,14 +971,47 @@ impl State {
                 if !profile.agent_host && self.ssh_hosts.contains_key(&profile.id) {
                     self.agents_unwanted.insert(profile.id.clone());
                 }
+                let host = self
+                    .ssh_hosts
+                    .get(&profile.id)
+                    .map(|(_, host)| Arc::clone(host));
+                // The same for the hooks of the host: off at once, and
+                // what was forwarded ends. On only once the profile is
+                // saved: then the socket is forwarded if the connection
+                // stands, and otherwise on the next connect.
+                if let Some(host) = host.as_ref().filter(|_| !profile.hooks) {
+                    stop_hooks(host);
+                }
                 let profiles = self.profiles.clone();
-                answer_later(reply, move || profiles.save(&profile));
+                tokio::spawn(async move {
+                    let saved = tokio::task::spawn_blocking(move || profiles.save(&profile))
+                        .await
+                        .unwrap_or_else(|_| {
+                            error(
+                                ErrorCode::Unavailable,
+                                "the work on the stored data did not finish",
+                            )
+                        });
+                    if let (Response::ProfileSaved { profile }, Some(host)) = (&saved, host) {
+                        if profile.hooks && !host.hooks_wanted() {
+                            host.switch_hooks(true);
+                            tokio::spawn(async move {
+                                host.start_hooks().await;
+                            });
+                        }
+                    }
+                    let _ = reply.send(saved);
+                });
                 return;
             }
             Request::DeleteProfile { id } => {
                 // A profile that goes leaves no wish behind.
                 if self.ssh_hosts.contains_key(&id) {
                     self.agents_unwanted.insert(id.clone());
+                }
+                // Nor a socket for its hooks.
+                if let Some((_, host)) = self.ssh_hosts.get(&id) {
+                    stop_hooks(host);
                 }
                 let profiles = self.profiles.clone();
                 let vault = self.vault.clone();
@@ -1148,6 +1292,98 @@ impl State {
                 });
                 return;
             }
+            Request::ListHostHooks {} => {
+                let mut hosts: Vec<(String, bool, Arc<SshHost>)> = self
+                    .ssh_hosts
+                    .iter()
+                    .map(|(id, (profile, host))| {
+                        (id.clone(), profile.hooks_declined, Arc::clone(host))
+                    })
+                    .collect();
+                hosts.sort_by(|one, other| one.0.cmp(&other.0));
+                tokio::spawn(async move {
+                    let mut listed = Vec::with_capacity(hosts.len());
+                    for (profile, declined, host) in hosts {
+                        let connected = host.connected().await;
+                        let state = host.hooks_state();
+                        let switched_on = host.hooks_wanted();
+                        listed.push(HostHooks {
+                            profile,
+                            switched_on,
+                            declined,
+                            connected,
+                            active: connected && switched_on && state.active(),
+                            forward: state.forward,
+                            sender: state.sender.map(|sender| sender.kind),
+                            dropped: state.dropped,
+                        });
+                    }
+                    let _ = reply.send(Response::HostHooksList { hosts: listed });
+                });
+                return;
+            }
+            Request::HostHooksFile { profile } => {
+                let host = match self.host_of(&profile) {
+                    Ok(host) => host,
+                    Err(refused) => {
+                        let _ = reply.send(refused);
+                        return;
+                    }
+                };
+                tokio::spawn(async move {
+                    let response = match read_on_host(&host).await {
+                        Ok((settings, sender)) => {
+                            let sender = sender.as_ref();
+                            let file = remote_hooks::settings_file(&profile, &settings, sender);
+                            Response::HostHooksFile {
+                                file: Box::new(file),
+                            }
+                        }
+                        Err(refused) => refused,
+                    };
+                    let _ = reply.send(response);
+                });
+                return;
+            }
+            Request::PlanHostHooks { profile, change } => {
+                let host = match self.host_of(&profile) {
+                    Ok(host) => host,
+                    Err(refused) => {
+                        let _ = reply.send(refused);
+                        return;
+                    }
+                };
+                let back = self.back.clone();
+                tokio::spawn(async move {
+                    let made = make_plan(&host, &profile, change).await;
+                    let planned = match made {
+                        Ok(planned) => planned,
+                        Err(refused) => {
+                            let _ = reply.send(refused);
+                            return;
+                        }
+                    };
+                    // The core keeps it: the yes carries out this plan and
+                    // nothing else.
+                    match back.upgrade() {
+                        Some(back) => {
+                            let made = Envelope::PlanMade {
+                                planned: Box::new(planned),
+                                reply,
+                            };
+                            let _ = back.send(made).await;
+                        }
+                        None => {
+                            let _ = reply.send(stopped());
+                        }
+                    }
+                });
+                return;
+            }
+            Request::ApplyHostHooks { profile, plan } => {
+                self.apply_host_hooks(profile, &plan, reply);
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -1263,12 +1499,15 @@ impl State {
         let mut there: HashMap<&str, Vec<agent::Asked>> = HashMap::new();
         for pane in panes {
             let known = self.agent_states.get(&pane).cloned();
-            // Only panes on this machine have hooks that reach the core.
+            // What the hooks said, on this machine or on an SSH host.
             let hooked = self.hook_states.get(&pane).and_then(HookState::seen);
             let (asked, root) = match self.pane_hosts.get(&pane) {
+                // A pane on a host without a session is found by the mark
+                // of its shell, once its hooks have said something.
                 Some(host) => (
                     there.entry(host.profile_id()).or_default(),
-                    self.root_on_host(pane),
+                    self.root_on_host(pane)
+                        .or_else(|| hooked.as_ref().and_then(|_| self.shell_root_on_host(pane))),
                 ),
                 None => (&mut here, self.root_here(pane)),
             };
@@ -1455,6 +1694,135 @@ impl State {
         let home = self.options.home.as_deref();
         if let Some(kept) = hooks::apply(before, event, at_ms, home) {
             self.hook_states.insert(pane, kept);
+        }
+    }
+
+    /// The host of a profile that a pane of this run has reached: only over
+    /// its connection is a host asked anything about its hooks.
+    fn host_of(&self, profile: &str) -> Result<Arc<SshHost>, Response> {
+        self.ssh_hosts
+            .get(profile)
+            .map(|(_, host)| Arc::clone(host))
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::Unavailable,
+                    "no pane of this run has reached the host of this profile",
+                )
+            })
+    }
+
+    /// The user's yes to the last plan for the hooks of a host, by its
+    /// token. Another token, or no plan, is refused: the plan has to be made
+    /// (and shown) again.
+    fn apply_host_hooks(&mut self, profile: String, token: &str, reply: oneshot::Sender<Response>) {
+        let fits = self
+            .host_plans
+            .get(&profile)
+            .is_some_and(|planned| planned.plan.token == token);
+        // A plan is carried out once: it goes with the yes.
+        let planned = match self.host_plans.remove(&profile) {
+            Some(planned) if fits => planned,
+            kept => {
+                // Another plan than the last one shown leaves that one as
+                // it is.
+                if let Some(planned) = kept {
+                    self.host_plans.insert(profile, planned);
+                }
+                let _ = reply.send(error(
+                    ErrorCode::Invalid,
+                    "this is not the plan that was shown last for this host: nothing was written",
+                ));
+                return;
+            }
+        };
+        let host = match self.host_of(&profile) {
+            Ok(host) => host,
+            Err(refused) => {
+                let _ = reply.send(refused);
+                return;
+            }
+        };
+        let Some(log) = self
+            .hook_serving
+            .as_ref()
+            .map(|serving| Arc::clone(&serving.log))
+        else {
+            let _ = reply.send(error(
+                ErrorCode::Unavailable,
+                "this run has no log for hooks: nothing was written",
+            ));
+            return;
+        };
+        let profiles = self.profiles.clone();
+        tokio::spawn(async move {
+            let done = carry_out(&host, &profiles, &log, planned).await;
+            let _ = reply.send(done);
+        });
+    }
+
+    /// Whether a pane is one of the host of this profile with exactly this
+    /// mark.
+    fn on_host_with(&self, pane: PaneId, profile: &str, mark: &PaneMark) -> bool {
+        self.panes.contains_key(&pane)
+            && self.pane_marks.get(&pane) == Some(mark)
+            && self
+                .pane_hosts
+                .get(&pane)
+                .is_some_and(|host| host.profile_id() == profile)
+    }
+
+    /// The pane a line of a hook on the host of this profile is for: the
+    /// one pane of that host with exactly this mark. None for a mark no
+    /// pane of that host has (also one of a pane of another host or of this
+    /// machine), and none if two had it.
+    fn remote_pane(&self, profile: &str, mark: &PaneMark) -> Option<PaneId> {
+        let mut found = self
+            .pane_marks
+            .keys()
+            .copied()
+            .filter(|pane| self.on_host_with(*pane, profile, mark));
+        let one = found.next()?;
+        found.next().is_none().then_some(one)
+    }
+
+    /// Takes an event of a hook on the host of this profile for a pane of
+    /// that host. A pane that was closed meanwhile, or that has another
+    /// host or another mark by now, takes nothing.
+    fn remote_hook_event(
+        &mut self,
+        profile: &str,
+        pane: PaneId,
+        mark: &PaneMark,
+        event: &HookEvent,
+        at_ms: u64,
+    ) {
+        if !self.on_host_with(pane, profile, mark) {
+            return;
+        }
+        let before = self.hook_states.remove(&pane).filter(HookState::is_remote);
+        if let Some(kept) = hooks::apply_remote(before, event, at_ms) {
+            self.hook_states.insert(pane, kept);
+        }
+    }
+
+    /// A pane on a host entered a session that was there already, and the
+    /// session has this mark: from now on the pane is known by it, if no
+    /// other pane of that host has it.
+    fn session_mark(&mut self, pane: PaneId, mark: PaneMark) {
+        let Some(host) = self.pane_hosts.get(&pane) else {
+            return;
+        };
+        let profile = host.profile_id().to_owned();
+        let taken = self.pane_marks.iter().any(|(other, known)| {
+            *other != pane
+                && *known == mark
+                && self
+                    .pane_hosts
+                    .get(other)
+                    .is_some_and(|host| host.profile_id() == profile)
+        });
+        if !taken {
+            self.pane_marks.insert(pane, mark);
         }
     }
 
@@ -1710,11 +2078,28 @@ impl State {
                 format!("no place for SSH connections: {failure}"),
             );
         }
-        let host = match self.ssh_hosts.get(&profile.id) {
-            Some((known, host)) if *known == profile => Arc::clone(host),
-            _ => {
+        let kept = self
+            .ssh_hosts
+            .get(&profile.id)
+            .filter(|(known, _)| same_way(known, &profile))
+            .map(|(_, host)| Arc::clone(host));
+        let host = match kept {
+            // The switch for the hooks changes nothing of the way to the
+            // host: the host stays, and is told.
+            Some(host) => {
+                if profile.hooks {
+                    host.switch_hooks(true);
+                } else {
+                    stop_hooks(&host);
+                }
+                if let Some((known, _)) = self.ssh_hosts.get_mut(&profile.id) {
+                    *known = profile;
+                }
+                host
+            }
+            None => {
                 let host = match SshHost::new(profile.clone(), client) {
-                    Ok(host) => Arc::new(host),
+                    Ok(host) => Arc::new(host.with_hooks(self.hook_serving.clone())),
                     Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
                 };
                 // A profile that has changed gets a connection of its own;
@@ -1722,7 +2107,13 @@ impl State {
                 let before = self
                     .ssh_hosts
                     .insert(profile.id.clone(), (profile, Arc::clone(&host)));
-                self.retired.extend(before.map(|(_, host)| host));
+                if let Some((_, old)) = before {
+                    // What the old host forwarded for the hooks is the new
+                    // one's to keep or to end: the socket on the host is
+                    // the same for both, and only one may touch it.
+                    host.take_hooks_from(&old);
+                    self.retired.push(old);
+                }
                 host
             }
         };
@@ -1780,6 +2171,8 @@ impl State {
                 self.pane_marks.insert(pane, mark.clone());
             }
             let plan = Plan {
+                pane,
+                back: self.back.clone(),
                 mark,
                 own_settings: own_settings.clone(),
                 wants_session: true,
@@ -1804,6 +2197,8 @@ impl State {
             self.pane_marks.insert(pane, mark.clone());
         }
         let plan = Plan {
+            pane,
+            back: self.back.clone(),
             mark,
             own_settings,
             wants_session: false,
@@ -1815,6 +2210,147 @@ impl State {
         tokio::spawn(run_stages(host, stages, to_pane, plan));
         Response::PaneOpened { pane }
     }
+}
+
+/// What `~/.claude/settings.json` of a host is and which sender the host
+/// has, asked over the connection that stands. Without one nothing is
+/// asked and nobody logs in.
+async fn read_on_host(host: &SshHost) -> Result<(HostSettings, Option<HookSender>), Response> {
+    if !host.connected().await {
+        return Err(error(
+            ErrorCode::Unavailable,
+            "there is no connection to the host of this profile",
+        ));
+    }
+    let settings = host
+        .read_claude_settings()
+        .await
+        .map_err(|failure| error(ErrorCode::Unavailable, failure.to_string()))?;
+    let sender = host.hook_sender().await.ok().flatten();
+    Ok((settings, sender))
+}
+
+/// A plan for the hooks of a host, from its file as it is now.
+async fn make_plan(
+    host: &SshHost,
+    profile: &str,
+    change: HostHooksChange,
+) -> Result<Planned, Response> {
+    let (settings, sender) = read_on_host(host).await?;
+    let token = crate::store::Store::new_id()
+        .map_err(|failure| error(ErrorCode::Unavailable, failure.to_string()))?;
+    remote_hooks::plan(profile, &token, change, &settings, sender.as_ref())
+        .map_err(|refused| error(ErrorCode::Invalid, refused.to_string()))
+}
+
+/// Carries out a plan for the hooks of a host that the user said yes to:
+/// the entry in the audit log first (nothing is written that the log does
+/// not know of), then the file on the host if it is still as it was read,
+/// then the switch of the profile, and the forwarding started or ended
+/// with it.
+async fn carry_out(
+    host: &SshHost,
+    profiles: &Profiles,
+    log: &Arc<AuditLog>,
+    planned: Planned,
+) -> Response {
+    let on = planned.plan.change == HostHooksChange::SetUp;
+    let id = planned.plan.profile.clone();
+    if !host.connected().await {
+        return error(
+            ErrorCode::Unavailable,
+            "there is no connection to the host of this profile: nothing was written",
+        );
+    }
+    let entry = AuditEntry {
+        time: crate::hook_server::now_ms(),
+        role: USER,
+        client: crate::access::WINDOW.to_owned(),
+        tool: if on {
+            HOST_HOOK_ACTIONS[0]
+        } else {
+            HOST_HOOK_ACTIONS[1]
+        },
+        level: None,
+        pane: None,
+        profile: Some(id.clone()),
+        key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        outcome: AuditOutcome::Done,
+    };
+    let writer = Arc::clone(log);
+    let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;
+    if !matches!(logged, Ok(Ok(()))) {
+        return error(
+            ErrorCode::Unavailable,
+            "the audit log cannot be written: nothing was written on the host",
+        );
+    }
+    if planned.plan.file_after != HostFileAfter::Unchanged {
+        let (before, after) = (planned.before.bytes(), planned.after.as_deref());
+        if let Err(failure) = host.write_claude_settings(before, after).await {
+            let code = match failure {
+                HostError::Invalid(_) => ErrorCode::Invalid,
+                _ => ErrorCode::Unavailable,
+            };
+            return error(code, failure.to_string());
+        }
+    }
+    // The switch of the profile: on after a setup, off after a removal.
+    let profiles = profiles.clone();
+    let switched = tokio::task::spawn_blocking(move || {
+        let mut stored = match profiles.get(&id) {
+            Ok(stored) => stored,
+            Err(refused) => return refused,
+        };
+        stored.hooks = on;
+        if on {
+            stored.hooks_declined = false;
+        }
+        profiles.save(&stored)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        error(
+            ErrorCode::Unavailable,
+            "the work on the stored data did not finish",
+        )
+    });
+    if !matches!(switched, Response::ProfileSaved { .. }) {
+        return switched;
+    }
+    host.switch_hooks(on);
+    if on {
+        host.start_hooks().await;
+    } else {
+        host.stop_hooks(true).await;
+    }
+    Response::Done
+}
+
+/// Switches the hooks of a host off and ends what was forwarded for them,
+/// away from the core. The directory on the host stays: only "Remove" on
+/// the page Hooks takes it away.
+fn stop_hooks(host: &Arc<SshHost>) {
+    if !host.hooks_wanted() {
+        return;
+    }
+    host.switch_hooks(false);
+    let host = Arc::clone(host);
+    tokio::spawn(async move { host.stop_hooks(false).await });
+}
+
+/// Whether two versions of a profile reach the host the same way: they
+/// differ at most in what they say about its hooks.
+fn same_way(known: &SshProfile, profile: &SshProfile) -> bool {
+    let plain = |profile: &SshProfile| SshProfile {
+        hooks: false,
+        hooks_declined: false,
+        ..profile.clone()
+    };
+    plain(known) == plain(profile)
 }
 
 /// How many pieces of output of a step wait for the pane.
@@ -2434,8 +2970,14 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
 
 /// What the steps of a pane on a host need to know.
 struct Plan {
+    /// The pane the steps are for.
+    pane: PaneId,
+    /// The way back into the core, to tell it the mark of a session that
+    /// was there already.
+    back: mpsc::WeakSender<Envelope>,
     /// The mark for the environment of the shell, if it starts without a
-    /// session.
+    /// session; with the hooks of the host forwarded, for a new session
+    /// too.
     mark: Option<PaneMark>,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
@@ -2500,6 +3042,8 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         }
     }
     let Plan {
+        pane: pane_id,
+        back,
         mark,
         own_settings,
         wants_session,
@@ -2508,6 +3052,10 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         scrollback,
         remembered,
     } = plan;
+    // The connection stands: if the profile asks for the hooks of the
+    // host, their socket is forwarded over it now, once for the
+    // connection, and the pane gets its path.
+    let hooked = host.hooks_wanted() && host.start_hooks().await == HostHooksForward::Up;
     let kept = wants_session && host.capabilities().await.resume;
     // Whether the pane comes back to a program that ran on, or gets a
     // session that is new: asked before the session is touched.
@@ -2540,8 +3088,9 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
     // the pane with the reason: no shell with other settings than those
     // that were asked for.
     // A shell without a session gets the mark of its pane; a session has
-    // none.
-    let mark = mark.as_ref().filter(|_| !kept);
+    // none, unless the hooks of the host reach Mimir: then a new session
+    // gets it too, and the hooks in it name it.
+    let mark = mark.as_ref().filter(|_| !kept || hooked);
     let opened = match own_settings.filter(|_| !resumed) {
         None => host.open_with_mark(&place, spec, mark),
         Some(file) => match read_settings(&file).await {
@@ -2568,6 +3117,17 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         let name = session.clone();
         on_disk(move || remembered.forget(&name)).await;
         return;
+    }
+    // A session that was there keeps the mark it was made with, and the
+    // hooks in it name that one: the pane takes it over.
+    if kept && resumed && hooked {
+        if let (Some(found), Some(back)) = (host.session_mark(&session).await, back.upgrade()) {
+            let told = Envelope::SessionMark {
+                pane: pane_id,
+                mark: found,
+            };
+            let _ = back.send(told).await;
+        }
     }
     let said = kept.then(|| Kept {
         session: session.clone(),

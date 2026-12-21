@@ -788,5 +788,11 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
     ];
     for (name, source) in sources {
         assert!(!source.contains("claude_hooks"), "{name}");
+        // Nor those of an SSH host: no tool switches them on or off or
+        // sets them up.
+        assert!(!source.contains("remote_hooks"), "{name}");
+        assert!(!source.contains("HostHooks"), "{name}");
+        assert!(!source.contains("ApplyHostHooks"), "{name}");
+        assert!(!source.contains("PlanHostHooks"), "{name}");
     }
 }

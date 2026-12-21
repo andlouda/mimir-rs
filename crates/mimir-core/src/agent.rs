@@ -98,6 +98,10 @@ pub(crate) struct Hooked {
     pub(crate) subagents: u32,
     /// What the agent waits for, if anything.
     pub(crate) waits_for: Option<WaitsFor>,
+    /// The hooks named no tool (an agent on an SSH host, whose hooks send
+    /// only fixed words): the tool that runs comes from the session file,
+    /// as far as it says. The state stays the hooks'.
+    pub(crate) tool_from_file: bool,
 }
 
 /// What is kept of a session from one round to the next: which state of
@@ -489,7 +493,22 @@ async fn in_pane(
             running,
             subagents,
             waits_for,
+            tool_from_file,
         } = hooked;
+        // Over SSH the hooks name no tool: the session file names it, and
+        // what was read of it is kept for the next round as without hooks.
+        let (running, remembered) = if tool_from_file {
+            let remembered = session_state(host, agent.kind, directory.as_deref(), known)
+                .await
+                .ok()
+                .flatten();
+            let running = remembered
+                .as_ref()
+                .and_then(|session| session.running.clone());
+            (running, remembered)
+        } else {
+            (running, None)
+        };
         // Only while it works does a tool run, as for the session file.
         let running = running.filter(|_| state == mimir_proto::AgentState::Working);
         return InPane {
@@ -503,7 +522,7 @@ async fn in_pane(
                 subagents: subagents.min(MAX_SUBAGENTS),
                 waits_for,
             },
-            remembered: None,
+            remembered,
         };
     }
     let remembered = session_state(host, agent.kind, directory.as_deref(), known)
@@ -1543,6 +1562,7 @@ mod tests {
             }),
             subagents: 0,
             waits_for: Some(WaitsFor::Permission),
+            tool_from_file: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1571,6 +1591,7 @@ mod tests {
             }),
             subagents: 0,
             waits_for: None,
+            tool_from_file: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1654,6 +1675,7 @@ mod tests {
             running: None,
             subagents: 5,
             waits_for: Some(WaitsFor::Subagents),
+            tool_from_file: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1699,6 +1721,56 @@ mod tests {
         }];
         let found = round(hosts, Duration::from_secs(60)).await;
         assert_eq!(found[0].agent.subagents, 64);
+    }
+
+    #[tokio::test]
+    async fn over_ssh_the_state_is_the_hooks_and_the_tool_the_session_file_s() {
+        // The file says the agent works with a tool whose result is there;
+        // the hooks (of a host, naming no tool) say it waits.
+        let host = Told::with(prompt(10));
+        let waits = Hooked {
+            state: mimir_proto::AgentState::Waiting,
+            running: None,
+            subagents: 2,
+            waits_for: Some(WaitsFor::Permission),
+            tool_from_file: true,
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(waits.clone()),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found.len(), 1);
+        assert!(found[0].agent.from_hooks);
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Waiting);
+        assert_eq!(found[0].agent.subagents, 2);
+        assert_eq!(found[0].agent.waits_for, Some(WaitsFor::Permission));
+        // The file was read for the tool, and is kept for the next round.
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+        let kept = found[0].remembered.clone().expect("the session was read");
+        // A tool shows only while the hooks say the agent works.
+        assert_eq!(found[0].agent.running, None);
+
+        // The file has not changed: it is not read again.
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(Hooked {
+                    state: mimir_proto::AgentState::Working,
+                    waits_for: None,
+                    ..waits
+                }),
+                known: Some(kept.clone()),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(found[0].agent.running, kept.running);
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

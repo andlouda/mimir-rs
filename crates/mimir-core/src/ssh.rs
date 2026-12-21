@@ -18,22 +18,29 @@ use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::ssh::{SshAuth, SshJump, SshProfile, SshShell};
+use mimir_proto::{HostHooksForward, HostHooksProblem};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
-    FileInfo, HomePath, Host, HostError, Session, SessionSpec, MAX_DIRECTORY_BYTES,
+    FileInfo, HomePath, HooksState, Host, HostError, Session, SessionSpec, MAX_DIRECTORY_BYTES,
     MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
+use crate::remote_hooks::{
+    self, parse_sender, parse_settings, socket_name, usable_in_forward, HookSender, HookServing,
+    HostSettings, RemoteHookServer, CLAUDE_DIRECTORY, MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH,
+    REMOTE_DIRECTORY, SETTINGS_FILE,
+};
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
 /// Seconds `ssh` waits for a host to answer.
@@ -67,8 +74,9 @@ const SSH_FAILED: i32 = 255;
 /// is started that way may read `~/.bashrc` before the command runs; what
 /// such a file exported would reach a shell that is to have nothing of
 /// the host's settings through its environment. The mark of a pane
-/// without a session ([`crate::pane_mark`]) is Mimir's and stays.
-const FRESH_ENVIRONMENT: &str = r#"for name in MIMIR_PANE_MARK XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do
+/// without a session ([`crate::pane_mark`]) is Mimir's and stays, and so
+/// does the socket of the hooks ([`crate::remote_hooks`]).
+const FRESH_ENVIRONMENT: &str = r#"for name in MIMIR_PANE_MARK MIMIR_HOOK_SOCKET XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do
   eval "[ -n \"\${$name+set}\" ] && set -- \"$name=\$$name\" \"\$@\""
 done
 exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@""#;
@@ -187,6 +195,59 @@ const MARKED_START: &str = r#"MIMIR_PANE_MARK=$1; export MIMIR_PANE_MARK; shift;
 /// Puts the mark `$1` into the environment and starts the user's shell as a
 /// login shell, in the directory `$2` if that is not empty.
 const MARKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; export MIMIR_PANE_MARK; if [ -n "$2" ]; then cd -- "$2" || exit 125; fi; exec "${SHELL:-/bin/sh}" -l"#;
+/// [`MARKED_START`] with the socket of the hooks `$2` in the environment as
+/// well ([`crate::remote_hooks`]); the directory and the words follow it.
+const HOOKED_START: &str = r#"MIMIR_PANE_MARK=$1; MIMIR_HOOK_SOCKET=$2; export MIMIR_PANE_MARK MIMIR_HOOK_SOCKET; shift 2; if [ -n "$1" ]; then cd -- "$1" || exit 125; fi; shift; exec "$@""#;
+/// [`MARKED_SHELL`] with the socket of the hooks `$2`; the directory is `$3`.
+const HOOKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; MIMIR_HOOK_SOCKET=$2; export MIMIR_PANE_MARK MIMIR_HOOK_SOCKET; if [ -n "$3" ]; then cd -- "$3" || exit 125; fi; exec "${SHELL:-/bin/sh}" -l"#;
+/// Where the scripts about the hooks look for programs first: the places
+/// of the system, whatever the login put on the search path.
+///
+/// The scripts below are about the hooks of Claude Code on the host
+/// ([`crate::remote_hooks`]). Every name and every path is a word of its
+/// own, never part of a script; they are one line without a single quote
+/// in them where the login shell could see one, and without an
+/// exclamation mark.
+///
+/// Which sender the host has: `perl` with `IO::Socket::UNIX`, else
+/// `python3`, each looked for in the places of the system first, then on
+/// the search path. One line, `perl <path>` or `python3 <path>`, or
+/// nothing.
+const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+/// Makes the directory `$1` below the home for the sockets, for the user
+/// alone, and takes away an old socket `$2` in it, which `sshd` cannot
+/// replace. The directory must be no link (46), a directory (47), the
+/// user's own (49) and closed to everyone else (50); at the place of the
+/// socket only a socket is removed (51 for anything else). Prints the home.
+const PREPARE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; d=./$1; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; [ -O "$d" ] || exit 49; case $(LC_ALL=C ls -ld -- "$d") in "drwx------ "*|"drwx------. "*) ;; *) exit 50;; esac; s=$d/$2; if [ -L "$s" ]; then exit 51; fi; if [ -e "$s" ]; then [ -S "$s" ] || exit 51; rm -f -- "$s" || exit 1; fi; printf "%s\n" "$HOME""#;
+/// Takes the socket `$2` out of the directory `$1` below the home, if it is
+/// a socket, and with `$3` = `dir` the directory too if nothing else is in
+/// it. Nothing else is touched, and a link is not followed.
+const REMOVE_HOOK_SOCKET: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; d=./$1; if [ -L "$d" ]; then exit 0; fi; s=$d/$2; if [ -L "$s" ]; then :; elif [ -S "$s" ]; then rm -f -- "$s"; fi; case $3 in dir) rmdir -- "$d" 2>/dev/null;; esac; exit 0"#;
+/// What `crate::remote_hooks::parse_settings` reads: the home, whether
+/// Claude Code is there, then the file `$1/$2` below the home and its
+/// backup, each as `<file|backup> <kind> <length>` and its bytes. Only a
+/// regular file is read, and only up to 1 MiB; a pipe is never opened.
+const READ_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; printf "%s\n" "$HOME"; if command -v claude >/dev/null 2>&1 || [ -d "./$1" ]; then echo "claude yes"; else echo "claude no"; fi; show() { if [ -L "./$1" ]; then echo "$3 dirlink 0"; return 0; fi; f=./$1/$2; if [ -L "$f" ]; then k=link; elif [ -e "$f" ]; then k=file; else echo "$3 missing 0"; return 0; fi; if [ -f "$f" ]; then :; else echo "$3 $k-other 0"; return 0; fi; if [ -r "$f" ]; then :; else echo "$3 unreadable 0"; return 0; fi; if [ "$k" = file ]; then [ -O "$f" ] || k=foreign; fi; n=$(wc -c < "$f" | tr -d " "); [ "$n" -ge 0 ] 2>/dev/null || { echo "$3 unreadable 0"; return 0; }; if [ "$n" -gt 1048576 ]; then echo "$3 large 0"; return 0; fi; echo "$3 $k $n"; head -c "$n" -- "$f"; }; show "$1" "$2" file; show "$1" "$2.mimir-backup" backup"#;
+/// Writes the file `$1/$2` below the home from what it reads: first the
+/// file as it was read (`$3` bytes, or `none` for no file), then the new
+/// one (`$4` bytes, or `delete` for none). Only if the file is still
+/// exactly what was read (48 otherwise), no link (46), a regular file of
+/// the user (47, 49). The old file becomes the backup `$2.mimir-backup`
+/// beside it (a link there is replaced, not followed); the new one is
+/// written beside, keeps the mode of the old one or is the user's alone,
+/// and is renamed into place. Without `cmp` nothing is written (45).
+const WRITE_SETTINGS: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- "$HOME" || exit 125; umask 077; command -v cmp >/dev/null 2>&1 || exit 45; d=./$1; f=$d/$2; b=$f.mimir-backup; t=$d/.$2.mimir-$$; if [ -L "$d" ]; then exit 46; fi; if [ -e "$d" ]; then [ -d "$d" ] || exit 47; else mkdir -- "$d" || exit 1; fi; if [ -L "$f" ]; then exit 46; fi; case $3 in none) if [ -e "$f" ]; then exit 48; fi;; *) [ -f "$f" ] || exit 48; [ -O "$f" ] || exit 49;; esac; if [ -L "$b" ]; then rm -f -- "$b" || exit 1; elif [ -e "$b" ]; then [ -f "$b" ] || exit 47; fi; trap "rm -f -- \"$t.old\" \"$t.new\"" EXIT; case $3 in none) ;; *) head -c "$3" > "$t.old" || exit 1; [ "$(wc -c < "$t.old" | tr -d " ")" = "$3" ] || exit 1; cmp -s -- "$t.old" "$f" || exit 48;; esac; case $4 in delete) ;; *) case $3 in none) ;; *) cp -p -- "$f" "$t.new" || exit 1;; esac; head -c "$4" > "$t.new" || exit 1; [ "$(wc -c < "$t.new" | tr -d " ")" = "$4" ] || exit 1;; esac; case $3 in none) ;; *) mv -f -- "$t.old" "$b" || exit 1;; esac; case $4 in delete) rm -f -- "$f" || exit 1;; *) mv -f -- "$t.new" "$f" || exit 1;; esac; exit 0"#;
+/// The mark in the environment of the session `$1` on Mimir's tmux server
+/// on the host, as tmux prints it (`MIMIR_PANE_MARK=<mark>`).
+const SESSION_MARK: &str = r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null show-environment -t "=$1" MIMIR_PANE_MARK 2>/dev/null"#;
+/// The exit codes of the scripts about the hooks for what is not as it
+/// must be on the host.
+const UNSAFE_PLACE: [i32; 5] = [46, 47, 49, 50, 51];
+/// The exit code of [`WRITE_SETTINGS`] for a file that changed since it
+/// was read.
+const CHANGED: i32 = 48;
+
 /// What the system of the host says of the processes whose environment
 /// holds exactly the mark `$1`, in the form `crate::pane_mark::marked_root_in`
 /// reads: the `Uid:` line of this script's own process (the login user),
@@ -364,6 +425,63 @@ pub struct SshHost {
     /// Held by the one pane that is on its way to this host: places are
     /// counted and connections are asked for room by one at a time.
     turn: Arc<Mutex<()>>,
+    /// The switch of the profile: report the hooks of this host. Changed
+    /// by the user while the host is in use.
+    hooks_on: AtomicBool,
+    /// What a socket for the hooks of this host needs on this machine;
+    /// without it no hook of the host reaches Mimir.
+    serving: Option<HookServing>,
+    /// Held while the forwarding of the hooks is set up or ended.
+    hook_turn: Mutex<()>,
+    /// The forwarding of the socket of the hooks.
+    forwarding: std::sync::Mutex<Forwarding>,
+}
+
+/// The forwarding of the socket of the hooks of a host.
+#[derive(Default)]
+struct Forwarding {
+    /// The shared connection it was tried on; `None` before, and after it
+    /// was ended.
+    carrier: Option<usize>,
+    /// The process of the master of that connection: a new connection at
+    /// the same place has another one, and forwards nothing yet.
+    master: Option<u32>,
+    /// How it went on that connection.
+    state: Option<Result<Forwarded, HostHooksProblem>>,
+    /// The sender of the host, once asked.
+    sender: Option<HookSender>,
+}
+
+/// The process of a master as `ssh -O check` names it on its standard
+/// error: `Master running (pid=<number>)`. What `ssh` says is read only for
+/// that number.
+pub(crate) fn master_process(said: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(said).ok()?;
+    let start = text.find("(pid=")? + "(pid=".len();
+    let rest = &text[start..];
+    let end = rest.find(')')?;
+    let number = &rest[..end];
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u32>().ok().filter(|pid| *pid > 0)
+}
+
+/// How the forwarding went, as the window is told.
+fn forward_of(forwarding: &Forwarding) -> HostHooksForward {
+    match &forwarding.state {
+        None => HostHooksForward::Off,
+        Some(Ok(_)) => HostHooksForward::Up,
+        Some(Err(problem)) => HostHooksForward::Failed { problem: *problem },
+    }
+}
+
+/// A socket of the host forwarded to one of this machine.
+struct Forwarded {
+    /// The path on the host.
+    remote: String,
+    /// The socket here, served as long as this is kept.
+    server: RemoteHookServer,
 }
 
 impl SshHost {
@@ -435,6 +553,7 @@ impl SshHost {
                 socket.len()
             )));
         }
+        let hooks_on = AtomicBool::new(profile.hooks);
         Ok(Self {
             profile,
             client,
@@ -446,7 +565,252 @@ impl SshHost {
             jump,
             connecting: Arc::new(Mutex::new(())),
             turn: Arc::new(Mutex::new(())),
+            hooks_on,
+            serving: None,
+            hook_turn: Mutex::new(()),
+            forwarding: std::sync::Mutex::new(Forwarding::default()),
         })
+    }
+
+    /// The host with what a socket for its hooks needs on this machine.
+    pub(crate) fn with_hooks(mut self, serving: Option<HookServing>) -> Self {
+        self.serving = serving;
+        self
+    }
+
+    /// Switches the reporting of the hooks of this host, as the profile now
+    /// says. Off takes effect for what is set up from now on; whoever
+    /// switches it off ends what runs ([`Host::stop_hooks`]).
+    pub(crate) fn switch_hooks(&self, on: bool) {
+        self.hooks_on.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the profile asks for the hooks of this host.
+    pub(crate) fn hooks_wanted(&self) -> bool {
+        self.hooks_on.load(Ordering::SeqCst)
+    }
+
+    /// Takes over what an older host of the same profile forwarded for the
+    /// hooks: the socket on the host is the same, and only one host may set
+    /// it up or take it away. The older one is left with nothing of it.
+    pub(crate) fn take_hooks_from(&self, older: &SshHost) {
+        let taken = std::mem::take(&mut *older.forwarding());
+        *self.forwarding() = taken;
+    }
+
+    fn forwarding(&self) -> std::sync::MutexGuard<'_, Forwarding> {
+        self.forwarding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The path of the socket of the hooks on the host while it is
+    /// forwarded and the profile asks for it: what a new pane gets in
+    /// `MIMIR_HOOK_SOCKET`.
+    fn hook_socket_now(&self) -> Option<String> {
+        if !self.hooks_wanted() {
+            return None;
+        }
+        match &self.forwarding().state {
+            Some(Ok(forwarded)) => Some(forwarded.remote.clone()),
+            _ => None,
+        }
+    }
+
+    /// The mark in the environment of a session on the host, if it has one
+    /// of the one form: a session that an earlier pane or an earlier run
+    /// made keeps the mark it was given, and its hooks name that one.
+    pub(crate) async fn session_mark(&self, session: &str) -> Option<PaneMark> {
+        check_session(session).ok()?;
+        let most = Most::Whole(64);
+        let told = self
+            .side_within(SESSION_MARK, &[session], None, most)
+            .await
+            .ok()?;
+        let text = std::str::from_utf8(&told).ok()?;
+        let line = text.strip_suffix('\n').unwrap_or(text);
+        PaneMark::parse(line.strip_prefix("MIMIR_PANE_MARK=")?)
+    }
+
+    /// Asks one of the shared connections to forward a socket of the host
+    /// to one of this machine, or to end that (`ssh -O forward|cancel -R`).
+    async fn forward_control(
+        &self,
+        carrier: usize,
+        what: &str,
+        remote: &str,
+        local: &Path,
+    ) -> bool {
+        let Some(local) = local.to_str() else {
+            return false;
+        };
+        if !usable_in_forward(remote) || !usable_in_forward(local) {
+            return false;
+        }
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        if let Some(config) = &self.client.config {
+            ssh.arg("-F").arg(config);
+        }
+        ssh.arg("-o")
+            .arg(format!("ControlPath={}", self.socket_of(carrier)))
+            .args(["-O", what, "-R"])
+            .arg(format!("{remote}:{local}"))
+            .arg("--")
+            .arg(&self.profile.host)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        matches!(
+            timeout(CHECK_PATIENCE, ssh.status()).await,
+            Ok(Ok(status)) if status.success()
+        )
+    }
+
+    /// Forwards the socket of the hooks over the connection that stands
+    /// (see [`Host::start_hooks`]).
+    async fn start_hooks_now(&self) -> HostHooksForward {
+        let _turn = self.hook_turn.lock().await;
+        // Off: nothing is made on the host and nothing is forwarded.
+        if !self.hooks_wanted() {
+            return HostHooksForward::Off;
+        }
+        let recorded = {
+            let forwarding = self.forwarding();
+            forwarding.carrier.zip(forwarding.master)
+        };
+        if let Some((carrier, master)) = recorded {
+            if self.master(carrier).await == Some(master) {
+                // The same connection: as it went, and a failure is not
+                // tried again on it.
+                return forward_of(&self.forwarding());
+            }
+            // The connection is gone, and what was forwarded over it. Its
+            // socket here goes now; the one on the host on the next try.
+            let gone = {
+                let mut forwarding = self.forwarding();
+                forwarding.carrier = None;
+                forwarding.master = None;
+                forwarding.state.take()
+            };
+            drop(gone);
+        }
+        let mut standing = None;
+        for carrier in 0..self.carriers() {
+            if let Some(master) = self.master(carrier).await {
+                standing = Some((carrier, master));
+                break;
+            }
+        }
+        // Without a connection nothing is tried, and nothing is noted: the
+        // next connect tries.
+        let Some((carrier, master)) = standing else {
+            return HostHooksForward::Failed {
+                problem: HostHooksProblem::NotConnected,
+            };
+        };
+        let outcome = self.forward_over(carrier).await;
+        let mut forwarding = self.forwarding();
+        forwarding.carrier = Some(carrier);
+        forwarding.master = Some(master);
+        forwarding.state = Some(outcome);
+        forward_of(&forwarding)
+    }
+
+    /// The process of the master of one of the shared connections, as it
+    /// says itself (`ssh -O check`: "Master running (pid=…)"); `None` if
+    /// there is none.
+    async fn master(&self, carrier: usize) -> Option<u32> {
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        if let Some(config) = &self.client.config {
+            ssh.arg("-F").arg(config);
+        }
+        ssh.arg("-o")
+            .arg(format!("ControlPath={}", self.socket_of(carrier)))
+            .args(["-O", "check", "--"])
+            .arg(&self.profile.host)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = timeout(CHECK_PATIENCE, ssh.output()).await.ok()?.ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        master_process(&output.stderr)
+    }
+
+    /// The steps of forwarding over one connection: the sender, the
+    /// directory with no old socket in it, the socket here, the forward.
+    async fn forward_over(&self, carrier: usize) -> Result<Forwarded, HostHooksProblem> {
+        let Some(serving) = &self.serving else {
+            return Err(HostHooksProblem::NoHookServer);
+        };
+        let sender = match self.side_on(carrier, HOOK_SENDER, &[], None).await {
+            Ok(told) => parse_sender(&told),
+            Err(_) => return Err(HostHooksProblem::HostFailed),
+        };
+        self.forwarding().sender = sender.clone();
+        if sender.is_none() {
+            return Err(HostHooksProblem::NoSender);
+        }
+        let name = socket_name(&self.profile.id);
+        let words = [REMOTE_DIRECTORY, name.as_str()];
+        let prepared = self
+            .side_on(carrier, PREPARE_HOOK_SOCKET, &words, None)
+            .await;
+        let home = match prepared {
+            Ok(told) => told
+                .strip_suffix(b"\n")
+                .and_then(directory_text)
+                .ok_or(HostHooksProblem::HostFailed)?,
+            Err(HostError::Failed(code)) if UNSAFE_PLACE.contains(&code) => {
+                return Err(HostHooksProblem::DirectoryUnsafe)
+            }
+            Err(_) => return Err(HostHooksProblem::HostFailed),
+        };
+        let remote = remote_hooks::join(&home, &[REMOTE_DIRECTORY, &name]);
+        if remote.len() > MAX_HOOK_SOCKET_PATH || !usable_in_forward(&remote) {
+            return Err(HostHooksProblem::PathUnusable);
+        }
+        let server = RemoteHookServer::bind(serving, &self.profile.id)?;
+        if !self
+            .forward_control(carrier, "forward", &remote, server.path())
+            .await
+        {
+            // The socket here goes with `server`.
+            return Err(HostHooksProblem::ForwardRefused);
+        }
+        Ok(Forwarded { remote, server })
+    }
+
+    /// Ends the forwarding of the socket of the hooks (see
+    /// [`Host::stop_hooks`]).
+    async fn stop_hooks_now(&self, remove_directory: bool) {
+        let _turn = self.hook_turn.lock().await;
+        let (carrier, state) = {
+            let mut forwarding = self.forwarding();
+            forwarding.master = None;
+            (forwarding.carrier.take(), forwarding.state.take())
+        };
+        let name = socket_name(&self.profile.id);
+        let how = if remove_directory { "dir" } else { "socket" };
+        let words = [REMOTE_DIRECTORY, name.as_str(), how];
+        match (carrier, state) {
+            (Some(carrier), Some(Ok(forwarded))) => {
+                let (remote, local) = (&forwarded.remote, forwarded.server.path());
+                let _ = self.forward_control(carrier, "cancel", remote, local).await;
+                let _ = self
+                    .side_on(carrier, REMOVE_HOOK_SOCKET, &words, None)
+                    .await;
+                // The socket here goes with it.
+                drop(forwarded);
+            }
+            _ if remove_directory => {
+                let _ = self.side(REMOVE_HOOK_SOCKET, &words, None).await;
+            }
+            _ => {}
+        }
     }
 
     /// The id of the profile this host belongs to.
@@ -583,11 +947,16 @@ impl SshHost {
     /// is none of that name, entered if there is. The tmux client runs
     /// over the shared connection and never makes one: without it the
     /// session ends at once, and nobody is asked for anything.
+    ///
+    /// With `hooks` a new session gets the mark of its pane and the socket
+    /// of the hooks in its environment; a session that is there keeps the
+    /// environment it has.
     fn open_in_tmux(
         &self,
         carrier: usize,
         session: &str,
         spec: SessionSpec,
+        hooks: Option<(&PaneMark, &str)>,
     ) -> Result<Session, HostError> {
         let mut transport: Vec<OsString> = vec![(&self.client.program).into()];
         transport.extend(self.options_on(carrier));
@@ -611,6 +980,11 @@ impl SshHost {
             .env("TERM_PROGRAM", "mimir")
             .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
             .via(transport);
+        if let Some((mark, socket)) = hooks {
+            tmux = tmux
+                .env(crate::pane_mark::VARIABLE, mark.as_str())
+                .env(crate::hooks::SOCKET_VARIABLE, socket);
+        }
         if let Some(command) = spec.command {
             tmux = tmux.program(command);
         }
@@ -757,6 +1131,11 @@ impl SshHost {
     /// profile starts the shell: by it the host finds the shell of the pane
     /// again ([`Host::marked_shell`]). A session in tmux gets no mark: tmux
     /// says what runs in it.
+    ///
+    /// While the socket of the hooks of the host is forwarded
+    /// ([`Host::start_hooks`]), the program gets its path as well
+    /// (`MIMIR_HOOK_SOCKET`), and so does a new session in tmux, with the
+    /// mark: the hooks of the agents in it name the mark.
     pub fn open_with_mark(
         &self,
         place: &Place,
@@ -773,8 +1152,15 @@ impl SshHost {
             },
             _ => spec,
         };
+        // Only a mark of the one form reaches the host, whoever made it. A
+        // shell without one cannot be found again, which is no harm.
+        let mark = mark.and_then(|mark| PaneMark::parse(mark.as_str()));
+        // The socket of the hooks goes only with a mark: without one no
+        // hook could name its pane.
+        let hooks = mark.as_ref().and(self.hook_socket_now());
         if let Some(session) = spec.session.clone() {
-            return self.open_in_tmux(place.carrier, &session, spec);
+            let with = mark.as_ref().zip(hooks.as_deref());
+            return self.open_in_tmux(place.carrier, &session, spec, with);
         }
         let directory = match &spec.directory {
             Some(directory) => directory
@@ -782,28 +1168,36 @@ impl SshHost {
                 .ok_or_else(|| invalid("the directory is not text"))?,
             None => "",
         };
-        // Only a mark of the one form reaches the host, whoever made it. A
-        // shell without one cannot be found again, which is no harm.
-        let mark = mark.and_then(|mark| PaneMark::parse(mark.as_str()));
-        let remote = match (&spec.command, &mark) {
-            (Some(command), _) if command.is_empty() => {
+        let remote = match (&spec.command, &mark, &hooks) {
+            (Some(command), _, _) if command.is_empty() => {
                 return Err(invalid("the command is empty"))
             }
-            (Some(command), None) => {
+            (Some(command), None, _) => {
                 let mut arguments = vec![directory];
                 arguments.extend(command.iter().map(String::as_str));
                 Some(remote_command(START, &arguments)?)
             }
-            (Some(command), Some(mark)) => {
+            (Some(command), Some(mark), None) => {
                 let mut arguments = vec![mark.as_str(), directory];
                 arguments.extend(command.iter().map(String::as_str));
                 Some(remote_command(MARKED_START, &arguments)?)
             }
+            (Some(command), Some(mark), Some(socket)) => {
+                let mut arguments = vec![mark.as_str(), socket.as_str(), directory];
+                arguments.extend(command.iter().map(String::as_str));
+                Some(remote_command(HOOKED_START, &arguments)?)
+            }
             // The login shell, started by Mimir and not by `sshd`, so that
             // the mark is in its environment.
-            (None, Some(mark)) => Some(remote_command(MARKED_SHELL, &[mark.as_str(), directory])?),
-            (None, None) if directory.is_empty() => None,
-            (None, None) => Some(remote_command(SHELL_IN, &[directory])?),
+            (None, Some(mark), None) => {
+                Some(remote_command(MARKED_SHELL, &[mark.as_str(), directory])?)
+            }
+            (None, Some(mark), Some(socket)) => {
+                let arguments = [mark.as_str(), socket.as_str(), directory];
+                Some(remote_command(HOOKED_SHELL, &arguments)?)
+            }
+            (None, None, _) if directory.is_empty() => None,
+            (None, None, _) => Some(remote_command(SHELL_IN, &[directory])?),
         };
         let mut arguments = self.making();
         // A terminal on the host, also for a named program.
@@ -855,10 +1249,15 @@ impl SshHost {
         let Some(session) = spec.session.clone() else {
             let command = own(OWN_SHELL, settings);
             // All of it is one word for the login shell on the host, after
-            // the mark if there is one.
-            let (script, before) = match mark {
-                Some(mark) => (MARKED_START, vec![mark.as_str(), ""]),
-                None => (START, vec![""]),
+            // the mark and the socket of the hooks if there are those.
+            let checked = mark.and_then(|mark| PaneMark::parse(mark.as_str()));
+            let socket = checked.as_ref().and(self.hook_socket_now());
+            let (script, before) = match (&checked, &socket) {
+                (Some(mark), Some(socket)) => {
+                    (HOOKED_START, vec![mark.as_str(), socket.as_str(), ""])
+                }
+                (Some(mark), None) => (MARKED_START, vec![mark.as_str(), ""]),
+                (None, _) => (START, vec![""]),
             };
             let words: Vec<&str> = before
                 .into_iter()
@@ -892,7 +1291,9 @@ impl SshHost {
             command: Some(own(OWN_SHELL_IN_TMUX, &session)),
             ..spec
         };
-        let opened = carried.and_then(|()| self.open_at(place, spec));
+        // A new session gets the mark and the socket of the hooks while
+        // they are forwarded, as without own settings.
+        let opened = carried.and_then(|()| self.open_with_mark(place, spec, mark));
         if opened.is_err() {
             // Nothing of the settings stays on the host without a shell
             // that reads them.
@@ -995,8 +1396,11 @@ impl SshHost {
     }
 
     /// Ends the shared connections and with them everything that runs
-    /// over them. Programs in tmux sessions on the host go on.
+    /// over them. Programs in tmux sessions on the host go on. The socket
+    /// of the hooks is taken off the host first, while the connection is
+    /// still there.
     pub async fn disconnect(&self) {
+        self.stop_hooks_now(false).await;
         for carrier in 0..self.carriers() {
             self.control(carrier, "exit").await;
             let socket = self.socket_of(carrier);
@@ -1194,6 +1598,19 @@ impl Host for SshHost {
             let (ps, tmux) = installed
                 .split_once('\n')
                 .unwrap_or((installed.as_str(), ""));
+            // Asked, not assumed: the profile asks for them, the socket is
+            // forwarded over a connection that stands, and the host has a
+            // sender.
+            let recorded = {
+                let forwarding = self.forwarding();
+                forwarding.carrier.zip(forwarding.master)
+            };
+            let hooks = self.hooks_wanted()
+                && self.hooks_state().active()
+                && match recorded {
+                    Some((carrier, master)) => self.master(carrier).await == Some(master),
+                    None => false,
+                };
             Capabilities {
                 // Sessions are kept by tmux on the host: without it
                 // nothing is taken up again.
@@ -1203,10 +1620,92 @@ impl Host for SshHost {
                 read_files: true,
                 upload: true,
                 run: true,
-                // Hooks over SSH are not built yet.
-                hooks: false,
+                hooks,
             }
         })
+    }
+
+    fn hook_sender(&self) -> Answer<'_, Result<Option<HookSender>, HostError>> {
+        Box::pin(async move {
+            let most = Most::Whole(4096);
+            let told = self.side_within(HOOK_SENDER, &[], None, most).await?;
+            let sender = parse_sender(&told);
+            self.forwarding().sender = sender.clone();
+            Ok(sender)
+        })
+    }
+
+    fn read_claude_settings(&self) -> Answer<'_, Result<HostSettings, HostError>> {
+        Box::pin(async move {
+            // The file and its backup, each at most a settings file, and
+            // a few lines around them.
+            let limit = usize::try_from(crate::claude_hooks::MAX_FILE_BYTES).unwrap_or(1 << 20);
+            let most = Most::Whole(2 * limit + 8192);
+            let words = [CLAUDE_DIRECTORY, SETTINGS_FILE];
+            let told = self.side_within(READ_SETTINGS, &words, None, most).await?;
+            parse_settings(&told).ok_or_else(|| {
+                invalid("the host said something about its settings that is no answer")
+            })
+        })
+    }
+
+    fn write_claude_settings<'a>(
+        &'a self,
+        before: Option<&'a [u8]>,
+        after: Option<&'a [u8]>,
+    ) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async move {
+            if before.is_none() && after.is_none() {
+                return Ok(());
+            }
+            let old = before.map_or_else(|| "none".to_owned(), |bytes| bytes.len().to_string());
+            let new = after.map_or_else(|| "delete".to_owned(), |bytes| bytes.len().to_string());
+            let mut input = Vec::new();
+            input.extend_from_slice(before.unwrap_or_default());
+            input.extend_from_slice(after.unwrap_or_default());
+            let words = [CLAUDE_DIRECTORY, SETTINGS_FILE, old.as_str(), new.as_str()];
+            match self.side(WRITE_SETTINGS, &words, Some(input)).await {
+                Ok(_) => Ok(()),
+                Err(HostError::Failed(46)) => Err(invalid(
+                    "the settings file or ~/.claude on the host is a link: Mimir does not write it",
+                )),
+                Err(HostError::Failed(47)) => Err(invalid(
+                    "the settings file, its backup or ~/.claude on the host is not what it should be",
+                )),
+                Err(HostError::Failed(CHANGED)) => Err(invalid(
+                    "the settings file on the host changed since it was read: nothing was written",
+                )),
+                Err(HostError::Failed(49)) => Err(invalid(
+                    "the settings file on the host belongs to another user: Mimir does not write it",
+                )),
+                Err(HostError::Failed(LACKING)) => {
+                    Err(HostError::NotSupported("compare files (cmp is missing)"))
+                }
+                Err(other) => Err(other),
+            }
+        })
+    }
+
+    fn start_hooks(&self) -> Answer<'_, HostHooksForward> {
+        Box::pin(self.start_hooks_now())
+    }
+
+    fn stop_hooks(&self, remove_directory: bool) -> Answer<'_, ()> {
+        Box::pin(self.stop_hooks_now(remove_directory))
+    }
+
+    fn hooks_state(&self) -> HooksState {
+        let forwarding = self.forwarding();
+        let (socket, dropped) = match &forwarding.state {
+            Some(Ok(forwarded)) => (Some(forwarded.remote.clone()), forwarded.server.dropped()),
+            _ => (None, 0),
+        };
+        HooksState {
+            forward: forward_of(&forwarding),
+            sender: forwarding.sender.clone(),
+            socket,
+            dropped,
+        }
     }
 
     /// A program in a terminal on the host; the user's shell if none is
@@ -2077,5 +2576,57 @@ mod tests {
             remote_command("exec \"$@\"", &["echo", "a b"]).unwrap(),
             "exec /bin/sh -c 'exec \"$@\"' mimir 'echo' 'a b'"
         );
+    }
+
+    #[test]
+    fn the_scripts_about_hooks_take_every_path_as_a_word_of_their_own() {
+        let scripts = [
+            HOOKED_START,
+            HOOKED_SHELL,
+            HOOK_SENDER,
+            PREPARE_HOOK_SOCKET,
+            REMOVE_HOOK_SOCKET,
+            READ_SETTINGS,
+            WRITE_SETTINGS,
+            SESSION_MARK,
+        ];
+        for script in scripts {
+            // One line, no single quote and no exclamation mark: the
+            // login shell of the host hands it on as one word.
+            assert!(!script.contains('\n'), "{script}");
+            assert!(!script.contains('\''), "{script}");
+            assert!(!script.contains('!'), "{script}");
+            // The names and paths it is given are words, never spliced in.
+            for name in [".claude", "settings.json", ".mimir-rs", "hook-"] {
+                assert!(!script.contains(name), "{name} in {script}");
+            }
+        }
+        // The socket of the hooks stays in a fresh environment.
+        assert!(FRESH_ENVIRONMENT.contains(" MIMIR_HOOK_SOCKET "));
+        // Each script that writes on the host refuses a link first.
+        assert!(PREPARE_HOOK_SOCKET.starts_with(
+            "PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; cd -- \"$HOME\" || exit 125; umask 077;"
+        ));
+        assert!(WRITE_SETTINGS.contains("if [ -L \"$d\" ]; then exit 46; fi;"));
+        assert!(WRITE_SETTINGS.contains("if [ -L \"$f\" ]; then exit 46; fi;"));
+        assert!(WRITE_SETTINGS.contains("cmp -s -- \"$t.old\" \"$f\" || exit 48"));
+    }
+
+    #[test]
+    fn the_master_of_a_connection_is_known_by_the_number_it_says() {
+        assert_eq!(master_process(b"Master running (pid=4711)\r\n"), Some(4711));
+        assert_eq!(master_process(b"Master running (pid=4711)"), Some(4711));
+        for said in [
+            &b""[..],
+            b"Master running\r\n",
+            b"Master running (pid=)\r\n",
+            b"Master running (pid=0)\r\n",
+            b"Master running (pid=-1)\r\n",
+            b"Master running (pid=12a)\r\n",
+            b"Master running (pid=99999999999)\r\n",
+            b"\xff(pid=1)",
+        ] {
+            assert_eq!(master_process(said), None, "{said:?}");
+        }
     }
 }

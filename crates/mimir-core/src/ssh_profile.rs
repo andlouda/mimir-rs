@@ -238,6 +238,8 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         shell_settings,
         clipboard_write: profile.clipboard_write,
         secret_source,
+        hooks: profile.hooks,
+        hooks_declined: profile.hooks_declined,
     })
 }
 
@@ -431,6 +433,10 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         shell_settings: shell_settings.to_owned(),
         clipboard_write: false,
         secret_source: None,
+        // The Go version reported no hooks over SSH: off, as for a new
+        // profile.
+        hooks: false,
+        hooks_declined: false,
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {

@@ -1,0 +1,1039 @@
+//! The hooks of Claude Code on an SSH host ("Hooks über SSH" in
+//! `docs/SPEC.md`): the setup and the removal of Mimir's entries in
+//! `~/.claude/settings.json` of the host, the socket forwarded over the
+//! connection, and what the lines that reach it do.
+//!
+//! As in `tests/ssh.rs` and `tests/agent_ssh.rs`, every test has an SSH
+//! server of its own: the system's `sshd`, run as this user on 127.0.0.1
+//! and a free port, with keys made for the test and thrown away with it,
+//! and with a temporary home on the "host" (`SetEnv HOME=…`). Every test
+//! makes sure that the host's home is inside its temporary directory
+//! before anything is written there. Nothing of the user's own SSH files,
+//! `~/.claude` or `~/.config` is read or written, and no other machine is
+//! contacted. Without `sshd` (or `tmux` for the tests in a session, or
+//! `perl` and `python3` for the tests that send) a test says so and does
+//! nothing.
+
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use mimir_core::audit::{AuditLog, ReadEntry, ReadOutcome};
+use mimir_core::hook_server::HookListener;
+use mimir_core::host::Host;
+use mimir_core::remote_hooks::{self, HookSender};
+use mimir_core::ssh::{SshClient, SshHost};
+use mimir_core::{Core, CoreOptions};
+use mimir_proto::ssh::{SshAuth, SshProfile};
+use mimir_proto::{
+    AgentKind, AgentState, Event, HookSenderKind, HostFileAfter, HostHooks, HostHooksChange,
+    HostHooksForward, HostHooksPlan, HostSettingsFile, PaneAgent, PaneId, Request, Response,
+    WaitsFor,
+};
+use serde_json::Value;
+use tokio::sync::mpsc::Receiver;
+use tokio::time::timeout;
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const SSHD: &str = "/usr/sbin/sshd";
+
+/// The session file of the tests, and one prompt in it.
+const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10.jsonl";
+const PROMPT: &str = r#"{"type":"user","timestamp":"2026-09-15T10:00:00Z","message":{"role":"user","content":"find the bug"}}
+"#;
+/// The "agent" of the tests: called like Claude Code, it says that it runs
+/// and waits.
+const AGENT: &str = "echo agent-$((40 + 2))-runs\nsleep 300\n";
+
+/// Whether this machine (which is the "host") has a sender for the hooks.
+fn has_sender() -> bool {
+    [
+        "/usr/bin/perl",
+        "/bin/perl",
+        "/usr/local/bin/perl",
+        "/usr/bin/python3",
+        "/bin/python3",
+        "/usr/local/bin/python3",
+    ]
+    .iter()
+    .any(|program| Path::new(program).exists())
+}
+
+/// An SSH server for one test, with its host key known to the client.
+struct Server {
+    directory: tempfile::TempDir,
+    port: u16,
+    user: String,
+    sshd: std::process::Child,
+}
+
+impl Server {
+    fn start(tmux: bool) -> Option<Self> {
+        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
+            eprintln!("skipped: sshd or ssh-keygen is not installed");
+            return None;
+        }
+        if tmux && Command::new("tmux").arg("-V").output().is_err() {
+            eprintln!("skipped: tmux is not installed");
+            return None;
+        }
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let at = |name: &str| directory.path().join(name);
+        for (key, comment) in [("host_key", "test-host"), ("user_key", "test-user")] {
+            let made = Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
+                .arg(at(key))
+                .status()
+                .expect("ssh-keygen runs");
+            assert!(made.success());
+        }
+        std::fs::copy(at("user_key.pub"), at("authorized_keys")).unwrap();
+        for private in ["home", "control", "tmux", "run", "data"] {
+            std::fs::create_dir(at(private)).unwrap();
+            std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let d = directory.path().display();
+        let config = format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+             AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
+             PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux \
+             PATH=/usr/local/bin:/usr/bin:/bin\n"
+        );
+        std::fs::write(at("sshd_config"), config).unwrap();
+        let log = std::fs::File::create(at("sshd.log")).unwrap();
+        // A group of its own, ended after ten minutes in case the test run
+        // is cut off.
+        let sshd = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
+            ))
+            .arg(at("sshd_config"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .process_group(0)
+            .spawn()
+            .expect("sshd starts");
+        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let server = Self {
+            directory,
+            port,
+            user,
+            sshd,
+        };
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
+                let mut words = host_key.split_whitespace();
+                let line = format!(
+                    "[127.0.0.1]:{} {} {}\n",
+                    port,
+                    words.next().unwrap(),
+                    words.next().unwrap()
+                );
+                std::fs::write(server.path("known_hosts"), line).unwrap();
+                return Some(server);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "sshd does not answer: {}",
+            std::fs::read_to_string(server.path("sshd.log")).unwrap_or_default()
+        );
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    /// The home of the "host", as `sshd` sets it.
+    fn home(&self) -> PathBuf {
+        self.path("home")
+    }
+
+    /// An ssh client that reads and writes nothing of the user's.
+    fn client(&self) -> SshClient {
+        SshClient {
+            program: "ssh".into(),
+            config: Some("/dev/null".into()),
+            known_hosts: Some(self.path("known_hosts")),
+            agent: false,
+            control_directory: self.path("control"),
+        }
+    }
+
+    /// Ends every shared connection of the test: what a lost connection
+    /// leaves behind on the host stays.
+    fn cut_connections(&self) {
+        let sockets = std::fs::read_dir(self.path("control"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        for socket in sockets {
+            let _ = Command::new("ssh")
+                .args(["-F", "/dev/null", "-o"])
+                .arg(format!("ControlPath={}", socket.path().display()))
+                .args(["-O", "exit", "--", "127.0.0.1"])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.cut_connections();
+        let _ = Command::new("tmux")
+            .args(["-L", "mimir", "-f", "/dev/null", "kill-server"])
+            .env("TMUX_TMPDIR", self.path("tmux"))
+            .env_remove("TMUX")
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
+            .stderr(Stdio::null())
+            .status();
+        let _ = self.sshd.wait();
+    }
+}
+
+/// A core with a socket for hooks and its log in the test's directory.
+struct Setup {
+    server: Server,
+    core: Core,
+    events: Receiver<Event>,
+}
+
+impl Setup {
+    fn start(tmux: bool) -> Option<Self> {
+        let server = Server::start(tmux)?;
+        let socket = server.path("run").join("hook.sock");
+        let hooks = HookListener::bind(&socket, &server.path("audit")).expect("a socket for hooks");
+        let (core, events) = Core::start(CoreOptions {
+            shell: "/bin/sh".into(),
+            data: Some(server.path("data")),
+            ssh: Some(server.client()),
+            hooks: Some(hooks),
+            ..CoreOptions::default()
+        });
+        Some(Self {
+            server,
+            core,
+            events,
+        })
+    }
+
+    async fn request(&self, request: Request) -> Response {
+        timeout(PATIENCE, self.core.request(request))
+            .await
+            .expect("the core answers in time")
+    }
+
+    /// Stores a profile for the test server: agents are looked for on it,
+    /// its panes are in tmux or not, its hooks are reported or not.
+    async fn store(&self, name: &str, tmux: bool, hooks: bool) -> SshProfile {
+        let profile = Box::new(SshProfile {
+            name: name.to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: self.server.port,
+            user: self.server.user.clone(),
+            auth: SshAuth::Key,
+            key_path: self.server.path("user_key").to_string_lossy().into_owned(),
+            tmux,
+            agent_host: true,
+            hooks,
+            ..SshProfile::default()
+        });
+        match self.request(Request::SaveProfile { profile }).await {
+            Response::ProfileSaved { profile } => *profile,
+            other => panic!("not saved: {other:?}"),
+        }
+    }
+
+    /// Opens a pane on the host of a profile and waits until its shell
+    /// answers.
+    async fn open(&mut self, profile: &SshProfile) -> PaneId {
+        let request = Request::OpenSshPane {
+            profile: profile.id.clone(),
+            session: None,
+            // Wide enough for the longest line a test reads back.
+            columns: 250,
+            rows: 30,
+        };
+        let Response::PaneOpened { pane } = self.request(request).await else {
+            panic!("no pane");
+        };
+        // The pane takes input once the connection stands and the core has
+        // said whether it is kept in a session.
+        loop {
+            match timeout(PATIENCE, self.events.recv()).await {
+                Ok(Some(Event::PaneKept { pane: of, .. })) if of == pane => break,
+                Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
+                    panic!("the pane ended before it stood: {exit:?}")
+                }
+                Ok(Some(_)) => {}
+                other => panic!("the core never said whether the pane is kept: {other:?}"),
+            }
+        }
+        self.type_in(pane, "echo shell-$((20 + 1))-ready\n").await;
+        self.printed(pane, "shell-21-ready").await;
+        pane
+    }
+
+    async fn type_in(&self, pane: PaneId, text: &str) {
+        let typed = Request::Input {
+            pane,
+            bytes: text.as_bytes().to_vec(),
+        };
+        assert_eq!(self.request(typed).await, Response::Done);
+    }
+
+    /// Reads the events of the core until this pane has printed `needle`,
+    /// and gives back what it printed.
+    async fn printed(&mut self, pane: PaneId, needle: &str) -> String {
+        let mut output = Vec::new();
+        loop {
+            match timeout(PATIENCE, self.events.recv()).await {
+                Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                    output.extend_from_slice(&bytes);
+                    let text = String::from_utf8_lossy(&output).into_owned();
+                    if text.contains(needle) {
+                        return text;
+                    }
+                }
+                Ok(Some(Event::PaneExited { pane: from, exit })) if from == pane => {
+                    panic!(
+                        "the pane ended while waiting for {needle:?}: {exit:?} after {:?}",
+                        String::from_utf8_lossy(&output)
+                    )
+                }
+                Ok(Some(_)) => {}
+                other => panic!(
+                    "waiting for {needle:?}, got {other:?} after {:?}",
+                    String::from_utf8_lossy(&output)
+                ),
+            }
+        }
+    }
+
+    /// The mark of a pane and the socket of the hooks in its environment
+    /// (`none` for none), as its shell says them.
+    async fn environment_of(&mut self, pane: PaneId) -> (String, String) {
+        self.type_in(
+            pane,
+            "echo \"mark=[${MIMIR_PANE_MARK-none}] socket=[${MIMIR_HOOK_SOCKET-none}] end-$((1 + 1))\"\n",
+        )
+        .await;
+        let said = self.printed(pane, "] end-2").await;
+        // The line the shell printed, not the one that was typed.
+        let line = said
+            .lines()
+            .find(|line| line.contains("] end-2") && !line.contains("$("))
+            .expect("the line of the shell");
+        let between = |start: &str| {
+            let from = line.find(start).unwrap() + start.len();
+            let to = line[from..].find(']').unwrap() + from;
+            line[from..to].to_owned()
+        };
+        (between("mark=["), between("socket=["))
+    }
+
+    /// The settings file of the host, read by the core. Before a test
+    /// writes anything on the host, this makes sure the home there is the
+    /// test's.
+    async fn settings_file(&self, profile: &SshProfile) -> HostSettingsFile {
+        let asked = Request::HostHooksFile {
+            profile: profile.id.clone(),
+        };
+        match self.request(asked).await {
+            Response::HostHooksFile { file } => {
+                let inside = self.server.directory.path().display().to_string();
+                assert!(
+                    file.path.starts_with(&format!("{inside}/")),
+                    "the home of the host is not the test's: {}",
+                    file.path
+                );
+                assert_eq!(
+                    file.path,
+                    format!("{}/.claude/settings.json", self.server.home().display())
+                );
+                *file
+            }
+            other => panic!("the file was not read: {other:?}"),
+        }
+    }
+
+    async fn plan(&self, profile: &SshProfile, change: HostHooksChange) -> HostHooksPlan {
+        let asked = Request::PlanHostHooks {
+            profile: profile.id.clone(),
+            change,
+        };
+        match self.request(asked).await {
+            Response::HostHooksPlan { plan } => *plan,
+            other => panic!("no plan: {other:?}"),
+        }
+    }
+
+    async fn apply(&self, plan: &HostHooksPlan) -> Response {
+        self.request(Request::ApplyHostHooks {
+            profile: plan.profile.clone(),
+            plan: plan.token.clone(),
+        })
+        .await
+    }
+
+    /// Sets Mimir's hooks up on the host of a profile, as the user does:
+    /// shown first, then confirmed.
+    async fn set_up(&self, profile: &SshProfile) -> HostHooksPlan {
+        self.settings_file(profile).await;
+        let plan = self.plan(profile, HostHooksChange::SetUp).await;
+        assert_eq!(self.apply(&plan).await, Response::Done);
+        plan
+    }
+
+    async fn hooks_of(&self, profile: &SshProfile) -> HostHooks {
+        match self.request(Request::ListHostHooks {}).await {
+            Response::HostHooksList { hosts } => hosts
+                .into_iter()
+                .find(|host| host.profile == profile.id)
+                .expect("the host of the profile is listed"),
+            other => panic!("no list: {other:?}"),
+        }
+    }
+
+    /// The host of a profile as a test reaches it: over the connection the
+    /// core made.
+    fn side(&self, profile: &SshProfile) -> SshHost {
+        SshHost::new(profile.clone(), self.server.client()).expect("a host")
+    }
+
+    /// The socket of the hooks of a profile on the host.
+    fn socket_of(&self, profile: &SshProfile) -> PathBuf {
+        self.server
+            .home()
+            .join(".mimir-rs")
+            .join(remote_hooks::socket_name(&profile.id))
+    }
+
+    /// Starts the "agent" of the tests in a pane, in the home of the host,
+    /// with a session file of Claude Code for that directory.
+    async fn start_agent(&mut self, pane: PaneId) {
+        let home = self.server.home().canonicalize().unwrap();
+        let directory = home.to_str().unwrap().to_owned();
+        std::fs::write(home.join("claude"), AGENT).unwrap();
+        let project = mimir_agents::project_directory_name(&directory);
+        let sessions = home.join(".claude").join("projects").join(project);
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join(SESSION), PROMPT).unwrap();
+        self.type_in(pane, &format!("cd '{directory}' && sh ./claude\n"))
+            .await;
+        self.printed(pane, "agent-42-runs").await;
+    }
+
+    /// Waits until the agent of a pane is as `wanted` says.
+    async fn agent_until(&self, pane: PaneId, wanted: impl Fn(&PaneAgent) -> bool) -> PaneAgent {
+        let mut last = None;
+        for _ in 0..100 {
+            if let Response::Agents { agents } = self.request(Request::Agents {}).await {
+                let found = agents.into_iter().find(|agent| agent.pane == pane);
+                if let Some(agent) = found.as_ref().filter(|agent| wanted(agent)) {
+                    return agent.clone();
+                }
+                last = found;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!("the agent of pane {pane} never was as wanted: {last:?}");
+    }
+
+    /// The entries of the log of hooks.
+    fn hook_log(&self) -> Vec<ReadEntry> {
+        AuditLog::open(&self.server.path("audit").join("hooks"))
+            .expect("the log of hooks")
+            .recent(1000)
+            .expect("the log can be read")
+            .entries
+    }
+}
+
+/// The sender of the host, asked over the connection.
+async fn sender_of(host: &SshHost) -> HookSender {
+    host.hook_sender()
+        .await
+        .expect("the host answers")
+        .expect("the host has a sender")
+}
+
+/// Runs the command of Mimir's hook for an event on the host, over the
+/// side channel, with this mark and this socket in its environment.
+async fn send_event(
+    host: &SshHost,
+    sender: &HookSender,
+    mark: &str,
+    socket: &Path,
+    event: &str,
+    notice: Option<&str>,
+) {
+    let command = remote_hooks::hook_command(sender, event, notice).expect("a command");
+    let words = [
+        "env".to_owned(),
+        format!("MIMIR_PANE_MARK={mark}"),
+        format!("MIMIR_HOOK_SOCKET={}", socket.display()),
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        command,
+    ];
+    let said = host.run(&words).await.expect("the command ends with 0");
+    assert!(said.is_empty(), "the command printed {said:?}");
+}
+
+/// The events of one pane, sent as Mimir's command on the host sends them.
+struct Sending {
+    host: SshHost,
+    sender: HookSender,
+    mark: String,
+    socket: PathBuf,
+}
+
+impl Sending {
+    async fn send(&self, event: &str, notice: Option<&str>) {
+        send_event(
+            &self.host,
+            &self.sender,
+            &self.mark,
+            &self.socket,
+            event,
+            notice,
+        )
+        .await;
+    }
+}
+
+/// Sends lines to the socket on the host as they are, without Mimir's
+/// command: `count` connections with `line` each, and with `wait` each
+/// waits for its answer.
+async fn send_raw(
+    host: &SshHost,
+    sender: &HookSender,
+    socket: &Path,
+    line: &str,
+    count: u32,
+    wait: bool,
+) {
+    let program = match sender.kind {
+        HookSenderKind::Perl => "use IO::Socket::UNIX; my ($p, $l, $n, $w) = @ARGV; for (1..$n) { my $s = IO::Socket::UNIX->new(Peer => $p) or next; print {$s} $l . \"\\n\"; shutdown($s, 1); if ($w) { my $b; sysread($s, $b, 1); } close($s); }",
+        HookSenderKind::Python3 => "import socket, sys; p, l, n, w = sys.argv[1], sys.argv[2].encode() + b\"\\n\", int(sys.argv[3]), sys.argv[4] == \"1\"; [(lambda s: (s.connect(p), s.sendall(l), s.shutdown(socket.SHUT_WR), w and s.recv(1), s.close()))(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) for _ in range(n)]",
+    };
+    let flag = match sender.kind {
+        HookSenderKind::Perl => "-e",
+        HookSenderKind::Python3 => "-c",
+    };
+    let words = [
+        sender.path.clone(),
+        flag.to_owned(),
+        program.to_owned(),
+        socket.display().to_string(),
+        line.to_owned(),
+        count.to_string(),
+        if wait { "1" } else { "0" }.to_owned(),
+    ];
+    // Whether every line got through is not this sender's to say: a socket
+    // that drops a connection may make it fail.
+    let _ = host.run(&words).await;
+}
+
+fn is_socket(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket())
+}
+
+#[tokio::test]
+async fn with_the_switch_off_nothing_is_made_on_the_host() {
+    let Some(mut setup) = Setup::start(false) else {
+        return;
+    };
+    let profile = setup.store("plain", false, false).await;
+    let pane = setup.open(&profile).await;
+    // Read, nothing written: the file is not there, and nothing of Mimir's.
+    let file = setup.settings_file(&profile).await;
+    assert!(!file.exists);
+    assert_eq!(file.hooks, None);
+
+    let (mark, socket) = setup.environment_of(pane).await;
+    assert_eq!(mark.len(), 32, "{mark}");
+    assert_eq!(socket, "none");
+    let home = setup.server.home();
+    assert!(!home.join(".mimir-rs").exists());
+    assert!(!home.join(".claude").exists());
+    let hooks = setup.hooks_of(&profile).await;
+    assert!(!hooks.switched_on);
+    assert!(!hooks.active);
+    assert_eq!(hooks.forward, HostHooksForward::Off);
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+    // Nor when the core has gone.
+    assert!(!home.join(".mimir-rs").exists());
+    assert!(!home.join(".claude").exists());
+}
+
+#[tokio::test]
+async fn the_setup_shows_then_writes_and_the_removal_gives_the_file_back_byte_for_byte() {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(false) else {
+        return;
+    };
+    let profile = setup.store("plain", false, false).await;
+    let _pane = setup.open(&profile).await;
+    // The home of the host is the test's: checked before anything is
+    // written there.
+    setup.settings_file(&profile).await;
+    let home = setup.server.home();
+    let claude = home.join(".claude");
+    let file = claude.join("settings.json");
+    let backup = claude.join("settings.json.mimir-backup");
+    let without_hooks = b"{\n    \"model\":   \"opus\",\n\t\"zeta\": [1, 2]\n}\n".to_vec();
+    let foreign = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify-send done"}]}]},"model":"opus"}"#;
+    let prefix = remote_hooks::command_prefix();
+    for start in [None, Some(without_hooks), Some(foreign.to_vec())] {
+        let _ = std::fs::remove_file(&backup);
+        match &start {
+            None => {
+                let _ = std::fs::remove_file(&file);
+            }
+            Some(bytes) => {
+                std::fs::create_dir_all(&claude).unwrap();
+                std::fs::write(&file, bytes).unwrap();
+            }
+        }
+
+        // Shown first: where, what, and the directory of the socket.
+        let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+        assert_eq!(plan.path, file.display().to_string());
+        assert_eq!(
+            plan.socket_directory,
+            home.join(".mimir-rs").display().to_string()
+        );
+        assert_eq!(plan.file_after, HostFileAfter::Written);
+        let shown: Value = serde_json::from_str(plan.hooks_after.as_deref().unwrap()).unwrap();
+        // Nothing is written by showing.
+        assert_eq!(std::fs::read(&file).ok(), start, "a plan wrote");
+        assert!(!home.join(".mimir-rs").exists());
+
+        assert_eq!(setup.apply(&plan).await, Response::Done);
+        let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        // Exactly the hooks that were shown, and every other member as it
+        // was.
+        assert_eq!(written["hooks"], shown);
+        if let Some(bytes) = &start {
+            let before: Value = serde_json::from_slice(bytes).unwrap();
+            for (key, value) in before.as_object().unwrap() {
+                if key != "hooks" {
+                    assert_eq!(&written[key], value, "{key}");
+                }
+            }
+            // The file as it was is beside it, for the user alone.
+            assert_eq!(std::fs::read(&backup).unwrap(), *bytes);
+            assert_eq!(std::fs::metadata(&backup).unwrap().mode() & 0o777, 0o600);
+        } else {
+            assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+        }
+        for (event, notice) in remote_hooks::recommended_entries() {
+            let groups = written["hooks"][event].as_array().expect(event);
+            let ours = groups.iter().any(|group| {
+                group.get("matcher").and_then(Value::as_str) == notice
+                    && group["hooks"][0]["command"]
+                        .as_str()
+                        .is_some_and(|command| command.starts_with(&prefix))
+            });
+            assert!(ours, "{event} {notice:?}");
+        }
+        if start
+            .as_ref()
+            .is_some_and(|bytes| bytes.starts_with(b"{\"hooks\""))
+        {
+            // The foreign hook is there still, first in its event.
+            assert_eq!(
+                written["hooks"]["Stop"][0]["hooks"][0]["command"],
+                "notify-send done"
+            );
+        }
+        // Switched on, and forwarded over the connection that stands.
+        let directory = std::fs::symlink_metadata(home.join(".mimir-rs")).unwrap();
+        assert!(directory.is_dir());
+        assert_eq!(directory.mode() & 0o777, 0o700);
+        assert!(is_socket(&setup.socket_of(&profile)));
+        let hooks = setup.hooks_of(&profile).await;
+        assert!(hooks.switched_on && hooks.active, "{hooks:?}");
+        assert_eq!(hooks.forward, HostHooksForward::Up);
+        assert!(hooks.sender.is_some());
+        let read = setup.settings_file(&profile).await;
+        assert!(read.entries.iter().all(|entry| entry.on), "{read:?}");
+
+        // And taken out again: exactly as before.
+        let with_hooks = std::fs::read(&file).unwrap();
+        let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+        let expected = match start {
+            None => HostFileAfter::Removed,
+            Some(_) => HostFileAfter::Restored,
+        };
+        assert_eq!(plan.file_after, expected);
+        assert!(plan.hooks_before.is_some());
+        assert_eq!(std::fs::read(&file).unwrap(), with_hooks, "a plan wrote");
+        assert_eq!(setup.apply(&plan).await, Response::Done);
+        assert_eq!(std::fs::read(&file).ok(), start, "not given back as it was");
+        assert!(!home.join(".mimir-rs").exists(), "the directory stayed");
+        let hooks = setup.hooks_of(&profile).await;
+        assert!(!hooks.switched_on && !hooks.active, "{hooks:?}");
+    }
+    // Every write is in the log, by the user, with the profile.
+    let words: Vec<(String, Option<String>)> = setup
+        .hook_log()
+        .into_iter()
+        .filter(|entry| entry.role == "user")
+        .map(|entry| (entry.tool, entry.profile))
+        .collect();
+    let on = (
+        "hooks_host_recommended_on".to_owned(),
+        Some(profile.id.clone()),
+    );
+    let off = (
+        "hooks_host_recommended_off".to_owned(),
+        Some(profile.id.clone()),
+    );
+    assert_eq!(
+        words,
+        [on.clone(), off.clone(), on.clone(), off.clone(), on, off]
+    );
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+#[tokio::test]
+async fn a_link_an_invalid_or_a_changed_file_on_the_host_is_never_written() {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(false) else {
+        return;
+    };
+    let profile = setup.store("plain", false, false).await;
+    let _pane = setup.open(&profile).await;
+    setup.settings_file(&profile).await;
+    let home = setup.server.home();
+    let claude = home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    let file = claude.join("settings.json");
+
+    // A link, as a dotfile manager makes it: shown, never written.
+    let target = home.join("dotfiles-settings.json");
+    std::fs::write(&target, b"{}").unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    let read = setup.settings_file(&profile).await;
+    assert_eq!(read.read_only, Some(mimir_proto::HostFileReadOnly::Link));
+    let refused = setup
+        .request(Request::PlanHostHooks {
+            profile: profile.id.clone(),
+            change: HostHooksChange::SetUp,
+        })
+        .await;
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"{}");
+    assert!(std::fs::symlink_metadata(&file)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    std::fs::remove_file(&file).unwrap();
+
+    // No JSON, and two members `hooks`.
+    for invalid in [&b"{ not json"[..], br#"{"hooks":{},"hooks":{}}"#] {
+        std::fs::write(&file, invalid).unwrap();
+        let refused = setup
+            .request(Request::PlanHostHooks {
+                profile: profile.id.clone(),
+                change: HostHooksChange::SetUp,
+            })
+            .await;
+        assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), invalid);
+    }
+
+    // Changed between the plan and the yes: not written.
+    std::fs::write(&file, b"{}\n").unwrap();
+    let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
+    std::fs::write(&file, b"{\"model\":\"opus\"}\n").unwrap();
+    let refused = setup.apply(&plan).await;
+    assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"{\"model\":\"opus\"}\n");
+    assert!(!claude.join("settings.json.mimir-backup").exists());
+    // A plan is carried out once, and only the one shown last.
+    let again = setup.apply(&plan).await;
+    assert!(matches!(again, Response::Error { .. }), "{again:?}");
+    let first = setup.plan(&profile, HostHooksChange::SetUp).await;
+    let second = setup.plan(&profile, HostHooksChange::SetUp).await;
+    assert!(matches!(setup.apply(&first).await, Response::Error { .. }));
+    assert_eq!(std::fs::read(&file).unwrap(), b"{\"model\":\"opus\"}\n");
+    assert_eq!(setup.apply(&second).await, Response::Done);
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+/// Lines of Mimir's command change what the agent of a pane on the host
+/// does: with or without a session in tmux.
+async fn lines_change_the_state_of_their_pane(tmux: bool) {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(tmux) else {
+        return;
+    };
+    let profile = setup.store("work", tmux, false).await;
+    let _first = setup.open(&profile).await;
+    setup.set_up(&profile).await;
+    // A pane opened since has the socket in its environment.
+    let pane = setup.open(&profile).await;
+    let (mark, socket) = setup.environment_of(pane).await;
+    let expected = setup.socket_of(&profile);
+    assert_eq!(socket, expected.display().to_string());
+    assert!(is_socket(&expected));
+    setup.start_agent(pane).await;
+
+    let host = setup.side(&profile);
+    let sending = Sending {
+        sender: sender_of(&host).await,
+        host,
+        mark,
+        socket: expected.clone(),
+    };
+    sending.send("SessionStart", None).await;
+    sending.send("UserPromptSubmit", None).await;
+    let agent = setup
+        .agent_until(pane, |agent| {
+            agent.from_hooks && agent.state == AgentState::Working
+        })
+        .await;
+    assert_eq!(agent.kind, AgentKind::ClaudeCode);
+    sending
+        .send("Notification", Some("permission_prompt"))
+        .await;
+    let agent = setup
+        .agent_until(pane, |agent| agent.state == AgentState::Waiting)
+        .await;
+    assert_eq!(agent.waits_for, Some(WaitsFor::Permission));
+    assert!(agent.from_hooks);
+    sending.send("SubagentStart", None).await;
+    sending.send("SubagentStart", None).await;
+    sending.send("Stop", None).await;
+    let agent = setup
+        .agent_until(pane, |agent| agent.waits_for == Some(WaitsFor::Subagents))
+        .await;
+    assert_eq!(agent.state, AgentState::Working);
+    assert_eq!(agent.subagents, 2);
+    sending.send("SubagentStop", None).await;
+    sending.send("SubagentStop", None).await;
+    sending.send("SubagentStop", None).await;
+    let agent = setup
+        .agent_until(pane, |agent| agent.state == AgentState::Done)
+        .await;
+    assert_eq!(agent.subagents, 0);
+    assert_eq!(agent.waits_for, None);
+
+    // Every line is in the log with the pane and the profile of its host.
+    let taken: Vec<ReadEntry> = setup
+        .hook_log()
+        .into_iter()
+        .filter(|entry| entry.role == "hook" && entry.pane == Some(pane.0))
+        .collect();
+    // Nine lines were sent, each is one entry.
+    assert_eq!(taken.len(), 9, "{taken:?}");
+    for entry in &taken {
+        assert_eq!(entry.profile.as_deref(), Some(profile.id.as_str()));
+        assert_eq!(entry.outcome, ReadOutcome::Done);
+    }
+    assert!(taken
+        .iter()
+        .any(|entry| entry.tool == "hook_subagent_start"));
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+    // The socket left the host with the connection.
+    assert!(!is_socket(&expected));
+}
+
+#[tokio::test]
+async fn lines_of_the_hooks_change_the_state_of_a_pane_without_tmux() {
+    lines_change_the_state_of_their_pane(false).await;
+}
+
+#[tokio::test]
+async fn lines_of_the_hooks_change_the_state_of_a_pane_in_tmux() {
+    lines_change_the_state_of_their_pane(true).await;
+}
+
+#[tokio::test]
+async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(false) else {
+        return;
+    };
+    // Two profiles to the same host, each with its own socket.
+    let one = setup.store("one", false, false).await;
+    let _first = setup.open(&one).await;
+    setup.set_up(&one).await;
+    let two = setup.store("two", false, false).await;
+    let _second = setup.open(&two).await;
+    setup.set_up(&two).await;
+    let (socket_one, socket_two) = (setup.socket_of(&one), setup.socket_of(&two));
+    assert_ne!(socket_one, socket_two);
+    assert!(is_socket(&socket_one) && is_socket(&socket_two));
+
+    let pane_one = setup.open(&one).await;
+    let (mark_one, _) = setup.environment_of(pane_one).await;
+    setup.start_agent(pane_one).await;
+    let pane_two = setup.open(&two).await;
+    let (mark_two, _) = setup.environment_of(pane_two).await;
+    setup.start_agent(pane_two).await;
+
+    let host = setup.side(&one);
+    let sender = sender_of(&host).await;
+    for (mark, socket) in [(&mark_one, &socket_one), (&mark_two, &socket_two)] {
+        send_event(&host, &sender, mark, socket, "UserPromptSubmit", None).await;
+    }
+    for pane in [pane_one, pane_two] {
+        setup
+            .agent_until(pane, |agent| {
+                agent.from_hooks && agent.state == AgentState::Working
+            })
+            .await;
+    }
+    let working = |agent: &PaneAgent| agent.state == AgentState::Working;
+
+    // A mark no pane has, and the mark of the other profile's pane through
+    // this profile's socket: dropped.
+    let unknown = "0123456789abcdef0123456789abcdef";
+    send_event(&host, &sender, unknown, &socket_one, "Stop", None).await;
+    send_event(&host, &sender, &mark_two, &socket_one, "Stop", None).await;
+    // Through its own socket the other pane's line counts, for that pane.
+    send_event(&host, &sender, &mark_two, &socket_two, "Stop", None).await;
+    setup
+        .agent_until(pane_two, |agent| agent.state == AgentState::Done)
+        .await;
+    setup.agent_until(pane_one, working).await;
+
+    // Too long, of another form, no JSON, with a session: dropped whole.
+    let long = format!(
+        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"x\":\"{}\"}}}}",
+        "x".repeat(5000)
+    );
+    let with_session = format!(
+        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"session_id\":\"abc\"}}}}"
+    );
+    for line in [long.as_str(), "garbage", with_session.as_str()] {
+        send_raw(&host, &sender, &socket_one, line, 1, true).await;
+    }
+    setup.agent_until(pane_one, working).await;
+
+    // More than a second takes: dropped and counted.
+    let flood =
+        format!("{{\"v\":1,\"mark\":\"{unknown}\",\"event\":{{\"hook_event_name\":\"Stop\"}}}}");
+    send_raw(&host, &sender, &socket_one, &flood, 300, false).await;
+    let mut dropped = 0;
+    for _ in 0..50 {
+        dropped = setup.hooks_of(&one).await.dropped;
+        if dropped > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(dropped > 0, "nothing was dropped");
+    assert_eq!(setup.hooks_of(&two).await.dropped, 0);
+    setup.agent_until(pane_one, working).await;
+
+    let log = setup.hook_log();
+    let of_one = |tool: &str, code: &str| {
+        log.iter().any(|entry| {
+            entry.role == "hook"
+                && entry.tool == tool
+                && entry.profile.as_deref() == Some(one.id.as_str())
+                && entry.pane.is_none()
+                && entry.outcome == ReadOutcome::Refused(code.to_owned())
+        })
+    };
+    assert!(of_one("hook_stop", "unknown_pane"), "{log:?}");
+    assert!(of_one("hook_invalid", "protocol"), "{log:?}");
+    assert!(of_one("hook_invalid", "busy"), "{log:?}");
+    // Nothing of one profile was taken for a pane of the other.
+    for entry in &log {
+        if entry.pane == Some(pane_two.0) {
+            assert_eq!(entry.profile.as_deref(), Some(two.id.as_str()));
+        }
+        if entry.pane == Some(pane_one.0) {
+            assert_eq!(entry.profile.as_deref(), Some(one.id.as_str()));
+        }
+    }
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+#[tokio::test]
+async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(false) else {
+        return;
+    };
+    let profile = setup.store("work", false, false).await;
+    let first = setup.open(&profile).await;
+    setup.set_up(&profile).await;
+    let socket = setup.socket_of(&profile);
+    assert!(is_socket(&socket));
+
+    // The connection is lost: the pane goes with it, and what was on the
+    // host stays there. (If `sshd` took the socket away, an old one is put
+    // in its place: the next connect has to deal with one.)
+    setup.server.cut_connections();
+    loop {
+        match timeout(PATIENCE, setup.events.recv()).await {
+            Ok(Some(Event::PaneExited { pane, .. })) if pane == first => break,
+            Ok(Some(_)) => {}
+            other => panic!("the pane did not end with its connection: {other:?}"),
+        }
+    }
+    if !is_socket(&socket) {
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    }
+    let stale = std::fs::symlink_metadata(&socket).unwrap().ino();
+
+    // The next pane connects anew, and the hooks are forwarded again.
+    let pane = setup.open(&profile).await;
+    let (mark, said) = setup.environment_of(pane).await;
+    assert_eq!(said, socket.display().to_string());
+    assert!(is_socket(&socket));
+    assert_ne!(std::fs::symlink_metadata(&socket).unwrap().ino(), stale);
+    let hooks = setup.hooks_of(&profile).await;
+    assert_eq!(hooks.forward, HostHooksForward::Up);
+    assert!(hooks.active);
+    setup.start_agent(pane).await;
+    let host = setup.side(&profile);
+    let sender = sender_of(&host).await;
+    send_event(&host, &sender, &mark, &socket, "UserPromptSubmit", None).await;
+    setup
+        .agent_until(pane, |agent| {
+            agent.from_hooks && agent.state == AgentState::Working
+        })
+        .await;
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}

@@ -2312,8 +2312,10 @@ fn an_entry_of_a_hook_with_anything_more_than_event_and_pane_is_not_written() {
             client: "mimir".to_owned(),
             ..hooked("hook_stop")
         },
+        // A profile only in the form of an id (the host a hook over SSH
+        // came from): no other text stands there.
         AuditEntry {
-            profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            profile: Some("build box".to_owned()),
             ..hooked("hook_stop")
         },
         AuditEntry {
@@ -2339,4 +2341,43 @@ fn an_entry_of_a_hook_with_anything_more_than_event_and_pane_is_not_written() {
         assert!(setup.log.record(entry).is_err(), "{entry:?}");
     }
     assert!(setup.log.recent(100).unwrap().entries.is_empty());
+}
+
+#[test]
+fn an_entry_of_a_hook_on_an_ssh_host_names_the_profile_of_the_host() {
+    let setup = setup();
+    let over_ssh = AuditEntry {
+        profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        ..hooked("hook_stop")
+    };
+    setup.log.record(&over_ssh).unwrap();
+    assert_eq!(
+        text(&setup.root.join(CURRENT)),
+        format!(
+            "{{\"time\":{START},\"role\":\"hook\",\"client\":\"claude-code\",\"tool\":\"hook_stop\",\"pane\":3,\"profile\":\"0123456789abcdef0123456789abcdef\",\"outcome\":\"done\"}}\n"
+        )
+    );
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(
+        read.entries[0].profile.as_deref(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+    // The words for what the user had Mimir write on a host are the user's
+    // alone, and name the profile.
+    for tool in mimir_core::audit::HOST_HOOK_ACTIONS {
+        let by_user = AuditEntry {
+            role: "user",
+            client: "window".to_owned(),
+            pane: None,
+            ..over_ssh.clone()
+        };
+        let entry = AuditEntry { tool, ..by_user };
+        setup.log.record(&entry).unwrap();
+        let by_hook = AuditEntry {
+            tool,
+            ..over_ssh.clone()
+        };
+        assert!(setup.log.record(&by_hook).is_err(), "{tool}");
+    }
+    assert_eq!(setup.log.recent(10).unwrap().entries.len(), 3);
 }

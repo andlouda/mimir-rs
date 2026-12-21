@@ -39,6 +39,8 @@ fn through_a_bastion() -> SshProfile {
         shell_settings: "~/.bashrc".into(),
         clipboard_write: true,
         secret_source: Some("vault".into()),
+        hooks: true,
+        hooks_declined: true,
     }
 }
 
@@ -65,6 +67,8 @@ fn through_a_bastion_as_json() -> Value {
         "shell_settings": "~/.bashrc",
         "clipboard_write": true,
         "secret_source": "vault",
+        "hooks": true,
+        "hooks_declined": true,
     })
 }
 
@@ -142,6 +146,8 @@ fn a_new_profile_asks_the_agent_on_port_22_and_keeps_its_sessions_in_tmux() {
             shell_settings: String::new(),
             clipboard_write: false,
             secret_source: None,
+            hooks: false,
+            hooks_declined: false,
         }
     );
 }

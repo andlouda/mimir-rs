@@ -995,6 +995,13 @@ pub fn add_recommended(hooks: &Value, command: &str) -> Result<Value, EditError>
 /// handlers were all it had, an event only if such groups were all it
 /// had. Nothing else changes.
 pub fn remove_recommended(hooks: &Value, command: &str) -> Value {
+    remove_handlers(hooks, |handler| is_own(handler, command))
+}
+
+/// The hooks without every handler `is_own` says is Mimir's, in every
+/// event. A group goes only if such handlers were all it had, an event only
+/// if such groups were all it had. Nothing else changes.
+pub(crate) fn remove_handlers(hooks: &Value, is_own: impl Fn(&Value) -> bool) -> Value {
     let mut new = hooks.clone();
     let Some(events) = new.as_object_mut() else {
         return new;
@@ -1010,7 +1017,7 @@ pub fn remove_recommended(hooks: &Value, command: &str) -> Value {
                 return true;
             };
             let before = handlers.len();
-            handlers.retain(|handler| !is_own(handler, command));
+            handlers.retain(|handler| !is_own(handler));
             let removed = handlers.len() != before;
             removed_any |= removed;
             !(removed && handlers.is_empty())
@@ -1103,7 +1110,7 @@ impl From<io::Error> for SaveError {
 }
 
 /// Whether hooks are none at all: no member, `null` or an empty object.
-fn is_empty(hooks: &Value) -> bool {
+pub(crate) fn is_empty(hooks: &Value) -> bool {
     hooks.is_null() || hooks.as_object().is_some_and(Map::is_empty)
 }
 
@@ -1253,7 +1260,7 @@ fn hooks_text(hooks: &Value, indent: &str) -> Option<String> {
 }
 
 /// A file that holds nothing but these hooks; `None` for no hooks.
-fn fresh(hooks: &Value) -> Option<Vec<u8>> {
+pub(crate) fn fresh(hooks: &Value) -> Option<Vec<u8>> {
     if is_empty(hooks) {
         return None;
     }

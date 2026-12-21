@@ -30,6 +30,7 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::time::{Duration, UNIX_EPOCH};
 
+use mimir_proto::HostHooksForward;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -38,6 +39,7 @@ use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
+use crate::remote_hooks::{HookSender, HostSettings};
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
 /// How long tmux gets to answer a question about its sessions.
@@ -370,6 +372,90 @@ pub trait Host: Send + Sync + 'static {
         _mark: &'a PaneMark,
     ) -> Answer<'a, Result<Option<u32>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("find a shell by its mark")) })
+    }
+
+    // The hooks of Claude Code on a host that is not this machine
+    // ([`crate::remote_hooks`]). This machine has its own socket for hooks
+    // (`crate::hook_server`) and none of these.
+
+    /// The program on the host that can hand the line of a hook to a Unix
+    /// socket: `perl` with `IO::Socket::UNIX`, else `python3`, by its
+    /// absolute path. `None` if the host has neither.
+    fn hook_sender(&self) -> Answer<'_, Result<Option<HookSender>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("send the events of hooks")) })
+    }
+
+    /// `~/.claude/settings.json` of the login user on the host and its
+    /// backup, as they are, with the home of that user. Read with a fixed
+    /// script; nothing is followed but the file itself, and nothing larger
+    /// than a settings file may be is read.
+    fn read_claude_settings(&self) -> Answer<'_, Result<HostSettings, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("read the settings of Claude Code")) })
+    }
+
+    /// Writes `after` as `~/.claude/settings.json` of the host, or removes
+    /// the file for `None`, if the file is still exactly `before` (`None`:
+    /// not there). The old file goes to its backup beside it, for the user
+    /// alone; a new file is the user's alone, a file that is there keeps
+    /// its mode. The new one is written beside and then renamed. A link, a
+    /// file of another user and a file that changed are never written.
+    fn write_claude_settings<'a>(
+        &'a self,
+        _before: Option<&'a [u8]>,
+        _after: Option<&'a [u8]>,
+    ) -> Answer<'a, Result<(), HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("write the settings of Claude Code")) })
+    }
+
+    /// Forwards the socket of the hooks over the connection that stands,
+    /// if the profile asks for it, and says how that went. On a connection
+    /// where it was done or failed already, nothing is tried again: a
+    /// failure is tried again only on the next connection.
+    fn start_hooks(&self) -> Answer<'_, HostHooksForward> {
+        Box::pin(async { HostHooksForward::Off })
+    }
+
+    /// Ends the forwarding of the socket of the hooks and removes the
+    /// socket on the host; with `remove_directory` the directory of the
+    /// sockets as well, if nothing else is in it.
+    fn stop_hooks(&self, _remove_directory: bool) -> Answer<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// What the host knows of its hooks right now, without asking it.
+    fn hooks_state(&self) -> HooksState {
+        HooksState::default()
+    }
+}
+
+/// What a host knows of the hooks of Claude Code on it right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HooksState {
+    pub forward: HostHooksForward,
+    /// The sender, once it was asked for.
+    pub sender: Option<HookSender>,
+    /// The path of the socket on the host while it is forwarded: what the
+    /// panes of the host get as `MIMIR_HOOK_SOCKET`.
+    pub socket: Option<String>,
+    /// Lines dropped by the limits since the socket was forwarded.
+    pub dropped: u64,
+}
+
+impl Default for HooksState {
+    fn default() -> Self {
+        Self {
+            forward: HostHooksForward::Off,
+            sender: None,
+            socket: None,
+            dropped: 0,
+        }
+    }
+}
+
+impl HooksState {
+    /// Whether events reach Mimir: forwarded, with a sender on the host.
+    pub fn active(&self) -> bool {
+        self.forward == HostHooksForward::Up && self.sender.is_some() && self.socket.is_some()
     }
 }
 

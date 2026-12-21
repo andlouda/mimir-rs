@@ -794,6 +794,10 @@ struct Draft {
     shell: SshShell,
     /// Not shown; kept as the profile had it.
     secret_source: Option<String>,
+    /// The switch for the hooks of the host and the "not for this host" of
+    /// the offer; kept as the profile had them.
+    hooks: bool,
+    hooks_declined: bool,
 }
 
 impl Draft {
@@ -813,6 +817,8 @@ impl Draft {
             clipboard_write: profile.clipboard_write,
             shell: profile.shell,
             secret_source: profile.secret_source.clone(),
+            hooks: profile.hooks,
+            hooks_declined: profile.hooks_declined,
         }
     }
 
@@ -1285,6 +1291,8 @@ impl SshPage {
             shell_settings: self.text(Input::ShellSettings, cx),
             clipboard_write: draft.clipboard_write,
             secret_source: draft.secret_source.clone(),
+            hooks: draft.hooks,
+            hooks_declined: draft.hooks_declined,
         })
     }
 

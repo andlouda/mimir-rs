@@ -97,6 +97,8 @@ fn lab() -> SshProfile {
         shell_settings: "~/.bashrc".into(),
         clipboard_write: true,
         secret_source: Some("vault".into()),
+        hooks: false,
+        hooks_declined: false,
     }
 }
 

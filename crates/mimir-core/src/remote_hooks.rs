@@ -1,0 +1,1332 @@
+//! The hooks of Claude Code on an SSH host: what Mimir writes into
+//! `~/.claude/settings.json` there, the command each entry runs, and the
+//! socket on this machine that the events reach over the connection.
+//!
+//! The main case of Mimir is an agent on an SSH host ("Hooks über SSH" in
+//! `docs/SPEC.md`). Only on the user's wish (the switch of the profile,
+//! off by default) does Mimir touch the host for it:
+//!
+//! - **The way of an event.** On connect the master of the connection
+//!   forwards a Unix socket on the host (`$HOME/.mimir-rs/hook-<profile>.sock`,
+//!   one per profile, the directory 0700) to a socket of this machine in the
+//!   private directory beside `hook.sock` (one per connection,
+//!   [`RemoteHookServer`]). No port, no service, nothing that listens but
+//!   that socket. The panes of the host get its path in
+//!   `MIMIR_HOOK_SOCKET` beside their mark `MIMIR_PANE_MARK`.
+//! - **The command on the host is no program of Mimir's** ([`hook_command`]):
+//!   it throws the input of Claude Code away unread and sends one line of
+//!   fixed words that Mimir wrote at setup, with the mark of the pane, by
+//!   `perl` or `python3` (a shell cannot open a Unix socket). It always
+//!   ends with 0 and prints nothing, within two seconds; without the socket
+//!   at once. So nothing an agent said leaves the host: no prompt, no tool,
+//!   no session, no path.
+//! - **What proves the pane.** Nothing but the way: an event counts for
+//!   the connection it came over ([`HookServing`] knows the profile) and
+//!   for a pane of exactly that host with exactly the mark it names. An
+//!   unknown mark is dropped; there is no "exactly one pane" as on this
+//!   machine. Every process of the user on the host can forge an event for
+//!   a pane of that host; none can reach another host, another profile, a
+//!   permission or an AI client.
+//! - **Limits.** A line of at most 4096 bytes, one second to read it, at
+//!   most eight connections at once and 50 events a second on one
+//!   forwarded socket. What is beyond is dropped and counted.
+//! - **The file on the host** is read and written over the side channel of
+//!   the connection with fixed scripts (`crate::ssh`), by the rules of the
+//!   local file ([`crate::claude_hooks`]): only the member `hooks` is
+//!   replaced, a link, a file of another user, an invalid file or one with
+//!   two members `hooks` is never written, one that changed since it was
+//!   read neither, a backup beside it. Removing gives back exactly what was
+//!   there before the setup when nothing else changed ([`plan`]).
+
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mimir_proto::control::RefusalCode;
+use mimir_proto::{
+    HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
+    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile,
+};
+use serde_json::{json, Map, Value};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use crate::access_server::remove_socket;
+use crate::audit::AuditLog;
+use crate::claude_hooks::{self, shell_word, EditError, Seen, RECOMMENDED_TIMEOUT};
+use crate::core::CoreLink;
+use crate::hook_server::{self, Line};
+use crate::hooks::{self, HookEventName};
+
+/// The directory below the home on the host that holds the sockets.
+pub const REMOTE_DIRECTORY: &str = ".mimir-rs";
+/// The directory of Claude Code below the home on the host, and its file.
+pub const CLAUDE_DIRECTORY: &str = ".claude";
+pub const SETTINGS_FILE: &str = "settings.json";
+/// Lines one forwarded socket takes in a second; more are dropped and
+/// counted.
+pub const MAX_EVENTS_PER_SECOND: u32 = 50;
+/// Hooks served at once on one forwarded socket.
+pub const MAX_CONNECTIONS: usize = hook_server::MAX_CONNECTIONS;
+/// The longest path of a socket, here and on the host: a Unix socket has
+/// room for 107 bytes, and `ssh` wants some to spare.
+pub const MAX_SOCKET_PATH: usize = 100;
+/// The kinds of notices of Claude Code whose `Notification` gets an entry
+/// of its own: what the local hooks read of `notification_type` comes over
+/// SSH by the matcher of the group.
+pub const NOTICE_KINDS: [&str; 4] = [
+    "permission_prompt",
+    "elicitation_dialog",
+    "agent_needs_input",
+    "idle_prompt",
+];
+/// The longest path of a sender that is written into a command.
+const MAX_SENDER_PATH: usize = 255;
+
+/// The name of the socket of a profile on its host.
+pub fn socket_name(profile: &str) -> String {
+    format!("hook-{profile}.sock")
+}
+
+/// The program on the host that hands a line to the socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookSender {
+    pub kind: HookSenderKind,
+    /// Its absolute path on the host.
+    pub path: String,
+}
+
+/// What the probe of a host printed (`perl <path>` or `python3 <path>`, one
+/// line), if it names a sender by an absolute path of plain characters.
+/// Anything else from a host is no sender.
+pub fn parse_sender(told: &[u8]) -> Option<HookSender> {
+    let text = std::str::from_utf8(told).ok()?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if line.contains('\n') {
+        return None;
+    }
+    let (kind, path) = line.split_once(' ')?;
+    let kind = match kind {
+        "perl" => HookSenderKind::Perl,
+        "python3" => HookSenderKind::Python3,
+        _ => return None,
+    };
+    plain_program_path(path).then(|| HookSender {
+        kind,
+        path: path.to_owned(),
+    })
+}
+
+/// An absolute path of at most [`MAX_SENDER_PATH`] bytes of ASCII letters,
+/// digits and `/ . _ + -`: as one word of a shell it needs no quotes, and
+/// it means nothing to one.
+fn plain_program_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= MAX_SENDER_PATH
+        && !path.contains("/../")
+        && !path.ends_with("/..")
+        && path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._+-".contains(&byte))
+}
+
+/// What the command of a hook on the host runs, as `/bin/sh -c` gets it,
+/// with the event as `$1`, the kind of notice (or nothing) as `$2` and the
+/// sender with its words after them.
+///
+/// It throws the input of Claude Code away unread. Without a mark of 32
+/// digits of `0-9a-f` or without a socket at `MIMIR_HOOK_SOCKET` it ends at
+/// once. Otherwise it writes one line of fixed words with the mark into the
+/// sender, which hands it to the socket. It prints nothing and ends with 0
+/// whatever happens. No single quote and no exclamation mark, so that the
+/// script is one word in single quotes for any shell.
+const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
+
+/// The sender in perl: one line from its input, at most 4096 bytes, to the
+/// socket named as its argument, and one byte of answer awaited. Two
+/// seconds at most (`alarm`); every failure ends it quietly.
+const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 unless defined $l && length($l) <= 4096; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 0; print {$s} $l; shutdown($s, 1); my $b; sysread($s, $b, 1); exit 0;";
+
+/// The same in Python, started isolated from the user's site and
+/// variables (`-I`).
+const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
+
+/// What every command of Mimir's hooks on a host starts with: by it
+/// Mimir's entries are told from everything else in the file.
+pub fn command_prefix() -> String {
+    format!("/bin/sh -c {} mimir-hook ", shell_word(HOOK_SCRIPT))
+}
+
+/// The start of the command for one event, whatever the sender.
+fn event_prefix(event: &str, notice: Option<&str>) -> String {
+    format!(
+        "{}{} {} ",
+        command_prefix(),
+        shell_word(event),
+        shell_word(notice.unwrap_or(""))
+    )
+}
+
+/// The command of the hook of one event on a host, with the kind of notice
+/// for `Notification`. `None` for an event Mimir does not take, a kind of
+/// notice it does not know, a kind on another event, or a sender whose
+/// path is not plain.
+pub fn hook_command(sender: &HookSender, event: &str, notice: Option<&str>) -> Option<String> {
+    HookEventName::from_name(event)?;
+    if let Some(kind) = notice {
+        if event != HookEventName::Notification.name() || !NOTICE_KINDS.contains(&kind) {
+            return None;
+        }
+    }
+    if !plain_program_path(&sender.path) {
+        return None;
+    }
+    let send = match sender.kind {
+        HookSenderKind::Perl => format!("{} -e {}", sender.path, shell_word(PERL_SEND)),
+        HookSenderKind::Python3 => {
+            format!("{} -I -c {}", sender.path, shell_word(PYTHON_SEND))
+        }
+    };
+    Some(format!("{}{send}", event_prefix(event, notice)))
+}
+
+/// Mimir's entries for a host: every event of the local recommendation
+/// once without a matcher, and `Notification` once for each kind of
+/// notice, with the kind as its matcher.
+pub fn recommended_entries() -> Vec<(&'static str, Option<&'static str>)> {
+    let mut entries = Vec::new();
+    for event in claude_hooks::RECOMMENDED_EVENTS {
+        if event == HookEventName::Notification.name() {
+            entries.extend(NOTICE_KINDS.iter().map(|kind| (event, Some(*kind))));
+        } else {
+            entries.push((event, None));
+        }
+    }
+    entries
+}
+
+/// Whether a handler is one of Mimir's on a host: a command that starts
+/// with [`command_prefix`].
+pub fn is_mimirs(handler: &Value) -> bool {
+    let prefix = command_prefix();
+    handler.get("type").and_then(Value::as_str) == Some("command")
+        && handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| command.starts_with(&prefix))
+}
+
+/// Whether a group has exactly this matcher; `None` is a group for
+/// everything of its event (no matcher, an empty one, or `*`).
+fn has_matcher(group: &Value, notice: Option<&str>) -> bool {
+    match (group.get("matcher"), notice) {
+        (None, None) => true,
+        (Some(Value::String(matcher)), None) => matcher.is_empty() || matcher == "*",
+        (Some(Value::String(matcher)), Some(kind)) => matcher == kind,
+        _ => false,
+    }
+}
+
+/// Whether Mimir's hook for this event (and kind of notice) is in the
+/// hooks: with this sender exactly, or without a sender whichever.
+pub fn is_on(
+    hooks: &Value,
+    sender: Option<&HookSender>,
+    event: &str,
+    notice: Option<&str>,
+) -> bool {
+    let expected = sender.and_then(|sender| hook_command(sender, event, notice));
+    let start = event_prefix(event, notice);
+    let fits = |command: &str| match &expected {
+        Some(expected) => command == expected,
+        None => command.starts_with(&start),
+    };
+    hooks
+        .get(event)
+        .and_then(Value::as_array)
+        .is_some_and(|groups| {
+            groups.iter().any(|group| {
+                has_matcher(group, notice)
+                    && group
+                        .get("hooks")
+                        .and_then(Value::as_array)
+                        .is_some_and(|handlers| {
+                            handlers.iter().any(|handler| {
+                                handler.get("type").and_then(Value::as_str) == Some("command")
+                                    && handler
+                                        .get("command")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(fits)
+                            })
+                        })
+            })
+        })
+}
+
+/// Each of Mimir's entries for a host and whether it is in the hooks.
+pub fn entries(hooks: &Value, sender: Option<&HookSender>) -> Vec<HostHookEntry> {
+    recommended_entries()
+        .into_iter()
+        .map(|(event, notice)| HostHookEntry {
+            event: event.to_owned(),
+            matcher: notice.map(str::to_owned),
+            on: is_on(hooks, sender, event, notice),
+        })
+        .collect()
+}
+
+/// The hooks with Mimir's entries for a host: first every entry of Mimir's
+/// that is there goes (an older sender, say), then each one comes in a
+/// group of its own at the end of its event. Nothing else changes.
+pub fn add_recommended(hooks: &Value, sender: &HookSender) -> Result<Value, EditError> {
+    let mut new = remove_recommended(hooks);
+    if new.is_null() {
+        new = Value::Object(Map::new());
+    }
+    for (event, notice) in recommended_entries() {
+        let command = hook_command(sender, event, notice).ok_or(EditError::TargetEmpty)?;
+        let handler = json!({
+            "type": "command",
+            "command": command,
+            "timeout": RECOMMENDED_TIMEOUT,
+        });
+        let mut group = Map::new();
+        if let Some(kind) = notice {
+            group.insert("matcher".to_owned(), Value::from(kind));
+        }
+        group.insert("hooks".to_owned(), Value::Array(vec![handler]));
+        new.as_object_mut()
+            .ok_or(EditError::NotEditable)?
+            .entry(event.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or(EditError::NotEditable)?
+            .push(Value::Object(group));
+    }
+    Ok(new)
+}
+
+/// The hooks without any of Mimir's entries for a host, whatever sender
+/// they name. A group goes only if Mimir's handlers were all it had, an
+/// event only if such groups were all it had.
+pub fn remove_recommended(hooks: &Value) -> Value {
+    claude_hooks::remove_handlers(hooks, is_mimirs)
+}
+
+/// What a host said of one file: what stands there and, for a file that is
+/// read, its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostFile {
+    /// Nothing there.
+    Missing,
+    /// A regular file of the login user.
+    Regular(Vec<u8>),
+    /// A regular file of another user.
+    Foreign(Vec<u8>),
+    /// A link to a regular file.
+    Link(Vec<u8>),
+    /// A link to nothing or to no regular file.
+    LinkOther,
+    /// `~/.claude` itself is a link; the file is not looked at.
+    DirectoryLink,
+    /// A directory, a pipe or anything else that is no regular file.
+    Other,
+    /// Larger than [`claude_hooks::MAX_FILE_BYTES`].
+    TooLarge,
+    /// The host would not let it be read.
+    Unreadable,
+}
+
+impl HostFile {
+    fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Regular(bytes) | Self::Foreign(bytes) | Self::Link(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
+/// What the host said of the settings of Claude Code: its home, whether
+/// Claude Code is there, the file and its backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSettings {
+    /// The home of the login user on the host, an absolute path of text.
+    pub home: String,
+    pub claude_found: bool,
+    pub file: HostFile,
+    pub backup: HostFile,
+}
+
+impl HostSettings {
+    /// Where the file is on the host.
+    pub fn path(&self) -> String {
+        join(&self.home, &[CLAUDE_DIRECTORY, SETTINGS_FILE])
+    }
+}
+
+/// A path below a home, with one slash between each part.
+pub(crate) fn join(home: &str, names: &[&str]) -> String {
+    let mut path = home.trim_end_matches('/').to_owned();
+    for name in names {
+        path.push('/');
+        path.push_str(name);
+    }
+    path
+}
+
+/// What the script that reads the settings on a host printed: the home,
+/// `claude yes` or `claude no`, then for the file and its backup a line
+/// `<file|backup> <kind> <length>` and that many bytes. `None` for anything
+/// else: what a host says is data and is not taken in part.
+pub fn parse_settings(told: &[u8]) -> Option<HostSettings> {
+    let mut rest = told;
+    let home = crate::host::directory_text(next_line(&mut rest)?)?;
+    let claude_found = match next_line(&mut rest)? {
+        b"claude yes" => true,
+        b"claude no" => false,
+        _ => return None,
+    };
+    let mut files = Vec::with_capacity(2);
+    for name in ["file", "backup"] {
+        let header = std::str::from_utf8(next_line(&mut rest)?).ok()?;
+        let mut words = header.split(' ');
+        let (said, kind, length) = (words.next()?, words.next()?, words.next()?);
+        if said != name || words.next().is_some() {
+            return None;
+        }
+        if length.is_empty() || !length.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let length: usize = length.parse().ok()?;
+        if length as u64 > claude_hooks::MAX_FILE_BYTES || rest.len() < length {
+            return None;
+        }
+        let (bytes, after) = rest.split_at(length);
+        rest = after;
+        let bytes = bytes.to_vec();
+        let file = match (kind, length) {
+            ("missing", 0) => HostFile::Missing,
+            ("file", _) => HostFile::Regular(bytes),
+            ("foreign", _) => HostFile::Foreign(bytes),
+            ("link", _) => HostFile::Link(bytes),
+            ("link-other", 0) => HostFile::LinkOther,
+            ("dirlink", 0) => HostFile::DirectoryLink,
+            ("other" | "file-other", 0) => HostFile::Other,
+            ("large", 0) => HostFile::TooLarge,
+            ("unreadable", 0) => HostFile::Unreadable,
+            _ => return None,
+        };
+        files.push(file);
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let backup = files.pop()?;
+    let file = files.pop()?;
+    Some(HostSettings {
+        home,
+        claude_found,
+        file,
+        backup,
+    })
+}
+
+/// The bytes up to the next line break, and the rest behind it.
+fn next_line<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let whole: &'a [u8] = rest;
+    let end = whole.iter().position(|byte| *byte == b'\n')?;
+    *rest = &whole[end + 1..];
+    Some(&whole[..end])
+}
+
+/// What a file is as a settings file: why it is not written, why it is no
+/// settings file, and its object.
+struct Judged {
+    read_only: Option<HostFileReadOnly>,
+    problem: Option<HostFileProblem>,
+    object: Option<Map<String, Value>>,
+}
+
+fn judge(file: &HostFile) -> Judged {
+    let read_only = match file {
+        HostFile::Link(_) | HostFile::LinkOther | HostFile::DirectoryLink => {
+            Some(HostFileReadOnly::Link)
+        }
+        HostFile::Foreign(_) => Some(HostFileReadOnly::Foreign),
+        _ => None,
+    };
+    let (problem, object) = match file {
+        HostFile::Missing | HostFile::DirectoryLink => (None, None),
+        HostFile::LinkOther | HostFile::Other => (Some(HostFileProblem::NotRegularFile), None),
+        HostFile::TooLarge => (Some(HostFileProblem::TooLarge), None),
+        HostFile::Unreadable => (Some(HostFileProblem::Unreadable), None),
+        HostFile::Regular(bytes) | HostFile::Foreign(bytes) | HostFile::Link(bytes) => {
+            match serde_json::from_slice::<Value>(bytes) {
+                Ok(Value::Object(object)) => (None, Some(object)),
+                Ok(_) => (Some(HostFileProblem::NotObject), None),
+                Err(_) => (Some(HostFileProblem::NotJson), None),
+            }
+        }
+    };
+    Judged {
+        read_only,
+        problem,
+        object,
+    }
+}
+
+/// The hooks of an object, `Null` for none.
+fn hooks_of(object: Option<&Map<String, Value>>) -> Value {
+    object
+        .and_then(|object| object.get("hooks"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The hooks as JSON to be shown, `None` for none.
+fn shown(hooks: &Value) -> Option<String> {
+    (!hooks.is_null()).then(|| serde_json::to_string_pretty(hooks).unwrap_or_default())
+}
+
+/// The settings file of a host as the window shows it.
+pub fn settings_file(
+    profile: &str,
+    settings: &HostSettings,
+    sender: Option<&HookSender>,
+) -> HostSettingsFile {
+    let judged = judge(&settings.file);
+    let hooks = hooks_of(judged.object.as_ref());
+    HostSettingsFile {
+        profile: profile.to_owned(),
+        path: settings.path(),
+        exists: !matches!(settings.file, HostFile::Missing),
+        problem: judged.problem,
+        read_only: judged.read_only,
+        hooks: shown(&hooks),
+        entries: if sender.is_some() {
+            entries(&hooks, sender)
+        } else {
+            Vec::new()
+        },
+        claude_found: settings.claude_found,
+    }
+}
+
+/// Why a plan cannot be made.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlanError {
+    #[error("the settings file on the host is a link or another user's: Mimir does not write it")]
+    ReadOnly(HostFileReadOnly),
+    #[error("the settings file on the host is no settings file Mimir writes")]
+    Invalid(HostFileProblem),
+    #[error("the host has neither perl with IO::Socket::UNIX nor python3: there is nothing that could send")]
+    NoSender,
+    #[error("the hooks in the settings file on the host do not have the documented shape")]
+    NotEditable,
+    #[error("Mimir does not understand the file well enough to change only its hooks")]
+    Ambiguous,
+}
+
+/// A plan with what it writes: the bytes it was made from (to be found on
+/// the host again before anything is written) and the bytes to write,
+/// `None` for no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub plan: HostHooksPlan,
+    pub before: Seen,
+    pub after: Option<Vec<u8>>,
+}
+
+/// Exactly what a setup or a removal of Mimir's hooks writes into the
+/// settings file of a host, read just now. `token` names the plan.
+///
+/// A setup puts Mimir's entries ([`add_recommended`]) into the member
+/// `hooks` and leaves every other byte as it is; a file that is not there
+/// is made with nothing but them.
+///
+/// A removal takes exactly Mimir's entries out ([`remove_recommended`]).
+/// What it writes is, in this order:
+///
+/// 1. the backup beside the file, byte for byte, if it is exactly the file
+///    as it is to be (the backup the setup left of the file before it);
+/// 2. no file, if Mimir's entries were all the file held and the file is
+///    the one Mimir makes for them (there was none before the setup);
+/// 3. the file with only its member `hooks` changed, taken out if nothing
+///    is left in it.
+///
+/// So a file that had no member `hooks`, or was not there, is as it was
+/// before the setup, if nothing else changed meanwhile.
+pub fn plan(
+    profile: &str,
+    token: &str,
+    change: HostHooksChange,
+    settings: &HostSettings,
+    sender: Option<&HookSender>,
+) -> Result<Planned, PlanError> {
+    let judged = judge(&settings.file);
+    if let Some(read_only) = judged.read_only {
+        return Err(PlanError::ReadOnly(read_only));
+    }
+    if let Some(problem) = judged.problem {
+        return Err(PlanError::Invalid(problem));
+    }
+    let before_hooks = hooks_of(judged.object.as_ref());
+    let bytes = settings.file.bytes();
+    let (after_hooks, after, file_after) = match change {
+        HostHooksChange::SetUp => {
+            let sender = sender.ok_or(PlanError::NoSender)?;
+            let new = add_recommended(&before_hooks, sender).map_err(|_| PlanError::NotEditable)?;
+            if claude_hooks::has_errors(&claude_hooks::validate(&new)) {
+                return Err(PlanError::NotEditable);
+            }
+            let written = match bytes {
+                Some(bytes) => {
+                    claude_hooks::replace_hooks(bytes, &new).map_err(|_| PlanError::Ambiguous)?
+                }
+                None => claude_hooks::fresh(&new),
+            };
+            match written {
+                Some(written) => (new, Some(written), HostFileAfter::Written),
+                None => (new, None, HostFileAfter::Unchanged),
+            }
+        }
+        HostHooksChange::Remove => {
+            let new = remove_recommended(&before_hooks);
+            match (bytes, &judged.object) {
+                (Some(bytes), Some(object)) if new != before_hooks => {
+                    let mut expected = object.clone();
+                    if claude_hooks::is_empty(&new) {
+                        expected.remove("hooks");
+                    } else {
+                        expected.insert("hooks".to_owned(), new.clone());
+                    }
+                    let restored = settings.backup.bytes().filter(|backup| {
+                        matches!(
+                            serde_json::from_slice::<Value>(backup),
+                            Ok(Value::Object(ref old)) if *old == expected
+                        )
+                    });
+                    if let Some(backup) = restored {
+                        (new, Some(backup.to_vec()), HostFileAfter::Restored)
+                    } else if expected.is_empty()
+                        && claude_hooks::fresh(&before_hooks).as_deref() == Some(bytes)
+                    {
+                        (Value::Null, None, HostFileAfter::Removed)
+                    } else {
+                        match claude_hooks::replace_hooks(bytes, &new)
+                            .map_err(|_| PlanError::Ambiguous)?
+                        {
+                            Some(written) => (new, Some(written), HostFileAfter::Written),
+                            None => (new, None, HostFileAfter::Unchanged),
+                        }
+                    }
+                }
+                // Nothing of Mimir's is there, or there is no file.
+                _ => (before_hooks.clone(), None, HostFileAfter::Unchanged),
+            }
+        }
+    };
+    let after_hooks = if claude_hooks::is_empty(&after_hooks) {
+        Value::Null
+    } else {
+        after_hooks
+    };
+    Ok(Planned {
+        plan: HostHooksPlan {
+            profile: profile.to_owned(),
+            token: token.to_owned(),
+            change,
+            path: settings.path(),
+            socket_directory: join(&settings.home, &[REMOTE_DIRECTORY]),
+            hooks_before: shown(&before_hooks),
+            hooks_after: shown(&after_hooks),
+            file_after,
+        },
+        before: match bytes {
+            Some(bytes) => Seen::bytes_of(bytes.to_vec()),
+            None => Seen::missing(),
+        },
+        after,
+    })
+}
+
+/// What a socket of this machine for the hooks of SSH hosts needs: the way
+/// into the core, the log of hook events, and the private directory the
+/// sockets are made in (that of `hook.sock`).
+#[derive(Clone)]
+pub(crate) struct HookServing {
+    pub(crate) link: CoreLink,
+    pub(crate) log: Arc<AuditLog>,
+    pub(crate) directory: PathBuf,
+}
+
+/// The socket of this machine that the forwarded socket of one connection
+/// to a host leads to. Its lines are for panes of that host's profile only.
+/// Dropping it ends serving and removes the socket.
+pub(crate) struct RemoteHookServer {
+    path: PathBuf,
+    socket: (u64, u64),
+    task: tokio::task::JoinHandle<()>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for RemoteHookServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RemoteHookServer")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RemoteHookServer {
+    /// Binds a new socket for a connection of `profile` and serves it. Only
+    /// in a directory of this user that is closed to everyone else, the
+    /// socket for its owner alone; nothing that is there is replaced.
+    pub(crate) fn bind(serving: &HookServing, profile: &str) -> Result<Self, HostHooksProblem> {
+        let me = rustix::process::getuid().as_raw();
+        let around =
+            std::fs::metadata(&serving.directory).map_err(|_| HostHooksProblem::NoHookServer)?;
+        if !around.is_dir() || around.uid() != me || around.mode() & 0o077 != 0 {
+            return Err(HostHooksProblem::NoHookServer);
+        }
+        let random = crate::store::Store::new_id().map_err(|_| HostHooksProblem::NoHookServer)?;
+        let start: String = profile.chars().take(8).collect();
+        let path = serving
+            .directory
+            .join(format!("hook-{start}-{}.sock", &random[..12]));
+        let text = path.to_str().ok_or(HostHooksProblem::PathUnusable)?;
+        if text.len() > MAX_SOCKET_PATH || !usable_in_forward(text) {
+            return Err(HostHooksProblem::PathUnusable);
+        }
+        if path.symlink_metadata().is_ok() {
+            return Err(HostHooksProblem::PathUnusable);
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&path)
+            .map_err(|_| HostHooksProblem::NoHookServer)?;
+        let made = match std::fs::symlink_metadata(&path) {
+            Ok(made) if made.file_type().is_socket() && made.uid() == me => made,
+            _ => return Err(HostHooksProblem::NoHookServer),
+        };
+        let socket = (made.dev(), made.ino());
+        let ready = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .and_then(|()| listener.set_nonblocking(true))
+            .ok()
+            .and_then(|()| UnixListener::from_std(listener).ok());
+        let Some(listener) = ready else {
+            remove_socket(&path, socket);
+            return Err(HostHooksProblem::NoHookServer);
+        };
+        let dropped = Arc::new(AtomicU64::new(0));
+        let shared = Arc::new(Shared {
+            link: serving.link.clone(),
+            log: Arc::clone(&serving.log),
+            profile: profile.to_owned(),
+            dropped: Arc::clone(&dropped),
+        });
+        let task = tokio::spawn(serve(listener, shared));
+        Ok(Self {
+            path,
+            socket,
+            task,
+            dropped,
+        })
+    }
+
+    /// Where the socket is on this machine.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// How many lines were dropped by the limits so far.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for RemoteHookServer {
+    fn drop(&mut self) {
+        self.task.abort();
+        remove_socket(&self.path, self.socket);
+    }
+}
+
+/// Whether a path can stand in `ssh -R <remote>:<local>`: no colon, no
+/// blank, no control character, nothing `ssh` takes apart.
+pub(crate) fn usable_in_forward(path: &str) -> bool {
+    let taken_apart =
+        |character: char| character == ':' || character.is_whitespace() || character.is_control();
+    path.starts_with('/') && !path.chars().any(taken_apart)
+}
+
+/// What the connections of one socket share.
+struct Shared {
+    link: CoreLink,
+    log: Arc<AuditLog>,
+    profile: String,
+    dropped: Arc<AtomicU64>,
+}
+
+/// Counts the lines of one second.
+struct Rate {
+    since: Instant,
+    taken: u32,
+    /// Whether the log was told about a drop in this second.
+    told: bool,
+}
+
+impl Rate {
+    /// Whether one more may be taken now.
+    fn take(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.since) >= Duration::from_secs(1) {
+            *self = Rate {
+                since: now,
+                taken: 0,
+                told: false,
+            };
+        }
+        if self.taken >= MAX_EVENTS_PER_SECOND {
+            return false;
+        }
+        self.taken += 1;
+        true
+    }
+}
+
+/// Serves one forwarded socket until it is dropped.
+async fn serve(listener: UnixListener, shared: Arc<Shared>) {
+    let me = rustix::process::getuid().as_raw();
+    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut rate = Rate {
+        since: Instant::now(),
+        taken: 0,
+        told: false,
+    };
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else {
+                    tokio::time::sleep(hook_server::ACCEPT_PAUSE).await;
+                    continue;
+                };
+                // The way here is the master of the connection, a process
+                // of this user. Nobody else is listened to.
+                if stream.peer_cred().ok().map(|peer| peer.uid()) != Some(me) {
+                    continue;
+                }
+                let slot = if rate.take(Instant::now()) {
+                    Arc::clone(&free).try_acquire_owned().ok()
+                } else {
+                    None
+                };
+                let Some(slot) = slot else {
+                    // Beyond a limit the connection is closed unread,
+                    // counted, and the log hears of it once a second.
+                    drop(stream);
+                    shared.dropped.fetch_add(1, Ordering::Relaxed);
+                    if !rate.told {
+                        rate.told = true;
+                        let shared = Arc::clone(&shared);
+                        tokio::spawn(async move {
+                            hook_server::record(
+                                &shared.log,
+                                hooks::INVALID_WORD,
+                                None,
+                                Some(RefusalCode::Busy),
+                                Some(shared.profile.as_str()),
+                            )
+                            .await;
+                        });
+                    }
+                    continue;
+                };
+                connections.spawn(connection(stream, Arc::clone(&shared), slot));
+            }
+        }
+    }
+}
+
+/// One hook, from its line to its answer.
+async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSemaphorePermit) {
+    let line = timeout(
+        hook_server::READ_PATIENCE,
+        hook_server::read_line(&mut stream),
+    )
+    .await
+    .unwrap_or(Line::Nothing);
+    match line {
+        Line::Nothing => return,
+        Line::Invalid => {
+            hook_server::record(
+                &shared.log,
+                hooks::INVALID_WORD,
+                None,
+                Some(RefusalCode::Protocol),
+                Some(shared.profile.as_str()),
+            )
+            .await;
+        }
+        Line::Complete(line) => take(&line, &shared).await,
+    }
+    let _ = timeout(
+        hook_server::WRITE_PATIENCE,
+        stream.write_all(hook_server::ACK),
+    )
+    .await;
+}
+
+/// What the core makes of a line of a host: the pane of that host with
+/// exactly that mark, the entry in the log, and the event for the core.
+async fn take(line: &[u8], shared: &Shared) {
+    let parsed = hooks::parse_line(line).filter(|(_, event)| hooks::is_remote_event(event));
+    let Some((mark, event)) = parsed else {
+        hook_server::record(
+            &shared.log,
+            hooks::INVALID_WORD,
+            None,
+            Some(RefusalCode::Protocol),
+            Some(shared.profile.as_str()),
+        )
+        .await;
+        return;
+    };
+    let at_ms = hook_server::now_ms();
+    let pane = shared.link.remote_pane(&shared.profile, mark.clone()).await;
+    let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
+    let word = event.name.audit_word();
+    let profile = Some(shared.profile.as_str());
+    if !hook_server::record(&shared.log, word, pane, refusal, profile).await {
+        return;
+    }
+    if let Some(pane) = pane {
+        shared
+            .link
+            .deliver_remote(&shared.profile, pane, mark, event, at_ms)
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn perl() -> HookSender {
+        HookSender {
+            kind: HookSenderKind::Perl,
+            path: "/usr/bin/perl".to_owned(),
+        }
+    }
+
+    fn python() -> HookSender {
+        HookSender {
+            kind: HookSenderKind::Python3,
+            path: "/usr/local/bin/python3".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_sender_is_named_by_its_kind_and_a_plain_absolute_path() {
+        assert_eq!(parse_sender(b"perl /usr/bin/perl\n"), Some(perl()));
+        assert_eq!(
+            parse_sender(b"python3 /usr/local/bin/python3"),
+            Some(python())
+        );
+        for told in [
+            &b""[..],
+            b"\n",
+            b"perl\n",
+            b"perl perl\n",
+            b"ruby /usr/bin/ruby\n",
+            b"perl /usr/bin/perl\nperl /bin/perl\n",
+            b"perl /usr/bin/my perl\n",
+            b"perl /usr/bin/perl;rm\n",
+            b"perl /usr/bin/$(x)\n",
+            b"perl /usr/bin/'perl'\n",
+            b"perl /usr/../bin/perl\n",
+            b"perl /usr/bin/\xff\n",
+            b"perl  /usr/bin/perl\n",
+        ] {
+            assert_eq!(parse_sender(told), None, "{told:?}");
+        }
+        let long = format!("perl /{}\n", "a".repeat(MAX_SENDER_PATH));
+        assert_eq!(parse_sender(long.as_bytes()), None);
+    }
+
+    #[test]
+    fn the_command_is_fixed_words_in_quotes_that_always_ends_with_0() {
+        let command = hook_command(&perl(), "Stop", None).unwrap();
+        // One script in single quotes, run by /bin/sh whatever the shell
+        // of the user is, with the event and an empty kind as its words.
+        let prefix = command_prefix();
+        assert!(command.starts_with(&prefix), "{command}");
+        assert!(
+            prefix.starts_with("/bin/sh -c 'cat >/dev/null 2>&1; "),
+            "{prefix}"
+        );
+        assert!(command.starts_with(&format!("{prefix}Stop '' /usr/bin/perl -e '")));
+        // The script itself holds no single quote and no exclamation mark,
+        // so the one word it is cannot end early in any shell.
+        assert!(!HOOK_SCRIPT.contains('\''));
+        assert!(!HOOK_SCRIPT.contains('!'));
+        // It ends with 0, says nothing, and asks for a mark and a socket.
+        assert!(HOOK_SCRIPT.ends_with(">/dev/null 2>&1; exit 0"));
+        assert!(HOOK_SCRIPT.contains("[ ${#m} -eq 32 ] || exit 0"));
+        assert!(HOOK_SCRIPT.contains("[ -S \"$s\" ] || exit 0"));
+        // The line is the version, the mark and the fixed words.
+        let line = r#"l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}""#;
+        assert!(HOOK_SCRIPT.contains(line));
+        // Two seconds at most in either sender.
+        assert!(PERL_SEND.contains("alarm 2"));
+        assert!(PYTHON_SEND.contains("signal.alarm(2)"));
+
+        let notice = hook_command(&python(), "Notification", Some("permission_prompt")).unwrap();
+        assert!(notice.starts_with(&format!(
+            "{prefix}Notification permission_prompt /usr/local/bin/python3 -I -c '"
+        )));
+        // The sender's program is quoted as one word as well.
+        let quoted_send = shell_word(PYTHON_SEND);
+        assert!(notice.ends_with(&quoted_send), "{notice}");
+    }
+
+    #[test]
+    fn only_events_and_kinds_mimir_knows_get_a_command() {
+        assert_eq!(hook_command(&perl(), "Bogus", None), None);
+        assert_eq!(hook_command(&perl(), "stop", None), None);
+        assert_eq!(
+            hook_command(&perl(), "Notification", Some("auth_success")),
+            None
+        );
+        assert_eq!(hook_command(&perl(), "Stop", Some("idle_prompt")), None);
+        assert_eq!(
+            hook_command(&perl(), "Notification", Some("a' ; rm -rf ~ ; '")),
+            None
+        );
+        let odd = HookSender {
+            kind: HookSenderKind::Perl,
+            path: "/usr/bin/perl; rm -rf ~".to_owned(),
+        };
+        assert_eq!(hook_command(&odd, "Stop", None), None);
+        // Every recommended entry has one.
+        for (event, notice) in recommended_entries() {
+            assert!(hook_command(&perl(), event, notice).is_some(), "{event}");
+        }
+    }
+
+    #[test]
+    fn every_local_event_once_and_each_kind_of_notice_once() {
+        let entries = recommended_entries();
+        let mut expected: Vec<(&str, Option<&str>)> = claude_hooks::RECOMMENDED_EVENTS
+            .into_iter()
+            .filter(|event| *event != "Notification")
+            .map(|event| (event, None))
+            .collect();
+        expected.extend(NOTICE_KINDS.map(|kind| ("Notification", Some(kind))));
+        let mut sorted = entries.clone();
+        sorted.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(sorted, expected);
+    }
+
+    #[test]
+    fn mimirs_entries_go_in_and_out_and_nothing_else_moves() {
+        let foreign = json!({
+            "Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}],
+        });
+        let added = add_recommended(&foreign, &perl()).unwrap();
+        for entry in entries(&added, Some(&perl())) {
+            assert!(entry.on, "{entry:?}");
+        }
+        // With another sender the same entries are not Mimir's of today,
+        // but are still told as Mimir's.
+        assert!(entries(&added, Some(&python()))
+            .iter()
+            .all(|entry| !entry.on));
+        assert!(entries(&added, None).iter().all(|entry| entry.on));
+        // The foreign groups are first in their events and unchanged.
+        assert_eq!(added["Stop"][0], foreign["Stop"][0]);
+        assert_eq!(added["PreToolUse"][0], foreign["PreToolUse"][0]);
+        assert_eq!(remove_recommended(&added), foreign);
+        // Set up twice: still once each.
+        let twice = add_recommended(&added, &perl()).unwrap();
+        assert_eq!(twice, added);
+        // Another sender replaces Mimir's entries, it does not add more.
+        let other = add_recommended(&added, &python()).unwrap();
+        assert_eq!(remove_recommended(&other), foreign);
+        assert_eq!(
+            other["Stop"].as_array().unwrap().len(),
+            foreign["Stop"].as_array().unwrap().len() + 1
+        );
+        // Without hooks before, none after.
+        let alone = add_recommended(&Value::Null, &perl()).unwrap();
+        assert!(claude_hooks::is_empty(&remove_recommended(&alone)));
+        // The local hook is not Mimir's on a host.
+        let local =
+            json!({"Stop": [{"hooks": [{"type": "command", "command": "/opt/mimir/mimir-hook"}]}]});
+        assert_eq!(remove_recommended(&local), local);
+    }
+
+    fn settings(file: HostFile, backup: HostFile) -> HostSettings {
+        HostSettings {
+            home: "/home/dev".to_owned(),
+            claude_found: true,
+            file,
+            backup,
+        }
+    }
+
+    /// Writes a plan as the host would carry it out and reads the file
+    /// back as the next plan sees it: the file after, and the backup.
+    fn carried(before: &HostSettings, planned: &Planned) -> HostSettings {
+        let file = match (planned.plan.file_after, &planned.after) {
+            (HostFileAfter::Unchanged, _) => before.file.clone(),
+            (HostFileAfter::Removed, _) => HostFile::Missing,
+            (_, Some(bytes)) => HostFile::Regular(bytes.clone()),
+            (_, None) => panic!("a write without bytes"),
+        };
+        let backup = match (planned.plan.file_after, before.file.bytes()) {
+            (HostFileAfter::Unchanged, _) | (_, None) => before.backup.clone(),
+            (_, Some(old)) => HostFile::Regular(old.to_vec()),
+        };
+        settings(file, backup)
+    }
+
+    fn round_trip(start: HostFile) -> (HostSettings, HostSettings) {
+        let before = settings(start, HostFile::Missing);
+        let set_up = plan("p", "t1", HostHooksChange::SetUp, &before, Some(&perl())).unwrap();
+        assert_eq!(set_up.plan.file_after, HostFileAfter::Written);
+        let middle = carried(&before, &set_up);
+        let removal = plan("p", "t2", HostHooksChange::Remove, &middle, Some(&perl())).unwrap();
+        (before, carried(&middle, &removal))
+    }
+
+    #[test]
+    fn a_removal_gives_back_the_file_byte_for_byte_as_it_was_before_the_setup() {
+        // No file: no file.
+        let (before, after) = round_trip(HostFile::Missing);
+        assert_eq!(after.file, before.file);
+        // A file without hooks, in a form serde would not write.
+        let plain = b"{\"model\":   \"opus\" ,\n\t\"zeta\": [1,2],  \"alpha\": true}\n".to_vec();
+        let (before, after) = round_trip(HostFile::Regular(plain.clone()));
+        assert_eq!(after.file, before.file);
+        // Even without the backup: the member goes as it came.
+        let before = settings(HostFile::Regular(plain.clone()), HostFile::Missing);
+        let set_up = plan("p", "t", HostHooksChange::SetUp, &before, Some(&perl())).unwrap();
+        let middle = settings(HostFile::Regular(set_up.after.unwrap()), HostFile::Missing);
+        let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Written);
+        assert_eq!(removal.after, Some(plain));
+        // A file with foreign hooks, written by hand.
+        let foreign =
+            br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say"}]}]},"x":1}"#;
+        let (before, after) = round_trip(HostFile::Regular(foreign.to_vec()));
+        assert_eq!(after.file, before.file);
+        // An empty object.
+        let (before, after) = round_trip(HostFile::Regular(b"{}\n".to_vec()));
+        assert_eq!(after.file, before.file);
+    }
+
+    #[test]
+    fn a_file_mimir_made_for_its_hooks_alone_goes_again() {
+        let before = settings(HostFile::Missing, HostFile::Missing);
+        let set_up = plan("p", "t", HostHooksChange::SetUp, &before, Some(&perl())).unwrap();
+        let middle = carried(&before, &set_up);
+        let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Removed);
+        assert_eq!(removal.after, None);
+        assert_eq!(removal.plan.hooks_after, None);
+        // Something the user added meanwhile stays, and so does the file.
+        let HostFile::Regular(bytes) = middle.file.clone() else {
+            panic!("the setup made a file: {:?}", middle.file);
+        };
+        let mut object: Map<String, Value> = serde_json::from_slice(&bytes).unwrap();
+        object.insert("model".to_owned(), json!("opus"));
+        let changed = settings(
+            HostFile::Regular(serde_json::to_vec(&object).unwrap()),
+            HostFile::Missing,
+        );
+        let removal = plan("p", "t", HostHooksChange::Remove, &changed, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Written);
+        let left: Value = serde_json::from_slice(&removal.after.unwrap()).unwrap();
+        assert_eq!(left, json!({"model": "opus"}));
+    }
+
+    #[test]
+    fn a_backup_is_given_back_only_if_it_is_exactly_what_is_to_be() {
+        let original = b"{ \"model\" : \"opus\" }".to_vec();
+        let before = settings(HostFile::Regular(original.clone()), HostFile::Missing);
+        let set_up = plan("p", "t", HostHooksChange::SetUp, &before, Some(&perl())).unwrap();
+        // A backup of something else.
+        let middle = settings(
+            HostFile::Regular(set_up.after.clone().unwrap()),
+            HostFile::Regular(b"{\"model\":\"sonnet\"}".to_vec()),
+        );
+        let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Written);
+        let left: Value = serde_json::from_slice(&removal.after.unwrap()).unwrap();
+        assert_eq!(left, json!({"model": "opus"}));
+        // The backup the setup left: given back.
+        let middle = settings(
+            HostFile::Regular(set_up.after.unwrap()),
+            HostFile::Regular(original.clone()),
+        );
+        let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Restored);
+        assert_eq!(removal.after, Some(original));
+    }
+
+    #[test]
+    fn a_link_a_foreign_an_invalid_or_a_doubled_file_is_never_planned_for() {
+        let object = br#"{"a":1}"#.to_vec();
+        for (file, error) in [
+            (
+                HostFile::Link(object.clone()),
+                PlanError::ReadOnly(HostFileReadOnly::Link),
+            ),
+            (
+                HostFile::LinkOther,
+                PlanError::ReadOnly(HostFileReadOnly::Link),
+            ),
+            (
+                HostFile::DirectoryLink,
+                PlanError::ReadOnly(HostFileReadOnly::Link),
+            ),
+            (
+                HostFile::Foreign(object.clone()),
+                PlanError::ReadOnly(HostFileReadOnly::Foreign),
+            ),
+            (
+                HostFile::Regular(b"{nope".to_vec()),
+                PlanError::Invalid(HostFileProblem::NotJson),
+            ),
+            (
+                HostFile::Regular(b"[1]".to_vec()),
+                PlanError::Invalid(HostFileProblem::NotObject),
+            ),
+            (
+                HostFile::Other,
+                PlanError::Invalid(HostFileProblem::NotRegularFile),
+            ),
+            (
+                HostFile::TooLarge,
+                PlanError::Invalid(HostFileProblem::TooLarge),
+            ),
+            (
+                HostFile::Unreadable,
+                PlanError::Invalid(HostFileProblem::Unreadable),
+            ),
+            (
+                HostFile::Regular(br#"{"hooks":{},"hooks":{}}"#.to_vec()),
+                PlanError::Ambiguous,
+            ),
+            (
+                HostFile::Regular(br#"{"hooks":[]}"#.to_vec()),
+                PlanError::NotEditable,
+            ),
+        ] {
+            let at = settings(file.clone(), HostFile::Missing);
+            assert_eq!(
+                plan("p", "t", HostHooksChange::SetUp, &at, Some(&perl())),
+                Err(error.clone()),
+                "{file:?}"
+            );
+        }
+        // Without a sender there is nothing to set up.
+        let at = settings(HostFile::Missing, HostFile::Missing);
+        assert_eq!(
+            plan("p", "t", HostHooksChange::SetUp, &at, None),
+            Err(PlanError::NoSender)
+        );
+    }
+
+    #[test]
+    fn the_plan_says_exactly_where_what_goes() {
+        let at = settings(HostFile::Missing, HostFile::Missing);
+        let planned = plan("p1", "tok", HostHooksChange::SetUp, &at, Some(&perl())).unwrap();
+        assert_eq!(planned.plan.profile, "p1");
+        assert_eq!(planned.plan.token, "tok");
+        assert_eq!(planned.plan.path, "/home/dev/.claude/settings.json");
+        assert_eq!(planned.plan.socket_directory, "/home/dev/.mimir-rs");
+        assert_eq!(planned.plan.hooks_before, None);
+        let after: Value =
+            serde_json::from_str(planned.plan.hooks_after.as_deref().unwrap()).unwrap();
+        let written: Value = serde_json::from_slice(planned.after.as_deref().unwrap()).unwrap();
+        // What is shown is what is written.
+        assert_eq!(written, json!({ "hooks": after }));
+        assert_eq!(planned.before, Seen::missing());
+        // Nothing of Mimir's to remove: nothing is written.
+        let removal = plan("p1", "t", HostHooksChange::Remove, &at, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Unchanged);
+        assert_eq!(removal.after, None);
+    }
+
+    #[test]
+    fn what_a_host_says_of_its_settings_is_read_whole_or_not_at_all() {
+        let told = b"/home/dev\nclaude yes\nfile file 7\n{\"a\":1}backup missing 0\n";
+        assert_eq!(
+            parse_settings(told),
+            Some(HostSettings {
+                home: "/home/dev".to_owned(),
+                claude_found: true,
+                file: HostFile::Regular(b"{\"a\":1}".to_vec()),
+                backup: HostFile::Missing,
+            })
+        );
+        let link = b"/h\nclaude no\nfile link 2\n{}backup file 0\n";
+        let read = parse_settings(link).unwrap();
+        assert_eq!(read.file, HostFile::Link(b"{}".to_vec()));
+        assert_eq!(read.backup, HostFile::Regular(Vec::new()));
+        assert!(!read.claude_found);
+        for wrong in [
+            &b""[..],
+            b"relative\nclaude yes\nfile missing 0\nbackup missing 0\n",
+            b"/h\nclaude maybe\nfile missing 0\nbackup missing 0\n",
+            b"/h\nclaude yes\nfile missing 0\n",
+            b"/h\nclaude yes\nfile file 9\n{}backup missing 0\n",
+            b"/h\nclaude yes\nfile file 2\n{}backup missing 0\nmore",
+            b"/h\nclaude yes\nfile missing 3\nabcbackup missing 0\n",
+            b"/h\nclaude yes\nfile bogus 0\nbackup missing 0\n",
+            b"/h\nclaude yes\nbackup missing 0\nfile missing 0\n",
+            b"/h\nclaude yes\nfile file -1\nbackup missing 0\n",
+            b"/h\nclaude yes\nfile file 2 x\n{}backup missing 0\n",
+        ] {
+            assert_eq!(
+                parse_settings(wrong),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(wrong)
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_with_a_colon_or_a_blank_cannot_be_forwarded() {
+        assert!(usable_in_forward("/run/user/1000/mimir-rs/hook-a.sock"));
+        for path in ["relative", "/a:b", "/a b", "/a\nb", ""] {
+            assert!(!usable_in_forward(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_has_room_for_fifty_lines() {
+        let start = Instant::now();
+        let mut rate = Rate {
+            since: start,
+            taken: 0,
+            told: false,
+        };
+        for _ in 0..MAX_EVENTS_PER_SECOND {
+            assert!(rate.take(start));
+        }
+        assert!(!rate.take(start));
+        assert!(!rate.take(start + Duration::from_millis(999)));
+        assert!(rate.take(start + Duration::from_secs(1)));
+    }
+}

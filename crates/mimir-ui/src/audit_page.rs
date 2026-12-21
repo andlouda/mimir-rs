@@ -446,6 +446,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hooks_user_recommended_off" => "audit.tool_hooks_user_recommended_off",
         "hooks_mimir_recommended_on" => "audit.tool_hooks_mimir_recommended_on",
         "hooks_mimir_recommended_off" => "audit.tool_hooks_mimir_recommended_off",
+        "hooks_host_recommended_on" => "audit.tool_hooks_host_recommended_on",
+        "hooks_host_recommended_off" => "audit.tool_hooks_host_recommended_off",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

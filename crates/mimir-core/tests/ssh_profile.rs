@@ -1004,6 +1004,8 @@ fn bare() -> SshProfile {
         shell_settings: String::new(),
         clipboard_write: false,
         secret_source: None,
+        hooks: false,
+        hooks_declined: false,
     }
 }
 
