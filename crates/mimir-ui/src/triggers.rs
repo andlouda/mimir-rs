@@ -1,0 +1,1019 @@
+//! Every function a user can trigger in the window, with the tools of the
+//! control interface that do the same, or the reason why there is none.
+//!
+//! `docs/SPEC.md` ("Eingebaute KI und Steuerschnittstelle") asks that every
+//! function the user can trigger with the mouse or the keyboard gets a tool
+//! with a level, unless it stands on a list of exceptions with a reason.
+//! This is that list, and the only one. `tests/parity.rs` holds it against
+//! the code: every action GPUI knows, every key binding the window
+//! registers and every shortcut the settings page shows must be on it.
+//!
+//! What a click or a menu entry does reaches the window as an event or a
+//! button of its own. The functions at the end of this file match those
+//! exhaustively, so that a new event or button does not build until it is
+//! given an entry, and every id they return is checked against the list
+//! when the crate is built ([`on_list!`]).
+//!
+//! An entry is one of:
+//! - [`Parity::Tools`]: these tools let a client do the same.
+//! - [`Parity::Exception`]: no tool, for a [`Reason`] decided in
+//!   `docs/SPEC.md` or `docs/BLOCKED.md`.
+//! - [`Parity::Missing`] and [`Parity::Partly`]: a known gap. The test
+//!   counts them; a new gap fails it until it is written down there and in
+//!   `docs/BLOCKED.md`.
+//!
+//! Ids: an action is named as GPUI names it (`workspace::SplitRight`).
+//! Everything else starts with what it is: `key:` (a shortcut the window
+//! handles without a key binding), `click:` (a button), `menu:` (an entry
+//! of a menu), `pointer:` (a gesture of the mouse) or `event:` (what a
+//! page, the sidebar or a pane asks of its owner).
+
+use crate::agent_panel::AgentPanelEvent;
+use crate::ai_page::AiPageEvent;
+use crate::audit_page::AuditPageEvent;
+use crate::hooks_page::HooksPageEvent;
+use crate::inbox::InboxEvent;
+use crate::markdown::MarkdownEvent;
+use crate::overview_page::{OverviewPageEvent, OverviewView};
+use crate::settings_page::SettingsPageEvent;
+use crate::sidebar::{Choice, SidebarEvent};
+use crate::ssh_page::SshPageEvent;
+use crate::terminal::{CloseChoice, TerminalViewEvent};
+use crate::vault_page::VaultPageEvent;
+use crate::workspace::HeaderButton;
+
+/// One function the user can trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trigger {
+    /// What it is; see the head of this file for the form.
+    pub id: &'static str,
+    /// The translation keys of the shortcuts the settings page lists for
+    /// it (`shortcuts::Shortcut::label`). Empty if the page lists none.
+    pub shortcuts: &'static [&'static str],
+    pub parity: Parity,
+}
+
+/// What a client can do in place of a trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parity {
+    /// These tools (names as in `Tool::NAMES`) do the same.
+    Tools(&'static [&'static str]),
+    /// These tools do the same for a part; for the rest there is none yet.
+    /// A known gap.
+    Partly {
+        tools: &'static [&'static str],
+        missing: &'static str,
+    },
+    /// No tool, on purpose.
+    Exception(Reason),
+    /// No tool and no reason against one: a known gap. The text says what
+    /// is missing.
+    Missing(&'static str),
+}
+
+/// Why a function of the window has no tool. Each reason is a decision in
+/// `docs/SPEC.md` or `docs/BLOCKED.md`; [`Reason::source`] names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// Everything at the vault.
+    Vault,
+    /// Hooks of Claude Code, here and on hosts.
+    Hooks,
+    /// Isolating a pane and ending its isolation.
+    Isolation,
+    /// Answering the question of an AI client.
+    ClientQuestion,
+    /// What a client may do: access, levels, rules, known hosts, the
+    /// developer mode, connected clients.
+    ClientRights,
+    /// Making, changing, deleting and taking over SSH profiles.
+    Profiles,
+    /// The user's SSH keys.
+    SshFiles,
+    /// What the agent of a pane said.
+    AgentWords,
+    /// Leaving a page.
+    PageStaysWithUser,
+    /// Moving the keyboard, a cursor or the view; pressing what has the
+    /// keyboard; editing a text field; reports of the mouse.
+    WayOfTheHand,
+    /// The log.
+    AuditLog,
+    /// The clipboard.
+    Clipboard,
+    /// Files of this machine dropped onto a pane.
+    LocalFiles,
+    /// An answer to a question Mimir put to the user about a step the user
+    /// began.
+    OwnQuestion,
+    /// Installing tmux on a host.
+    RootOnHost,
+    /// Something the window reports by itself.
+    NotUserTriggered,
+}
+
+const PARITY_DECISIONS: &str =
+    "docs/BLOCKED.md, \"Paritätstest der Werkzeuge: Entscheidungen beim Bau\"";
+
+impl Reason {
+    /// Every reason.
+    pub const ALL: [Reason; 16] = [
+        Reason::Vault,
+        Reason::Hooks,
+        Reason::Isolation,
+        Reason::ClientQuestion,
+        Reason::ClientRights,
+        Reason::Profiles,
+        Reason::SshFiles,
+        Reason::AgentWords,
+        Reason::PageStaysWithUser,
+        Reason::WayOfTheHand,
+        Reason::AuditLog,
+        Reason::Clipboard,
+        Reason::LocalFiles,
+        Reason::OwnQuestion,
+        Reason::RootOnHost,
+        Reason::NotUserTriggered,
+    ];
+
+    /// Why there is no tool.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Reason::Vault => {
+                "Everything at the vault carries a secret or leads to one. A client can \
+                 neither read nor open the vault, and its page is the user's alone."
+            }
+            Reason::Hooks => {
+                "A hook runs commands with the user's rights; a client that could read \
+                 or set hooks could widen its own rights."
+            }
+            Reason::Isolation => {
+                "Only the user isolates a pane or ends its isolation, in the window; no \
+                 tool can change it."
+            }
+            Reason::ClientQuestion => {
+                "Only the user answers the question of an AI client, by a click or with \
+                 Ctrl+Shift+Y and Ctrl+Shift+N; a client that could answer would \
+                 confirm its own call."
+            }
+            Reason::ClientRights => {
+                "Access, levels, rules, known hosts, the developer mode and the \
+                 connected clients decide what a client may do. Only the user changes \
+                 them, and no tool reads the rules: a client never widens its own rights."
+            }
+            Reason::Profiles => {
+                "A client that could make, change, delete or take over profiles could \
+                 set a target of its choice and have itself connected there."
+            }
+            Reason::SshFiles => {
+                "Choosing a key lists the user's SSH files; no client may reach them."
+            }
+            Reason::AgentWords => {
+                "What the agent of a pane said cannot yet be tied to that pane with \
+                 certainty: it could come from the agent of an isolated pane. It stays \
+                 in the agent panel, before the user's eyes."
+            }
+            Reason::PageStaysWithUser => {
+                "A page the user has open stays open: a client takes neither the \
+                 keyboard nor a page from the user. Leaving a page is the user's."
+            }
+            Reason::WayOfTheHand => {
+                "Moving the keyboard, a cursor or the view, pressing the control that \
+                 has the keyboard, editing a text field and reports of the mouse are the \
+                 way of the user's hand, not a function; what they lead to is an entry \
+                 of its own."
+            }
+            Reason::AuditLog => {
+                "The log names the calls of every client, also those on isolated panes; \
+                 a client that read it would learn which panes are isolated."
+            }
+            Reason::Clipboard => {
+                "The clipboard is the user's: a client that filled it could plant what \
+                 the user pastes next, one that read it could carry off what the user \
+                 copied elsewhere. A client reads the same text with read_pane."
+            }
+            Reason::LocalFiles => {
+                "Dropping files puts files of this machine on a host; a client that \
+                 chose them could carry any file of the user anywhere."
+            }
+            Reason::OwnQuestion => {
+                "The answer to a question Mimir puts to the user (before closing, \
+                 pasting, ending a session) belongs to the step the user began; when a \
+                 client takes the same step, the core asks the user itself."
+            }
+            Reason::RootOnHost => {
+                "Installing tmux runs a command as root on a host; no client may do \
+                 that."
+            }
+            Reason::NotUserTriggered => {
+                "The window reports this by itself (the room a pane has, a remote it \
+                 needs, a copy that was not whole); it is no function of the user."
+            }
+        }
+    }
+
+    /// Where the decision stands.
+    pub const fn source(self) -> &'static str {
+        match self {
+            Reason::Vault => {
+                "docs/BLOCKED.md, \"Entschieden am 20. Dezember 2026\" (Bekommt der Tresor \
+                 Werkzeuge der Steuerschnittstelle?); docs/SPEC.md, \"Werkzeuge für SSH\" \
+                 (alles am Tresor)"
+            }
+            Reason::Hooks => {
+                "docs/SPEC.md, \"Keine Werkzeuge für Hooks\"; docs/BLOCKED.md, \"Hooks, \
+                 Manager, Seite Hooks, Ordner: Entscheidungen beim Planen\", 8."
+            }
+            Reason::Isolation => "docs/SPEC.md, \"Isolierte Panes\"",
+            Reason::ClientQuestion => {
+                "docs/SPEC.md, \"Rückbestätigung\" and \"Erlaubnisse, die bleiben\""
+            }
+            Reason::ClientRights => {
+                "docs/SPEC.md, \"Erlaubnisse, die bleiben\", \"Entwicklermodus\" and \
+                 \"Werkzeuge, die Adressen öffnen\""
+            }
+            Reason::Profiles => {
+                "docs/BLOCKED.md, \"Entschieden am 20. Dezember 2026\" (Welche \
+                 SSH-Funktionen bekommen ein Werkzeug?); docs/SPEC.md, \"Werkzeuge für SSH\""
+            }
+            Reason::SshFiles => "docs/SPEC.md, \"Kein Zugriff auf SSH-Dateien\"",
+            Reason::AgentWords => {
+                "docs/BLOCKED.md, \"Entschieden am 20. Dezember 2026\" (Darf ein KI-Client \
+                 lesen, was der Agent in einem Pane gesagt hat?); docs/SPEC.md, \
+                 \"Werkzeug für Agenten\""
+            }
+            Reason::PageStaysWithUser => {
+                "docs/SPEC.md, \"Werkzeuge für Inbox, Agent-Panel und Schriftgröße\" \
+                 (show_inbox); docs/BLOCKED.md, \"Paritätstest der Werkzeuge: \
+                 Entscheidungen beim Bau\""
+            }
+            Reason::WayOfTheHand => {
+                "docs/BLOCKED.md, \"Maus beim Programm: Entscheidungen beim Bau\", 7.; \
+                 docs/BLOCKED.md, \"Paritätstest der Werkzeuge: Entscheidungen beim Bau\""
+            }
+            Reason::AuditLog => {
+                "docs/SPEC.md, \"Isolierte Panes\"; docs/BLOCKED.md, \"Paritätstest der \
+                 Werkzeuge: Entscheidungen beim Bau\""
+            }
+            Reason::Clipboard | Reason::LocalFiles | Reason::NotUserTriggered => {
+                PARITY_DECISIONS
+            }
+            Reason::OwnQuestion => {
+                "docs/BLOCKED.md, \"Rückfrage beim Schließen und Pane trennen: \
+                 Entscheidungen beim Bau\"; docs/BLOCKED.md, \"Paritätstest der \
+                 Werkzeuge: Entscheidungen beim Bau\""
+            }
+            Reason::RootOnHost => {
+                "docs/BLOCKED.md, \"tmux fehlt: Entscheidungen beim Bau\", 1."
+            }
+        }
+    }
+}
+
+/// A tool that no trigger of the window matches, with the reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientOnly {
+    pub tool: &'static str,
+    pub reason: &'static str,
+}
+
+/// What the window shows at all times needs no trigger to be seen: the
+/// user reads it, a client asks for it.
+const SHOWN: &str = "Reads what the window shows the user at all times (sidebar, \
+                     headers, inbox lamp); seeing needs no trigger.";
+
+const CLIENT_ONLY: &[ClientOnly] = &[
+    ClientOnly {
+        tool: "list_panes",
+        reason: SHOWN,
+    },
+    ClientOnly {
+        tool: "list_profiles",
+        reason: SHOWN,
+    },
+    ClientOnly {
+        tool: "list_host_sessions",
+        reason: SHOWN,
+    },
+    ClientOnly {
+        tool: "list_folders",
+        reason: SHOWN,
+    },
+    ClientOnly {
+        tool: "read_agent",
+        reason: SHOWN,
+    },
+    ClientOnly {
+        tool: "read_inbox",
+        reason: SHOWN,
+    },
+    ClientOnly {
+        tool: "wait_for",
+        reason: "A client cannot watch the window as the user does; it waits for a \
+                 change instead.",
+    },
+    ClientOnly {
+        tool: "current_access",
+        reason: "The page AI shows the user what clients may do; a client asks for \
+                 what it may do itself.",
+    },
+];
+
+/// Namespaces of actions that GPUI registers by itself, with the reason
+/// they are not functions of Mimir.
+pub const FOREIGN_NAMESPACES: &[(&str, &str)] = &[(
+    "zed",
+    "GPUI's own NoAction and Unbind: they take a key binding away and do nothing.",
+)];
+
+// Shorthands for the list.
+const fn tools(names: &'static [&'static str]) -> Parity {
+    Parity::Tools(names)
+}
+const VAULT: Parity = Parity::Exception(Reason::Vault);
+const HOOKS: Parity = Parity::Exception(Reason::Hooks);
+const RIGHTS: Parity = Parity::Exception(Reason::ClientRights);
+const PROFILES: Parity = Parity::Exception(Reason::Profiles);
+const AGENT_WORDS: Parity = Parity::Exception(Reason::AgentWords);
+const LEAVE_PAGE: Parity = Parity::Exception(Reason::PageStaysWithUser);
+const HAND: Parity = Parity::Exception(Reason::WayOfTheHand);
+const AUDIT: Parity = Parity::Exception(Reason::AuditLog);
+const CLIPBOARD: Parity = Parity::Exception(Reason::Clipboard);
+const OWN_QUESTION: Parity = Parity::Exception(Reason::OwnQuestion);
+const NOT_USER: Parity = Parity::Exception(Reason::NotUserTriggered);
+
+const FOCUS: Parity = tools(&["focus_pane"]);
+const READ_BACK: Parity = tools(&["read_pane"]);
+const OPEN_ADDRESS: Parity = tools(&["open_link", "open_reference"]);
+const AGENT_PANEL: Parity = tools(&["show_agent_panel", "hide_agent_panel"]);
+const OVERVIEWS: Parity = tools(&["show_terminal_overview", "show_agent_overview"]);
+
+const SHOW_PAGE: Parity = Parity::Missing(
+    "show_page { page } for the pages Settings, SSH and Log, level 2, like \
+     show_terminal_overview: the page comes when the user leaves the one open",
+);
+const FOLD: Parity = Parity::Missing(
+    "fold_group { group, folded } for a host, a directory or a folder of the sidebar, \
+     level 2: it only arranges the sidebar",
+);
+const LOCAL_SESSIONS: &str = "sessions on this machine without a pane: list_host_sessions, \
+     open_host_session and end_host_session take only a profile \
+     (docs/BLOCKED.md, \"Rückfrage beim Schließen und Pane trennen\", 7.)";
+
+const fn entry(id: &'static str, parity: Parity) -> Trigger {
+    Trigger {
+        id,
+        shortcuts: &[],
+        parity,
+    }
+}
+
+const fn shown(id: &'static str, shortcuts: &'static [&'static str], parity: Parity) -> Trigger {
+    Trigger {
+        id,
+        shortcuts,
+        parity,
+    }
+}
+
+const ALL: &[Trigger] = &[
+    // The window: key bindings of the workspace.
+    shown("workspace::SplitRight", &["keys.split_right"], tools(&["open_pane"])),
+    shown("workspace::SplitDown", &["keys.split_down"], tools(&["open_pane"])),
+    shown("workspace::ClosePane", &["keys.close_pane"], tools(&["close_pane"])),
+    shown(
+        "workspace::ToggleSidebar",
+        &["keys.toggle_sidebar"],
+        Parity::Missing(
+            "show_sidebar and hide_sidebar, level 2, like show_agent_panel and \
+             hide_agent_panel: it only arranges the window",
+        ),
+    ),
+    shown("workspace::ToggleAgentPanel", &["keys.toggle_agent_panel"], AGENT_PANEL),
+    shown(
+        "workspace::MinimizePane",
+        &["keys.minimize_pane"],
+        tools(&["minimize_pane"]),
+    ),
+    shown(
+        "workspace::RestorePane",
+        &["keys.restore_pane"],
+        tools(&["restore_pane"]),
+    ),
+    shown("workspace::ZoomPane", &["keys.zoom_pane"], tools(&["zoom_pane"])),
+    shown("workspace::RenamePane", &["keys.rename_pane"], tools(&["name_pane"])),
+    shown("workspace::OpenSettings", &["keys.open_settings"], SHOW_PAGE),
+    shown("workspace::OpenSsh", &["keys.open_ssh"], SHOW_PAGE),
+    shown("workspace::OpenAudit", &["keys.open_audit"], SHOW_PAGE),
+    shown("workspace::OpenVault", &["keys.open_vault"], VAULT),
+    shown(
+        "workspace::ToggleIsolation",
+        &["keys.toggle_isolation"],
+        Parity::Exception(Reason::Isolation),
+    ),
+    shown(
+        "workspace::AllowAi",
+        &["keys.ai_allow"],
+        Parity::Exception(Reason::ClientQuestion),
+    ),
+    shown(
+        "workspace::RefuseAi",
+        &["keys.ai_refuse"],
+        Parity::Exception(Reason::ClientQuestion),
+    ),
+    shown("workspace::Pane1", &["keys.pane_by_digit"], FOCUS),
+    entry("workspace::Pane2", FOCUS),
+    entry("workspace::Pane3", FOCUS),
+    entry("workspace::Pane4", FOCUS),
+    entry("workspace::Pane5", FOCUS),
+    entry("workspace::Pane6", FOCUS),
+    entry("workspace::Pane7", FOCUS),
+    entry("workspace::Pane8", FOCUS),
+    entry("workspace::Pane9", FOCUS),
+    shown("workspace::FocusLeft", &["keys.focus_left"], FOCUS),
+    shown("workspace::FocusRight", &["keys.focus_right"], FOCUS),
+    shown("workspace::FocusUp", &["keys.focus_up"], FOCUS),
+    shown("workspace::FocusDown", &["keys.focus_down"], FOCUS),
+    // Shortcuts the window handles without a key binding.
+    shown("key:keys.escape", &["keys.escape"], LEAVE_PAGE),
+    shown("key:keys.agent_panel_back", &["keys.agent_panel_back"], FOCUS),
+    // A pane.
+    shown("terminal::Copy", &["keys.copy"], CLIPBOARD),
+    shown("terminal::Paste", &["keys.paste"], tools(&["write_text"])),
+    shown("terminal::ScrollPageUp", &["keys.scroll_page_up"], READ_BACK),
+    shown("terminal::ScrollPageDown", &["keys.scroll_page_down"], READ_BACK),
+    shown("terminal::Search", &["keys.search"], READ_BACK),
+    entry("terminal::SearchOlder", READ_BACK),
+    entry("terminal::SearchNewer", READ_BACK),
+    entry("terminal::CopyLastOutput", CLIPBOARD),
+    entry("terminal::CopyAsOneLine", CLIPBOARD),
+    entry("menu:terminal.copy-address", CLIPBOARD),
+    entry("menu:terminal.copy", CLIPBOARD),
+    entry("menu:terminal.copy-one-line", CLIPBOARD),
+    entry("menu:terminal.paste", tools(&["write_text"])),
+    entry("menu:terminal.copy-output", CLIPBOARD),
+    entry("menu:terminal.rename-pane", tools(&["name_pane"])),
+    entry("menu:terminal.detach-pane", tools(&["detach_pane"])),
+    entry("pointer:click-pane", FOCUS),
+    entry("pointer:terminal-select-and-middle-paste", CLIPBOARD),
+    entry("pointer:terminal-wheel", READ_BACK),
+    entry("pointer:terminal-mouse-reports", HAND),
+    entry("click:paste-question.answer", OWN_QUESTION),
+    entry(
+        "event:TerminalViewEvent.Input",
+        tools(&["write_text", "send_key", "send_enter", "run_command"]),
+    ),
+    entry("event:TerminalViewEvent.Paste", tools(&["write_text"])),
+    entry("event:TerminalViewEvent.PasteImage", CLIPBOARD),
+    entry("event:TerminalViewEvent.FilesDropped", Parity::Exception(Reason::LocalFiles)),
+    entry("event:TerminalViewEvent.OutputIncomplete", NOT_USER),
+    entry("event:TerminalViewEvent.LinkChosen", OPEN_ADDRESS),
+    entry("event:TerminalViewEvent.RemoteWanted", NOT_USER),
+    entry("event:TerminalViewEvent.RenameRequested", tools(&["name_pane"])),
+    entry("event:TerminalViewEvent.CloseConfirmed", tools(&["close_pane"])),
+    entry("event:TerminalViewEvent.DetachRequested", tools(&["detach_pane"])),
+    entry("event:TerminalViewEvent.Resize", NOT_USER),
+    entry("click:close-question.close", tools(&["close_pane"])),
+    entry("click:close-question.detach", tools(&["detach_pane"])),
+    entry("click:close-question.cancel", OWN_QUESTION),
+    // The header of a pane, and the arrangement.
+    entry("click:header.agent-panel", AGENT_PANEL),
+    entry("click:header.split-right", tools(&["open_pane"])),
+    entry("click:header.split-down", tools(&["open_pane"])),
+    entry("click:header.zoom", tools(&["zoom_pane"])),
+    entry("click:header.minimize", tools(&["minimize_pane"])),
+    entry("click:header.close", tools(&["close_pane"])),
+    entry(
+        "pointer:drag-divider",
+        Parity::Missing(
+            "resize_split, and the widths of the sidebar and the agent panel, level 2: \
+             it only arranges the window",
+        ),
+    ),
+    entry(
+        "pointer:drag-pane-header",
+        Parity::Missing(
+            "move_pane { pane, beside, side }, level 2: it only arranges the panes",
+        ),
+    ),
+    // Bars in the window.
+    entry(
+        "click:question-bar.answer",
+        Parity::Exception(Reason::ClientQuestion),
+    ),
+    entry("click:tmux-offer", Parity::Exception(Reason::RootOnHost)),
+    entry("click:hooks-offer", HOOKS),
+    entry("click:notice.dismiss", HAND),
+    // The sidebar.
+    shown("sidebar::MoveUp", &["keys.sidebar_up"], HAND),
+    shown("sidebar::MoveDown", &["keys.sidebar_down"], HAND),
+    shown("sidebar::Activate", &["keys.sidebar_choose"], HAND),
+    shown("sidebar::Fold", &["keys.sidebar_fold"], FOLD),
+    shown("sidebar::Unfold", &["keys.sidebar_unfold"], FOLD),
+    shown(
+        "sidebar::AskToEnd",
+        &["keys.sidebar_end"],
+        Parity::Partly {
+            tools: &["end_host_session"],
+            missing: LOCAL_SESSIONS,
+        },
+    ),
+    shown("sidebar::TakeBack", &["keys.sidebar_keep"], OWN_QUESTION),
+    entry("sidebar::ShowChoices", HAND),
+    entry("sidebar::RenameFolder", tools(&["rename_folder"])),
+    shown("sidebar::FolderUp", &["keys.sidebar_folder_up"], tools(&["move_folder"])),
+    shown(
+        "sidebar::FolderDown",
+        &["keys.sidebar_folder_down"],
+        tools(&["move_folder"]),
+    ),
+    entry(
+        "click:sidebar-choice.into-new-folder",
+        tools(&["create_folder", "move_to_folder"]),
+    ),
+    entry("click:sidebar-choice.into", tools(&["move_to_folder"])),
+    entry("click:sidebar-choice.out-of-folder", tools(&["move_to_folder"])),
+    entry("click:sidebar-choice.rename", tools(&["rename_folder"])),
+    entry("click:sidebar-choice.up", tools(&["move_folder"])),
+    entry("click:sidebar-choice.down", tools(&["move_folder"])),
+    entry("click:sidebar-choice.remove", tools(&["remove_folder"])),
+    entry("click:sidebar-choice.confirm-remove", tools(&["remove_folder"])),
+    entry("event:SidebarEvent.PaneChosen", FOCUS),
+    entry("event:SidebarEvent.InboxRequested", tools(&["show_inbox"])),
+    entry("event:SidebarEvent.OverviewRequested", OVERVIEWS),
+    entry("event:SidebarEvent.SettingsRequested", SHOW_PAGE),
+    entry("event:SidebarEvent.AiRequested", RIGHTS),
+    entry("event:SidebarEvent.HooksRequested", HOOKS),
+    entry("event:SidebarEvent.SshRequested", SHOW_PAGE),
+    entry("event:SidebarEvent.AuditRequested", SHOW_PAGE),
+    entry("event:SidebarEvent.VaultRequested", VAULT),
+    entry(
+        "event:SidebarEvent.SessionOpenRequested",
+        Parity::Partly {
+            tools: &["open_host_session"],
+            missing: LOCAL_SESSIONS,
+        },
+    ),
+    entry(
+        "event:SidebarEvent.SessionEndRequested",
+        Parity::Partly {
+            tools: &["end_host_session"],
+            missing: LOCAL_SESSIONS,
+        },
+    ),
+    entry("event:SidebarEvent.ConnectRequested", tools(&["connect_profile"])),
+    entry(
+        "event:SidebarEvent.FolderCreateRequested",
+        tools(&["create_folder", "move_to_folder"]),
+    ),
+    entry("event:SidebarEvent.FolderRenameRequested", tools(&["rename_folder"])),
+    entry("event:SidebarEvent.FolderMoveRequested", tools(&["move_folder"])),
+    entry("event:SidebarEvent.FolderRemoveRequested", tools(&["remove_folder"])),
+    entry("event:SidebarEvent.PaneFolderRequested", tools(&["move_to_folder"])),
+    entry("event:SidebarEvent.FolderPlaceRequested", tools(&["move_folder"])),
+    // The agent panel and the answers in it.
+    shown("agent_panel::Close", &["keys.agent_panel_close"], tools(&["hide_agent_panel"])),
+    shown("agent_panel::FocusNext", &["keys.agent_panel_next"], HAND),
+    shown("agent_panel::FocusPrevious", &["keys.agent_panel_previous"], HAND),
+    shown("agent_panel::Press", &["keys.agent_panel_choose"], HAND),
+    shown("agent_panel::ToNewest", &["keys.agent_panel_newest"], AGENT_WORDS),
+    entry("agent_panel::ToOldest", AGENT_WORDS),
+    entry("agent_panel::ScrollUp", AGENT_WORDS),
+    entry("agent_panel::ScrollDown", AGENT_WORDS),
+    shown("agent_panel::PageUp", &["keys.agent_panel_page_up"], AGENT_WORDS),
+    shown("agent_panel::PageDown", &["keys.agent_panel_page_down"], AGENT_WORDS),
+    shown("agent_panel::CopySelection", &["keys.copy"], CLIPBOARD),
+    shown(
+        "agent_panel::CopyAnswer",
+        &["keys.agent_panel_copy_answer"],
+        CLIPBOARD,
+    ),
+    entry("event:AgentPanelEvent.Closed", tools(&["hide_agent_panel"])),
+    entry("event:AgentPanelEvent.LinkChosen", OPEN_ADDRESS),
+    entry("markdown::Copy", CLIPBOARD),
+    entry("event:MarkdownEvent.LinkChosen", OPEN_ADDRESS),
+    entry("event:MarkdownEvent.LinkPointed", HAND),
+    entry("event:MarkdownEvent.Pressed", HAND),
+    // The inbox, in the place of the agent panel.
+    entry("inbox::Close", tools(&["hide_agent_panel"])),
+    entry("inbox::Next", HAND),
+    entry("inbox::Previous", HAND),
+    entry("inbox::Choose", FOCUS),
+    entry("event:InboxEvent.Chosen", FOCUS),
+    entry("event:InboxEvent.Closed", tools(&["hide_agent_panel"])),
+    // The page Overview.
+    entry("overview_page::Close", LEAVE_PAGE),
+    entry("overview_page::FocusNext", HAND),
+    entry("overview_page::FocusPrevious", HAND),
+    entry("overview_page::Next", HAND),
+    entry("overview_page::Previous", HAND),
+    entry("overview_page::Choose", FOCUS),
+    entry("overview_page::SwitchView", OVERVIEWS),
+    entry("event:OverviewPageEvent.Closed", LEAVE_PAGE),
+    entry("event:OverviewPageEvent.Chosen", FOCUS),
+    entry("event:OverviewPageEvent.ViewChosen.Terminals", tools(&["show_terminal_overview"])),
+    entry("event:OverviewPageEvent.ViewChosen.Agents", tools(&["show_agent_overview"])),
+    // The page Settings.
+    entry("settings_page::Close", LEAVE_PAGE),
+    entry("settings_page::FocusNext", HAND),
+    entry("settings_page::FocusPrevious", HAND),
+    entry("settings_page::Smaller", tools(&["set_text_size"])),
+    entry("settings_page::Larger", tools(&["set_text_size"])),
+    entry("event:SettingsPageEvent.Closed", LEAVE_PAGE),
+    entry("event:SettingsPageEvent.TextSizeChosen", tools(&["set_text_size"])),
+    // The page SSH.
+    entry("ssh_page::Close", LEAVE_PAGE),
+    entry("ssh_page::FocusNext", HAND),
+    entry("ssh_page::FocusPrevious", HAND),
+    entry("ssh_page::Press", HAND),
+    entry("ssh_page::Previous", HAND),
+    entry("ssh_page::Next", HAND),
+    entry("click:ssh-page.profile-form", PROFILES),
+    entry("event:SshPageEvent.Closed", LEAVE_PAGE),
+    entry("event:SshPageEvent.ConnectRequested", tools(&["connect_profile"])),
+    entry("event:SshPageEvent.SaveRequested", PROFILES),
+    entry("event:SshPageEvent.DeleteRequested", PROFILES),
+    entry("event:SshPageEvent.ForgetSecretRequested", VAULT),
+    entry("event:SshPageEvent.KeysRequested", Parity::Exception(Reason::SshFiles)),
+    entry("event:SshPageEvent.ImportRequested", PROFILES),
+    entry("event:SshPageEvent.HooksSetUpRequested", HOOKS),
+    // The page Vault.
+    entry("vault_page::Close", VAULT),
+    entry("vault_page::FocusNext", HAND),
+    entry("vault_page::FocusPrevious", HAND),
+    entry("vault_page::Press", HAND),
+    entry("vault_page::ScrollUp", HAND),
+    entry("vault_page::ScrollDown", HAND),
+    entry("vault_page::PageUp", HAND),
+    entry("vault_page::PageDown", HAND),
+    entry("vault_page::ScrollToTop", HAND),
+    entry("vault_page::ScrollToBottom", HAND),
+    entry("click:vault-page.controls", VAULT),
+    entry("event:VaultPageEvent.Closed", VAULT),
+    entry("event:VaultPageEvent.SetUpRequested", VAULT),
+    entry("event:VaultPageEvent.UnlockRequested", VAULT),
+    entry("event:VaultPageEvent.LockRequested", VAULT),
+    entry("event:VaultPageEvent.ForgetRequested", VAULT),
+    entry("event:VaultPageEvent.KeyStatusRequested", VAULT),
+    entry("event:VaultPageEvent.UnlockWithKeyRequested", VAULT),
+    entry("event:VaultPageEvent.AddKeyRequested", VAULT),
+    entry("event:VaultPageEvent.RemoveWayRequested", VAULT),
+    entry("event:VaultPageEvent.ChangePasswordRequested", VAULT),
+    entry("event:VaultPageEvent.DeleteVaultRequested", VAULT),
+    // The page AI.
+    entry("ai_page::Close", LEAVE_PAGE),
+    entry("ai_page::FocusNext", HAND),
+    entry("ai_page::FocusPrevious", HAND),
+    entry("ai_page::Press", HAND),
+    entry("ai_page::ScrollUp", HAND),
+    entry("ai_page::ScrollDown", HAND),
+    entry("ai_page::PageUp", HAND),
+    entry("ai_page::PageDown", HAND),
+    entry("ai_page::ScrollToTop", HAND),
+    entry("ai_page::ScrollToBottom", HAND),
+    entry("click:ai-page.controls", RIGHTS),
+    entry("event:AiPageEvent.Closed", LEAVE_PAGE),
+    entry("event:AiPageEvent.AccessToggled", RIGHTS),
+    entry("event:AiPageEvent.LevelToggled", RIGHTS),
+    entry("event:AiPageEvent.DisconnectRequested", RIGHTS),
+    entry("event:AiPageEvent.LogRequested", SHOW_PAGE),
+    entry("event:AiPageEvent.HooksRequested", HOOKS),
+    entry("event:AiPageEvent.StateRequested", NOT_USER),
+    entry("event:AiPageEvent.CommandCopied", CLIPBOARD),
+    entry("event:AiPageEvent.RuleRemoved", RIGHTS),
+    entry("event:AiPageEvent.DeveloperChanged", RIGHTS),
+    // The page Hooks.
+    entry("hooks_page::Close", LEAVE_PAGE),
+    entry("hooks_page::FocusNext", HAND),
+    entry("hooks_page::FocusPrevious", HAND),
+    entry("hooks_page::Press", HAND),
+    entry("click:hooks-page.controls", HOOKS),
+    entry("event:HooksPageEvent.Closed", LEAVE_PAGE),
+    entry("event:HooksPageEvent.LinkChosen", tools(&["open_link"])),
+    entry("event:HooksPageEvent.HostsReadRequested", HOOKS),
+    entry("event:HooksPageEvent.HostReadRequested", HOOKS),
+    entry("event:HooksPageEvent.HostPlanRequested", HOOKS),
+    entry("event:HooksPageEvent.HostApplyRequested", HOOKS),
+    entry("event:HooksPageEvent.HostPlanDropped", HOOKS),
+    // The page Log.
+    entry("audit_page::Close", LEAVE_PAGE),
+    entry("audit_page::FocusNext", HAND),
+    entry("audit_page::FocusPrevious", HAND),
+    entry("audit_page::Press", HAND),
+    entry("audit_page::Previous", HAND),
+    entry("audit_page::Next", HAND),
+    entry("audit_page::ScrollUp", HAND),
+    entry("audit_page::ScrollDown", HAND),
+    entry("audit_page::PageUp", HAND),
+    entry("audit_page::PageDown", HAND),
+    entry("audit_page::ScrollToTop", HAND),
+    entry("audit_page::ScrollToBottom", HAND),
+    entry("click:audit-page.filter", AUDIT),
+    entry("event:AuditPageEvent.Closed", LEAVE_PAGE),
+    entry("event:AuditPageEvent.RefreshRequested", AUDIT),
+    // The text field, wherever it stands (the name of a pane or a folder,
+    // the fields of the pages). What it is for is the entry of its owner.
+    entry("text_field::MoveLeft", HAND),
+    entry("text_field::MoveRight", HAND),
+    entry("text_field::MoveWordLeft", HAND),
+    entry("text_field::MoveWordRight", HAND),
+    entry("text_field::MoveHome", HAND),
+    entry("text_field::MoveEnd", HAND),
+    entry("text_field::SelectLeft", HAND),
+    entry("text_field::SelectRight", HAND),
+    entry("text_field::SelectWordLeft", HAND),
+    entry("text_field::SelectWordRight", HAND),
+    entry("text_field::SelectHome", HAND),
+    entry("text_field::SelectEnd", HAND),
+    entry("text_field::SelectAll", HAND),
+    entry("text_field::DeleteBack", HAND),
+    entry("text_field::DeleteForward", HAND),
+    entry("text_field::DeleteWordBack", HAND),
+    entry("text_field::DeleteWordForward", HAND),
+    entry("text_field::Copy", CLIPBOARD),
+    entry("text_field::Cut", CLIPBOARD),
+    entry("text_field::Paste", CLIPBOARD),
+    entry("text_field::Submit", HAND),
+    entry("text_field::Cancel", HAND),
+];
+
+/// Every function the user can trigger, with its tools or its reason.
+pub fn all() -> &'static [Trigger] {
+    ALL
+}
+
+/// The tools that no trigger matches, each with its reason.
+pub fn client_only() -> &'static [ClientOnly] {
+    CLIENT_ONLY
+}
+
+/// The entry with this id.
+pub fn by_id(id: &str) -> Option<&'static Trigger> {
+    ALL.iter().find(|trigger| trigger.id == id)
+}
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < a.len() {
+        if a[index] != b[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Whether an id is on the list; for [`on_list!`], at build time.
+const fn listed(id: &str) -> bool {
+    let mut index = 0;
+    while index < ALL.len() {
+        if same(ALL[index].id, id) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// An id that must be on the list: the crate does not build otherwise.
+macro_rules! on_list {
+    ($id:literal) => {{
+        const _: () = assert!(listed($id), concat!("not on the list of triggers: ", $id));
+        $id
+    }};
+}
+
+// What a click, a menu entry or a gesture leads to. Each match is
+// exhaustive: a new button or event does not build until it has an entry.
+
+/// The entry of a button in the header of a pane.
+pub fn header_button(button: HeaderButton) -> &'static str {
+    match button {
+        HeaderButton::AgentPanel => on_list!("click:header.agent-panel"),
+        HeaderButton::SplitRight => on_list!("click:header.split-right"),
+        HeaderButton::SplitDown => on_list!("click:header.split-down"),
+        HeaderButton::Zoom => on_list!("click:header.zoom"),
+        HeaderButton::Minimize => on_list!("click:header.minimize"),
+        HeaderButton::Close => on_list!("click:header.close"),
+    }
+}
+
+/// The entry of an answer to the question before a pane is closed.
+pub fn close_choice(choice: CloseChoice) -> &'static str {
+    match choice {
+        CloseChoice::Close => on_list!("click:close-question.close"),
+        CloseChoice::Detach => on_list!("click:close-question.detach"),
+        CloseChoice::Cancel => on_list!("click:close-question.cancel"),
+    }
+}
+
+/// The entry of a choice under a pane or a folder in the sidebar.
+pub fn sidebar_choice(choice: &Choice) -> &'static str {
+    match choice {
+        Choice::IntoNewFolder => on_list!("click:sidebar-choice.into-new-folder"),
+        Choice::Into { .. } => on_list!("click:sidebar-choice.into"),
+        Choice::OutOfFolder => on_list!("click:sidebar-choice.out-of-folder"),
+        Choice::Rename => on_list!("click:sidebar-choice.rename"),
+        Choice::Up => on_list!("click:sidebar-choice.up"),
+        Choice::Down => on_list!("click:sidebar-choice.down"),
+        Choice::Remove => on_list!("click:sidebar-choice.remove"),
+        Choice::ConfirmRemove => on_list!("click:sidebar-choice.confirm-remove"),
+    }
+}
+
+/// The entry of what the sidebar asks of the window: a click on a line,
+/// on the foot, a drag.
+pub fn sidebar_event(event: &SidebarEvent) -> &'static str {
+    match event {
+        SidebarEvent::PaneChosen(_) => on_list!("event:SidebarEvent.PaneChosen"),
+        SidebarEvent::InboxRequested => on_list!("event:SidebarEvent.InboxRequested"),
+        SidebarEvent::OverviewRequested => on_list!("event:SidebarEvent.OverviewRequested"),
+        SidebarEvent::SettingsRequested => on_list!("event:SidebarEvent.SettingsRequested"),
+        SidebarEvent::AiRequested => on_list!("event:SidebarEvent.AiRequested"),
+        SidebarEvent::HooksRequested => on_list!("event:SidebarEvent.HooksRequested"),
+        SidebarEvent::SshRequested => on_list!("event:SidebarEvent.SshRequested"),
+        SidebarEvent::AuditRequested => on_list!("event:SidebarEvent.AuditRequested"),
+        SidebarEvent::VaultRequested => on_list!("event:SidebarEvent.VaultRequested"),
+        SidebarEvent::SessionOpenRequested { .. } => {
+            on_list!("event:SidebarEvent.SessionOpenRequested")
+        }
+        SidebarEvent::SessionEndRequested { .. } => {
+            on_list!("event:SidebarEvent.SessionEndRequested")
+        }
+        SidebarEvent::ConnectRequested { .. } => on_list!("event:SidebarEvent.ConnectRequested"),
+        SidebarEvent::FolderCreateRequested { .. } => {
+            on_list!("event:SidebarEvent.FolderCreateRequested")
+        }
+        SidebarEvent::FolderRenameRequested { .. } => {
+            on_list!("event:SidebarEvent.FolderRenameRequested")
+        }
+        SidebarEvent::FolderMoveRequested { .. } => {
+            on_list!("event:SidebarEvent.FolderMoveRequested")
+        }
+        SidebarEvent::FolderRemoveRequested { .. } => {
+            on_list!("event:SidebarEvent.FolderRemoveRequested")
+        }
+        SidebarEvent::PaneFolderRequested { .. } => {
+            on_list!("event:SidebarEvent.PaneFolderRequested")
+        }
+        SidebarEvent::FolderPlaceRequested { .. } => {
+            on_list!("event:SidebarEvent.FolderPlaceRequested")
+        }
+    }
+}
+
+/// The entry of what a pane asks of the window.
+pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
+    match event {
+        TerminalViewEvent::Input(_) => on_list!("event:TerminalViewEvent.Input"),
+        TerminalViewEvent::Paste { .. } => on_list!("event:TerminalViewEvent.Paste"),
+        TerminalViewEvent::PasteImage { .. } => on_list!("event:TerminalViewEvent.PasteImage"),
+        TerminalViewEvent::FilesDropped(_) => on_list!("event:TerminalViewEvent.FilesDropped"),
+        TerminalViewEvent::OutputIncomplete => {
+            on_list!("event:TerminalViewEvent.OutputIncomplete")
+        }
+        TerminalViewEvent::LinkChosen(_) => on_list!("event:TerminalViewEvent.LinkChosen"),
+        TerminalViewEvent::RemoteWanted => on_list!("event:TerminalViewEvent.RemoteWanted"),
+        TerminalViewEvent::RenameRequested => on_list!("event:TerminalViewEvent.RenameRequested"),
+        TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
+        TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
+        TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
+    }
+}
+
+/// The entry of what the agent panel asks of the window.
+pub fn agent_panel_event(event: &AgentPanelEvent) -> &'static str {
+    match event {
+        AgentPanelEvent::Closed => on_list!("event:AgentPanelEvent.Closed"),
+        AgentPanelEvent::LinkChosen(_) => on_list!("event:AgentPanelEvent.LinkChosen"),
+    }
+}
+
+/// The entry of what the view of an answer asks of its owner.
+pub fn markdown_event(event: &MarkdownEvent) -> &'static str {
+    match event {
+        MarkdownEvent::LinkChosen(_) => on_list!("event:MarkdownEvent.LinkChosen"),
+        MarkdownEvent::LinkPointed(_) => on_list!("event:MarkdownEvent.LinkPointed"),
+        MarkdownEvent::Pressed => on_list!("event:MarkdownEvent.Pressed"),
+    }
+}
+
+/// The entry of what the inbox asks of the window.
+pub fn inbox_event(event: &InboxEvent) -> &'static str {
+    match event {
+        InboxEvent::Chosen(_) => on_list!("event:InboxEvent.Chosen"),
+        InboxEvent::Closed => on_list!("event:InboxEvent.Closed"),
+    }
+}
+
+/// The entry of what the page Overview asks of the window.
+pub fn overview_page_event(event: &OverviewPageEvent) -> &'static str {
+    match event {
+        OverviewPageEvent::Closed => on_list!("event:OverviewPageEvent.Closed"),
+        OverviewPageEvent::Chosen(_) => on_list!("event:OverviewPageEvent.Chosen"),
+        OverviewPageEvent::ViewChosen(OverviewView::Terminals) => {
+            on_list!("event:OverviewPageEvent.ViewChosen.Terminals")
+        }
+        OverviewPageEvent::ViewChosen(OverviewView::Agents) => {
+            on_list!("event:OverviewPageEvent.ViewChosen.Agents")
+        }
+    }
+}
+
+/// The entry of what the page Settings asks of the window.
+pub fn settings_page_event(event: &SettingsPageEvent) -> &'static str {
+    match event {
+        SettingsPageEvent::Closed => on_list!("event:SettingsPageEvent.Closed"),
+        SettingsPageEvent::TextSizeChosen(_) => on_list!("event:SettingsPageEvent.TextSizeChosen"),
+    }
+}
+
+/// The entry of what the page SSH asks of the window.
+pub fn ssh_page_event(event: &SshPageEvent) -> &'static str {
+    match event {
+        SshPageEvent::Closed => on_list!("event:SshPageEvent.Closed"),
+        SshPageEvent::ConnectRequested { .. } => on_list!("event:SshPageEvent.ConnectRequested"),
+        SshPageEvent::SaveRequested(_) => on_list!("event:SshPageEvent.SaveRequested"),
+        SshPageEvent::DeleteRequested { .. } => on_list!("event:SshPageEvent.DeleteRequested"),
+        SshPageEvent::ForgetSecretRequested { .. } => {
+            on_list!("event:SshPageEvent.ForgetSecretRequested")
+        }
+        SshPageEvent::KeysRequested => on_list!("event:SshPageEvent.KeysRequested"),
+        SshPageEvent::ImportRequested => on_list!("event:SshPageEvent.ImportRequested"),
+        SshPageEvent::HooksSetUpRequested { .. } => {
+            on_list!("event:SshPageEvent.HooksSetUpRequested")
+        }
+    }
+}
+
+/// The entry of what the page Vault asks of the window.
+pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
+    match event {
+        VaultPageEvent::Closed => on_list!("event:VaultPageEvent.Closed"),
+        VaultPageEvent::SetUpRequested(_) => on_list!("event:VaultPageEvent.SetUpRequested"),
+        VaultPageEvent::UnlockRequested(_) => on_list!("event:VaultPageEvent.UnlockRequested"),
+        VaultPageEvent::LockRequested => on_list!("event:VaultPageEvent.LockRequested"),
+        VaultPageEvent::ForgetRequested { .. } => on_list!("event:VaultPageEvent.ForgetRequested"),
+        VaultPageEvent::KeyStatusRequested => on_list!("event:VaultPageEvent.KeyStatusRequested"),
+        VaultPageEvent::UnlockWithKeyRequested { .. } => {
+            on_list!("event:VaultPageEvent.UnlockWithKeyRequested")
+        }
+        VaultPageEvent::AddKeyRequested { .. } => on_list!("event:VaultPageEvent.AddKeyRequested"),
+        VaultPageEvent::RemoveWayRequested { .. } => {
+            on_list!("event:VaultPageEvent.RemoveWayRequested")
+        }
+        VaultPageEvent::ChangePasswordRequested { .. } => {
+            on_list!("event:VaultPageEvent.ChangePasswordRequested")
+        }
+        VaultPageEvent::DeleteVaultRequested { .. } => {
+            on_list!("event:VaultPageEvent.DeleteVaultRequested")
+        }
+    }
+}
+
+/// The entry of what the page AI asks of the window.
+pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
+    match event {
+        AiPageEvent::Closed => on_list!("event:AiPageEvent.Closed"),
+        AiPageEvent::AccessToggled(_) => on_list!("event:AiPageEvent.AccessToggled"),
+        AiPageEvent::LevelToggled(..) => on_list!("event:AiPageEvent.LevelToggled"),
+        AiPageEvent::DisconnectRequested => on_list!("event:AiPageEvent.DisconnectRequested"),
+        AiPageEvent::LogRequested => on_list!("event:AiPageEvent.LogRequested"),
+        AiPageEvent::HooksRequested => on_list!("event:AiPageEvent.HooksRequested"),
+        AiPageEvent::StateRequested => on_list!("event:AiPageEvent.StateRequested"),
+        AiPageEvent::CommandCopied => on_list!("event:AiPageEvent.CommandCopied"),
+        AiPageEvent::RuleRemoved(_) => on_list!("event:AiPageEvent.RuleRemoved"),
+        AiPageEvent::DeveloperChanged(_) => on_list!("event:AiPageEvent.DeveloperChanged"),
+    }
+}
+
+/// The entry of what the page Hooks asks of the window.
+pub fn hooks_page_event(event: &HooksPageEvent) -> &'static str {
+    match event {
+        HooksPageEvent::Closed => on_list!("event:HooksPageEvent.Closed"),
+        HooksPageEvent::LinkChosen(_) => on_list!("event:HooksPageEvent.LinkChosen"),
+        HooksPageEvent::HostsReadRequested => on_list!("event:HooksPageEvent.HostsReadRequested"),
+        HooksPageEvent::HostReadRequested { .. } => {
+            on_list!("event:HooksPageEvent.HostReadRequested")
+        }
+        HooksPageEvent::HostPlanRequested { .. } => {
+            on_list!("event:HooksPageEvent.HostPlanRequested")
+        }
+        HooksPageEvent::HostApplyRequested { .. } => {
+            on_list!("event:HooksPageEvent.HostApplyRequested")
+        }
+        HooksPageEvent::HostPlanDropped { .. } => on_list!("event:HooksPageEvent.HostPlanDropped"),
+    }
+}
+
+/// The entry of what the page Log asks of the window.
+pub fn audit_page_event(event: &AuditPageEvent) -> &'static str {
+    match event {
+        AuditPageEvent::Closed => on_list!("event:AuditPageEvent.Closed"),
+        AuditPageEvent::RefreshRequested => on_list!("event:AuditPageEvent.RefreshRequested"),
+    }
+}

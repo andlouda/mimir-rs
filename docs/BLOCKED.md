@@ -972,3 +972,46 @@ Am 21. Dezember 2026 beim Bau des letzten offenen Teils von "Speicherung als ein
 7. **Freigaberegeln:** schon Einträge (`approval_rule`, `danger_pattern`, `developer_mode`, `record_local`); keine alte Datei zu übernehmen. Die Einstellung des KI-Zugangs wird weiter nicht gespeichert (nach jedem Start aus).
 8. **Übernahme:** erst Einträge und Geometrie, zuletzt das Umbenennen in `<Name>.taken-over` (bei Namensgleichheit `.taken-over.1` usw., nie überschrieben). Scheitert ein Schreiben, benutzt der Lauf die alte Datei wie bisher (Rückfall, damit nichts verloren geht) und der nächste Start versucht es wieder; schon Geschriebenes wird wiederverwendet. Eine kaputte alte Datei bleibt unverändert an ihrem Platz und wird bei jedem Start gemeldet, statt beiseitegelegt zu werden: So übernimmt Mimir eine von Hand reparierte Datei doch noch, und nichts verschwindet aus dem Blick des Nutzers. Eine alte Datei einer anderen Version wird nicht angefasst.
 9. **Offen, nicht gebaut:** Es gibt kein Werkzeug der Steuerschnittstelle für die Einstellungen `rendering` und `persistence` und keine Oberfläche dafür; sie bleiben wie vorher von Hand zu ändern (jetzt in ihrer Eintragsdatei). Am gebauten Programm nicht angesehen.
+
+## Paritätstest der Werkzeuge: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Eingebaute KI und Steuerschnittstelle" ("Paritätstest und Ausnahmeliste"); `docs/MILESTONES.md`, Meilenstein 1 ("Jede auslösbare Funktion hat ein Werkzeug oder steht mit Grund auf der Ausnahmeliste"); `crates/mimir-ui/src/triggers.rs`, `crates/mimir-ui/tests/parity.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst". Die Liste steht in `crates/mimir-ui/src/triggers.rs`; jeder Grund dort (`Reason`) nennt seine Quelle.
+
+Ausnahmen, die sich auf frühere Entscheidungen stützen:
+
+1. **Tresor** (`Reason::Vault`): alles am Tresor, auch das Öffnen und Verlassen der Seite und "Geheimnis vergessen" auf der Seite SSH. Quelle: "Entschieden am 20. Dezember 2026" (Tresor). Neu ist nur, dass auch das Öffnen der Seite dazugehört: Die Seite ist der Ort, an dem das Master-Passwort getippt wird; ein Client, der sie dem Nutzer vor die Augen holen könnte, könnte ihn dorthin lenken.
+2. **Hooks** (`Reason::Hooks`): Seite Hooks, das Angebot im Pane, "Hooks einrichten" auf der Seite SSH. Quelle: SPEC "Keine Werkzeuge für Hooks". Der Link zur Dokumentation des Herstellers auf der Seite ist eine Adresse wie jede andere (`open_link`).
+3. **Isolation** (`Reason::Isolation`): SPEC "Isolierte Panes".
+4. **Antworten auf die Frage eines Clients** (`Reason::ClientQuestion`): Strg+Shift+Y, Strg+Shift+N und die Knöpfe der Frageleiste. SPEC "Rückbestätigung", "Erlaubnisse, die bleiben".
+5. **Rechte der Clients** (`Reason::ClientRights`): Zugang, Stufen, Regeln, bekannte Hosts, Entwicklermodus, Trennen der Clients und das Öffnen der Seite KI aus der Sidebar. SPEC "Erlaubnisse, die bleiben", "Entwicklermodus", "Werkzeuge, die Adressen öffnen".
+6. **Profile anlegen, ändern, löschen, übernehmen** (`Reason::Profiles`): "Entschieden am 20. Dezember 2026" (SSH-Funktionen).
+7. **Schlüssel wählen** (`Reason::SshFiles`): Die Auswahl listet die SSH-Dateien des Nutzers. SPEC "Kein Zugriff auf SSH-Dateien".
+8. **Was der Agent sagte** (`Reason::AgentWords`): Blättern im Agent-Panel. "Entschieden am 20. Dezember 2026" (`read_agent`).
+9. **tmux installieren** (`Reason::RootOnHost`): "tmux fehlt", Punkt 1.
+
+Ausnahmen, die hier neu entschieden sind:
+
+10. **Seite verlassen** (`Reason::PageStaysWithUser`): Esc und "Zurück" der Seiten bekommen kein Werkzeug. Nach SPEC (`show_inbox`, `show_terminal_overview`) nimmt ein Client dem Nutzer weder die Tastatur noch eine offene Seite; ein Werkzeug, das eine Seite schließt, täte genau das, etwa mitten im Ausfüllen eines Profils.
+11. **Weg der Hand** (`Reason::WayOfTheHand`): Tastatur zwischen Bedienelementen bewegen, Zeilen-Cursor bewegen, eine Seite blättern, das Element mit der Tastatur drücken, ein Textfeld bearbeiten, Mausmeldungen, Wahlzeilen der Sidebar aufklappen, eine Meldung wegklicken. Das ist die Begründung aus "Maus beim Programm", Punkt 7, auf die Tastatur erweitert: Was diese Schritte auslösen, steht als eigener Eintrag auf der Liste.
+12. **Protokoll** (`Reason::AuditLog`): Filter und Neu-Lesen der Seite Protokoll. Das Protokoll nennt auch Aufrufe auf isolierte Panes; ein Client, der es läse, erführe, welche Panes isoliert sind (SPEC "Isolierte Panes": "Sie erfahren nur, dass es isolierte Panes gibt, nicht welche"). Das Öffnen der Seite ist dagegen eine Lücke (unten), weil es dem Client nichts zeigt.
+13. **Zwischenablage** (`Reason::Clipboard`): Kopieren im Pane, im Menü, im Agent-Panel, in Antworten und Textfeldern, Einfügen eines Bildes, Kopieren der Befehlszeile auf der Seite KI. Ein Client, der die Zwischenablage füllen dürfte, könnte unterschieben, was der Nutzer als Nächstes einfügt; einer, der sie läse, trüge fort, was der Nutzer anderswo kopiert hat. Den Text selbst liest ein Client mit `read_pane`. Einfügen von Text in ein Pane entspricht `write_text` (mit dem Text des Clients, nicht der Zwischenablage).
+14. **Dateien auf ein Pane ziehen** (`Reason::LocalFiles`): Das legt Dateien dieses Rechners auf einen Host. Ein Client, der Dateien wählen dürfte, könnte jede Datei des Nutzers irgendwohin tragen.
+15. **Antworten auf Mimirs eigene Fragen** (`Reason::OwnQuestion`): "Abbrechen" vor dem Schließen, die Antworten vor dem Einfügen, "Angebot zurücknehmen" in der Sidebar. Sie gehören zu einem Schritt, den der Nutzer begonnen hat; geht ein Client denselben Schritt (`close_pane`), fragt der Kern selbst.
+16. **Meldungen des Fensters** (`Reason::NotUserTriggered`): Größe eines Panes, Frage nach dem Git-Remote, unvollständige Kopie, Frage der Seite KI nach dem Stand. Keine Funktion des Nutzers; sie stehen nur auf der Liste, weil die Fallunterscheidung über die Ereignisse vollständig ist.
+17. **Aktionen von GPUI selbst** (`zed::NoAction`, `zed::Unbind`): Sie nehmen eine Belegung weg und tun nichts; der Test lässt den Namensraum `zed` aus.
+
+Werkzeuge ohne Auslöser im Fenster (Liste "nur für Clients"): `list_panes`, `list_profiles`, `list_host_sessions`, `list_folders`, `read_agent`, `read_inbox` lesen, was das Fenster ohnehin zeigt; `wait_for` ersetzt das Hinsehen; `current_access` sagt, was die Seite KI dem Nutzer zeigt.
+
+Bekannte Lücken (im Test gezählt, `KNOWN_GAPS`; nicht gebaut, weil der Auftrag nur Liste und Test war):
+
+18. **Sidebar ein- und ausblenden** (Strg+Shift+B): fehlt `show_sidebar`/`hide_sidebar` (Stufe 2, wie `show_agent_panel`).
+19. **Seiten Einstellungen, SSH und Protokoll öffnen** (Strg+,, Strg+Shift+S, Strg+Shift+L, Fuß der Sidebar, "Protokoll" auf der Seite KI): fehlt `show_page { page }` (Stufe 2, wie `show_terminal_overview`: die Seite kommt, wenn der Nutzer die offene verlässt).
+20. **Gruppen der Sidebar auf- und zuklappen** (Pfeil links und rechts): fehlt ein Werkzeug (Stufe 2).
+21. **Sitzungen ohne Pane auf diesem Rechner** öffnen und beenden (Sidebar, Entf): teilweise; für Hosts gibt es `open_host_session` und `end_host_session`, für "dieser Rechner" nichts (schon offen in "Rückfrage beim Schließen und Pane trennen", Punkt 7).
+22. **Trennlinien ziehen** (zwischen Panes, Breite von Sidebar und Agent-Panel): fehlt ein Werkzeug (Stufe 2, ordnet an).
+23. **Pane an der Kopfzeile an einen anderen Platz ziehen**: fehlt `move_pane` (Stufe 2, ordnet an).
+
+Grenzen des Tests: Tastenbelegungen, Aktionen und Kürzel nimmt er aus dem Code. Knöpfe und Ereignisse prüft die vollständige Fallunterscheidung beim Bauen. Von Hand gelistet und damit nicht abgeleitet sind die Einträge des Kontextmenüs im Pane, die Gesten der Maus (Ziehen, Rad, Auswahl), die Frageleisten und die Bedienelemente innerhalb der Seiten Tresor, KI, Hooks, SSH und Protokoll, die kein Ereignis an das Fenster schicken. Kommt dort etwas hinzu, fällt es dem Test nicht auf.
