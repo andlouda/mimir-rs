@@ -2009,10 +2009,7 @@ impl Gate {
                     connected,
                     sessions,
                 },
-            ) if sessions
-                .iter()
-                .all(|session| session_of(&profile, session)) =>
-            {
+            ) if sessions.iter().all(|session| session_of(&profile, session)) => {
                 Ok(ServerMessage::HostSessions {
                     id,
                     connected,
@@ -3191,10 +3188,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             NO_SESSION_OF_PROFILE
         }
         Tool::FoldGroup {
-            folder,
-            host,
-            pane,
-            ..
+            folder, host, pane, ..
         } => match (folder, host, pane) {
             (Some(folder), None, None) if is_profile_id(folder) => return Ok(()),
             (Some(_), None, None) => NO_FOLDER_ID,

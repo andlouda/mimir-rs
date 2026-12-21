@@ -274,17 +274,13 @@ impl Reason {
                 "docs/SPEC.md, \"Isolierte Panes\"; docs/BLOCKED.md, \"Paritätstest der \
                  Werkzeuge: Entscheidungen beim Bau\""
             }
-            Reason::Clipboard | Reason::LocalFiles | Reason::NotUserTriggered => {
-                PARITY_DECISIONS
-            }
+            Reason::Clipboard | Reason::LocalFiles | Reason::NotUserTriggered => PARITY_DECISIONS,
             Reason::OwnQuestion => {
                 "docs/BLOCKED.md, \"Rückfrage beim Schließen und Pane trennen: \
                  Entscheidungen beim Bau\"; docs/BLOCKED.md, \"Paritätstest der \
                  Werkzeuge: Entscheidungen beim Bau\""
             }
-            Reason::RootOnHost => {
-                "docs/BLOCKED.md, \"tmux fehlt: Entscheidungen beim Bau\", 1."
-            }
+            Reason::RootOnHost => "docs/BLOCKED.md, \"tmux fehlt: Entscheidungen beim Bau\", 1.",
         }
     }
 }
@@ -396,11 +392,42 @@ const fn shown(id: &'static str, shortcuts: &'static [&'static str], parity: Par
 
 const ALL: &[Trigger] = &[
     // The window: key bindings of the workspace.
-    shown("workspace::SplitRight", &["keys.split_right"], tools(&["open_pane"])),
-    shown("workspace::SplitDown", &["keys.split_down"], tools(&["open_pane"])),
-    shown("workspace::ClosePane", &["keys.close_pane"], tools(&["close_pane"])),
-    shown("workspace::ToggleSidebar", &["keys.toggle_sidebar"], SIDEBAR),
-    shown("workspace::ToggleAgentPanel", &["keys.toggle_agent_panel"], AGENT_PANEL),
+    shown(
+        "workspace::SplitRight",
+        &["keys.split_right"],
+        tools(&["open_pane"]),
+    ),
+    shown(
+        "workspace::SplitDown",
+        &["keys.split_down"],
+        tools(&["open_pane"]),
+    ),
+    shown(
+        "workspace::ClosePane",
+        &["keys.close_pane"],
+        tools(&["close_pane"]),
+    ),
+    // The owner's switch for simple commands unasked: never a client's.
+    shown(
+        "workspace::ToggleSimpleCommands",
+        &["keys.toggle_simple_commands"],
+        RIGHTS,
+    ),
+    shown(
+        "overview_page::ToggleSimpleCommands",
+        &["keys.toggle_simple_commands"],
+        RIGHTS,
+    ),
+    shown(
+        "workspace::ToggleSidebar",
+        &["keys.toggle_sidebar"],
+        SIDEBAR,
+    ),
+    shown(
+        "workspace::ToggleAgentPanel",
+        &["keys.toggle_agent_panel"],
+        AGENT_PANEL,
+    ),
     shown(
         "workspace::MinimizePane",
         &["keys.minimize_pane"],
@@ -411,9 +438,21 @@ const ALL: &[Trigger] = &[
         &["keys.restore_pane"],
         tools(&["restore_pane"]),
     ),
-    shown("workspace::ZoomPane", &["keys.zoom_pane"], tools(&["zoom_pane"])),
-    shown("workspace::RenamePane", &["keys.rename_pane"], tools(&["name_pane"])),
-    shown("workspace::OpenSettings", &["keys.open_settings"], SHOW_PAGE),
+    shown(
+        "workspace::ZoomPane",
+        &["keys.zoom_pane"],
+        tools(&["zoom_pane"]),
+    ),
+    shown(
+        "workspace::RenamePane",
+        &["keys.rename_pane"],
+        tools(&["name_pane"]),
+    ),
+    shown(
+        "workspace::OpenSettings",
+        &["keys.open_settings"],
+        SHOW_PAGE,
+    ),
     shown("workspace::OpenSsh", &["keys.open_ssh"], SHOW_PAGE),
     shown("workspace::OpenAudit", &["keys.open_audit"], SHOW_PAGE),
     shown("workspace::OpenVault", &["keys.open_vault"], VAULT),
@@ -447,12 +486,24 @@ const ALL: &[Trigger] = &[
     shown("workspace::FocusDown", &["keys.focus_down"], FOCUS),
     // Shortcuts the window handles without a key binding.
     shown("key:keys.escape", &["keys.escape"], LEAVE_PAGE),
-    shown("key:keys.agent_panel_back", &["keys.agent_panel_back"], FOCUS),
+    shown(
+        "key:keys.agent_panel_back",
+        &["keys.agent_panel_back"],
+        FOCUS,
+    ),
     // A pane.
     shown("terminal::Copy", &["keys.copy"], CLIPBOARD),
     shown("terminal::Paste", &["keys.paste"], tools(&["write_text"])),
-    shown("terminal::ScrollPageUp", &["keys.scroll_page_up"], READ_BACK),
-    shown("terminal::ScrollPageDown", &["keys.scroll_page_down"], READ_BACK),
+    shown(
+        "terminal::ScrollPageUp",
+        &["keys.scroll_page_up"],
+        READ_BACK,
+    ),
+    shown(
+        "terminal::ScrollPageDown",
+        &["keys.scroll_page_down"],
+        READ_BACK,
+    ),
     shown("terminal::Search", &["keys.search"], READ_BACK),
     entry("terminal::SearchOlder", READ_BACK),
     entry("terminal::SearchNewer", READ_BACK),
@@ -476,13 +527,28 @@ const ALL: &[Trigger] = &[
     ),
     entry("event:TerminalViewEvent.Paste", tools(&["write_text"])),
     entry("event:TerminalViewEvent.PasteImage", CLIPBOARD),
-    entry("event:TerminalViewEvent.FilesDropped", Parity::Exception(Reason::LocalFiles)),
+    entry(
+        "event:TerminalViewEvent.FilesDropped",
+        Parity::Exception(Reason::LocalFiles),
+    ),
     entry("event:TerminalViewEvent.OutputIncomplete", NOT_USER),
     entry("event:TerminalViewEvent.LinkChosen", OPEN_ADDRESS),
     entry("event:TerminalViewEvent.RemoteWanted", NOT_USER),
-    entry("event:TerminalViewEvent.RenameRequested", tools(&["name_pane"])),
-    entry("event:TerminalViewEvent.CloseConfirmed", tools(&["close_pane"])),
-    entry("event:TerminalViewEvent.DetachRequested", tools(&["detach_pane"])),
+    // Simple commands unasked in a pane: the owner's switch, never a
+    // client's (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
+    entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
+    entry(
+        "event:TerminalViewEvent.RenameRequested",
+        tools(&["name_pane"]),
+    ),
+    entry(
+        "event:TerminalViewEvent.CloseConfirmed",
+        tools(&["close_pane"]),
+    ),
+    entry(
+        "event:TerminalViewEvent.DetachRequested",
+        tools(&["detach_pane"]),
+    ),
     entry("event:TerminalViewEvent.Resize", NOT_USER),
     entry("click:close-question.close", tools(&["close_pane"])),
     entry("click:close-question.detach", tools(&["detach_pane"])),
@@ -496,7 +562,10 @@ const ALL: &[Trigger] = &[
     entry("click:header.close", tools(&["close_pane"])),
     // A border between panes, and the edges of the sidebar and of the
     // agent panel.
-    entry("pointer:drag-divider", tools(&["resize_split", "set_width"])),
+    entry(
+        "pointer:drag-divider",
+        tools(&["resize_split", "set_width"]),
+    ),
     entry("pointer:drag-pane-header", tools(&["move_pane"])),
     // Bars in the window.
     entry(
@@ -521,7 +590,11 @@ const ALL: &[Trigger] = &[
     shown("sidebar::TakeBack", &["keys.sidebar_keep"], OWN_QUESTION),
     entry("sidebar::ShowChoices", HAND),
     entry("sidebar::RenameFolder", tools(&["rename_folder"])),
-    shown("sidebar::FolderUp", &["keys.sidebar_folder_up"], tools(&["move_folder"])),
+    shown(
+        "sidebar::FolderUp",
+        &["keys.sidebar_folder_up"],
+        tools(&["move_folder"]),
+    ),
     shown(
         "sidebar::FolderDown",
         &["keys.sidebar_folder_down"],
@@ -532,12 +605,18 @@ const ALL: &[Trigger] = &[
         tools(&["create_folder", "move_to_folder"]),
     ),
     entry("click:sidebar-choice.into", tools(&["move_to_folder"])),
-    entry("click:sidebar-choice.out-of-folder", tools(&["move_to_folder"])),
+    entry(
+        "click:sidebar-choice.out-of-folder",
+        tools(&["move_to_folder"]),
+    ),
     entry("click:sidebar-choice.rename", tools(&["rename_folder"])),
     entry("click:sidebar-choice.up", tools(&["move_folder"])),
     entry("click:sidebar-choice.down", tools(&["move_folder"])),
     entry("click:sidebar-choice.remove", tools(&["remove_folder"])),
-    entry("click:sidebar-choice.confirm-remove", tools(&["remove_folder"])),
+    entry(
+        "click:sidebar-choice.confirm-remove",
+        tools(&["remove_folder"]),
+    ),
     entry("event:SidebarEvent.PaneChosen", FOCUS),
     entry("event:SidebarEvent.InboxRequested", tools(&["show_inbox"])),
     entry("event:SidebarEvent.OverviewRequested", OVERVIEWS),
@@ -555,27 +634,65 @@ const ALL: &[Trigger] = &[
         "event:SidebarEvent.SessionEndRequested",
         tools(&["end_host_session"]),
     ),
-    entry("event:SidebarEvent.ConnectRequested", tools(&["connect_profile"])),
+    entry(
+        "event:SidebarEvent.ConnectRequested",
+        tools(&["connect_profile"]),
+    ),
     entry(
         "event:SidebarEvent.FolderCreateRequested",
         tools(&["create_folder", "move_to_folder"]),
     ),
-    entry("event:SidebarEvent.FolderRenameRequested", tools(&["rename_folder"])),
-    entry("event:SidebarEvent.FolderMoveRequested", tools(&["move_folder"])),
-    entry("event:SidebarEvent.FolderRemoveRequested", tools(&["remove_folder"])),
-    entry("event:SidebarEvent.PaneFolderRequested", tools(&["move_to_folder"])),
-    entry("event:SidebarEvent.FolderPlaceRequested", tools(&["move_folder"])),
+    entry(
+        "event:SidebarEvent.FolderRenameRequested",
+        tools(&["rename_folder"]),
+    ),
+    entry(
+        "event:SidebarEvent.FolderMoveRequested",
+        tools(&["move_folder"]),
+    ),
+    entry(
+        "event:SidebarEvent.FolderRemoveRequested",
+        tools(&["remove_folder"]),
+    ),
+    entry(
+        "event:SidebarEvent.PaneFolderRequested",
+        tools(&["move_to_folder"]),
+    ),
+    entry(
+        "event:SidebarEvent.FolderPlaceRequested",
+        tools(&["move_folder"]),
+    ),
     // The agent panel and the answers in it.
-    shown("agent_panel::Close", &["keys.agent_panel_close"], tools(&["hide_agent_panel"])),
+    shown(
+        "agent_panel::Close",
+        &["keys.agent_panel_close"],
+        tools(&["hide_agent_panel"]),
+    ),
     shown("agent_panel::FocusNext", &["keys.agent_panel_next"], HAND),
-    shown("agent_panel::FocusPrevious", &["keys.agent_panel_previous"], HAND),
+    shown(
+        "agent_panel::FocusPrevious",
+        &["keys.agent_panel_previous"],
+        HAND,
+    ),
     shown("agent_panel::Press", &["keys.agent_panel_choose"], HAND),
-    shown("agent_panel::ToNewest", &["keys.agent_panel_newest"], AGENT_WORDS),
+    shown(
+        "agent_panel::ToNewest",
+        &["keys.agent_panel_newest"],
+        AGENT_WORDS,
+    ),
     entry("agent_panel::ToOldest", AGENT_WORDS),
     entry("agent_panel::ScrollUp", AGENT_WORDS),
     entry("agent_panel::ScrollDown", AGENT_WORDS),
-    shown("agent_panel::PageUp", &["keys.agent_panel_page_up"], AGENT_WORDS),
-    shown("agent_panel::PageDown", &["keys.agent_panel_page_down"], AGENT_WORDS),
+    shown(
+        "agent_panel::PageUp",
+        &["keys.agent_panel_page_up"],
+        AGENT_WORDS,
+    ),
+    shown(
+        "agent_panel::PageDown",
+        &["keys.agent_panel_page_down"],
+        AGENT_WORDS,
+    ),
     shown("agent_panel::CopySelection", &["keys.copy"], CLIPBOARD),
     shown(
         "agent_panel::CopyAnswer",
@@ -607,9 +724,16 @@ const ALL: &[Trigger] = &[
     entry("overview_page::Choose", FOCUS),
     entry("overview_page::SwitchView", OVERVIEWS),
     entry("event:OverviewPageEvent.Closed", LEAVE_PAGE),
+    entry("event:OverviewPageEvent.SimpleCommandsRequested", RIGHTS),
     entry("event:OverviewPageEvent.Chosen", FOCUS),
-    entry("event:OverviewPageEvent.ViewChosen.Terminals", tools(&["show_terminal_overview"])),
-    entry("event:OverviewPageEvent.ViewChosen.Agents", tools(&["show_agent_overview"])),
+    entry(
+        "event:OverviewPageEvent.ViewChosen.Terminals",
+        tools(&["show_terminal_overview"]),
+    ),
+    entry(
+        "event:OverviewPageEvent.ViewChosen.Agents",
+        tools(&["show_agent_overview"]),
+    ),
     // The page Settings.
     entry("settings_page::Close", LEAVE_PAGE),
     entry("settings_page::FocusNext", HAND),
@@ -617,7 +741,10 @@ const ALL: &[Trigger] = &[
     entry("settings_page::Smaller", tools(&["set_text_size"])),
     entry("settings_page::Larger", tools(&["set_text_size"])),
     entry("event:SettingsPageEvent.Closed", LEAVE_PAGE),
-    entry("event:SettingsPageEvent.TextSizeChosen", tools(&["set_text_size"])),
+    entry(
+        "event:SettingsPageEvent.TextSizeChosen",
+        tools(&["set_text_size"]),
+    ),
     // The page SSH.
     entry("ssh_page::Close", LEAVE_PAGE),
     entry("ssh_page::FocusNext", HAND),
@@ -627,18 +754,30 @@ const ALL: &[Trigger] = &[
     entry("ssh_page::Next", HAND),
     entry("click:ssh-page.profile-form", PROFILES),
     entry("event:SshPageEvent.Closed", LEAVE_PAGE),
-    entry("event:SshPageEvent.ConnectRequested", tools(&["connect_profile"])),
+    entry(
+        "event:SshPageEvent.ConnectRequested",
+        tools(&["connect_profile"]),
+    ),
     entry("event:SshPageEvent.SaveRequested", PROFILES),
     entry("event:SshPageEvent.DeleteRequested", PROFILES),
     entry("event:SshPageEvent.ForgetSecretRequested", VAULT),
-    entry("event:SshPageEvent.KeysRequested", Parity::Exception(Reason::SshFiles)),
+    entry(
+        "event:SshPageEvent.KeysRequested",
+        Parity::Exception(Reason::SshFiles),
+    ),
     entry("event:SshPageEvent.ImportRequested", PROFILES),
     entry("event:SshPageEvent.HooksSetUpRequested", HOOKS),
     // "Forward" and "End" at the port forwards of a profile. Typing the
     // ports is the way of the hand (the text fields); which forwards stand
     // a client reads with list_forwards.
-    entry("event:SshPageEvent.ForwardRequested", tools(&["add_forward"])),
-    entry("event:SshPageEvent.EndForwardRequested", tools(&["remove_forward"])),
+    entry(
+        "event:SshPageEvent.ForwardRequested",
+        tools(&["add_forward"]),
+    ),
+    entry(
+        "event:SshPageEvent.EndForwardRequested",
+        tools(&["remove_forward"]),
+    ),
     // The page Vault.
     entry("vault_page::Close", VAULT),
     entry("vault_page::FocusNext", HAND),
@@ -908,6 +1047,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::LinkChosen(_) => on_list!("event:TerminalViewEvent.LinkChosen"),
         TerminalViewEvent::RemoteWanted => on_list!("event:TerminalViewEvent.RemoteWanted"),
         TerminalViewEvent::RenameRequested => on_list!("event:TerminalViewEvent.RenameRequested"),
+        TerminalViewEvent::SimpleCommandsRequested => {
+            on_list!("event:TerminalViewEvent.SimpleCommandsRequested")
+        }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
         TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
@@ -944,6 +1086,9 @@ pub fn inbox_event(event: &InboxEvent) -> &'static str {
 pub fn overview_page_event(event: &OverviewPageEvent) -> &'static str {
     match event {
         OverviewPageEvent::Closed => on_list!("event:OverviewPageEvent.Closed"),
+        OverviewPageEvent::SimpleCommandsRequested(_) => {
+            on_list!("event:OverviewPageEvent.SimpleCommandsRequested")
+        }
         OverviewPageEvent::Chosen(_) => on_list!("event:OverviewPageEvent.Chosen"),
         OverviewPageEvent::ViewChosen(OverviewView::Terminals) => {
             on_list!("event:OverviewPageEvent.ViewChosen.Terminals")

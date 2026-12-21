@@ -751,7 +751,10 @@ fn a_click_on_a_step_keeps_it_as_the_setting_text_size_and_touches_no_file(
     setup.cx.simulate_click(button.center(), Modifiers::none());
     setup.cx.run_until_parked();
 
-    assert_eq!(chosen_on_page(&mut setup), (size(18), TextSizeKept::InEntry));
+    assert_eq!(
+        chosen_on_page(&mut setup),
+        (size(18), TextSizeKept::InEntry)
+    );
     let (kept, refused) = entries.load().unwrap();
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(kept.text_size, size(18));

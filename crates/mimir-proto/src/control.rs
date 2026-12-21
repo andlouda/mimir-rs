@@ -662,11 +662,7 @@ pub enum Tool {
     /// Moves the border on the `side` of a pane by `percent` of the room
     /// of its split, as dragging it does: positive is right or down. Each
     /// pane keeps a least share.
-    ResizeSplit {
-        pane: u64,
-        side: Side,
-        percent: i32,
-    },
+    ResizeSplit { pane: u64, side: Side, percent: i32 },
     /// Makes the sidebar or the agent panel this wide, in pixels, as
     /// dragging its edge does; the window holds it to its limits.
     SetWidth { part: WindowPart, width: u32 },

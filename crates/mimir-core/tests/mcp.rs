@@ -4921,7 +4921,11 @@ fn the_tools_that_arrange_the_window_are_on_level_two_and_tell_nothing_of_a_page
 #[test]
 fn the_tools_for_sessions_say_that_local_is_this_machine() {
     let tools = listed_tools();
-    for name in ["list_host_sessions", "open_host_session", "end_host_session"] {
+    for name in [
+        "list_host_sessions",
+        "open_host_session",
+        "end_host_session",
+    ] {
         let tool = &tools[name];
         let description = tool["description"].as_str().unwrap();
         assert!(
@@ -4936,5 +4940,8 @@ fn the_tools_for_sessions_say_that_local_is_this_machine() {
     // A session there is ended as on a host: asked every time, for good.
     let end = tools["end_host_session"]["description"].as_str().unwrap();
     assert!(end.contains("cannot be taken back"), "{end}");
-    assert_eq!(tools["end_host_session"]["annotations"]["destructiveHint"], true);
+    assert_eq!(
+        tools["end_host_session"]["annotations"]["destructiveHint"],
+        true
+    );
 }

@@ -7,8 +7,8 @@ use std::fmt::Debug;
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
     PaneInfo, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool,
-    ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
-    MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
+    ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE, MAX_PART_WIDTH,
+    MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -2394,7 +2394,10 @@ fn the_tools_that_arrange_the_window_take_their_words_and_nothing_more() {
         );
     }
     assert_eq!(Page::ALL.map(Page::word), ["settings", "ssh", "log"]);
-    assert_eq!(WindowPart::ALL.map(WindowPart::word), ["sidebar", "agent_panel"]);
+    assert_eq!(
+        WindowPart::ALL.map(WindowPart::word),
+        ["sidebar", "agent_panel"]
+    );
     assert_eq!(
         PaneSide::ALL.map(PaneSide::word),
         ["left", "right", "above", "below"]

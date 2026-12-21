@@ -1819,7 +1819,7 @@ fn description(tool: &Tool) -> String {
         }
         Tool::ShowPage { .. } => {
             "Brings out one of Mimir's pages in the place of the panes, for the user to look \
-             at: settings, ssh (the SSH profiles) or log (the audit log). The keyboard stays \
+             at: settings, ssh (the SSH profiles) or log (the audit log); the keyboard stays \
              where it is, and a page the user has open stays until they leave it; this one \
              comes then. It returns nothing of the page"
         }
@@ -2264,10 +2264,9 @@ fn input_schema(tool: &Tool) -> Value {
             }),
             &["url"],
         ),
-        Tool::ListHostSessions { .. } => object_schema(
-            json!({"profile": session_profile_schema()}),
-            &["profile"],
-        ),
+        Tool::ListHostSessions { .. } => {
+            object_schema(json!({"profile": session_profile_schema()}), &["profile"])
+        }
         Tool::OpenHostSession { .. } => object_schema(
             json!({
                 "profile": session_profile_schema(),
@@ -2418,7 +2417,7 @@ fn change_schema() -> Value {
         "description": "What the call changed, as Mimir's window tells it: fixed words and \
             numbers. what is nothing where it was so already.",
         "properties": {
-            "what": {"type": "string", "enum": CHANGE_WORDS},
+            "what": {"type": "string", "enum": &CHANGE_WORDS[..]},
             "pane": pane_schema(),
             "on": {"type": "boolean"},
             "bytes": {"type": "integer", "minimum": 0},

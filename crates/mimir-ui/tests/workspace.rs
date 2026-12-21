@@ -3443,7 +3443,7 @@ fn copy_on_the_page_about_ai_puts_the_command_into_the_clipboard(cx: &mut TestAp
     });
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show the command.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(6000.)));
     setup.cx.run_until_parked();
 
     press(&mut setup, "ai-copy");
@@ -7966,7 +7966,7 @@ fn the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does(cx: &mut 
     };
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show its end.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(4200.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(6000.)));
     setup.cx.run_until_parked();
     assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
     setup.core.take();
@@ -15950,17 +15950,19 @@ fn a_client_shows_and_hides_the_sidebar_as_its_key_does(cx: &mut TestAppContext)
 /// Whether the keyboard is in the page Settings, SSH or Log.
 fn page_has_keyboard(setup: &mut Setup, page: mimir_proto::control::Page) -> bool {
     use mimir_proto::control::Page;
-    let handle = setup.workspace.read_with(setup.cx, |workspace, cx| match page {
-        Page::Settings => workspace
-            .settings_page()
-            .map(|page| gpui::Focusable::focus_handle(page, cx)),
-        Page::Ssh => workspace
-            .ssh_page()
-            .map(|page| gpui::Focusable::focus_handle(page, cx)),
-        Page::Log => workspace
-            .audit_page()
-            .map(|page| gpui::Focusable::focus_handle(page, cx)),
-    });
+    let handle = setup
+        .workspace
+        .read_with(setup.cx, |workspace, cx| match page {
+            Page::Settings => workspace
+                .settings_page()
+                .map(|page| gpui::Focusable::focus_handle(page, cx)),
+            Page::Ssh => workspace
+                .ssh_page()
+                .map(|page| gpui::Focusable::focus_handle(page, cx)),
+            Page::Log => workspace
+                .audit_page()
+                .map(|page| gpui::Focusable::focus_handle(page, cx)),
+        });
     let Some(handle) = handle else {
         return false;
     };
@@ -16435,9 +16437,7 @@ fn a_client_lists_opens_and_ends_the_sessions_of_this_machine(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_session_of_this_machine_whose_pane_was_isolated_is_kept_from_clients(
-    cx: &mut TestAppContext,
-) {
+fn a_session_of_this_machine_whose_pane_was_isolated_is_kept_from_clients(cx: &mut TestAppContext) {
     use mimir_proto::control::THIS_MACHINE;
     let mut setup = open_with_a_local_session(cx);
     // The user isolates pane 1, which shows pane-1, and it goes; its

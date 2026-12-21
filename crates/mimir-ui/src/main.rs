@@ -119,12 +119,21 @@ fn main() -> ExitCode {
         match settings_entries::take_over(file, entries) {
             TakeOver::Nothing | TakeOver::Done { .. } => {}
             TakeOver::Damaged { reason } => notices.push(
-                t!("notice.settings_not_taken_over", file = shown, reason = reason).into_owned(),
+                t!(
+                    "notice.settings_not_taken_over",
+                    file = shown,
+                    reason = reason
+                )
+                .into_owned(),
             ),
             TakeOver::Failed { reason } => {
                 notices.push(
-                    t!("notice.settings_take_over_failed", file = shown, reason = reason)
-                        .into_owned(),
+                    t!(
+                        "notice.settings_take_over_failed",
+                        file = shown,
+                        reason = reason
+                    )
+                    .into_owned(),
                 );
                 kept_settings = None;
             }
@@ -480,7 +489,10 @@ fn main() -> ExitCode {
     place(PlaceKind::PaneNames, kept_in(pane_names::KIND));
     place(PlaceKind::Folders, kept_in(pane_folders::FOLDER_KIND));
     place(PlaceKind::PaneFolders, kept_in(pane_folders::MEMBER_KIND));
-    place(PlaceKind::PaneNumbers, kept_in(mimir_core::pane_numbers::KIND));
+    place(
+        PlaceKind::PaneNumbers,
+        kept_in(mimir_core::pane_numbers::KIND),
+    );
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);

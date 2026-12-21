@@ -125,8 +125,7 @@ impl Workspace {
     fn host_group_told(&self, host: &str) -> bool {
         let (_, hosts) = self.panes_by_folder_and_host();
         hosts.iter().enumerate().any(|(place, (name, panes))| {
-            name == host
-                && (place == 0 || panes.iter().any(|pane| !self.isolated.contains(pane)))
+            name == host && (place == 0 || panes.iter().any(|pane| !self.isolated.contains(pane)))
         })
     }
 

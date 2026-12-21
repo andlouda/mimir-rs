@@ -256,7 +256,8 @@ fn every_exception_has_a_reason_and_names_its_source() {
                     trigger.id
                 );
             }
-            Parity::Missing(wanted) | Parity::Partly {
+            Parity::Missing(wanted)
+            | Parity::Partly {
                 missing: wanted, ..
             } => assert!(
                 !wanted.trim().is_empty(),
@@ -303,12 +304,7 @@ const KNOWN_GAPS: &[&str] = &[];
 fn the_gaps_are_known_and_counted() {
     let gaps: BTreeSet<&str> = triggers::all()
         .iter()
-        .filter(|trigger| {
-            matches!(
-                trigger.parity,
-                Parity::Missing(_) | Parity::Partly { .. }
-            )
-        })
+        .filter(|trigger| matches!(trigger.parity, Parity::Missing(_) | Parity::Partly { .. }))
         .map(|trigger| trigger.id)
         .collect();
     let known: BTreeSet<&str> = KNOWN_GAPS.iter().copied().collect();
@@ -382,13 +378,18 @@ fn arranging_the_window_has_its_tools() {
     ];
     for (event, tool) in sidebar {
         let id = triggers::sidebar_event(&event);
-        assert!(names(id).contains(&tool), "{event:?} ({id}) should name {tool}");
+        assert!(
+            names(id).contains(&tool),
+            "{event:?} ({id}) should name {tool}"
+        );
     }
     // The way to the log from the page AI shows the page, and nothing of
     // the log reaches a client: its own controls stay an exception.
     assert!(names(triggers::ai_page_event(&AiPageEvent::LogRequested)).contains(&"show_page"));
     assert!(matches!(
-        parity(triggers::audit_page_event(&AuditPageEvent::RefreshRequested)),
+        parity(triggers::audit_page_event(
+            &AuditPageEvent::RefreshRequested
+        )),
         Parity::Exception(Reason::AuditLog)
     ));
 }
@@ -401,12 +402,18 @@ fn the_port_forwards_of_the_page_ssh_have_their_tools() {
         remote_host: "localhost".into(),
         remote_port: 3000,
     };
-    assert!(names(triggers::ssh_page_event(&SshPageEvent::ForwardRequested(forward)))
-        .contains(&"add_forward"));
-    assert!(names(triggers::ssh_page_event(&SshPageEvent::EndForwardRequested {
-        profile: "0123456789abcdef0123456789abcdef".into(),
-        local_port: 3000,
-    }))
+    assert!(
+        names(triggers::ssh_page_event(&SshPageEvent::ForwardRequested(
+            forward
+        )))
+        .contains(&"add_forward")
+    );
+    assert!(names(triggers::ssh_page_event(
+        &SshPageEvent::EndForwardRequested {
+            profile: "0123456789abcdef0123456789abcdef".into(),
+            local_port: 3000,
+        }
+    ))
     .contains(&"remove_forward"));
     // Which forwards stand is read like what the window shows.
     assert!(triggers::client_only()
@@ -426,7 +433,10 @@ fn the_buttons_in_the_header_of_a_pane_do_what_the_tools_do() {
     ];
     for (button, tool) in cases {
         let id = triggers::header_button(button);
-        assert!(names(id).contains(&tool), "{button:?} ({id}) should name {tool}");
+        assert!(
+            names(id).contains(&tool),
+            "{button:?} ({id}) should name {tool}"
+        );
     }
 }
 
@@ -458,7 +468,10 @@ fn the_choices_of_the_sidebar_do_what_the_folder_tools_do() {
     ];
     for (choice, tool) in cases {
         let id = triggers::sidebar_choice(&choice);
-        assert!(names(id).contains(&tool), "{choice:?} ({id}) should name {tool}");
+        assert!(
+            names(id).contains(&tool),
+            "{choice:?} ({id}) should name {tool}"
+        );
     }
 }
 
@@ -468,7 +481,10 @@ fn what_the_sidebar_asks_for_is_on_the_list() {
     let cases = [
         (SidebarEvent::PaneChosen(pane), Some("focus_pane")),
         (SidebarEvent::InboxRequested, Some("show_inbox")),
-        (SidebarEvent::OverviewRequested, Some("show_terminal_overview")),
+        (
+            SidebarEvent::OverviewRequested,
+            Some("show_terminal_overview"),
+        ),
         (
             SidebarEvent::ConnectRequested {
                 profile: "p".into(),
@@ -490,7 +506,10 @@ fn what_the_sidebar_asks_for_is_on_the_list() {
     for (event, tool) in cases {
         let id = triggers::sidebar_event(&event);
         match tool {
-            Some(tool) => assert!(names(id).contains(&tool), "{event:?} ({id}) should name {tool}"),
+            Some(tool) => assert!(
+                names(id).contains(&tool),
+                "{event:?} ({id}) should name {tool}"
+            ),
             None => assert!(
                 matches!(parity(id), Parity::Exception(_)),
                 "{event:?} ({id}) should be an exception"
@@ -501,10 +520,12 @@ fn what_the_sidebar_asks_for_is_on_the_list() {
 
 #[test]
 fn the_pages_lead_to_their_tools_or_their_reasons() {
-    assert!(names(triggers::ssh_page_event(&SshPageEvent::ConnectRequested {
-        id: "p".into()
-    }))
-    .contains(&"connect_profile"));
+    assert!(
+        names(triggers::ssh_page_event(&SshPageEvent::ConnectRequested {
+            id: "p".into()
+        }))
+        .contains(&"connect_profile")
+    );
     assert!(matches!(
         parity(triggers::ssh_page_event(&SshPageEvent::ImportRequested)),
         Parity::Exception(Reason::Profiles)
@@ -521,11 +542,16 @@ fn the_pages_lead_to_their_tools_or_their_reasons() {
         &OverviewPageEvent::ViewChosen(OverviewView::Agents)
     ))
     .contains(&"show_agent_overview"));
-    assert!(names(triggers::overview_page_event(&OverviewPageEvent::Chosen(PaneId(2))))
-        .contains(&"focus_pane"));
+    assert!(
+        names(triggers::overview_page_event(&OverviewPageEvent::Chosen(
+            PaneId(2)
+        )))
+        .contains(&"focus_pane")
+    );
     assert!(names(triggers::inbox_event(&InboxEvent::Chosen(PaneId(2)))).contains(&"focus_pane"));
-    assert!(names(triggers::agent_panel_event(&AgentPanelEvent::Closed))
-        .contains(&"hide_agent_panel"));
+    assert!(
+        names(triggers::agent_panel_event(&AgentPanelEvent::Closed)).contains(&"hide_agent_panel")
+    );
     assert!(
         names(triggers::agent_panel_event(&AgentPanelEvent::LinkChosen(
             "https://example.org".into()
@@ -537,7 +563,9 @@ fn the_pages_lead_to_their_tools_or_their_reasons() {
     )))
     .contains(&"open_link"));
     assert!(matches!(
-        parity(triggers::audit_page_event(&AuditPageEvent::RefreshRequested)),
+        parity(triggers::audit_page_event(
+            &AuditPageEvent::RefreshRequested
+        )),
         Parity::Exception(Reason::AuditLog)
     ));
     assert!(matches!(
@@ -569,10 +597,12 @@ fn nothing_at_the_vault_reaches_a_tool() {
     // (docs/SPEC.md, "Ausnahmen von der Werkzeugregel").
     for jump in [false, true] {
         assert!(matches!(
-            parity(triggers::ssh_page_event(&SshPageEvent::ForgetSecretRequested {
-                id: "p".into(),
-                jump
-            })),
+            parity(triggers::ssh_page_event(
+                &SshPageEvent::ForgetSecretRequested {
+                    id: "p".into(),
+                    jump
+                }
+            )),
             Parity::Exception(Reason::Vault)
         ));
     }
@@ -584,9 +614,15 @@ fn a_client_reads_the_record_of_a_pane_and_does_nothing_else_with_it() {
     // client may see; no tool switches the record or its level, deletes it
     // or reads it for a whole host.
     let id = triggers::agent_panel_event(&AgentPanelEvent::RecordRequested);
-    assert!(names(id).contains(&"read_record"), "{id} should name read_record");
+    assert!(
+        names(id).contains(&"read_record"),
+        "{id} should name read_record"
+    );
     let id = triggers::record_page_event(&RecordPageEvent::RefreshRequested);
-    assert!(names(id).contains(&"read_record"), "{id} should name read_record");
+    assert!(
+        names(id).contains(&"read_record"),
+        "{id} should name read_record"
+    );
     assert!(matches!(
         parity(triggers::record_page_event(&RecordPageEvent::Closed)),
         Parity::Exception(Reason::PageStaysWithUser)
@@ -631,7 +667,10 @@ fn exceptions_in_the_spec() -> Vec<String> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/SPEC.md");
     let spec = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
     let mut lines = spec.lines().skip_while(|line| !line.starts_with(HEAD));
-    assert!(lines.next().is_some(), "docs/SPEC.md has no paragraph {HEAD}");
+    assert!(
+        lines.next().is_some(),
+        "docs/SPEC.md has no paragraph {HEAD}"
+    );
     // The list follows the paragraph after an empty line; it ends at the
     // first line that is no point of it.
     let points: Vec<&str> = lines
@@ -705,9 +744,9 @@ fn nothing_about_hooks_reaches_a_tool() {
         );
     }
     assert!(matches!(
-        parity(triggers::ssh_page_event(&SshPageEvent::HooksSetUpRequested {
-            id: "p".into()
-        })),
+        parity(triggers::ssh_page_event(
+            &SshPageEvent::HooksSetUpRequested { id: "p".into() }
+        )),
         Parity::Exception(Reason::Hooks)
     ));
 }
@@ -734,6 +773,8 @@ fn what_is_typed_into_a_pane_is_what_the_writing_tools_do() {
     }
     let id = triggers::terminal_event(&TerminalViewEvent::LinkChosen("https://example.org".into()));
     assert!(names(id).contains(&"open_link"));
-    assert!(names(triggers::terminal_event(&TerminalViewEvent::DetachRequested))
-        .contains(&"detach_pane"));
+    assert!(names(triggers::terminal_event(
+        &TerminalViewEvent::DetachRequested
+    ))
+    .contains(&"detach_pane"));
 }

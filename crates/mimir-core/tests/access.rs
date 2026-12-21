@@ -2408,7 +2408,7 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // twice, each a line of its own. The port forwards one more (64); the
     // tools for arranging the window two and the sessions of this machine
     // one (21 December 2026).
-    assert!(Gate::guide().lines().count() <= 67);
+    assert!(Gate::guide().lines().count() <= 66);
     assert!(Gate::guide().is_ascii());
 }
 
@@ -5160,7 +5160,10 @@ async fn a_pane_moved_beside_an_isolated_one_is_refused_as_beside_one_that_is_no
 
     // Beside a pane that is there and not isolated it goes through.
     let answer = call(&setup, beside(1, 3)).await;
-    assert!(matches!(answer, ServerMessage::Done { id: ID, .. }), "{answer:?}");
+    assert!(
+        matches!(answer, ServerMessage::Done { id: ID, .. }),
+        "{answer:?}"
+    );
     assert_eq!(setup.window.carried(), [beside(1, 3)]);
 }
 
@@ -5316,7 +5319,10 @@ async fn the_sessions_of_this_machine_take_local_and_are_asked_every_time() {
         assert!(asks_every_time(&tool), "{tool:?}");
         assert_eq!(offer_for(&tool), Offer::Once, "{tool:?}");
         let answer = call(&setup, tool.clone()).await;
-        assert!(!matches!(answer, ServerMessage::Refused { .. }), "{answer:?}");
+        assert!(
+            !matches!(answer, ServerMessage::Refused { .. }),
+            "{answer:?}"
+        );
     }
     assert_eq!(
         setup.window.questions(),
@@ -5342,12 +5348,8 @@ async fn a_session_of_this_machine_is_named_as_mimir_names_them_or_refused_unask
     let setup = setup(ALL);
     for session in [
         // Not of Mimir's making on this machine.
-        "work",
-        "pane-02",
-        "pane-",
-        // A host's name for a session is no session here.
-        SESSION,
-        "",
+        "work", "pane-02", "pane-", // A host's name for a session is no session here.
+        SESSION, "",
     ] {
         for tool in [local_open(session), local_end(session)] {
             let answer = call(&setup, tool.clone()).await;
@@ -5422,7 +5424,10 @@ async fn no_mode_opens_a_session_of_this_machine_without_the_users_yes() {
         name: None,
     };
     let answer = call(&setup, on_a_host.clone()).await;
-    assert!(!matches!(answer, ServerMessage::Refused { .. }), "{answer:?}");
+    assert!(
+        !matches!(answer, ServerMessage::Refused { .. }),
+        "{answer:?}"
+    );
     assert_eq!(setup.window.questions().len(), 1);
 }
 
@@ -5450,6 +5455,9 @@ async fn this_machine_is_no_server_whatever_the_profiles_are() {
     )
     .await;
 
-    assert!(matches!(here, ServerMessage::HostSessions { .. }), "{here:?}");
+    assert!(
+        matches!(here, ServerMessage::HostSessions { .. }),
+        "{here:?}"
+    );
     assert_eq!(refused(&server).0, RefusalCode::Barred);
 }

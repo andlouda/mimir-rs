@@ -287,10 +287,7 @@ fn a_session_that_goes_leaves_a_deletion_mark() {
     if let Some(layout) = &mut fewer.layout {
         layout.tree = Some(Node::Split {
             axis: Axis::Row,
-            children: vec![
-                Node::Pane(LOCAL.to_owned()),
-                Node::Pane(ON_HOST.to_owned()),
-            ],
+            children: vec![Node::Pane(LOCAL.to_owned()), Node::Pane(ON_HOST.to_owned())],
             shares: vec![0.5, 0.5],
         });
         layout.minimized.clear();

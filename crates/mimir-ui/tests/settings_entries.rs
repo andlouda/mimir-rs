@@ -274,10 +274,8 @@ fn of_two_entries_for_one_setting_the_one_changed_last_counts() {
     let clock = Arc::new(AtomicU64::new(1_000));
     let ticking = clock.clone();
     let store = Arc::new(
-        Store::open_with_clock(&places.data, move || {
-            ticking.fetch_add(1, Ordering::SeqCst)
-        })
-        .unwrap(),
+        Store::open_with_clock(&places.data, move || ticking.fetch_add(1, Ordering::SeqCst))
+            .unwrap(),
     );
     for value in ["none", "tmux"] {
         store

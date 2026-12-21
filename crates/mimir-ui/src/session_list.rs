@@ -209,7 +209,11 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
         .collect();
     isolated.sort();
     isolated.dedup();
-    let name = |id: &String| by_id.get(id.as_str()).map(|session| session.session.clone());
+    let name = |id: &String| {
+        by_id
+            .get(id.as_str())
+            .map(|session| session.session.clone())
+    };
     kept.layout = match arrangement {
         Some(arrangement) => Some(Layout {
             version: layout::VERSION,

@@ -47,6 +47,7 @@ use crate::overview_page::{self, OverviewPage, OverviewView};
 use crate::pane_folders::{Folder, PaneFolders};
 use crate::pane_names::{self, PaneNames, SessionKey};
 use crate::record_page::{self, RecordPage};
+use crate::settings_entries::SettingsEntries;
 use crate::settings_page::{
     self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept,
 };
@@ -56,7 +57,6 @@ use crate::sidebar::{
 };
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
-use crate::settings_entries::SettingsEntries;
 use crate::startup::{Persistence, Settings};
 use crate::tags;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
@@ -4903,13 +4903,8 @@ impl Workspace {
             return;
         }
         // The user sees that a client did this.
-        self.note = Some(
-            t!(
-                "notice.ai_opened_local_session",
-                session = session.as_str()
-            )
-            .into_owned(),
-        );
+        self.note =
+            Some(t!("notice.ai_opened_local_session", session = session.as_str()).into_owned());
         self.request_pane(None, Some(session), Some(asked), window, cx);
         self.update_sidebar(cx);
     }
@@ -4949,11 +4944,8 @@ impl Workspace {
                         // user sees that a client ended it.
                         this.forget_name(&key);
                         this.note = Some(
-                            t!(
-                                "notice.ai_ended_local_session",
-                                session = session.as_str()
-                            )
-                            .into_owned(),
+                            t!("notice.ai_ended_local_session", session = session.as_str())
+                                .into_owned(),
                         );
                         Ok(Carried::Changed(Change::SessionEnded {}))
                     }

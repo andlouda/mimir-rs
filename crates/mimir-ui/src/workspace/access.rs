@@ -1111,7 +1111,12 @@ impl Workspace {
         // The pane a tool touches has to be there and must not be
         // isolated: checked here too, with the answer the gate gives.
         // So is the second pane of `move_pane`.
-        for pane in tool.pane().into_iter().chain(tool.second_pane()).map(PaneId) {
+        for pane in tool
+            .pane()
+            .into_iter()
+            .chain(tool.second_pane())
+            .map(PaneId)
+        {
             if !self.panes.contains_key(&pane) || self.isolated.contains(&pane) {
                 let _ = reply.send(Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)));
                 return;

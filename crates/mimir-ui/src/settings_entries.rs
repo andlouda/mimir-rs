@@ -82,9 +82,9 @@ impl SettingsEntries {
             if OF_THE_DEVICE.contains(&key) && entry.device != self.store.device() {
                 continue;
             }
-            let newer = found.get(key).is_none_or(|(id, modified, _)| {
-                (entry.modified, &entry.id) > (*modified, id)
-            });
+            let newer = found
+                .get(key)
+                .is_none_or(|(id, modified, _)| (entry.modified, &entry.id) > (*modified, id));
             if newer {
                 found.insert(key, (entry.id.clone(), entry.modified, value.value.clone()));
             }
