@@ -440,8 +440,9 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             pane: 0,
             what: ReadWhat::Screen,
         },
-        // Beside what a pane shows: which agent runs in it.
+        // Beside what a pane shows: which agent runs in it, and who waits.
         Tool::ReadAgent { pane: 0 },
+        Tool::ReadInbox {},
         Tool::FocusPane { pane: 0 },
         Tool::OpenPane {
             beside: None,
@@ -450,6 +451,9 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::MinimizePane { pane: 0 },
         Tool::RestorePane { pane: 0 },
         Tool::ZoomPane { pane: 0 },
+        Tool::ShowAgentPanel { pane: 0 },
+        Tool::HideAgentPanel {},
+        Tool::ShowInbox {},
         Tool::OpenReference {
             pane: 0,
             kind: ReferenceKind::MergeRequest,
@@ -538,6 +542,10 @@ fn tool_words(name: &str) -> String {
         "list_panes" => t!("ai.tool_list_panes").into_owned(),
         "read_pane" => t!("ai.tool_read_pane").into_owned(),
         "read_agent" => t!("ai.tool_read_agent").into_owned(),
+        "read_inbox" => t!("ai.tool_read_inbox").into_owned(),
+        "show_agent_panel" => t!("ai.tool_show_agent_panel").into_owned(),
+        "hide_agent_panel" => t!("ai.tool_hide_agent_panel").into_owned(),
+        "show_inbox" => t!("ai.tool_show_inbox").into_owned(),
         "focus_pane" => t!("ai.tool_focus_pane").into_owned(),
         "open_pane" => t!("ai.tool_open_pane").into_owned(),
         "minimize_pane" => t!("ai.tool_minimize_pane").into_owned(),

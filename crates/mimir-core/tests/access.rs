@@ -13,7 +13,7 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
     AgentInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, PROTOCOL,
+    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use tokio::sync::{mpsc, oneshot};
@@ -315,6 +315,8 @@ impl Executor for Window {
                 known: true,
                 agent: Some(agent_info()),
             },
+            // The agents of panes 3 and 1 wait, 3 the longer.
+            Tool::ReadInbox {} => Carried::Inbox(vec![waits(3), waits(1)]),
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -358,6 +360,7 @@ fn pane(number: u64) -> PaneInfo {
         active: number == 1,
         minimized: false,
         zoomed: false,
+        name: None,
     }
 }
 
@@ -480,6 +483,15 @@ fn working_in(directory: &str) -> AgentInfo {
     }
 }
 
+/// The agent of this pane waits, as the window tells it.
+fn waits(pane: u64) -> WaitingInfo {
+    WaitingInfo {
+        pane,
+        agent: AgentKind::ClaudeCode,
+        host: "localhost".to_owned(),
+    }
+}
+
 /// What the window answers about the agent of a pane.
 fn told(pane: u64, agent: AgentInfo) -> Carried {
     Carried::Agent {
@@ -534,6 +546,7 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             pane,
             command: "make test && make install".to_owned(),
         },
+        Tool::ShowAgentPanel { pane },
     ]
 }
 
@@ -564,6 +577,9 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::OpenLink {
             url: "https://gitlab.example.org/a".to_owned(),
         },
+        Tool::ReadInbox {},
+        Tool::ShowInbox {},
+        Tool::HideAgentPanel {},
     ];
     tools.extend(tools_on(pane));
     tools
@@ -583,8 +599,9 @@ fn the_calls_of_these_tests_cover_every_tool() {
     on_a_pane.sort_unstable();
     on_a_pane.dedup();
     // The lists, the connection to a host and the sessions there name
-    // none, nor does `open_link`.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 7);
+    // none, nor does `open_link`, nor who waits, the inbox and the side as
+    // a whole.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 10);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -2533,4 +2550,138 @@ fn what_a_tool_gave_about_an_agent_does_not_show_where_it_works_when_it_is_print
     // It still says that it is about the agent of a pane, and of which.
     assert!(printed.contains("Agent"), "{printed}");
     assert!(printed.contains('4'), "{printed}");
+}
+
+// The tools for the inbox and the agent panel.
+
+#[tokio::test]
+async fn who_waits_is_read_on_level_one_and_isolated_panes_are_left_out() {
+    let setup = setup(only(Level::Read));
+
+    let everyone = call(&setup, Tool::ReadInbox {}).await;
+    setup.gate.set_isolated(3, true);
+    let rest = call(&setup, Tool::ReadInbox {}).await;
+
+    // In the order the window gave: the one that has waited longest first.
+    assert_eq!(
+        everyone,
+        ServerMessage::Inbox {
+            id: ID,
+            waiting: vec![waits(3), waits(1)],
+        }
+    );
+    // The gate leaves an isolated pane out, whatever the window said.
+    assert_eq!(
+        rest,
+        ServerMessage::Inbox {
+            id: ID,
+            waiting: vec![waits(1)],
+        }
+    );
+    // A look: nobody is asked, and it is carried out by the window.
+    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+    assert_eq!(
+        setup.window.carried(),
+        [Tool::ReadInbox {}, Tool::ReadInbox {}]
+    );
+    // Each call stands in the log with its level and no pane.
+    let entries = setup.log.entries();
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        assert_eq!(entry.tool, "read_inbox");
+        assert_eq!(entry.level, Some(1));
+        assert_eq!(entry.pane, None);
+    }
+}
+
+#[tokio::test]
+async fn a_pane_isolated_while_the_window_tells_who_waits_is_left_out() {
+    let setup = setup(ALL);
+    let gate = setup.gate.clone();
+    setup.window.meanwhile(move || gate.set_isolated(1, true));
+
+    let answer = call(&setup, Tool::ReadInbox {}).await;
+
+    assert_eq!(
+        answer,
+        ServerMessage::Inbox {
+            id: ID,
+            waiting: vec![waits(3)],
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_who_waits_is_not_passed_on() {
+    let setup = setup(ALL);
+
+    // The window answers the inbox with something else ...
+    setup.window.answers(Ok(Carried::Done));
+    let wrong = call(&setup, Tool::ReadInbox {}).await;
+    assert_eq!(refused(&wrong).0, RefusalCode::Busy);
+
+    // ... or something else with who waits.
+    setup
+        .window
+        .answers(Ok(Carried::Inbox(vec![waits(1), waits(2)])));
+    for tool in [
+        Tool::ShowInbox {},
+        Tool::ShowAgentPanel { pane: 1 },
+        Tool::HideAgentPanel {},
+        Tool::ListProfiles {},
+    ] {
+        let name = tool.name();
+        let answer = call(&setup, tool).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Busy, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_inbox_and_the_agent_panel_are_shown_and_hidden_on_level_two_without_a_question() {
+    let tools = [
+        Tool::ShowInbox {},
+        Tool::ShowAgentPanel { pane: 2 },
+        Tool::HideAgentPanel {},
+    ];
+    for tool in &tools {
+        assert_eq!(tool.level(), Level::Navigate, "{tool:?}");
+    }
+
+    let navigating = setup(only(Level::Navigate));
+    for tool in &tools {
+        let answer = call(&navigating, tool.clone()).await;
+        assert_eq!(answer, ServerMessage::Done { id: ID }, "{tool:?}");
+    }
+    assert_eq!(navigating.window.carried(), tools);
+    assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
+    // The panel for a pane names the pane in the log; the others none.
+    let panes: Vec<Option<u64>> = navigating
+        .log
+        .entries()
+        .iter()
+        .filter(|entry| entry.outcome == AuditOutcome::Done)
+        .map(|entry| entry.pane)
+        .collect();
+    assert_eq!(panes, [None, Some(2), None]);
+
+    // Without level 2 none of them reaches the window.
+    let reading = setup(only(Level::Read));
+    for tool in &tools {
+        let answer = call(&reading, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Level, "{tool:?}");
+    }
+    assert_eq!(reading.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn the_agent_panel_of_an_isolated_pane_is_refused_like_that_of_a_missing_one() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+
+    let isolated = call(&setup, Tool::ShowAgentPanel { pane: 2 }).await;
+    let missing = call(&setup, Tool::ShowAgentPanel { pane: 404 }).await;
+
+    assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+    assert_eq!(isolated, missing);
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
 }

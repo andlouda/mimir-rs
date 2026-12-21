@@ -6,7 +6,7 @@ use std::fmt::Debug;
 
 use mimir_proto::control::{
     AgentInfo, ClientMessage, Level, Levels, NamedKey, PaneInfo, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
+    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde::de::DeserializeOwned;
@@ -53,6 +53,10 @@ fn place(tool: &Tool) -> usize {
         Tool::OpenReference { .. } => 17,
         Tool::OpenLink { .. } => 18,
         Tool::RunCommand { .. } => 19,
+        Tool::ReadInbox {} => 20,
+        Tool::ShowInbox {} => 21,
+        Tool::ShowAgentPanel { .. } => 22,
+        Tool::HideAgentPanel {} => 23,
     }
 }
 
@@ -164,6 +168,13 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             },
             r#"{"type":"run_command","pane":3,"command":"git status"}"#,
         ),
+        (Tool::ReadInbox {}, r#"{"type":"read_inbox"}"#),
+        (Tool::ShowInbox {}, r#"{"type":"show_inbox"}"#),
+        (
+            Tool::ShowAgentPanel { pane: 3 },
+            r#"{"type":"show_agent_panel","pane":3}"#,
+        ),
+        (Tool::HideAgentPanel {}, r#"{"type":"hide_agent_panel"}"#),
     ]
 }
 
@@ -387,6 +398,12 @@ fn the_level_of_every_tool() {
             },
             Level::Run,
         ),
+        // Who waits is read like the list of panes; showing or hiding the
+        // inbox and the agent panel arranges the window.
+        (Tool::ReadInbox {}, Level::Read),
+        (Tool::ShowInbox {}, Level::Navigate),
+        (Tool::ShowAgentPanel { pane: 1 }, Level::Navigate),
+        (Tool::HideAgentPanel {}, Level::Navigate),
     ];
 
     // No variant is missing from the table.
@@ -429,7 +446,11 @@ fn the_pane_a_tool_touches() {
             | Tool::ListHostSessions { .. }
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
-            | Tool::OpenLink { .. } => {
+            | Tool::OpenLink { .. }
+            // Who waits, the inbox and the side as a whole name no pane.
+            | Tool::ReadInbox {}
+            | Tool::ShowInbox {}
+            | Tool::HideAgentPanel {} => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -569,6 +590,7 @@ fn what_mimir_answers() {
                     active: true,
                     minimized: false,
                     zoomed: false,
+                    name: None,
                 },
                 PaneInfo {
                     pane: 4,
@@ -577,6 +599,7 @@ fn what_mimir_answers() {
                     active: false,
                     minimized: true,
                     zoomed: true,
+                    name: None,
                 },
             ],
             isolated: 2,
@@ -682,6 +705,7 @@ fn a_pane_as_a_client_is_told_about_it() {
             active: false,
             minimized: false,
             zoomed: true,
+            name: None,
         },
         concat!(
             r#"{"pane":12,"title":"claude — mimir-rs","host":"build.example","#,
@@ -1188,4 +1212,115 @@ fn a_link_is_named_by_its_address_and_by_nothing_else() {
     refused::<Tool>(r#"{"type":"open_link","url":null}"#);
     refused::<Tool>(r#"{"type":"open_link","url":"https://example.org/","pane":3}"#);
     refused::<Tool>(r#"{"type":"open_link","url":"https://example.org/","confirmed":true}"#);
+}
+
+#[test]
+fn a_pane_the_user_named_carries_its_name_beside_the_title() {
+    pinned(
+        &PaneInfo {
+            pane: 2,
+            title: "vim notes.txt".into(),
+            host: "pi".into(),
+            active: true,
+            minimized: false,
+            zoomed: false,
+            name: Some("build".into()),
+        },
+        concat!(
+            r#"{"pane":2,"title":"vim notes.txt","host":"pi","#,
+            r#""active":true,"minimized":false,"zoomed":false,"name":"build"}"#
+        ),
+    );
+    // A name is a text and nothing else; null is no name.
+    let read: PaneInfo = serde_json::from_str(concat!(
+        r#"{"pane":2,"title":"t","host":"h","active":true,"minimized":false,"#,
+        r#""zoomed":false,"name":null}"#
+    ))
+    .unwrap();
+    assert_eq!(read.name, None);
+    refused::<PaneInfo>(concat!(
+        r#"{"pane":2,"title":"t","host":"h","active":true,"minimized":false,"#,
+        r#""zoomed":false,"name":7}"#
+    ));
+    refused::<PaneInfo>(concat!(
+        r#"{"pane":2,"title":"t","host":"h","active":true,"minimized":false,"#,
+        r#""zoomed":false,"name":["build"]}"#
+    ));
+}
+
+#[test]
+fn no_tool_sets_the_name_of_a_pane() {
+    for name in Tool::NAMES {
+        assert!(!name.contains("name"), "{name}");
+    }
+    refused::<Tool>(r#"{"type":"name_pane","pane":1,"name":"build"}"#);
+    refused::<Tool>(r#"{"type":"rename_pane","pane":1,"name":"build"}"#);
+    refused::<Tool>(r#"{"type":"focus_pane","pane":1,"name":"build"}"#);
+}
+
+#[test]
+fn who_waits_on_the_wire() {
+    pinned(
+        &ServerMessage::Inbox {
+            id: 7,
+            waiting: vec![
+                WaitingInfo {
+                    pane: 3,
+                    agent: AgentKind::ClaudeCode,
+                    host: "pi".into(),
+                },
+                WaitingInfo {
+                    pane: 1,
+                    agent: AgentKind::OpenCode,
+                    host: "build.example".into(),
+                },
+            ],
+        },
+        concat!(
+            r#"{"type":"inbox","id":7,"waiting":["#,
+            r#"{"pane":3,"agent":"claude_code","host":"pi"},"#,
+            r#"{"pane":1,"agent":"open_code","host":"build.example"}]}"#
+        ),
+    );
+    pinned(
+        &ServerMessage::Inbox {
+            id: 8,
+            waiting: Vec::new(),
+        },
+        r#"{"type":"inbox","id":8,"waiting":[]}"#,
+    );
+    // Nothing of a session has a place in it: no tool, no command, no
+    // directory, no text.
+    for extra in [
+        r#""tool":"Bash""#,
+        r#""command":"rm -rf /""#,
+        r#""directory":"/home/u""#,
+        r#""text":"hello""#,
+    ] {
+        refused::<WaitingInfo>(&format!(
+            r#"{{"pane":3,"agent":"claude_code","host":"pi",{extra}}}"#
+        ));
+    }
+    refused::<WaitingInfo>(r#"{"pane":3,"agent":"codex","host":"pi"}"#);
+    refused::<WaitingInfo>(r#"{"pane":3,"agent":"claude_code"}"#);
+    refused::<ServerMessage>(r#"{"type":"inbox","id":8,"waiting":[],"isolated":1}"#);
+    refused::<ServerMessage>(r#"{"type":"inbox","id":8}"#);
+}
+
+#[test]
+fn the_tools_for_the_inbox_and_the_agent_panel_take_nothing_more() {
+    for wrong in [
+        r#"{"type":"read_inbox","pane":1}"#,
+        r#"{"type":"read_inbox","all":true}"#,
+        r#"{"type":"show_inbox","pane":1}"#,
+        r#"{"type":"show_inbox","focus":true}"#,
+        r#"{"type":"hide_agent_panel","pane":1}"#,
+        r#"{"type":"show_agent_panel"}"#,
+        r#"{"type":"show_agent_panel","pane":"1"}"#,
+        r#"{"type":"show_agent_panel","pane":-1}"#,
+        r#"{"type":"show_agent_panel","pane":1,"focus":false}"#,
+        r#"{"type":"set_text_size","size":16}"#,
+    ] {
+        refused::<Tool>(wrong);
+    }
 }

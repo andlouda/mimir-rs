@@ -14,7 +14,9 @@
 //! file there may have been written by an agent in another pane, an
 //! isolated one included: until a session can be tied to its pane for
 //! certain, what an agent said and does is for the user's own eyes, in
-//! the agent panel.
+//! the agent panel. The one exception is `read_inbox`: that an agent
+//! waits, and no more, for panes whose waiting cannot come from the agent
+//! of an isolated pane (see `Workspace::waiting_for_client`).
 
 use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
 use mimir_proto::control::{
@@ -30,6 +32,7 @@ use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
 
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
+use crate::pane_names;
 use crate::split::Edge;
 use crate::theme;
 
@@ -655,7 +658,8 @@ impl Workspace {
     }
 
     /// The panes in the order of the sidebar, each with what a client may
-    /// know of it. Title and host come from programs and profiles: data.
+    /// know of it. Title and host come from programs and profiles, the name
+    /// from the user: data.
     fn pane_infos(&self) -> Vec<PaneInfo> {
         self.panes_by_host()
             .into_iter()
@@ -667,8 +671,18 @@ impl Workspace {
                 active: self.active == Some(pane),
                 minimized: self.is_minimized(pane),
                 zoomed: self.zoomed == Some(pane),
+                name: self.told_name(pane),
             })
             .collect()
+    }
+
+    /// The name the user gave a pane, as a client is told it: only a name
+    /// as the field for names leaves it. A name that is not one (it can
+    /// only come from a file that was changed) is not told at all.
+    fn told_name(&self, pane: PaneId) -> Option<String> {
+        let name = self.pane_name(pane)?;
+        let sound = pane_names::normalized(name) == Ok(Some(name.to_owned()));
+        sound.then(|| name.to_owned())
     }
 
     fn carry_out(
@@ -765,6 +779,21 @@ impl Workspace {
             }
             Tool::ReadPane { pane, what } => self.read_for(pane, what, reply, window, cx),
             Tool::ReadAgent { pane } => self.agent_for(pane, reply, window, cx),
+            Tool::ReadInbox {} => {
+                let _ = reply.send(Ok(Carried::Inbox(self.waiting_for_client())));
+            }
+            Tool::ShowInbox {} => {
+                self.show_inbox_for_client(window, cx);
+                let _ = reply.send(Ok(Carried::Done));
+            }
+            Tool::ShowAgentPanel { pane } => {
+                self.show_agent_panel_for_client(PaneId(pane), window, cx);
+                let _ = reply.send(Ok(Carried::Done));
+            }
+            Tool::HideAgentPanel {} => {
+                self.hide_agent_panel_for_client(window, cx);
+                let _ = reply.send(Ok(Carried::Done));
+            }
             Tool::OpenLink { url } => {
                 // The gate has judged the address; the window looks at the
                 // rule for links once more before it hands it to the system.

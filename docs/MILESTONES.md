@@ -81,7 +81,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 
 **Fertig, wenn:** Abnahmetests 3 und 6 bestehen und ein wartender Agent auf einem SSH-Host binnen 3 Sekunden in der Inbox erscheint.
 
-**Wirklich offen (geprüft am 20. Dezember 2026 an Code und Tests):** OpenCode-Daten; laufender Tool-Aufruf mit Dauer; Branch oder Worktree je Zeile der Sidebar; MR- und Issue-Verweise im Pane und Panel; Lastanzeige im Pane-Kopf; die 3 Sekunden von Ende zu Ende über einen echten SSH-Host gemessen; Werkzeug "Inbox lesen".
+**Wirklich offen (geprüft am 20. Dezember 2026 an Code und Tests):** OpenCode-Daten; laufender Tool-Aufruf mit Dauer; Branch oder Worktree je Zeile der Sidebar; MR- und Issue-Verweise im Pane und Panel; Lastanzeige im Pane-Kopf; die 3 Sekunden von Ende zu Ende über einen echten SSH-Host gemessen. (Werkzeug "Inbox lesen" gebaut am 21. Dezember 2026: `read_inbox`, `crates/mimir-ui/tests/workspace.rs::a_client_is_told_who_waits_in_the_order_of_the_inbox_and_nothing_more`.)
 
 - [x] Erkennung von Claude Code und OpenCode im Pane, lokal und über SSH (über die Prozesse unter dem ersten Prozess des Panes; `crates/mimir-agents/tests/process.rs`, `crates/mimir-core/tests/agent.rs`, `tests/host.rs`, `tests/ssh.rs`; am gebauten Programm mit einem nachgestellten Claude Code lokal und über SSH gegen den Test-Host angesehen. OpenCode nur in den Tests. Auf einem Host ohne tmux-Sitzung wird nichts erkannt)
 - [x] Sitzungsdateien von Claude Code lesen (lokal und über den Seitenkanal) (`crates/mimir-agents/tests/`, `crates/mimir-core/tests/agent.rs`, `tests/ssh.rs`; am gebauten Programm lokal und über SSH mit erfundenen Sitzungsdateien angesehen. Nicht gegen eine echte Sitzungsdatei geprüft: die des Nutzers fasst der Loop nicht an)

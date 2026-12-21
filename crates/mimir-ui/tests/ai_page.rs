@@ -118,7 +118,8 @@ fn open(
         })
         .detach();
     });
-    cx.simulate_resize(size(px(USUAL), px(3200.)));
+    // Tall enough for the whole page, which grows with its list of tools.
+    cx.simulate_resize(size(px(USUAL), px(4200.)));
     (page, cx, events)
 }
 
@@ -347,17 +348,19 @@ fn each_level_names_the_tools_it_covers() {
         level_tools(level).iter().map(|tool| tool.name).collect()
     };
     // Which agent runs in a pane stands beside what the pane shows: it is
-    // read on the same level.
+    // read on the same level. So is who waits.
     assert_eq!(
         names(Level::Read),
         [
             "list_panes",
             "read_pane",
             "read_agent",
+            "read_inbox",
             "list_profiles",
             "list_host_sessions"
         ]
     );
+    // The agent panel and the inbox are arranged like the panes.
     assert_eq!(
         names(Level::Navigate),
         [
@@ -366,6 +369,9 @@ fn each_level_names_the_tools_it_covers() {
             "minimize_pane",
             "restore_pane",
             "zoom_pane",
+            "show_agent_panel",
+            "hide_agent_panel",
+            "show_inbox",
             "open_reference",
             "open_link"
         ]
@@ -1866,4 +1872,50 @@ fn every_danger_has_its_words_in_both_languages() {
     }
     // The words of a danger are the ones the page uses.
     assert_eq!(Danger::Remove.word(), "rm");
+}
+
+#[test]
+fn the_tools_for_the_inbox_and_the_agent_panel_say_what_they_do_and_what_they_leave() {
+    let words = |name: &str| -> String {
+        Level::ALL
+            .into_iter()
+            .flat_map(level_tools)
+            .find(|tool| tool.name == name)
+            .map(|tool| tool.words)
+            .unwrap_or_else(|| panic!("{name} is not listed"))
+    };
+    // Who waits: what a client learns, and what it does not.
+    let inbox = words("read_inbox");
+    for part in [
+        "who waits",
+        "pane, agent and host",
+        "nothing of what the agent said",
+        "isolated",
+    ] {
+        assert!(inbox.contains(part), "{inbox}");
+    }
+    let german = mimir_ui::text("ai.tool_read_inbox", "de");
+    for part in [
+        "wer auf dich wartet",
+        "Pane, Agent und Host",
+        "nichts davon, was der Agent gesagt",
+        "isolierten",
+    ] {
+        assert!(german.contains(part), "{german}");
+    }
+    // The inbox leaves the keyboard where it is; the panel for a pane takes
+    // it, as focus_pane does.
+    let show = words("show_inbox");
+    assert!(show.contains("keyboard stays"), "{show}");
+    let german = mimir_ui::text("ai.tool_show_inbox", "de");
+    assert!(german.contains("Tastatur bleibt"), "{german}");
+    let panel = words("show_agent_panel");
+    assert!(panel.contains("focus_pane"), "{panel}");
+    let hide = words("hide_agent_panel");
+    assert!(hide.contains("inbox"), "{hide}");
+    // The list of panes says that it names what the user called a pane.
+    let list = words("list_panes");
+    assert!(list.contains("the name you gave a pane"), "{list}");
+    let german = mimir_ui::text("ai.tool_list_panes", "de");
+    assert!(german.contains("Namen"), "{german}");
 }

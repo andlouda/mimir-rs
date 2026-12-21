@@ -790,7 +790,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Opened { id, .. }
         | ServerMessage::Profiles { id, .. }
         | ServerMessage::HostSessions { id, .. }
-        | ServerMessage::Agent { id, .. } => Some(*id),
+        | ServerMessage::Agent { id, .. }
+        | ServerMessage::Inbox { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }
 }

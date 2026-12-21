@@ -73,6 +73,7 @@ impl Executor for Window {
                 active: false,
                 minimized: false,
                 zoomed: false,
+                name: None,
             })
             .collect();
         Box::pin(async move { Ok(panes) })

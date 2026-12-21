@@ -33,6 +33,15 @@
 //! entry shows nothing of its session. What comes back is shown as data
 //! and never printed.
 //!
+//! # For AI clients
+//!
+//! Tools of the control interface show the inbox (`show_inbox`), show the
+//! panel for a pane (`show_agent_panel`) and hide either (`hide_agent_panel`).
+//! None of them takes the keyboard from where the user has it, except that
+//! the panel for a pane gives that pane the keyboard, as `focus_pane` does.
+//! `read_inbox` tells a client who waits, and no more
+//! ([`Workspace::waiting_for_client`]).
+//!
 //! # Desktop notices
 //!
 //! Each answer about the agents of all panes is held against the one
@@ -55,6 +64,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Focusable, Pixels, Point, Window};
+use mimir_proto::control::WaitingInfo;
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentState, AgentTurn, PaneAgent, PaneId, Request, Response,
 };
@@ -650,6 +660,115 @@ impl Workspace {
         }
     }
 
+    /// `Tool::ShowInbox`: brings out the inbox in the place of the panel, as
+    /// the lamp does, but the keyboard stays where it is: a client does not
+    /// take it from the user. Only where the keyboard was in the panel,
+    /// which goes, does it go into the inbox in its place. A page in the
+    /// place of the panes stays (leaving it would move the keyboard, and
+    /// some pages drop what was typed into them): the inbox is there when
+    /// the user leaves the page.
+    pub(super) fn show_inbox_for_client(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_shown && self.inbox_shown {
+            return;
+        }
+        let panel_had_keyboard = self.agent_has_keyboard(window, cx);
+        self.inbox_shown = true;
+        self.update_inbox(cx);
+        self.inbox.update(cx, |inbox, cx| inbox.to_first(cx));
+        if self.agent_shown {
+            self.ask_inbox(cx);
+        } else {
+            self.show_agent_panel(cx);
+        }
+        if panel_had_keyboard {
+            self.inbox.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// `Tool::ShowAgentPanel`: the panel with the agent of this pane. The
+    /// pane becomes the active one and gets the keyboard, as with
+    /// `focus_pane`; a minimised one comes back. Not a toggle: with the
+    /// panel out for the pane already, nothing changes.
+    pub(super) fn show_agent_panel_for_client(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        // The inbox gives way to the agent of this pane.
+        self.inbox_shown = false;
+        if self.is_minimized(pane) {
+            self.restore(pane, window, cx);
+        } else {
+            self.activate(pane, window, cx);
+        }
+        if !self.agent_shown {
+            self.show_agent_panel(cx);
+        }
+        cx.notify();
+    }
+
+    /// `Tool::HideAgentPanel`: puts the panel or the inbox in its place
+    /// away. If it had the keyboard, the active pane gets it back. Nothing
+    /// changes where it is away already.
+    pub(super) fn hide_agent_panel_for_client(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_shown {
+            self.hide_agent_panel(window, cx);
+        }
+    }
+
+    /// `Tool::ReadInbox`: who waits, as a client may be told it, in the
+    /// order of the inbox. Pane, agent and host; nothing of a session.
+    ///
+    /// That an agent waits is read from the newest session file of the
+    /// place its directory has among the sessions, which the agent of an
+    /// isolated pane may have written. So a pane is left out where that
+    /// can be: if its agent's place is that of the agent of an isolated
+    /// pane, or if either directory is not known (the core then looks
+    /// through the sessions of all directories). This is held over all
+    /// hosts, since two profiles may reach the same machine under two
+    /// names. Isolated panes are left out themselves.
+    pub(super) fn waiting_for_client(&self) -> Vec<WaitingInfo> {
+        let isolated_places: Vec<Option<String>> = self
+            .agents
+            .values()
+            .filter(|agent| self.isolated.contains(&agent.pane))
+            .map(|agent| agent.directory.as_deref().map(session_place))
+            .collect();
+        self.waiting_panes()
+            .into_iter()
+            .filter(|pane| !self.isolated.contains(pane))
+            .filter_map(|pane| {
+                let agent = self.agents.get(&pane)?;
+                let place = agent.directory.as_deref().map(session_place);
+                let may_be_isolated = isolated_places.iter().any(|other| match (&place, other) {
+                    (Some(mine), Some(theirs)) => mine == theirs,
+                    _ => true,
+                });
+                if may_be_isolated {
+                    return None;
+                }
+                let host = match self.pane_hosts.get(&pane) {
+                    Some(host) => host.clone(),
+                    None => self.host.clone(),
+                };
+                Some(WaitingInfo {
+                    pane: pane.0,
+                    agent: agent.kind,
+                    host,
+                })
+            })
+            .collect()
+    }
+
     /// The panes of the agents that wait and that the window shows, the
     /// one that has waited longest first.
     fn waiting_panes(&self) -> Vec<PaneId> {
@@ -759,6 +878,25 @@ impl Workspace {
         self.inbox
             .update(cx, |inbox, cx| inbox.set_entries(entries, cx));
     }
+}
+
+/// Where the sessions of an agent that works in this directory are looked
+/// for, as far as two directories can share it: Claude Code names the place
+/// by the path with every character that is no ASCII letter or digit
+/// turned into a dash. This is coarser still (a run of such characters is
+/// one dash, dashes at the ends go, case does not count), so that two
+/// directories that may share a place are never told apart; at worst a
+/// pane too many is left out.
+fn session_place(directory: &str) -> String {
+    let mut place = String::with_capacity(directory.len());
+    for character in directory.chars() {
+        if character.is_ascii_alphanumeric() {
+            place.push(character.to_ascii_lowercase());
+        } else if !place.ends_with('-') {
+            place.push('-');
+        }
+    }
+    place.trim_matches('-').to_owned()
 }
 
 /// The last tool the agent called in a session, and what on: the newest

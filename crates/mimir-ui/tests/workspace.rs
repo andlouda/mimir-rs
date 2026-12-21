@@ -20,7 +20,7 @@ use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::mcp::{serve, Connection};
 use mimir_proto::control::{
     AgentInfo, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode, ServerMessage,
-    Side, Tool, MAX_AGENT_DIRECTORY,
+    Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
@@ -5854,6 +5854,7 @@ fn the_gate_is_told_every_pane_and_what_a_client_may_know_of_it(cx: &mut TestApp
             active: false,
             minimized: false,
             zoomed: false,
+            name: None,
         }
     );
     assert!(panes[1].active, "pane 2 got the keyboard when 3 went");
@@ -9958,4 +9959,323 @@ fn a_pane_on_a_host_named_before_its_session_is_known_keeps_the_name_with_it(
 
     setup.event(Event::PaneClosed { pane: PaneId(3) });
     assert_eq!(kept_name(directory.path(), &key), None);
+}
+
+// Tools of the control interface for the inbox, the agent panel and the
+// names of panes. The gate has decided already; the window carries out.
+
+/// What the sidebar calls this machine: the host of every pane here.
+fn this_machine(setup: &mut Setup) -> String {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).overview().hosts[0]
+            .host
+            .clone()
+    })
+}
+
+/// Claude Code waits in a pane, working in this directory if it is known.
+fn waiting_in(pane: u64, directory: Option<&str>) -> PaneAgent {
+    PaneAgent {
+        pane: PaneId(pane),
+        kind: AgentKind::ClaudeCode,
+        directory: directory.map(str::to_owned),
+        state: AgentState::Waiting,
+    }
+}
+
+/// Claude Code works in a pane, in this directory if it is known.
+fn working_in(pane: u64, directory: Option<&str>) -> PaneAgent {
+    PaneAgent {
+        state: AgentState::Working,
+        ..waiting_in(pane, directory)
+    }
+}
+
+/// The panes a client is told wait, in the order it is told them.
+fn waiting_for_a_client(setup: &mut Setup) -> Vec<u64> {
+    match carry(setup, Tool::ReadInbox {}) {
+        Ok(Carried::Inbox(waiting)) => waiting.into_iter().map(|info| info.pane).collect(),
+        other => panic!("not who waits: {other:?}"),
+    }
+}
+
+fn inbox_shown(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.inbox_shown())
+}
+
+/// Whether the keyboard is in the inbox.
+fn inbox_has_keyboard(setup: &mut Setup) -> bool {
+    let inbox = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.inbox().clone());
+    setup
+        .cx
+        .update(|window, cx| gpui::Focusable::focus_handle(&inbox, cx).contains_focused(window, cx))
+}
+
+fn panel_out_for(setup: &mut Setup, pane: u64) -> bool {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.agent_panel_out_for(PaneId(pane))
+    })
+}
+
+#[gpui::test]
+fn the_gate_is_told_the_name_the_user_gave_a_pane_beside_its_title(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Title {
+        pane: PaneId(2),
+        title: Some("vim notes.txt".into()),
+    });
+
+    name_active_pane(&mut setup, "build");
+    let panes = panes_for_the_gate(&mut setup);
+
+    assert_eq!(panes.len(), 2);
+    assert_eq!(panes[0].pane, 1);
+    // A pane without a name has none.
+    assert_eq!(panes[0].name, None);
+    assert_eq!(panes[1].pane, 2);
+    assert_eq!(panes[1].name.as_deref(), Some("build"));
+    // The title stays what the program set.
+    assert_eq!(panes[1].title, "vim notes.txt");
+    // Telling the gate is nothing for a program.
+    setup.core.take();
+    panes_for_the_gate(&mut setup);
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_client_is_told_who_waits_in_the_order_of_the_inbox_and_nothing_more(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    *setup.core.states.borrow_mut() = vec![waiting_in(3, Some("/home/u/a"))];
+    a_round(&mut setup);
+    *setup.core.states.borrow_mut() = vec![
+        waiting_in(1, Some("/home/u/b")),
+        waiting_in(3, Some("/home/u/a")),
+        pane_agent(2, AgentKind::OpenCode, AgentState::Working),
+    ];
+    a_round(&mut setup);
+    let host = this_machine(&mut setup);
+    setup.core.take();
+
+    let answer = carry(&mut setup, Tool::ReadInbox {});
+
+    // Pane 3 has waited longer than pane 1. The agent that works is not
+    // in it.
+    assert_eq!(
+        answer,
+        Ok(Carried::Inbox(vec![
+            WaitingInfo {
+                pane: 3,
+                agent: AgentKind::ClaudeCode,
+                host: host.clone(),
+            },
+            WaitingInfo {
+                pane: 1,
+                agent: AgentKind::ClaudeCode,
+                host,
+            },
+        ]))
+    );
+    // Reading who waits shows nothing and asks the core nothing.
+    assert!(!inbox_shown(&mut setup));
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_pane_whose_waiting_could_be_that_of_an_isolated_agent_is_not_told(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    // Pane 3 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [3]);
+
+    // The agent of the isolated pane works where Claude Code keeps the
+    // sessions of pane 1 as well: "my.proj" and "my-proj" share a place.
+    *setup.core.states.borrow_mut() = vec![
+        waiting_in(1, Some("/home/u/my.proj")),
+        waiting_in(2, Some("/home/u/other")),
+        working_in(3, Some("/home/u/my-proj")),
+    ];
+    a_round(&mut setup);
+    assert_eq!(waiting_for_a_client(&mut setup), [2]);
+
+    // A directory that is not known could be any: not told while an agent
+    // works in an isolated pane.
+    *setup.core.states.borrow_mut() = vec![
+        waiting_in(1, None),
+        waiting_in(2, Some("/home/u/other")),
+        working_in(3, Some("/home/u/my-proj")),
+    ];
+    a_round(&mut setup);
+    assert_eq!(waiting_for_a_client(&mut setup), [2]);
+
+    // An isolated agent whose directory is not known could share any
+    // place: nobody is told.
+    *setup.core.states.borrow_mut() = vec![
+        waiting_in(1, Some("/home/u/b")),
+        waiting_in(2, Some("/home/u/other")),
+        working_in(3, None),
+    ];
+    a_round(&mut setup);
+    assert_eq!(waiting_for_a_client(&mut setup), Vec::<u64>::new());
+
+    // Without an isolated pane everyone who waits is told, also one whose
+    // directory is not known.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    *setup.core.states.borrow_mut() = vec![
+        waiting_in(1, None),
+        waiting_in(2, Some("/home/u/other")),
+        waiting_in(3, Some("/home/u/other")),
+    ];
+    a_round(&mut setup);
+    assert_eq!(waiting_for_a_client(&mut setup), [1, 2, 3]);
+
+    // An isolated pane that waits is not told itself, nor are the panes
+    // it could have made look as if they waited.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [3]);
+    assert_eq!(waiting_for_a_client(&mut setup), Vec::<u64>::new());
+    // The user still sees everyone in the inbox.
+    let listed = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.inbox().read(cx).entries().len()
+    });
+    assert_eq!(listed, 3);
+}
+
+#[gpui::test]
+fn the_inbox_is_shown_for_a_client_and_the_keyboard_stays_where_it_is(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.states.borrow_mut() = vec![waiting_in(1, Some("/home/u/a"))];
+    a_round(&mut setup);
+
+    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+
+    assert!(inbox_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("inbox").is_some());
+    assert!(!inbox_has_keyboard(&mut setup));
+    // The pane that had the keyboard has it still.
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(2, b"x")));
+
+    // Again: nothing changes.
+    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert!(inbox_shown(&mut setup));
+    assert!(!inbox_has_keyboard(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("y");
+    assert!(setup.core.take().contains(&input(2, b"y")));
+}
+
+#[gpui::test]
+fn the_inbox_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.simulate_keystrokes("ctrl-,");
+    assert!(settings_shown(&mut setup));
+
+    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+
+    // The page stays, with the keyboard; the inbox waits behind it.
+    assert!(settings_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("inbox").is_none());
+    assert!(!inbox_has_keyboard(&mut setup));
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!settings_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("inbox").is_some());
+    assert!(!inbox_has_keyboard(&mut setup));
+}
+
+#[gpui::test]
+fn the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_three(cx);
+    assert_eq!(
+        carry(&mut setup, Tool::MinimizePane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+
+    assert_eq!(
+        carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
+        Ok(Carried::Done)
+    );
+
+    // The pane is back and active, and the panel shows its agent in the
+    // place of the inbox.
+    assert_eq!(minimised(&mut setup), Vec::<u64>::new());
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    assert!(panel_out_for(&mut setup, 1));
+    assert!(!inbox_shown(&mut setup));
+    // A second call leaves the panel out.
+    assert_eq!(
+        carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    assert!(panel_out_for(&mut setup, 1));
+    assert!(panel_shown(&mut setup));
+    // The pane has the keyboard, as with focus_pane.
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+}
+
+#[gpui::test]
+fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    // Nothing is out: nothing changes.
+    assert_eq!(
+        carry(&mut setup, Tool::HideAgentPanel {}),
+        Ok(Carried::Done)
+    );
+    assert!(!panel_shown(&mut setup));
+
+    bring_panel_out(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-right");
+    assert!(panel_has_keyboard(&mut setup));
+
+    assert_eq!(
+        carry(&mut setup, Tool::HideAgentPanel {}),
+        Ok(Carried::Done)
+    );
+
+    assert!(!panel_shown(&mut setup));
+    assert!(!panel_has_keyboard(&mut setup));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+
+    // The inbox in the place of the panel goes the same way.
+    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert!(inbox_shown(&mut setup));
+    assert_eq!(
+        carry(&mut setup, Tool::HideAgentPanel {}),
+        Ok(Carried::Done)
+    );
+    assert!(!inbox_shown(&mut setup));
+    assert!(!panel_shown(&mut setup));
+    assert!(setup.cx.debug_bounds("inbox").is_none());
+}
+
+#[gpui::test]
+fn the_agent_panel_of_an_isolated_pane_is_refused_like_that_of_a_missing_one(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    // Pane 2 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+
+    let isolated = carry(&mut setup, Tool::ShowAgentPanel { pane: 2 });
+    let missing = carry(&mut setup, Tool::ShowAgentPanel { pane: 9 });
+
+    assert!(refused_as_unknown(&isolated), "{isolated:?}");
+    assert_eq!(isolated, missing);
+    assert!(!panel_shown(&mut setup));
 }

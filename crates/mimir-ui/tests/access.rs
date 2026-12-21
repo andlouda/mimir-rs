@@ -10,7 +10,8 @@ use mimir_core::access::{Carried, ClientInfo, Confirmation, Executor, Refusal, R
 use mimir_core::mcp::{Connection, SocketConnection};
 use mimir_proto::control::Level;
 use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
-use mimir_proto::control::{PaneInfo, RefusalCode, Tool};
+use mimir_proto::control::{PaneInfo, RefusalCode, Tool, WaitingInfo};
+use mimir_proto::AgentKind;
 use mimir_ui::access::{
     ai_state, audit_state, claim_socket, mcp_command, with_level, Access, WindowExecutor,
 };
@@ -33,6 +34,7 @@ fn pane(number: u64) -> PaneInfo {
         active: number == 1,
         minimized: false,
         zoomed: false,
+        name: None,
     }
 }
 
@@ -89,6 +91,36 @@ async fn a_tool_is_carried_out_by_the_window_and_its_answer_passed_on() {
     );
     let refused = executor.carry_out(Tool::FocusPane { pane: 9 }).await;
     assert!(matches!(&refused, Err(refusal) if refusal.code == RefusalCode::UnknownPane));
+}
+
+#[tokio::test]
+async fn who_waits_is_told_by_the_window_and_passed_on_as_it_is() {
+    let waiting = vec![
+        WaitingInfo {
+            pane: 2,
+            agent: AgentKind::OpenCode,
+            host: "pi5".into(),
+        },
+        WaitingInfo {
+            pane: 1,
+            agent: AgentKind::ClaudeCode,
+            host: "pi5".into(),
+        },
+    ];
+    let told = waiting.clone();
+    let (executor, mut window) = executor();
+    tokio::spawn(async move {
+        while let Some(ask) = window.recv().await {
+            if let Ask::CarryOut(Tool::ReadInbox {}, reply) = ask {
+                let _ = reply.send(Ok(Carried::Inbox(told.clone())));
+            }
+        }
+    });
+
+    assert_eq!(
+        executor.carry_out(Tool::ReadInbox {}).await,
+        Ok(Carried::Inbox(waiting))
+    );
 }
 
 #[tokio::test]

@@ -21,7 +21,8 @@
 //!    again: the question stood for a while.
 //! 7. The tool is carried out by the `Executor`. An answer that does not
 //!    fit the tool is not passed on, and neither is the content of a pane
-//!    that was isolated while it was read, nor which agent runs in it.
+//!    that was isolated while it was read, nor which agent runs in it, nor
+//!    that its agent waits (`Tool::ReadInbox`).
 //! 8. A second audit entry says what became of the call.
 //!
 //! # Permissions that stay
@@ -107,7 +108,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool,
+    AgentInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool, WaitingInfo,
     MAX_AGENT_DIRECTORY, PROTOCOL,
 };
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
@@ -566,6 +567,11 @@ pub enum Carried {
         known: bool,
         agent: Option<AgentInfo>,
     },
+    /// Who waits for the user, the one that has waited longest first: no
+    /// more than pane, agent and host. The window has left out every pane
+    /// whose waiting could come from the agent of an isolated pane; the
+    /// gate leaves out isolated panes once more.
+    Inbox(Vec<WaitingInfo>),
 }
 
 impl fmt::Debug for Carried {
@@ -607,6 +613,11 @@ impl fmt::Debug for Carried {
                 .field("pane", pane)
                 .field("known", known)
                 .field("found", &agent.is_some())
+                .finish(),
+            // How many wait, not where.
+            Carried::Inbox(waiting) => formatter
+                .debug_struct("Inbox")
+                .field("count", &waiting.len())
                 .finish(),
         }
     }
@@ -1308,6 +1319,7 @@ impl Gate {
             Tool::ListProfiles {} => Expected::Profiles,
             Tool::ListHostSessions { profile } => Expected::HostSessions(profile.clone()),
             Tool::ReadAgent { pane } => Expected::Agent(*pane),
+            Tool::ReadInbox {} => Expected::Inbox,
             Tool::EndHostSession { .. } => Expected::Done,
             Tool::FocusPane { .. }
             | Tool::OpenReference { .. }
@@ -1319,6 +1331,9 @@ impl Gate {
             | Tool::SendEnter { .. }
             | Tool::RunCommand { .. }
             | Tool::SendKey { .. }
+            | Tool::ShowInbox {}
+            | Tool::ShowAgentPanel { .. }
+            | Tool::HideAgentPanel {}
             | Tool::ClosePane { .. } => Expected::Done,
         };
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
@@ -1390,6 +1405,17 @@ impl Gate {
                     known,
                     agent,
                 })
+            }
+            (Expected::Inbox, Carried::Inbox(waiting)) => {
+                // Looked up after the window has answered, as for the list
+                // of panes: a pane the user isolated meanwhile is left out
+                // as well.
+                let isolated = self.isolated();
+                let waiting = waiting
+                    .into_iter()
+                    .filter(|info| !isolated.contains(&info.pane))
+                    .collect();
+                Ok(ServerMessage::Inbox { id, waiting })
             }
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
@@ -1909,6 +1935,8 @@ enum Expected {
     HostSessions(String),
     /// Which agent runs in this pane.
     Agent(u64),
+    /// Who waits.
+    Inbox,
 }
 
 /// A refusal with one of the fixed sentences of this module.

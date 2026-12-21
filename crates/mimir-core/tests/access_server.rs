@@ -14,7 +14,8 @@ use mimir_core::access::{ClientInfo, Reply, Role, Service};
 use mimir_core::access_server::{AccessError, AccessServer, Connected, Limits};
 use mimir_core::mcp::{socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Levels, RefusalCode, ServerMessage, Side, Tool, MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, Levels, RefusalCode, ServerMessage, Side, Tool, WaitingInfo,
+    MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde_json::{json, Value};
@@ -926,6 +927,20 @@ async fn a_line_that_is_no_message_is_refused_and_the_connection_closed() {
             r#"{"type":"call","id":7,"tool":{"type":"send_key","pane":1}}"#,
             Some(7),
         ),
+        // No tool sets the text size or the name of a pane, and who waits
+        // is read without arguments.
+        (
+            r#"{"type":"call","id":8,"tool":{"type":"set_text_size","size":16}}"#,
+            Some(8),
+        ),
+        (
+            r#"{"type":"call","id":10,"tool":{"type":"name_pane","pane":1,"name":"x"}}"#,
+            Some(10),
+        ),
+        (
+            r#"{"type":"call","id":11,"tool":{"type":"read_inbox","pane":1}}"#,
+            Some(11),
+        ),
     ];
 
     for &(line, id) in cases {
@@ -1097,6 +1112,15 @@ async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
                 directory: Some("/home/u/another".into()),
             }),
         },
+        // Who waits, as another call was told.
+        ServerMessage::Inbox {
+            id: 0,
+            waiting: vec![WaitingInfo {
+                pane: 1,
+                agent: AgentKind::ClaudeCode,
+                host: "another".into(),
+            }],
+        },
         welcome(),
     ];
     let mut client = Client::admitted(&setup.path).await;
@@ -1112,7 +1136,7 @@ async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
 
     // The connection goes on.
     assert_eq!(client.ask(&call(10, LIST)).await, done(10));
-    assert_eq!(setup.gate.calls(), [1, 2, 3, 4, 5, 10]);
+    assert_eq!(setup.gate.calls(), [1, 2, 3, 4, 5, 6, 10]);
 }
 
 #[tokio::test]

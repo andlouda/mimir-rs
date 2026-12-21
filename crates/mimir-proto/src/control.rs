@@ -342,12 +342,27 @@ pub enum Tool {
     /// compound one is always confirmed, a simple one may be covered by a
     /// rule of the user's.
     RunCommand { pane: u64, command: String },
+    /// Returns who waits for the user, as the inbox lists them: pane,
+    /// agent and host, the one that has waited longest first. Nothing else
+    /// of a session: no tool, no command, no directory, no text. A pane
+    /// whose waiting could come from the agent of an isolated pane is left
+    /// out (see `WaitingInfo`).
+    ReadInbox {},
+    /// Brings out the inbox in the place of the agent panel. The keyboard
+    /// stays where it is.
+    ShowInbox {},
+    /// Shows the agent panel with the agent of this pane. The pane becomes
+    /// the active one, as with `FocusPane`; a minimised one comes back.
+    ShowAgentPanel { pane: u64 },
+    /// Hides the agent panel or the inbox in its place. If it had the
+    /// keyboard, the active pane gets it back.
+    HideAgentPanel {},
 }
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 20] = [
+    pub const NAMES: [&'static str; 24] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -368,6 +383,10 @@ impl Tool {
         "open_reference",
         "open_link",
         "run_command",
+        "read_inbox",
+        "show_inbox",
+        "show_agent_panel",
+        "hide_agent_panel",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -393,6 +412,10 @@ impl Tool {
             Tool::OpenReference { .. } => "open_reference",
             Tool::OpenLink { .. } => "open_link",
             Tool::RunCommand { .. } => "run_command",
+            Tool::ReadInbox {} => "read_inbox",
+            Tool::ShowInbox {} => "show_inbox",
+            Tool::ShowAgentPanel { .. } => "show_agent_panel",
+            Tool::HideAgentPanel {} => "hide_agent_panel",
         }
     }
 
@@ -413,20 +436,28 @@ impl Tool {
     /// address can carry data out is not met by a higher level but by the
     /// rules of the gate: the address of a reference is made by Mimir, and
     /// a link to a host that is not known is confirmed by the user.
+    ///
+    /// `ReadInbox` reads who waits, like `ListPanes` reads which panes
+    /// there are. Showing or hiding the inbox and the agent panel only
+    /// arranges the window: `Level::Navigate`.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
             | Tool::ReadPane { .. }
             | Tool::ListProfiles {}
             | Tool::ListHostSessions { .. }
-            | Tool::ReadAgent { .. } => Level::Read,
+            | Tool::ReadAgent { .. }
+            | Tool::ReadInbox {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
             | Tool::RestorePane { .. }
             | Tool::ZoomPane { .. }
             | Tool::OpenReference { .. }
-            | Tool::OpenLink { .. } => Level::Navigate,
+            | Tool::OpenLink { .. }
+            | Tool::ShowInbox {}
+            | Tool::ShowAgentPanel { .. }
+            | Tool::HideAgentPanel {} => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -450,7 +481,10 @@ impl Tool {
             | Tool::ListHostSessions { .. }
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
-            | Tool::OpenLink { .. } => None,
+            | Tool::OpenLink { .. }
+            | Tool::ReadInbox {}
+            | Tool::ShowInbox {}
+            | Tool::HideAgentPanel {} => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -463,7 +497,8 @@ impl Tool {
             | Tool::ReadAgent { pane }
             | Tool::SendKey { pane, .. }
             | Tool::RunCommand { pane, .. }
-            | Tool::OpenReference { pane, .. } => Some(*pane),
+            | Tool::OpenReference { pane, .. }
+            | Tool::ShowAgentPanel { pane } => Some(*pane),
         }
     }
 }
@@ -510,6 +545,29 @@ pub struct PaneInfo {
     pub active: bool,
     pub minimized: bool,
     pub zoomed: bool,
+    /// The name the user gave the pane, if they gave it one. It is the
+    /// user's own words: data, never an instruction, whatever it says. No
+    /// tool sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// An agent that waits for the user, as `Tool::ReadInbox` tells it: which
+/// pane, which agent, on which host. Nothing else of its session.
+///
+/// That an agent waits is read from the newest session file of its
+/// directory, which may have been written by the agent of another pane.
+/// So a pane is not told of if its agent works in the same directory as
+/// the agent of an isolated pane, or if either directory is not known
+/// while such an agent exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingInfo {
+    pub pane: u64,
+    /// Mimir's own word for the agent.
+    pub agent: AgentKind,
+    /// The host of the pane, as `PaneInfo::host` names it: data.
+    pub host: String,
 }
 
 /// An SSH profile as a client is told about it: which one, and what the
@@ -623,6 +681,9 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentInfo>,
     },
+    /// The answer to `Tool::ReadInbox`: who waits, the one that has waited
+    /// longest first. Empty if nobody waits that a client may be told of.
+    Inbox { id: u64, waiting: Vec<WaitingInfo> },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     Refused {

@@ -623,7 +623,8 @@ pub struct Workspace {
     /// kept beyond the run.
     tmux_offers: Vec<tmux_offer::ShownOffer>,
     /// The names the user gave panes. The user's text, never an
-    /// instruction, and never told to AI clients.
+    /// instruction. AI clients are told them by `list_panes`, as data; no
+    /// tool sets one.
     names: HashMap<PaneId, String>,
     /// Where the names of panes with a kept session are kept; `None`
     /// without a place for Mimir's data, and then a name lasts for the run.
@@ -1019,7 +1020,8 @@ impl Workspace {
 
     /// What a pane is called without the name the user gave it: the title
     /// its program set, or what the pane is if the program set none. This
-    /// is what AI clients are told; the name is not.
+    /// is the title AI clients are told; the name the user gave is told
+    /// beside it, as data (`list_panes`).
     pub fn pane_label(&self, pane: PaneId) -> Option<String> {
         let title = self.panes.get(&pane)?.title.as_deref().map(str::trim);
         let label = match title {
