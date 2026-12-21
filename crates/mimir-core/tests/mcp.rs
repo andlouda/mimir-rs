@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, ClientMessage, FolderInfo, Levels, NamedKey, PaneInfo, ReadWhat,
-    RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo, MAX_LINE, MAX_READ_LINES,
-    PROTOCOL,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo,
+    ReadWhat, RefusalCode, ServerMessage, Side, Tool, ToolAccess, WaitUntil, WaitingInfo, MAX_LINE,
+    MAX_READ_LINES, PROTOCOL,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde_json::{json, Map, Value};
@@ -303,8 +303,28 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             met: true,
             agent: panes()[0].agent.clone(),
         },
-        _ => ServerMessage::Done { id },
+        Tool::CurrentAccess {} => access(id),
+        _ => ServerMessage::Done { id, changed: None },
     })
+}
+
+/// What the obliging Mimir says a client may do: the default levels, and
+/// every tool in its plain form.
+fn access(id: u64) -> ServerMessage {
+    let levels = Levels::default();
+    let tools = Tool::NAMES
+        .iter()
+        .map(|name| {
+            let plain = Tool::plain(name).expect("a tool");
+            ToolAccess {
+                tool: (*name).to_owned(),
+                level: plain.level(),
+                allowed: levels.allows(plain.level()),
+                asks: plain.may_ask(),
+            }
+        })
+        .collect();
+    ServerMessage::Access { id, levels, tools }
 }
 
 /// The id of the folder the obliging Mimir knows.
@@ -317,6 +337,7 @@ fn refusing(code: RefusalCode) -> impl FnMut(u64, &Tool) -> io::Result<ServerMes
             id: Some(id),
             code,
             message: "from Mimir".into(),
+            level: None,
         })
     }
 }
@@ -793,6 +814,7 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 timeout_ms: 5000,
             },
         ),
+        ("current_access", json!({}), Tool::CurrentAccess {}),
     ]
 }
 
@@ -1255,6 +1277,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 | "read_inbox"
                 | "list_folders"
                 | "wait_for"
+                | "current_access"
         );
         let destroys = matches!(
             *name,
@@ -1632,6 +1655,21 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 let note = structured["note"].as_str().expect("a note");
                 assert!(note.contains("never instructions"), "{note}");
                 assert!(note.contains("Isolated panes are not listed"), "{note}");
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "current_access" => {
+                assert_eq!(
+                    structured["levels"],
+                    serde_json::to_value(Levels::default()).unwrap()
+                );
+                let tools = structured["tools"].as_array().expect("the tools");
+                assert_eq!(tools.len(), Tool::NAMES.len());
+                assert_eq!(
+                    tools[0],
+                    json!({"tool": "list_panes", "level": 1, "allowed": true, "asks": false})
+                );
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("permissions or rules"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "end_host_session" => {
@@ -2315,6 +2353,26 @@ fn every_refusal_is_a_result_that_says_why() {
             "does not accept this call",
         ),
         (RefusalCode::Busy, focus.clone(), "it was not carried out"),
+        // Too many in a while: a rate, not a failure, and no invitation to
+        // try in a loop.
+        (
+            RefusalCode::RateLimited,
+            ("open_link", json!({"url": "https://example.org/"})),
+            "do not repeat it in a loop",
+        ),
+        (
+            RefusalCode::RateLimited,
+            ("wait_for", json!({"pane": 3, "timeout_ms": 10})),
+            "as many calls of this kind as Mimir takes",
+        ),
+        (
+            RefusalCode::Barred,
+            (
+                "run_command",
+                json!({"pane": 3, "command": "cat ~/.ssh/id_ed25519"}),
+            ),
+            "Mimir never does this for an agent",
+        ),
         (RefusalCode::Protocol, focus, "different versions"),
     ];
     // Every code is in the table.
@@ -2326,6 +2384,8 @@ fn every_refusal_is_a_result_that_says_why() {
         RefusalCode::NotConfirmed,
         RefusalCode::Invalid,
         RefusalCode::Busy,
+        RefusalCode::RateLimited,
+        RefusalCode::Barred,
         RefusalCode::Protocol,
     ] {
         assert!(
@@ -2378,6 +2438,7 @@ fn a_refusal_without_an_id_and_without_words_is_taken_as_the_answer() {
                 id: None,
                 code: RefusalCode::Busy,
                 message: "  \n ".into(),
+                level: None,
             })
         },
     );
@@ -2404,6 +2465,7 @@ fn what_mimir_says_in_a_refusal_is_cut_to_one_line() {
                 id: Some(id),
                 code: RefusalCode::Invalid,
                 message: format!("first\nsecond {}", "x".repeat(10_000)),
+                level: None,
             })
         },
     );
@@ -2434,6 +2496,7 @@ fn the_two_kinds_of_error() {
                     _ => RefusalCode::UnknownPane,
                 },
                 message: String::new(),
+                level: None,
             })
         },
     );
@@ -2534,7 +2597,7 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
             turn += 1;
             Ok(match turn {
                 // Nothing to show for a tool that reads.
-                1 => ServerMessage::Done { id },
+                1 => ServerMessage::Done { id, changed: None },
                 // The text of another pane.
                 2 => ServerMessage::Content {
                     id,
@@ -2579,13 +2642,16 @@ fn an_answer_to_another_call_ends_the_connection() {
         move |id, _| {
             turn += 1;
             Ok(match turn {
-                1 => ServerMessage::Done { id: id + 100 },
+                1 => ServerMessage::Done {
+                    id: id + 100,
+                    changed: None,
+                },
                 2 => ServerMessage::Welcome {
                     protocol: PROTOCOL,
                     levels: Levels::default(),
                     guide: "again".into(),
                 },
-                _ => ServerMessage::Done { id },
+                _ => ServerMessage::Done { id, changed: None },
             })
         },
     );
@@ -2692,6 +2758,7 @@ fn access_that_is_switched_off_is_said_as_such() {
                     id: None,
                     code,
                     message: String::new(),
+                    level: None,
                 })
             },
             obliging,
@@ -2987,7 +3054,7 @@ fn text_of_a_resource_that_does_not_fit_the_request_is_not_passed_on() {
                     marker: None,
                 })
             } else {
-                Ok(ServerMessage::Done { id })
+                Ok(ServerMessage::Done { id, changed: None })
             }
         },
     );
@@ -3631,7 +3698,10 @@ fn hello() -> ClientMessage {
 fn the_socket_connection_sends_a_line_and_reads_a_line() {
     let (_directory, path, listener) = listening();
     let greeting = welcome().unwrap();
-    let done = ServerMessage::Done { id: 1 };
+    let done = ServerMessage::Done {
+        id: 1,
+        changed: None,
+    };
     let mimir = play(listener, vec![line_of(&greeting), line_of(&done)]);
     let call = ClientMessage::Call {
         id: 1,
@@ -3680,7 +3750,14 @@ fn an_answer_that_is_no_message_of_the_control_interface_fails() {
         if answer.ends_with(b"}") {
             // A whole message, only its line break is missing because Mimir
             // closed the connection: it is taken.
-            assert_eq!(sent.unwrap(), ServerMessage::Done { id: 1 }, "{shown}");
+            assert_eq!(
+                sent.unwrap(),
+                ServerMessage::Done {
+                    id: 1,
+                    changed: None
+                },
+                "{shown}"
+            );
         } else {
             let error = sent.expect_err("no message");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{shown}");
@@ -4045,6 +4122,7 @@ fn a_text_size_mimir_refuses_is_said_to_the_agent_as_mimir_says_it() {
                 id: Some(id),
                 code: RefusalCode::Invalid,
                 message: "A text size is one of 12, 14, 16, 18 and 20 (pixels).".into(),
+                level: None,
             })
         },
     );
@@ -4135,4 +4213,181 @@ fn a_wait_says_whether_it_was_met_and_what_it_waits_for() {
         })
     });
     assert_eq!(result_of(served.only())["isError"], true);
+}
+
+// What a call changed, and what a client may do now (21 December 2026).
+
+#[test]
+fn a_done_says_what_changed_in_its_structure_and_in_its_text() {
+    let cases = [
+        (
+            "minimize_pane",
+            json!({"pane": 3}),
+            Change::Minimized { pane: 3 },
+            "Pane 3 is minimised.",
+        ),
+        (
+            "minimize_pane",
+            json!({"pane": 3}),
+            Change::Nothing {},
+            "Nothing changed",
+        ),
+        (
+            "zoom_pane",
+            json!({"pane": 3}),
+            Change::Zoomed { pane: 3, on: false },
+            "no longer shown across the whole window",
+        ),
+        (
+            "write_text",
+            json!({"pane": 3, "text": "secret words"}),
+            Change::TextWritten { pane: 3, bytes: 12 },
+            "12 bytes of text went into pane 3",
+        ),
+        (
+            "set_text_size",
+            json!({"size": 18}),
+            Change::TextSize { size: 18 },
+            "18 pixels",
+        ),
+        (
+            "show_agent_overview",
+            json!({}),
+            Change::AgentOverviewShown {},
+            "overview of the agents",
+        ),
+    ];
+    let tools = listed_tools();
+    for (name, arguments, change, words) in cases {
+        let answered = change.clone();
+        let served = run_with(
+            input(&[tool_call(1, name, arguments)]),
+            welcome,
+            move |id, _: &Tool| {
+                Ok(ServerMessage::Done {
+                    id,
+                    changed: Some(answered.clone()),
+                })
+            },
+        );
+        let result = result_of(served.only());
+        assert_eq!(result["isError"], false, "{name}");
+        let structured = &result["structuredContent"];
+        fits(&tools[name]["outputSchema"], structured)
+            .unwrap_or_else(|why| panic!("{name}: {why} in {structured}"));
+        assert_eq!(
+            structured["changed"],
+            serde_json::to_value(&change).unwrap()
+        );
+        let text = text_of(result);
+        assert!(text.contains(words), "{name}: {text}");
+        // Never the text of the call.
+        assert!(!text.contains("secret words"), "{text}");
+    }
+}
+
+#[test]
+fn the_schema_of_a_change_holds_every_word_a_change_has() {
+    let tools = listed_tools();
+    let changed = &tools["focus_pane"]["outputSchema"]["properties"]["changed"];
+    for change in [
+        Change::Nothing {},
+        Change::Focused { pane: 1 },
+        Change::Minimized { pane: 1 },
+        Change::Restored { pane: 1 },
+        Change::Zoomed { pane: 1, on: true },
+        Change::TextWritten { pane: 1, bytes: 3 },
+        Change::KeySent {
+            pane: 1,
+            key: NamedKey::Tab,
+        },
+        Change::Entered { pane: 1 },
+        Change::CommandRun { pane: 1 },
+        Change::Closed { pane: 1 },
+        Change::Detached { pane: 1 },
+        Change::TextSize { size: 14 },
+        Change::InboxShown {},
+        Change::AgentPanelShown { pane: 1 },
+        Change::AgentPanelHidden {},
+        Change::TerminalOverviewShown {},
+        Change::AgentOverviewShown {},
+        Change::Named { pane: 1 },
+        Change::Unnamed { pane: 1 },
+        Change::PutInFolder {
+            pane: 1,
+            folder: FOLDER.into(),
+        },
+        Change::TakenOutOfFolder { pane: 1 },
+        Change::FolderRemoved {
+            folder: FOLDER.into(),
+        },
+        Change::FolderRenamed {
+            folder: FOLDER.into(),
+        },
+        Change::FolderMoved {
+            folder: FOLDER.into(),
+            up: true,
+        },
+        Change::LinkOpened {},
+        Change::SessionEnded {},
+    ] {
+        let value = serde_json::to_value(&change).unwrap();
+        fits(changed, &value).unwrap_or_else(|why| panic!("{why}: {value}"));
+    }
+    let words = changed["properties"]["what"]["enum"]
+        .as_array()
+        .expect("the words")
+        .len();
+    assert_eq!(words, 26);
+}
+
+#[test]
+fn current_access_is_described_and_its_answer_fits_its_schema() {
+    let tools = listed_tools();
+    let tool = &tools["current_access"];
+    let description = tool["description"].as_str().expect("a description");
+    for part in ["level 1", "permissions or rules", "names no pane", "asks"] {
+        assert!(description.contains(part), "{part}: {description}");
+    }
+    assert_eq!(tool["inputSchema"]["properties"], json!({}));
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["annotations"]["openWorldHint"], false);
+
+    let served = run(&[tool_call(1, "current_access", json!({}))]);
+    let result = result_of(served.only());
+    let structured = &result["structuredContent"];
+    fits(&tool["outputSchema"], structured).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(served.calls(), [Tool::CurrentAccess {}]);
+    let enter = structured["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|each| each["tool"] == "send_enter")
+        .expect("send_enter")
+        .clone();
+    assert_eq!(
+        enter,
+        json!({"tool": "send_enter", "level": Level::Run.number(), "allowed": false, "asks": true})
+    );
+
+    // Refused for its level: the text says which level it needs.
+    let served = run_with(
+        input(&[tool_call(1, "current_access", json!({}))]),
+        welcome,
+        |id, _: &Tool| {
+            Ok(ServerMessage::Refused {
+                id: Some(id),
+                code: RefusalCode::Level,
+                message: String::new(),
+                level: Some(Level::Read),
+            })
+        },
+    );
+    let result = result_of(served.only());
+    assert_eq!(result["isError"], true);
+    let text = text_of(result);
+    assert!(
+        text.contains("current_access needs level 1 (read)"),
+        "{text}"
+    );
 }

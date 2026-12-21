@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::{px, Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mimir_core::access::{Carried, Refusal};
-use mimir_proto::control::{RefusalCode, Tool, TEXT_SIZES};
+use mimir_proto::control::{Change, RefusalCode, Tool, TEXT_SIZES};
 use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept};
@@ -639,7 +639,7 @@ fn the_tool_sets_the_text_size_as_the_button_does_and_writes_the_settings_file(
 
     let carried = carry(&mut setup, Tool::SetTextSize { size: 18 });
 
-    assert_eq!(carried, Ok(Carried::Done));
+    assert_eq!(carried, Ok(Carried::Changed(Change::TextSize { size: 18 })));
     let workspace_size = setup
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.text_size());
@@ -681,7 +681,7 @@ fn the_tool_does_not_write_a_settings_file_that_was_invalid_at_the_start(cx: &mu
     let carried = carry(&mut setup, Tool::SetTextSize { size: 20 });
 
     // It applies for this run, as the button would, and the file stays.
-    assert_eq!(carried, Ok(Carried::Done));
+    assert_eq!(carried, Ok(Carried::Changed(Change::TextSize { size: 20 })));
     assert_eq!(
         chosen_on_page(&mut setup),
         (size(20), TextSizeKept::FileInvalid)

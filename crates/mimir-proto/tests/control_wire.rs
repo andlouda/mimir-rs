@@ -5,9 +5,9 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo, ReadWhat,
-    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo,
-    MAX_AGENT_DIRECTORY, MAX_LINE, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo,
+    ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, ToolAccess, WaitUntil,
+    WaitingInfo, MAX_AGENT_DIRECTORY, MAX_LINE, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -70,6 +70,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ShowTerminalOverview {} => 33,
         Tool::ShowAgentOverview {} => 34,
         Tool::WaitFor { .. } => 35,
+        Tool::CurrentAccess {} => 36,
     }
 }
 
@@ -256,6 +257,7 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             },
             r#"{"type":"wait_for","pane":3,"until":"waiting","timeout_ms":5000}"#,
         ),
+        (Tool::CurrentAccess {}, r#"{"type":"current_access"}"#),
     ]
 }
 
@@ -612,6 +614,8 @@ fn the_level_of_every_tool() {
             },
             Level::Read,
         ),
+        // What the client itself may do is read like the list of panes.
+        (Tool::CurrentAccess {}, Level::Read),
     ];
 
     // No variant is missing from the table.
@@ -672,7 +676,9 @@ fn the_pane_a_tool_touches() {
             | Tool::MoveFolder { .. }
             // The overview is the whole window's, as the inbox is.
             | Tool::ShowTerminalOverview {}
-            | Tool::ShowAgentOverview {} => {
+            | Tool::ShowAgentOverview {}
+            // What a client may do is its own, not a pane's.
+            | Tool::CurrentAccess {} => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -802,7 +808,13 @@ fn what_mimir_answers() {
             r#""guide":"Read first."}"#
         ),
     );
-    pinned(&ServerMessage::Done { id: 7 }, r#"{"type":"done","id":7}"#);
+    pinned(
+        &ServerMessage::Done {
+            id: 7,
+            changed: None,
+        },
+        r#"{"type":"done","id":7}"#,
+    );
     pinned(
         &ServerMessage::Panes {
             id: 7,
@@ -890,14 +902,26 @@ fn what_mimir_answers() {
             id: Some(7),
             code: RefusalCode::Level,
             message: "level 3 is off".into(),
+            level: Some(Level::Write),
         },
-        r#"{"type":"refused","id":7,"code":"level","message":"level 3 is off"}"#,
+        r#"{"type":"refused","id":7,"code":"level","message":"level 3 is off","level":3}"#,
+    );
+    // A refusal without a level leaves it out, as before.
+    pinned(
+        &ServerMessage::Refused {
+            id: Some(7),
+            code: RefusalCode::Busy,
+            message: "m".into(),
+            level: None,
+        },
+        r#"{"type":"refused","id":7,"code":"busy","message":"m"}"#,
     );
     pinned(
         &ServerMessage::Refused {
             id: None,
             code: RefusalCode::Disabled,
             message: "switched off".into(),
+            level: None,
         },
         r#"{"type":"refused","id":null,"code":"disabled","message":"switched off"}"#,
     );
@@ -912,6 +936,7 @@ fn a_refusal_that_belongs_to_no_call_may_leave_the_id_out() {
             id: None,
             code: RefusalCode::Busy,
             message: "m".into(),
+            level: None,
         }
     );
 }
@@ -927,6 +952,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Busy, r#""busy""#);
     pinned(&RefusalCode::Protocol, r#""protocol""#);
     pinned(&RefusalCode::Barred, r#""barred""#);
+    pinned(&RefusalCode::RateLimited, r#""rate_limited""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);
     pinned(&ReadWhat::Screen, r#""screen""#);
@@ -1812,4 +1838,185 @@ fn the_folders_and_a_new_folder_on_the_wire() {
     );
     refused::<FolderInfo>(r#"{"folder":"a","name":"b","panes":[],"closed":true}"#);
     refused::<FolderInfo>(r#"{"folder":"a","name":"b"}"#);
+}
+
+// What a call changed, and what a client may do now (21 December 2026).
+
+#[test]
+fn a_done_names_what_changed_in_fixed_words_and_an_old_done_still_reads() {
+    // Without a change the line is the one of before.
+    pinned(
+        &ServerMessage::Done {
+            id: 7,
+            changed: None,
+        },
+        r#"{"type":"done","id":7}"#,
+    );
+    pinned(
+        &ServerMessage::Done {
+            id: 7,
+            changed: Some(Change::Zoomed { pane: 2, on: true }),
+        },
+        r#"{"type":"done","id":7,"changed":{"what":"zoomed","pane":2,"on":true}}"#,
+    );
+    pinned(
+        &ServerMessage::Done {
+            id: 8,
+            changed: Some(Change::Nothing {}),
+        },
+        r#"{"type":"done","id":8,"changed":{"what":"nothing"}}"#,
+    );
+    pinned(
+        &Change::TextWritten { pane: 1, bytes: 10 },
+        r#"{"what":"text_written","pane":1,"bytes":10}"#,
+    );
+    pinned(
+        &Change::KeySent {
+            pane: 1,
+            key: NamedKey::PageUp,
+        },
+        r#"{"what":"key_sent","pane":1,"key":"page_up"}"#,
+    );
+    pinned(
+        &Change::PutInFolder {
+            pane: 1,
+            folder: FOLDER.to_owned(),
+        },
+        r#"{"what":"put_in_folder","pane":1,"folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa"}"#,
+    );
+    pinned(
+        &Change::TextSize { size: 18 },
+        r#"{"what":"text_size","size":18}"#,
+    );
+    pinned(&Change::LinkOpened {}, r#"{"what":"link_opened"}"#);
+    // Nothing that is not a field of the change, and no word that is none.
+    refused::<Change>(r#"{"what":"focused","pane":1,"text":"ls"}"#);
+    refused::<Change>(r#"{"what":"wrote","pane":1}"#);
+    refused::<ServerMessage>(r#"{"type":"done","id":7,"changed":{"what":"nothing","name":"x"}}"#);
+}
+
+#[test]
+fn a_change_belongs_only_to_the_call_it_answers() {
+    let focus = Tool::FocusPane { pane: 3 };
+    assert!(Change::Focused { pane: 3 }.belongs_to(&focus));
+    assert!(!Change::Focused { pane: 4 }.belongs_to(&focus));
+    assert!(!Change::Minimized { pane: 3 }.belongs_to(&focus));
+    assert!(Change::Nothing {}.belongs_to(&Tool::MinimizePane { pane: 3 }));
+    // Nothing is no answer to a call that writes, runs or closes.
+    for tool in [
+        write("ls"),
+        Tool::SendEnter { pane: 1 },
+        Tool::ClosePane { pane: 1 },
+        Tool::RunCommand {
+            pane: 1,
+            command: "ls".into(),
+        },
+    ] {
+        assert!(!Change::Nothing {}.belongs_to(&tool), "{tool:?}");
+    }
+    // The bytes are those of the text, the key the one sent.
+    assert!(Change::TextWritten { pane: 1, bytes: 2 }.belongs_to(&write("ls")));
+    assert!(!Change::TextWritten { pane: 1, bytes: 3 }.belongs_to(&write("ls")));
+    let key = Tool::SendKey {
+        pane: 1,
+        key: NamedKey::Up,
+    };
+    assert!(Change::KeySent {
+        pane: 1,
+        key: NamedKey::Up
+    }
+    .belongs_to(&key));
+    assert!(!Change::KeySent {
+        pane: 1,
+        key: NamedKey::Down
+    }
+    .belongs_to(&key));
+    // A name given or taken, the folder that was named.
+    let naming = |name: &str| Tool::NamePane {
+        pane: 2,
+        name: name.to_owned(),
+    };
+    assert!(Change::Named { pane: 2 }.belongs_to(&naming("db")));
+    assert!(!Change::Named { pane: 2 }.belongs_to(&naming("")));
+    assert!(Change::Unnamed { pane: 2 }.belongs_to(&naming("")));
+    let into = Tool::MoveToFolder {
+        pane: 1,
+        folder: Some(FOLDER.to_owned()),
+    };
+    assert!(Change::PutInFolder {
+        pane: 1,
+        folder: FOLDER.to_owned()
+    }
+    .belongs_to(&into));
+    assert!(!Change::PutInFolder {
+        pane: 1,
+        folder: "0".repeat(32)
+    }
+    .belongs_to(&into));
+    assert!(!Change::TakenOutOfFolder { pane: 1 }.belongs_to(&into));
+    assert!(Change::TextSize { size: 18 }.belongs_to(&Tool::SetTextSize { size: 18 }));
+    assert!(!Change::TextSize { size: 20 }.belongs_to(&Tool::SetTextSize { size: 18 }));
+    // A tool that answers otherwise takes no change at all.
+    assert!(!Change::Nothing {}.belongs_to(&Tool::ListPanes {}));
+    assert!(!Change::Nothing {}.belongs_to(&Tool::CurrentAccess {}));
+}
+
+#[test]
+fn the_sentence_of_a_change_is_fixed_words_and_numbers() {
+    assert_eq!(
+        Change::Nothing {}.sentence(),
+        "Nothing changed: it was so already."
+    );
+    assert_eq!(
+        Change::TextWritten { pane: 1, bytes: 10 }.sentence(),
+        "10 bytes of text went into pane 1, without Enter."
+    );
+    assert!(Change::Zoomed { pane: 2, on: false }
+        .sentence()
+        .contains("no longer"));
+}
+
+#[test]
+fn the_answer_of_current_access_has_its_form() {
+    pinned(
+        &ServerMessage::Access {
+            id: 4,
+            levels: Levels::default(),
+            tools: vec![ToolAccess {
+                tool: "list_panes".into(),
+                level: Level::Read,
+                allowed: true,
+                asks: false,
+            }],
+        },
+        r#"{"type":"access","id":4,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[{"tool":"list_panes","level":1,"allowed":true,"asks":false}]}"#,
+    );
+    refused::<Tool>(r#"{"type":"current_access","pane":1}"#);
+    refused::<Tool>(r#"{"type":"current_access","rules":true}"#);
+}
+
+#[test]
+fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
+    for name in Tool::NAMES {
+        let plain = Tool::plain(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(plain.name(), name);
+    }
+    assert_eq!(Tool::plain("no_such_tool"), None);
+    // The plain forms are the lower levels of the two tools that have two.
+    assert_eq!(Tool::plain("write_text").unwrap().level(), Level::Write);
+    assert_eq!(Tool::plain("send_key").unwrap().level(), Level::Write);
+    // Level 4 may ask, and so may a link to a host not known.
+    for (name, asks) in [
+        ("send_enter", true),
+        ("run_command", true),
+        ("name_pane", true),
+        ("connect_profile", true),
+        ("open_link", true),
+        ("open_reference", false),
+        ("write_text", false),
+        ("focus_pane", false),
+        ("current_access", false),
+    ] {
+        assert_eq!(Tool::plain(name).unwrap().may_ask(), asks, "{name}");
+    }
 }

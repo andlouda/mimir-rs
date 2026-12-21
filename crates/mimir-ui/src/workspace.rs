@@ -26,7 +26,7 @@ use gpui::{
     SharedString, Style, Subscription, Task, TextAlign, TextRun, WeakEntity, Window,
 };
 use mimir_core::access::{Carried, Refusal};
-use mimir_proto::control::RefusalCode;
+use mimir_proto::control::{Change, RefusalCode};
 use mimir_proto::{
     AgentStamp, ErrorCode, Event, Exit, GitHead, PaneAgent, PaneId, Request, Response, SecretSlot,
     SecretText, UploadSource, VaultStatus,
@@ -4406,7 +4406,7 @@ impl Workspace {
                             t!("notice.ai_ended_session", session = session, host = label)
                                 .into_owned(),
                         );
-                        Ok(Carried::Done)
+                        Ok(Carried::Changed(Change::SessionEnded {}))
                     }
                 };
                 let _ = asked.send(answer);
@@ -4692,7 +4692,7 @@ impl Workspace {
                             // The user sees that a client did this.
                             this.note = Some(t!("notice.ai_detached", pane = pane.0).into_owned());
                         }
-                        Ok(Carried::Done)
+                        Ok(Carried::Changed(Change::Detached { pane: pane.0 }))
                     }
                 };
                 if let Some(asked) = asked {

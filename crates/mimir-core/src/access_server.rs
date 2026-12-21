@@ -777,6 +777,7 @@ fn refused(id: Option<u64>, code: RefusalCode, message: &str) -> ServerMessage {
         id,
         code,
         message: message.to_owned(),
+        level: None,
     }
 }
 
@@ -784,7 +785,7 @@ fn refused(id: Option<u64>, code: RefusalCode, message: &str) -> ServerMessage {
 fn id_of(message: &ServerMessage) -> Option<u64> {
     match message {
         ServerMessage::Welcome { .. } => None,
-        ServerMessage::Done { id }
+        ServerMessage::Done { id, .. }
         | ServerMessage::Panes { id, .. }
         | ServerMessage::Content { id, .. }
         | ServerMessage::Opened { id, .. }
@@ -794,7 +795,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Inbox { id, .. }
         | ServerMessage::Folders { id, .. }
         | ServerMessage::FolderCreated { id, .. }
-        | ServerMessage::Waited { id, .. } => Some(*id),
+        | ServerMessage::Waited { id, .. }
+        | ServerMessage::Access { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }
 }

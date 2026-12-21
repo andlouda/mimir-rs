@@ -425,6 +425,7 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         "not_confirmed" => t!("ai.refused_not_confirmed").into_owned(),
         "invalid" => t!("ai.refused_invalid").into_owned(),
         "busy" => t!("ai.refused_busy").into_owned(),
+        "rate_limited" => t!("ai.refused_rate_limited").into_owned(),
         "protocol" => t!("ai.refused_protocol").into_owned(),
         "barred" => t!("ai.refused_barred").into_owned(),
         other => {
@@ -457,6 +458,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             until: None,
             timeout_ms: 1,
         },
+        // What a client may do now: its own levels, read like the panes.
+        Tool::CurrentAccess {},
         Tool::FocusPane { pane: 0 },
         Tool::OpenPane {
             beside: None,
@@ -605,6 +608,7 @@ fn tool_words(name: &str) -> String {
         "read_agent" => t!("ai.tool_read_agent").into_owned(),
         "read_inbox" => t!("ai.tool_read_inbox").into_owned(),
         "wait_for" => t!("ai.tool_wait_for").into_owned(),
+        "current_access" => t!("ai.tool_current_access").into_owned(),
         "show_agent_panel" => t!("ai.tool_show_agent_panel").into_owned(),
         "hide_agent_panel" => t!("ai.tool_hide_agent_panel").into_owned(),
         "show_inbox" => t!("ai.tool_show_inbox").into_owned(),

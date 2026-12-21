@@ -269,6 +269,7 @@ fn refusal_words(refusal: RefusalCode) -> &'static str {
         RefusalCode::Busy => "refused: not possible right now",
         RefusalCode::Protocol => "refused: protocol not kept",
         RefusalCode::Barred => "refused: never allowed (SSH files)",
+        RefusalCode::RateLimited => "refused: too many calls of this kind",
     }
 }
 
@@ -357,6 +358,7 @@ fn each_level_names_the_tools_it_covers() {
             "read_agent",
             "read_inbox",
             "wait_for",
+            "current_access",
             "list_folders",
             "list_profiles",
             "list_host_sessions"
@@ -517,6 +519,8 @@ fn every_refusal_has_its_words_and_an_unknown_code_is_shown_as_itself() {
         RefusalCode::Invalid,
         RefusalCode::Busy,
         RefusalCode::Protocol,
+        RefusalCode::Barred,
+        RefusalCode::RateLimited,
     ];
     let mut said = BTreeSet::new();
     for refusal in refusals {
@@ -2032,4 +2036,22 @@ fn the_tool_for_the_text_size_says_what_it_sets_and_where_it_is_kept() {
     ] {
         assert!(german.contains(part), "{german}");
     }
+}
+
+#[test]
+fn the_tool_for_what_a_client_may_do_says_that_it_tells_no_rules() {
+    let words = Level::ALL
+        .into_iter()
+        .flat_map(level_tools)
+        .find(|tool| tool.name == "current_access")
+        .map(|tool| tool.words)
+        .expect("current_access is listed");
+    assert!(words.contains("permissions and rules"), "{words}");
+    let german = mimir_ui::text("ai.tool_current_access", "de");
+    assert!(german.contains("Erlaubnisse und Regeln"), "{german}");
+    // A refusal for the rate has words of its own in both languages.
+    let english = mimir_ui::text("ai.refused_rate_limited", "en");
+    let german = mimir_ui::text("ai.refused_rate_limited", "de");
+    assert!(english.contains("too many"), "{english}");
+    assert!(german.contains("zu viele"), "{german}");
 }

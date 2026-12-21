@@ -8,22 +8,31 @@
 //! # The way of a call
 //!
 //! 1. Access is switched off: refused (`RefusalCode::Disabled`).
-//! 2. The level of the tool is switched off: refused (`RefusalCode::Level`).
+//! 2. The level of the tool is switched off: refused (`RefusalCode::Level`,
+//!    and the answer names the level the call needs).
 //! 3. The pane the tool names is isolated or is not there: refused
-//!    (`RefusalCode::UnknownPane`).
+//!    (`RefusalCode::UnknownPane`), the same answer for both.
 //! 4. The call is wrong in itself: refused (`RefusalCode::Invalid`).
 //! 5. The audit entry `AuditOutcome::Allowed` is written. If it cannot be
 //!    written the call is refused (`RefusalCode::Busy`): no tool without
 //!    its entry.
 //! 6. A call of `Level::Run` is confirmed by the user in Mimir's window,
 //!    within `CONFIRM_PATIENCE`; otherwise refused
-//!    (`RefusalCode::NotConfirmed`). After a yes, steps 1 to 3 are checked
-//!    again: the question stood for a while.
+//!    (`RefusalCode::NotConfirmed`, for a no and for no answer alike: a
+//!    client does not learn whether the user is there). After a yes, steps
+//!    1 to 3 are checked again: the question stood for a while.
 //! 7. The tool is carried out by the `Executor`. An answer that does not
 //!    fit the tool is not passed on, and neither is the content of a pane
 //!    that was isolated while it was read, nor which agent runs in it, nor
-//!    that its agent waits (`Tool::ReadInbox`).
+//!    that its agent waits (`Tool::ReadInbox`). What the window says it
+//!    changed (`Carried::Changed`) is passed on in `ServerMessage::Done`
+//!    only if it belongs to the call (`Change::belongs_to`).
 //! 8. A second audit entry says what became of the call.
+//!
+//! Between steps 4 and 5 a call that opens an address or waits may be
+//! refused for its rate (`RefusalCode::RateLimited`), and a command or text
+//! for what it names (`RefusalCode::Barred`). `RefusalCode::Busy` is left
+//! for what failed: the audit log, the window, a host.
 //!
 //! # Permissions that stay
 //!
@@ -69,7 +78,7 @@
 //! - at most [`MAX_OPENED_PER_MINUTE`] calls a minute for each client
 //!   (and [`MAX_OPENED_ALL_CLIENTS_PER_MINUTE`] for all together, so that
 //!   a client that renames itself gains nothing); the next is refused
-//!   (`RefusalCode::Busy`);
+//!   (`RefusalCode::RateLimited`);
 //! - a reference is made by the gate from the Git remote of the directory
 //!   of the pane, which the executor asks the host for
 //!   ([`Executor::remotes`]); the client names no address. A link has to
@@ -128,8 +137,17 @@
 //! timer of the time limit. A pane that is isolated or closed while it is
 //! waited on ends the wait with the answer for a pane that does not exist.
 //! At most [`MAX_WAITS_PER_CLIENT`] waits for each client and
-//! [`MAX_WAITS_ALL_CLIENTS`] for all together; the place of a wait is
-//! freed when its future is dropped, also when the client goes.
+//! [`MAX_WAITS_ALL_CLIENTS`] for all together (else
+//! `RefusalCode::RateLimited`); the place of a wait is freed when its
+//! future is dropped, also when the client goes.
+//!
+//! # What a client may do now
+//!
+//! `current_access` (level 1) tells the levels switched on now and, for
+//! each tool in its plain form ([`Tool::plain`]), its level, whether it is
+//! allowed now and whether Mimir may ask the user first
+//! ([`Tool::may_ask`]). It names no pane, and neither permissions, rules
+//! nor the developer mode: no tool reads those.
 //!
 //! # What is kept out of logs
 //!
@@ -146,9 +164,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
-    RefusalCode, ServerMessage, Tool, WaitUntil, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES,
-    MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
+    RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo, MAX_AGENT_DIRECTORY,
+    MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentState, PaneAgent};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
@@ -617,8 +635,11 @@ pub struct Refusal {
 /// What carrying out a tool gave.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Carried {
-    /// Done, with nothing to return.
+    /// Done, with nothing to return, and nothing said of what changed.
     Done,
+    /// Done, with nothing to return: this changed, or nothing
+    /// (`Change::Nothing`). Passed on only if it belongs to the call.
+    Changed(Change),
     /// Text of a pane: terminal content. `marker`: where a later read with
     /// `since` starts, if the rows have lasting numbers.
     Content {
@@ -664,6 +685,8 @@ impl fmt::Debug for Carried {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Carried::Done => formatter.write_str("Done"),
+            // Fixed words, numbers and ids: nothing of a pane.
+            Carried::Changed(change) => formatter.debug_tuple("Changed").field(change).finish(),
             Carried::Content {
                 pane,
                 text,
@@ -750,7 +773,12 @@ pub trait Executor: Send + Sync + 'static {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>>;
 
     /// Carries out a tool that passed every check. Never called with
-    /// `Tool::ListPanes` or `Tool::WaitFor`: the gate answers those.
+    /// `Tool::ListPanes`, `Tool::WaitFor` or `Tool::CurrentAccess`: the
+    /// gate answers those.
+    ///
+    /// A tool that has nothing to return is answered with
+    /// `Carried::Changed`, saying what changed or `Change::Nothing` where
+    /// the window found it so already; `Carried::Done` says nothing of it.
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>>;
 
     /// Asks the user in Mimir's own window. `false` also if the window
@@ -1465,6 +1493,7 @@ impl Gate {
                     .wait(client, id, &tool, *pane, until, *timeout_ms)
                     .await;
             }
+            Tool::CurrentAccess {} => return Ok(self.current_access(id)),
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Expected::Opened
@@ -1500,9 +1529,23 @@ impl Gate {
             | Tool::ShowTerminalOverview {}
             | Tool::ShowAgentOverview {} => Expected::Done,
         };
+        // What the window says it changed is held against the call as the
+        // window got it.
+        let asked = matches!(expected, Expected::Done).then(|| tool.clone());
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
         match (expected, carried) {
-            (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id }),
+            (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id, changed: None }),
+            (Expected::Done, Carried::Changed(change))
+                if asked.as_ref().is_some_and(|asked| change.belongs_to(asked)) =>
+            {
+                Ok(ServerMessage::Done {
+                    id,
+                    changed: Some(change),
+                })
+            }
+            // The call was carried out; a change that does not belong to
+            // it is not passed on, and neither is it taken for a refusal.
+            (Expected::Done, Carried::Changed(_)) => Ok(ServerMessage::Done { id, changed: None }),
             (
                 Expected::Content(asked),
                 Carried::Content {
@@ -1763,7 +1806,7 @@ impl Gate {
         if mine >= MAX_OPENED_PER_MINUTE
             || state.opened_all.len() >= MAX_OPENED_ALL_CLIENTS_PER_MINUTE
         {
-            return Err(fixed(RefusalCode::Busy, TOO_MANY_OPENED));
+            return Err(fixed(RefusalCode::RateLimited, TOO_MANY_OPENED));
         }
         state.opened.entry(key).or_default().push_back(now);
         state.opened_all.push_back(now);
@@ -1952,11 +1995,38 @@ impl Gate {
         let mut state = self.state();
         let mine = state.waits.get(&key).copied().unwrap_or(0);
         if mine >= MAX_WAITS_PER_CLIENT || state.waits_all >= MAX_WAITS_ALL_CLIENTS {
-            return Err(fixed(RefusalCode::Busy, TOO_MANY_WAITS));
+            return Err(fixed(RefusalCode::RateLimited, TOO_MANY_WAITS));
         }
         *state.waits.entry(key.clone()).or_default() += 1;
         state.waits_all += 1;
         Ok(WaitPlace { gate: self, key })
+    }
+
+    /// `Tool::CurrentAccess`: the levels as they are now, and each tool in
+    /// its plain form with its level, whether that level is on and whether
+    /// Mimir may ask the user first. Nothing of a pane, a rule, a
+    /// permission or the developer mode.
+    fn current_access(&self, id: u64) -> ServerMessage {
+        let settings = self.settings();
+        let tools = Tool::NAMES
+            .iter()
+            .copied()
+            .filter_map(Tool::plain)
+            .map(|tool| {
+                let level = tool.level();
+                ToolAccess {
+                    tool: tool.name().to_owned(),
+                    level,
+                    allowed: settings.enabled && settings.levels.allows(level),
+                    asks: tool.may_ask(),
+                }
+            })
+            .collect();
+        ServerMessage::Access {
+            id,
+            levels: settings.levels,
+            tools,
+        }
     }
 
     /// `Tool::ListPanes`: the panes without the isolated ones, and how many
@@ -2050,9 +2120,20 @@ impl Service for Gate {
 
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
         Box::pin(async move {
+            // A refusal for the level names the level the call needs; that
+            // is the call's own, and tells nothing of a pane.
+            let needs = tool.level();
             self.decide(client, id, tool)
                 .await
-                .unwrap_or_else(|refusal| refused(Some(id), refusal))
+                .unwrap_or_else(|refusal| {
+                    let level = (refusal.code == RefusalCode::Level).then_some(needs);
+                    ServerMessage::Refused {
+                        id: Some(id),
+                        code: refusal.code,
+                        message: refusal.message,
+                        level,
+                    }
+                })
         })
     }
 }
@@ -2363,6 +2444,7 @@ fn refused(id: Option<u64>, refusal: Refusal) -> ServerMessage {
         id,
         code: refusal.code,
         message: refusal.message,
+        level: None,
     }
 }
 

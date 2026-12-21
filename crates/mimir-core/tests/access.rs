@@ -14,8 +14,8 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat,
-    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo,
+    ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo,
     MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
@@ -466,6 +466,7 @@ fn refused(answer: &ServerMessage) -> (RefusalCode, String) {
             id: Some(ID),
             code,
             message,
+            ..
         } => (*code, message.clone()),
         other => panic!("not a refusal of the call: {other:?}"),
     }
@@ -641,6 +642,8 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             until: None,
             timeout_ms: 1,
         },
+        // What the client may do: no pane, nothing of the window.
+        Tool::CurrentAccess {},
     ];
     tools.extend(tools_on(pane));
     tools
@@ -662,9 +665,10 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // The lists, the connection to a host and the sessions there name
     // none, nor does `open_link`, nor who waits, the inbox and the side as
     // a whole, nor the text size of the window, nor the tools for folders
-    // but the one that puts a pane into one, nor the overview. The wait
-    // names a pane but stands with the others: it reaches no window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 19);
+    // but the one that puts a pane into one, nor the overview, nor what a
+    // client may do. The wait names a pane but stands with the others: it
+    // reaches no window.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 20);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -1031,7 +1035,13 @@ async fn text_with_a_line_break_needs_the_level_for_running() {
     // A tab is text.
     let plain = call(&writing, write(1, "make\ttest")).await;
 
-    assert_eq!(plain, ServerMessage::Done { id: ID });
+    assert_eq!(
+        plain,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(writing.window.carried(), [write(1, "make\ttest")]);
     assert_eq!(writing.window.questions(), Vec::<Confirmation>::new());
 
@@ -1044,7 +1054,13 @@ async fn text_with_a_line_break_needs_the_level_for_running() {
 
     let answer = call(&running, write(1, "make\n")).await;
 
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(running.window.questions(), [question(write(1, "make\n"))]);
     assert_eq!(running.window.carried(), [write(1, "make\n")]);
 }
@@ -1364,7 +1380,13 @@ async fn a_call_that_is_wrong_in_itself_is_refused() {
     // The longest text there may be is carried out.
     assert_eq!(MAX_TEXT, 64 * 1024);
     let longest = call(&setup, write(1, &"x".repeat(MAX_TEXT))).await;
-    assert_eq!(longest, ServerMessage::Done { id: ID });
+    assert_eq!(
+        longest,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
 }
 
 #[tokio::test]
@@ -1401,7 +1423,13 @@ async fn a_call_of_level_four_asks_the_user_before_it_is_carried_out() {
     asked.answer.send(true).expect("the gate still waits");
     let answer = finish(running).await;
 
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(
         setup.window.acted(),
         [
@@ -1455,7 +1483,14 @@ async fn a_key_needs_the_level_of_that_key_and_only_the_keys_that_trigger_ask_th
         // With its own level on, and no other: carried out.
         let alone = setup(only(needs));
         let answer = call(&alone, tool.clone()).await;
-        assert_eq!(answer, ServerMessage::Done { id: ID }, "{key:?}");
+        assert_eq!(
+            answer,
+            ServerMessage::Done {
+                id: ID,
+                changed: None
+            },
+            "{key:?}"
+        );
         assert_eq!(
             alone.window.carried(),
             std::slice::from_ref(&tool),
@@ -1696,7 +1731,13 @@ async fn a_question_that_stands_holds_up_neither_other_calls_nor_the_window() {
         "{listed:?}"
     );
     assert!(setup.gate.is_isolated(3));
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
 }
 
 #[tokio::test]
@@ -1811,8 +1852,20 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
     }));
     setup.gate.call(&agent, 5, write(2, "ls")).await;
 
-    assert_eq!(written, ServerMessage::Done { id: 1 });
-    assert_eq!(entered, ServerMessage::Done { id: 2 });
+    assert_eq!(
+        written,
+        ServerMessage::Done {
+            id: 1,
+            changed: None
+        }
+    );
+    assert_eq!(
+        entered,
+        ServerMessage::Done {
+            id: 2,
+            changed: None
+        }
+    );
     let allowed = AuditOutcome::Allowed;
     let done = AuditOutcome::Done;
     assert_eq!(
@@ -1850,7 +1903,13 @@ async fn what_was_carried_out_is_answered_even_if_its_second_entry_is_lost() {
 
     let answer = call(&setup, Tool::FocusPane { pane: 2 }).await;
 
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(setup.window.carried(), [Tool::FocusPane { pane: 2 }]);
     assert_eq!(setup.log.outcomes(), [AuditOutcome::Allowed]);
 }
@@ -2115,7 +2174,13 @@ async fn a_name_that_was_not_cleaned_reaches_neither_the_log_nor_the_question() 
         .call(&forged, ID, Tool::SendEnter { pane: 1 })
         .await;
 
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     let entries = setup.log.entries();
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.client == "agent"));
@@ -3067,7 +3132,14 @@ async fn the_inbox_and_the_agent_panel_are_shown_and_hidden_on_level_two_without
     let navigating = setup(only(Level::Navigate));
     for tool in &tools {
         let answer = call(&navigating, tool.clone()).await;
-        assert_eq!(answer, ServerMessage::Done { id: ID }, "{tool:?}");
+        assert_eq!(
+            answer,
+            ServerMessage::Done {
+                id: ID,
+                changed: None
+            },
+            "{tool:?}"
+        );
     }
     assert_eq!(navigating.window.carried(), tools);
     assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
@@ -3098,7 +3170,14 @@ async fn the_overview_is_shown_on_level_two_without_a_question_and_logged() {
     for tool in &tools {
         let answer = call(&navigating, tool.clone()).await;
         // Done, and nothing of the page in the answer.
-        assert_eq!(answer, ServerMessage::Done { id: ID }, "{tool:?}");
+        assert_eq!(
+            answer,
+            ServerMessage::Done {
+                id: ID,
+                changed: None
+            },
+            "{tool:?}"
+        );
     }
     assert_eq!(navigating.window.carried(), tools);
     assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
@@ -3156,7 +3235,13 @@ async fn a_pane_is_let_go_with_the_level_for_navigating_and_without_a_question()
 
     let answer = call(&setup, detach.clone()).await;
 
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(setup.window.carried(), [detach]);
     // Nothing ends: the user is not asked.
     assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
@@ -3201,7 +3286,13 @@ async fn the_text_size_is_set_on_level_two_without_a_question_and_the_log_names_
     let navigating = setup(only(Level::Navigate));
     let answer = call(&navigating, tool.clone()).await;
 
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(navigating.window.carried(), std::slice::from_ref(&tool));
     assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
     assert_eq!(
@@ -3225,7 +3316,14 @@ async fn every_text_size_of_the_list_is_taken_and_no_other_number() {
     let setup = setup(ALL);
     for size in TEXT_SIZES {
         let answer = call(&setup, Tool::SetTextSize { size }).await;
-        assert_eq!(answer, ServerMessage::Done { id: ID }, "{size}");
+        assert_eq!(
+            answer,
+            ServerMessage::Done {
+                id: ID,
+                changed: None
+            },
+            "{size}"
+        );
     }
     let taken: Vec<Tool> = TEXT_SIZES
         .iter()
@@ -3422,8 +3520,20 @@ async fn putting_an_isolated_pane_into_a_folder_is_refused_like_a_missing_pane()
     assert_eq!(setup.window.acted(), Vec::<Asked>::new());
 
     // A pane that is there goes in and out, and the log names it.
-    assert_eq!(call(&setup, into(1)).await, ServerMessage::Done { id: ID });
-    assert_eq!(call(&setup, out(1)).await, ServerMessage::Done { id: ID });
+    assert_eq!(
+        call(&setup, into(1)).await,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
+    assert_eq!(
+        call(&setup, out(1)).await,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     assert_eq!(setup.window.carried(), [into(1), out(1)]);
     let last = setup.log.entries().pop().expect("an entry");
     assert_eq!(last.tool, "move_to_folder");
@@ -3450,7 +3560,10 @@ async fn renaming_a_folder_is_asked_every_time_and_the_log_names_no_folder() {
     for _ in 0..2 {
         assert_eq!(
             call(&setup, rename.clone()).await,
-            ServerMessage::Done { id: ID }
+            ServerMessage::Done {
+                id: ID,
+                changed: None
+            }
         );
     }
 
@@ -3773,14 +3886,17 @@ async fn a_client_has_two_waits_at_most_and_a_wait_it_gives_up_frees_its_place()
     waiting_calls(&setup, MAX_WAITS_PER_CLIENT).await;
 
     let third = call(&setup, wait_on(2, Some(WaitUntil::Working), 1_000)).await;
-    assert_eq!(refused(&third).0, RefusalCode::Busy);
+    // Refused for its rate, not as a failure: a later wait may pass.
+    let (code, message) = refused(&third);
+    assert_eq!(code, RefusalCode::RateLimited);
+    assert!(message.contains("Too many waits"), "{message}");
     // The refusal is in the log, after the entry that let it through.
     let outcomes = setup.log.outcomes();
     assert_eq!(
         outcomes[outcomes.len() - 2..],
         [
             AuditOutcome::Allowed,
-            AuditOutcome::Refused(RefusalCode::Busy)
+            AuditOutcome::Refused(RefusalCode::RateLimited)
         ]
     );
 
@@ -3826,11 +3942,332 @@ async fn all_clients_together_have_a_bound_on_waits_too() {
             wait_on(2, Some(WaitUntil::Done), 1_000),
         )
         .await;
-    assert_eq!(refused(&one_more).0, RefusalCode::Busy);
+    assert_eq!(refused(&one_more).0, RefusalCode::RateLimited);
 
     agents_now(&setup, vec![agent_in(2, AgentState::Done)]);
     for wait in running {
         assert_eq!(waited(&finish(wait).await), (true, Some(AgentState::Done)));
     }
     assert_eq!(setup.gate.waits(), 0);
+}
+
+// Which rule refused a call, what a call changed, and what a client may do
+// now (21 December 2026).
+
+/// The level a refusal names, if it names one.
+fn refused_level(answer: &ServerMessage) -> Option<Level> {
+    match answer {
+        ServerMessage::Refused { level, .. } => *level,
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+/// The answer as it goes over the wire.
+fn wire(answer: &ServerMessage) -> String {
+    serde_json::to_string(answer).expect("an answer is written")
+}
+
+#[tokio::test]
+async fn a_call_refused_for_its_level_names_the_level_it_needs() {
+    for tool in every_tool(2) {
+        let needs = tool.level();
+        let without = setup(all_but(needs));
+        let answer = call(&without, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Level, "{tool:?}");
+        assert_eq!(refused_level(&answer), Some(needs), "{tool:?}");
+    }
+    // Text with a line break is a key press: it names level 4.
+    let writing = setup(all_but(Level::Run));
+    let answer = call(&writing, write(1, "make\n")).await;
+    assert_eq!(refused_level(&answer), Some(Level::Run));
+
+    // No other refusal names a level.
+    let disabled = setup(ALL);
+    disabled.gate.set_settings(off(ALL));
+    let answer = call(&disabled, Tool::ListPanes {}).await;
+    assert_eq!(refused(&answer).0, RefusalCode::Disabled);
+    assert_eq!(refused_level(&answer), None);
+    let all = setup(ALL);
+    let answer = call(&all, Tool::FocusPane { pane: 404 }).await;
+    assert_eq!(refused(&answer).0, RefusalCode::UnknownPane);
+    assert_eq!(refused_level(&answer), None);
+    let answer = call(&all, Tool::SetTextSize { size: 13 }).await;
+    assert_eq!(refused(&answer).0, RefusalCode::Invalid);
+    assert_eq!(refused_level(&answer), None);
+}
+
+#[tokio::test]
+async fn an_isolated_pane_and_one_that_is_not_there_get_the_same_bytes() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(3, true);
+
+    for (isolated, missing) in [
+        (Tool::FocusPane { pane: 3 }, Tool::FocusPane { pane: 404 }),
+        (read(3), read(404)),
+        (write(3, TYPED), write(404, TYPED)),
+        (Tool::SendEnter { pane: 3 }, Tool::SendEnter { pane: 404 }),
+        (wait_on(3, None, 1_000), wait_on(404, None, 1_000)),
+        (
+            Tool::MoveToFolder {
+                pane: 3,
+                folder: None,
+            },
+            Tool::MoveToFolder {
+                pane: 404,
+                folder: None,
+            },
+        ),
+    ] {
+        let one = wire(&call(&setup, isolated).await);
+        let other = wire(&call(&setup, missing).await);
+        assert_eq!(one, other);
+        assert!(one.contains(r#""code":"unknown_pane""#), "{one}");
+        assert!(!one.contains("isolated"), "{one}");
+    }
+    // Nobody was asked and nothing was carried out.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn a_no_and_no_answer_in_time_are_one_refusal() {
+    let setup = setup(ALL);
+    setup.window.user_says(false);
+    let no = call(&setup, Tool::SendEnter { pane: 1 }).await;
+
+    // The question stands and is not answered.
+    setup.gate.set_confirm_patience(Duration::from_millis(20));
+    let mut questions = setup.window.user_decides();
+    let running = start(&setup, Tool::SendEnter { pane: 1 });
+    let standing = next(&mut questions).await;
+    let late = finish(running).await;
+    drop(standing);
+
+    assert_eq!(refused(&no).0, RefusalCode::NotConfirmed);
+    // Byte for byte the same: a client does not learn whether the user is
+    // there.
+    assert_eq!(wire(&no), wire(&late));
+    assert_eq!(setup.window.carried(), Vec::<Tool>::new());
+}
+
+#[tokio::test]
+async fn a_done_says_what_the_window_changed_where_it_belongs_to_the_call() {
+    let setup = setup(ALL);
+    let typed = u64::try_from(TYPED.len()).unwrap();
+    for (tool, change) in [
+        (Tool::FocusPane { pane: 2 }, Change::Focused { pane: 2 }),
+        (
+            Tool::MinimizePane { pane: 2 },
+            Change::Minimized { pane: 2 },
+        ),
+        (Tool::RestorePane { pane: 2 }, Change::Restored { pane: 2 }),
+        (
+            Tool::ZoomPane { pane: 1 },
+            Change::Zoomed { pane: 1, on: true },
+        ),
+        (
+            write(1, TYPED),
+            Change::TextWritten {
+                pane: 1,
+                bytes: typed,
+            },
+        ),
+        (
+            key_on(1, NamedKey::Down),
+            Change::KeySent {
+                pane: 1,
+                key: NamedKey::Down,
+            },
+        ),
+        (Tool::SendEnter { pane: 1 }, Change::Entered { pane: 1 }),
+        (Tool::ClosePane { pane: 3 }, Change::Closed { pane: 3 }),
+        (Tool::DetachPane { pane: 2 }, Change::Detached { pane: 2 }),
+        (
+            Tool::SetTextSize { size: 18 },
+            Change::TextSize { size: 18 },
+        ),
+        (Tool::ShowInbox {}, Change::InboxShown {}),
+        (Tool::HideAgentPanel {}, Change::AgentPanelHidden {}),
+        (
+            Tool::ShowAgentPanel { pane: 1 },
+            Change::AgentPanelShown { pane: 1 },
+        ),
+        (Tool::ShowAgentOverview {}, Change::AgentOverviewShown {}),
+        (
+            Tool::NamePane {
+                pane: 1,
+                name: "build".to_owned(),
+            },
+            Change::Named { pane: 1 },
+        ),
+        (
+            Tool::MoveToFolder {
+                pane: 1,
+                folder: Some(FOLDER.to_owned()),
+            },
+            Change::PutInFolder {
+                pane: 1,
+                folder: FOLDER.to_owned(),
+            },
+        ),
+        (
+            Tool::MoveFolder {
+                folder: FOLDER.to_owned(),
+                up: false,
+            },
+            Change::FolderMoved {
+                folder: FOLDER.to_owned(),
+                up: false,
+            },
+        ),
+        (
+            Tool::OpenLink {
+                url: "https://gitlab.example.org/a".to_owned(),
+            },
+            Change::LinkOpened {},
+        ),
+    ] {
+        setup.window.answers(Ok(Carried::Changed(change.clone())));
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(
+            answer,
+            ServerMessage::Done {
+                id: ID,
+                changed: Some(change)
+            },
+            "{tool:?}"
+        );
+    }
+    // The log holds what it held before: no text of a call.
+    for entry in setup.log.entries() {
+        let printed = format!("{entry:?}");
+        assert!(!printed.contains(TYPED), "{printed}");
+        assert!(!printed.contains("build"), "{printed}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_changed_is_said_and_a_change_of_another_call_is_not_passed_on() {
+    let setup = setup(ALL);
+    // A pane that is minimised already.
+    setup
+        .window
+        .answers(Ok(Carried::Changed(Change::Nothing {})));
+    let again = call(&setup, Tool::MinimizePane { pane: 2 }).await;
+    assert_eq!(
+        again,
+        ServerMessage::Done {
+            id: ID,
+            changed: Some(Change::Nothing {})
+        }
+    );
+
+    // Another pane, another kind, other bytes, or "nothing" for text that
+    // was written: done, and nothing more is said.
+    for (tool, change) in [
+        (Tool::FocusPane { pane: 2 }, Change::Focused { pane: 3 }),
+        (Tool::FocusPane { pane: 2 }, Change::Closed { pane: 2 }),
+        (write(1, TYPED), Change::Nothing {}),
+        (write(1, TYPED), Change::TextWritten { pane: 1, bytes: 1 }),
+        (
+            Tool::MoveToFolder {
+                pane: 1,
+                folder: Some(FOLDER.to_owned()),
+            },
+            Change::TakenOutOfFolder { pane: 1 },
+        ),
+    ] {
+        setup.window.answers(Ok(Carried::Changed(change)));
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(
+            answer,
+            ServerMessage::Done {
+                id: ID,
+                changed: None
+            },
+            "{tool:?}"
+        );
+    }
+    // A change is no answer to a tool that returns something.
+    setup
+        .window
+        .answers(Ok(Carried::Changed(Change::Nothing {})));
+    assert_eq!(refused(&call(&setup, read(1)).await).0, RefusalCode::Busy);
+}
+
+#[tokio::test]
+async fn current_access_tells_the_levels_and_each_tool_and_nothing_of_a_pane() {
+    let levels = Levels {
+        read: true,
+        navigate: false,
+        write: true,
+        run: false,
+    };
+    let reading = setup(levels);
+    reading.gate.set_isolated(3, true);
+
+    let answer = call(&reading, Tool::CurrentAccess {}).await;
+
+    let ServerMessage::Access {
+        id,
+        levels: told,
+        tools,
+    } = answer.clone()
+    else {
+        panic!("not the access: {answer:?}");
+    };
+    assert_eq!(id, ID);
+    assert_eq!(told, levels);
+    let names: Vec<&str> = tools.iter().map(|each| each.tool.as_str()).collect();
+    assert_eq!(names, Tool::NAMES);
+    for each in &tools {
+        let plain = Tool::plain(&each.tool).expect("a tool");
+        assert_eq!(each.level, plain.level(), "{each:?}");
+        assert_eq!(each.allowed, levels.allows(each.level), "{each:?}");
+        assert_eq!(each.asks, plain.may_ask(), "{each:?}");
+    }
+    let find = |name: &str| tools.iter().find(|each| each.tool == name).unwrap().clone();
+    assert!(find("list_panes").allowed && !find("list_panes").asks);
+    assert!(!find("focus_pane").allowed);
+    assert!(find("write_text").allowed && !find("write_text").asks);
+    assert!(!find("send_enter").allowed && find("send_enter").asks);
+    assert!(find("current_access").allowed);
+
+    // It reaches no window and asks nobody; the log names the tool and its
+    // level, and no pane.
+    assert_eq!(reading.window.asked(), Vec::<Asked>::new());
+    assert_eq!(
+        reading.log.outcomes(),
+        [AuditOutcome::Allowed, AuditOutcome::Done]
+    );
+    for entry in reading.log.entries() {
+        assert_eq!(entry.tool, "current_access");
+        assert_eq!(entry.level, Some(1));
+        assert_eq!(entry.pane, None);
+        assert_eq!(entry.address, None);
+    }
+
+    // Nothing in it tells of the isolated pane: without one it is the same.
+    let plain = setup(levels);
+    assert_eq!(
+        wire(&call(&plain, Tool::CurrentAccess {}).await),
+        wire(&answer)
+    );
+}
+
+#[tokio::test]
+async fn current_access_needs_level_one() {
+    let without = setup(all_but(Level::Read));
+
+    let answer = call(&without, Tool::CurrentAccess {}).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Level);
+    assert_eq!(refused_level(&answer), Some(Level::Read));
+    assert_eq!(
+        without.log.outcomes(),
+        [AuditOutcome::Refused(RefusalCode::Level)]
+    );
+    // And not at all while access is off.
+    without.gate.set_settings(off(ALL));
+    let answer = call(&without, Tool::CurrentAccess {}).await;
+    assert_eq!(refused(&answer).0, RefusalCode::Disabled);
 }

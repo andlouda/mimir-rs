@@ -194,7 +194,7 @@ impl Service for Gate {
             });
             let step = self.steps.lock().unwrap().pop_front();
             match step {
-                None => ServerMessage::Done { id },
+                None => ServerMessage::Done { id, changed: None },
                 Some(Step::Say(message)) => message,
                 Some(Step::Hold(release)) => {
                     let mut watched = Watched {
@@ -203,7 +203,9 @@ impl Service for Gate {
                         answered: false,
                     };
                     let _ = self.held.send(Held::Waiting(id));
-                    let answer = release.await.unwrap_or(ServerMessage::Done { id });
+                    let answer = release
+                        .await
+                        .unwrap_or(ServerMessage::Done { id, changed: None });
                     watched.answered = true;
                     answer
                 }
@@ -624,6 +626,7 @@ async fn a_refused_hello_is_told_and_the_connection_closed() {
         id: None,
         code: RefusalCode::Disabled,
         message: "switched off".into(),
+        level: None,
     });
     let mut client = Client::connect(&setup.path).await;
 
@@ -644,12 +647,16 @@ async fn a_refused_hello_is_told_and_the_connection_closed() {
 async fn what_the_gate_says_to_a_hello_is_passed_on_only_if_it_fits() {
     // A refusal that is none, or one that names a call.
     for unfit in [
-        ServerMessage::Done { id: 1 },
+        ServerMessage::Done {
+            id: 1,
+            changed: None,
+        },
         welcome(),
         ServerMessage::Refused {
             id: Some(3),
             code: RefusalCode::Level,
             message: "of another call".into(),
+            level: None,
         },
     ] {
         let setup = serve();
@@ -666,7 +673,10 @@ async fn what_the_gate_says_to_a_hello_is_passed_on_only_if_it_fits() {
 
     // An admission without a welcome.
     let setup = serve();
-    setup.gate.greet_with(ServerMessage::Done { id: 1 });
+    setup.gate.greet_with(ServerMessage::Done {
+        id: 1,
+        changed: None,
+    });
     let mut client = Client::connect(&setup.path).await;
 
     let answer = client.ask(HELLO).await;
@@ -760,7 +770,12 @@ async fn calls_are_answered_one_at_a_time_in_the_order_they_came() {
     sleep(A_WHILE).await;
     assert_eq!(setup.gate.calls(), [1]);
 
-    release.send(ServerMessage::Done { id: 1 }).unwrap();
+    release
+        .send(ServerMessage::Done {
+            id: 1,
+            changed: None,
+        })
+        .unwrap();
     assert_eq!(client.answer().await, done(1));
     assert_eq!(
         client.answer().await,
@@ -794,7 +809,12 @@ async fn a_call_that_waits_does_not_keep_another_client_waiting() {
     assert_eq!(second.ask(&call(1, LIST)).await, done(1));
     assert_eq!(second.ask(&call(2, READ)).await, done(2));
 
-    release.send(ServerMessage::Done { id: 1 }).unwrap();
+    release
+        .send(ServerMessage::Done {
+            id: 1,
+            changed: None,
+        })
+        .unwrap();
     assert_eq!(first.answer().await, done(1));
 }
 
@@ -1090,7 +1110,10 @@ async fn a_line_without_end_is_refused_before_the_hello_as_well() {
 async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
     let setup = serve();
     let wrong = [
-        ServerMessage::Done { id: 99 },
+        ServerMessage::Done {
+            id: 99,
+            changed: None,
+        },
         ServerMessage::Content {
             id: 0,
             pane: 1,
@@ -1102,6 +1125,7 @@ async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
             id: None,
             code: RefusalCode::Level,
             message: "of another call".into(),
+            level: None,
         },
         // What another call has learned of an agent.
         ServerMessage::Agent {
@@ -1262,7 +1286,12 @@ async fn a_client_that_is_silent_for_too_long_is_disconnected() {
     client.send_line(&call(1, ENTER)).await;
     assert_eq!(next_held(&mut setup.held).await, Held::Waiting(1));
     sleep(Duration::from_millis(1000)).await;
-    release.send(ServerMessage::Done { id: 1 }).unwrap();
+    release
+        .send(ServerMessage::Done {
+            id: 1,
+            changed: None,
+        })
+        .unwrap();
     assert_eq!(client.answer().await, done(1));
 
     // Silent from here on: disconnected without a word.
@@ -1428,6 +1457,7 @@ async fn a_client_that_was_not_admitted_is_never_listed() {
         id: None,
         code: RefusalCode::Disabled,
         message: "switched off".into(),
+        level: None,
     });
 
     // Refused by the gate.

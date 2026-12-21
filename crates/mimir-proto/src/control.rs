@@ -479,6 +479,12 @@ pub enum Tool {
         until: Option<WaitUntil>,
         timeout_ms: u64,
     },
+    /// Returns which levels are switched on now and, for each tool, the
+    /// level it needs, whether a call of it is allowed now and whether
+    /// Mimir may put a call of it to the user first. It names no pane, and
+    /// it does not tell which permissions or rules the user gave: no tool
+    /// reads those. The answer is `ServerMessage::Access`.
+    CurrentAccess {},
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -488,7 +494,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 36] = [
+    pub const NAMES: [&'static str; 37] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -525,6 +531,7 @@ impl Tool {
         "show_terminal_overview",
         "show_agent_overview",
         "wait_for",
+        "current_access",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -566,6 +573,7 @@ impl Tool {
             Tool::ShowTerminalOverview {} => "show_terminal_overview",
             Tool::ShowAgentOverview {} => "show_agent_overview",
             Tool::WaitFor { .. } => "wait_for",
+            Tool::CurrentAccess {} => "current_access",
         }
     }
 
@@ -600,7 +608,9 @@ impl Tool {
     /// other call of that level. The same holds for `RenameFolder`.
     ///
     /// `WaitFor` reads the state of an agent as `ListPanes` does; it only
-    /// waits first: `Level::Read`.
+    /// waits first: `Level::Read`. So does `CurrentAccess`: it reads what
+    /// the client itself may do, as `ClientMessage::Hello` tells it the
+    /// levels.
     ///
     /// The folders are read like the list of panes. Making, ordering and
     /// removing them, and putting a pane into one, only arranges the
@@ -614,7 +624,8 @@ impl Tool {
             | Tool::ReadAgent { .. }
             | Tool::ReadInbox {}
             | Tool::ListFolders {}
-            | Tool::WaitFor { .. } => Level::Read,
+            | Tool::WaitFor { .. }
+            | Tool::CurrentAccess {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -670,7 +681,8 @@ impl Tool {
             | Tool::RenameFolder { .. }
             | Tool::MoveFolder { .. }
             | Tool::ShowTerminalOverview {}
-            | Tool::ShowAgentOverview {} => None,
+            | Tool::ShowAgentOverview {}
+            | Tool::CurrentAccess {} => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -690,6 +702,110 @@ impl Tool {
             | Tool::MoveToFolder { pane, .. }
             | Tool::WaitFor { pane, .. } => Some(*pane),
         }
+    }
+
+    /// Whether Mimir may put a call of this tool to the user before it is
+    /// carried out: every call of `Level::Run`, and `OpenLink`, which asks
+    /// for a host that is not known. Whether a permission, a rule or a mode
+    /// of the user lets a call through without a question is not said
+    /// here: no tool tells those.
+    pub fn may_ask(&self) -> bool {
+        self.level() == Level::Run || matches!(self, Tool::OpenLink { .. })
+    }
+
+    /// The tool of this name in its plain form, as `CurrentAccess` judges
+    /// it: no pane (0), no text, `write_text` without a line break and
+    /// `send_key` with a key that only moves. `None` for a name that is not
+    /// one of [`Tool::NAMES`].
+    pub fn plain(name: &str) -> Option<Tool> {
+        let empty = String::new;
+        let tool = match name {
+            "list_panes" => Tool::ListPanes {},
+            "read_pane" => Tool::ReadPane {
+                pane: 0,
+                what: ReadWhat::Screen,
+                lines: None,
+                since: None,
+            },
+            "focus_pane" => Tool::FocusPane { pane: 0 },
+            "open_pane" => Tool::OpenPane {
+                beside: None,
+                side: None,
+                name: None,
+            },
+            "minimize_pane" => Tool::MinimizePane { pane: 0 },
+            "restore_pane" => Tool::RestorePane { pane: 0 },
+            "zoom_pane" => Tool::ZoomPane { pane: 0 },
+            "write_text" => Tool::WriteText {
+                pane: 0,
+                text: empty(),
+            },
+            "send_enter" => Tool::SendEnter { pane: 0 },
+            "close_pane" => Tool::ClosePane { pane: 0 },
+            "list_profiles" => Tool::ListProfiles {},
+            "connect_profile" => Tool::ConnectProfile { profile: empty() },
+            "list_host_sessions" => Tool::ListHostSessions { profile: empty() },
+            "open_host_session" => Tool::OpenHostSession {
+                profile: empty(),
+                session: empty(),
+            },
+            "end_host_session" => Tool::EndHostSession {
+                profile: empty(),
+                session: empty(),
+            },
+            "read_agent" => Tool::ReadAgent { pane: 0 },
+            "send_key" => Tool::SendKey {
+                pane: 0,
+                key: NamedKey::Up,
+            },
+            "open_reference" => Tool::OpenReference {
+                pane: 0,
+                kind: ReferenceKind::Issue,
+                number: 1,
+            },
+            "open_link" => Tool::OpenLink { url: empty() },
+            "run_command" => Tool::RunCommand {
+                pane: 0,
+                command: empty(),
+            },
+            "read_inbox" => Tool::ReadInbox {},
+            "show_inbox" => Tool::ShowInbox {},
+            "show_agent_panel" => Tool::ShowAgentPanel { pane: 0 },
+            "hide_agent_panel" => Tool::HideAgentPanel {},
+            "detach_pane" => Tool::DetachPane { pane: 0 },
+            "set_text_size" => Tool::SetTextSize {
+                size: TEXT_SIZES[1],
+            },
+            "name_pane" => Tool::NamePane {
+                pane: 0,
+                name: empty(),
+            },
+            "list_folders" => Tool::ListFolders {},
+            "create_folder" => Tool::CreateFolder { name: empty() },
+            "move_to_folder" => Tool::MoveToFolder {
+                pane: 0,
+                folder: None,
+            },
+            "remove_folder" => Tool::RemoveFolder { folder: empty() },
+            "rename_folder" => Tool::RenameFolder {
+                folder: empty(),
+                name: empty(),
+            },
+            "move_folder" => Tool::MoveFolder {
+                folder: empty(),
+                up: true,
+            },
+            "show_terminal_overview" => Tool::ShowTerminalOverview {},
+            "show_agent_overview" => Tool::ShowAgentOverview {},
+            "wait_for" => Tool::WaitFor {
+                pane: 0,
+                until: None,
+                timeout_ms: 1,
+            },
+            "current_access" => Tool::CurrentAccess {},
+            _ => return None,
+        };
+        Some(tool)
     }
 }
 
@@ -857,22 +973,284 @@ pub struct FolderInfo {
 pub enum RefusalCode {
     /// Access for clients is switched off.
     Disabled,
-    /// The level the call needs is switched off.
+    /// The level the call needs is switched off. `ServerMessage::Refused`
+    /// names the level in `level`.
     Level,
-    /// The pane is isolated.
+    /// The pane is isolated. Never sent: an isolated pane is refused as
+    /// `UnknownPane`, with the same message, so that a client cannot tell
+    /// the two apart.
     Isolated,
+    /// There is no pane with this number that the client may know of.
     UnknownPane,
-    /// The user did not confirm the action.
+    /// The user did not confirm the action: they refused it, or did not
+    /// answer in time. The two are not told apart.
     NotConfirmed,
     /// The call itself is wrong.
     Invalid,
-    /// It cannot be done right now.
+    /// It cannot be done right now: what was asked of the window, a host
+    /// or the audit log failed.
     Busy,
+    /// The client, or all clients together, made as many calls of this
+    /// kind as Mimir takes in a while: addresses opened in a minute
+    /// (`OpenLink`, `OpenReference`) or waits at once (`WaitFor`). Later
+    /// the same call may pass.
+    RateLimited,
     /// The client does not keep to this protocol or speaks another version.
     Protocol,
     /// Mimir never does this for a client: no answer of the user, no rule
     /// and no mode changes it (a command or text that names SSH files).
     Barred,
+}
+
+/// What a call that has nothing to return changed, as the window tells it
+/// in `ServerMessage::Done`. Fixed words and numbers only: never the text
+/// of the call, never a name, never terminal content. The gate passes on
+/// only a change that belongs to the call ([`Change::belongs_to`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    /// The window did nothing: what was asked was so already (a pane that
+    /// is minimised already, an inbox that is shown already).
+    Nothing {},
+    /// The pane has the keyboard.
+    Focused {
+        pane: u64,
+    },
+    Minimized {
+        pane: u64,
+    },
+    Restored {
+        pane: u64,
+    },
+    /// The pane is shown across the whole window (`on`), or no longer.
+    Zoomed {
+        pane: u64,
+        on: bool,
+    },
+    /// So many bytes of text went into the input of the pane's program.
+    TextWritten {
+        pane: u64,
+        bytes: u64,
+    },
+    KeySent {
+        pane: u64,
+        key: NamedKey,
+    },
+    Entered {
+        pane: u64,
+    },
+    CommandRun {
+        pane: u64,
+    },
+    Closed {
+        pane: u64,
+    },
+    /// The pane is closed and its program runs on in its session.
+    Detached {
+        pane: u64,
+    },
+    /// The text of the window has this size now, in pixels.
+    TextSize {
+        size: u32,
+    },
+    InboxShown {},
+    AgentPanelShown {
+        pane: u64,
+    },
+    AgentPanelHidden {},
+    TerminalOverviewShown {},
+    AgentOverviewShown {},
+    /// The pane has the name the call gave it.
+    Named {
+        pane: u64,
+    },
+    /// The pane has no name any more.
+    Unnamed {
+        pane: u64,
+    },
+    /// The pane is in this folder, named by its id.
+    PutInFolder {
+        pane: u64,
+        folder: String,
+    },
+    /// The pane is in no folder.
+    TakenOutOfFolder {
+        pane: u64,
+    },
+    FolderRemoved {
+        folder: String,
+    },
+    /// The folder has the name the call gave it.
+    FolderRenamed {
+        folder: String,
+    },
+    FolderMoved {
+        folder: String,
+        up: bool,
+    },
+    /// The address went to the user's browser.
+    LinkOpened {},
+    /// The session on the host has ended.
+    SessionEnded {},
+}
+
+impl Change {
+    /// Whether the window may answer this call with this change: the change
+    /// is of the kind the tool makes, of the pane and the folder the call
+    /// named, with the key and the size it gave. `Nothing` belongs only to
+    /// a tool that arranges the window and may find it arranged so already.
+    /// What does not belong is not passed on to a client.
+    pub fn belongs_to(&self, tool: &Tool) -> bool {
+        match (self, tool) {
+            (Change::Nothing {}, tool) => matches!(
+                tool,
+                Tool::FocusPane { .. }
+                    | Tool::MinimizePane { .. }
+                    | Tool::RestorePane { .. }
+                    | Tool::ShowInbox {}
+                    | Tool::ShowAgentPanel { .. }
+                    | Tool::HideAgentPanel {}
+                    | Tool::SetTextSize { .. }
+                    | Tool::ShowTerminalOverview {}
+                    | Tool::ShowAgentOverview {}
+                    | Tool::NamePane { .. }
+                    | Tool::MoveToFolder { .. }
+            ),
+            (Change::Focused { pane }, Tool::FocusPane { pane: asked })
+            | (Change::Minimized { pane }, Tool::MinimizePane { pane: asked })
+            | (Change::Restored { pane }, Tool::RestorePane { pane: asked })
+            | (Change::Zoomed { pane, .. }, Tool::ZoomPane { pane: asked })
+            | (Change::Entered { pane }, Tool::SendEnter { pane: asked })
+            | (Change::CommandRun { pane }, Tool::RunCommand { pane: asked, .. })
+            | (Change::Closed { pane }, Tool::ClosePane { pane: asked })
+            | (Change::Detached { pane }, Tool::DetachPane { pane: asked })
+            | (Change::AgentPanelShown { pane }, Tool::ShowAgentPanel { pane: asked }) => {
+                pane == asked
+            }
+            (Change::TextWritten { pane, bytes }, Tool::WriteText { pane: asked, text }) => {
+                pane == asked && usize::try_from(*bytes).is_ok_and(|bytes| bytes == text.len())
+            }
+            (
+                Change::KeySent { pane, key },
+                Tool::SendKey {
+                    pane: asked,
+                    key: sent,
+                },
+            ) => pane == asked && key == sent,
+            (Change::TextSize { size }, Tool::SetTextSize { size: asked }) => size == asked,
+            (Change::Named { pane }, Tool::NamePane { pane: asked, name }) => {
+                pane == asked && !name.is_empty()
+            }
+            (Change::Unnamed { pane }, Tool::NamePane { pane: asked, name }) => {
+                pane == asked && name.is_empty()
+            }
+            (
+                Change::PutInFolder { pane, folder },
+                Tool::MoveToFolder {
+                    pane: asked,
+                    folder: Some(into),
+                },
+            ) => pane == asked && folder == into,
+            (
+                Change::TakenOutOfFolder { pane },
+                Tool::MoveToFolder {
+                    pane: asked,
+                    folder: None,
+                },
+            ) => pane == asked,
+            (Change::FolderRemoved { folder }, Tool::RemoveFolder { folder: asked })
+            | (Change::FolderRenamed { folder }, Tool::RenameFolder { folder: asked, .. }) => {
+                folder == asked
+            }
+            (
+                Change::FolderMoved { folder, up },
+                Tool::MoveFolder {
+                    folder: asked,
+                    up: asked_up,
+                },
+            ) => folder == asked && up == asked_up,
+            (Change::InboxShown {}, Tool::ShowInbox {})
+            | (Change::AgentPanelHidden {}, Tool::HideAgentPanel {})
+            | (Change::TerminalOverviewShown {}, Tool::ShowTerminalOverview {})
+            | (Change::AgentOverviewShown {}, Tool::ShowAgentOverview {})
+            | (Change::LinkOpened {}, Tool::OpenLink { .. })
+            | (Change::SessionEnded {}, Tool::EndHostSession { .. }) => true,
+            _ => false,
+        }
+    }
+
+    /// The change in a short sentence of fixed words and numbers, for a
+    /// client that reads text.
+    pub fn sentence(&self) -> String {
+        match self {
+            Change::Nothing {} => "Nothing changed: it was so already.".to_owned(),
+            Change::Focused { pane } => format!("Pane {pane} has the keyboard."),
+            Change::Minimized { pane } => format!("Pane {pane} is minimised."),
+            Change::Restored { pane } => format!("Pane {pane} is back in the arrangement."),
+            Change::Zoomed { pane, on: true } => {
+                format!("Pane {pane} is shown across the whole window.")
+            }
+            Change::Zoomed { pane, on: false } => {
+                format!("Pane {pane} is no longer shown across the whole window.")
+            }
+            Change::TextWritten { pane, bytes } => {
+                format!("{bytes} bytes of text went into pane {pane}, without Enter.")
+            }
+            Change::KeySent { pane, key } => {
+                format!("The key {} went to pane {pane}.", key.name())
+            }
+            Change::Entered { pane } => format!("Enter went to pane {pane}."),
+            Change::CommandRun { pane } => format!("The command went to pane {pane} with Enter."),
+            Change::Closed { pane } => format!("Pane {pane} is closed."),
+            Change::Detached { pane } => {
+                format!("Pane {pane} is closed; its program runs on in its session.")
+            }
+            Change::TextSize { size } => format!("The text size is {size} pixels."),
+            Change::InboxShown {} => "The inbox is shown.".to_owned(),
+            Change::AgentPanelShown { pane } => {
+                format!("The agent panel shows the agent of pane {pane}.")
+            }
+            Change::AgentPanelHidden {} => "The agent panel is hidden.".to_owned(),
+            Change::TerminalOverviewShown {} => {
+                "The overview of the terminals is shown.".to_owned()
+            }
+            Change::AgentOverviewShown {} => "The overview of the agents is shown.".to_owned(),
+            Change::Named { pane } => format!("Pane {pane} has the new name."),
+            Change::Unnamed { pane } => format!("Pane {pane} has no name any more."),
+            Change::PutInFolder { pane, folder } => {
+                format!("Pane {pane} is in the folder {folder}.")
+            }
+            Change::TakenOutOfFolder { pane } => format!("Pane {pane} is in no folder."),
+            Change::FolderRemoved { folder } => {
+                format!("The folder {folder} is removed; its panes stay open.")
+            }
+            Change::FolderRenamed { folder } => format!("The folder {folder} has the new name."),
+            Change::FolderMoved { folder, up: true } => {
+                format!("The folder {folder} moved one place up.")
+            }
+            Change::FolderMoved { folder, up: false } => {
+                format!("The folder {folder} moved one place down.")
+            }
+            Change::LinkOpened {} => "The address went to the user's browser.".to_owned(),
+            Change::SessionEnded {} => "The session on the host has ended.".to_owned(),
+        }
+    }
+}
+
+/// One tool as `Tool::CurrentAccess` tells it, judged in its plain form
+/// ([`Tool::plain`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolAccess {
+    /// The name of the tool, one of [`Tool::NAMES`].
+    pub tool: String,
+    /// The level a call of it needs. `write_text` with a line break and
+    /// `send_key` with escape, ctrl_c or ctrl_d need `Level::Run` instead.
+    pub level: Level,
+    /// Its level is switched on now.
+    pub allowed: bool,
+    /// Mimir may put a call of it to the user first ([`Tool::may_ask`]).
+    pub asks: bool,
 }
 
 /// What Mimir answers.
@@ -887,8 +1265,13 @@ pub enum ServerMessage {
         levels: Levels,
         guide: String,
     },
-    /// The call was carried out and has nothing to return.
-    Done { id: u64 },
+    /// The call was carried out and has nothing to return. `changed` says
+    /// what it changed, where the window told it; missing where it did not.
+    Done {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed: Option<Change>,
+    },
     /// The answer to `Tool::ListPanes`. `isolated` says how many panes
     /// exist that this client is not told about.
     Panes {
@@ -952,11 +1335,22 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<AgentStatus>,
     },
+    /// The answer to `Tool::CurrentAccess`: the levels switched on now, and
+    /// each tool of [`Tool::NAMES`] in their order.
+    Access {
+        id: u64,
+        levels: Levels,
+        tools: Vec<ToolAccess>,
+    },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
+    /// `level`: with `RefusalCode::Level`, the level the call needs;
+    /// missing with every other code.
     Refused {
         id: Option<u64>,
         code: RefusalCode,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<Level>,
     },
 }

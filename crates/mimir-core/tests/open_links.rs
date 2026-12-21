@@ -221,7 +221,7 @@ fn message_of(answer: &ServerMessage) -> String {
 }
 
 fn is_done(answer: &ServerMessage) -> bool {
-    matches!(answer, ServerMessage::Done { id: ID })
+    matches!(answer, ServerMessage::Done { id: ID, .. })
 }
 
 fn carried(setup: &Setup) -> Vec<Tool> {
@@ -844,12 +844,14 @@ async fn the_sixth_address_in_a_minute_is_refused_and_one_a_minute_later_is_not(
 
     let sixth = call(&setup, link("https://gitlab.example.org/x")).await;
 
-    assert_eq!(code_of(&sixth), RefusalCode::Busy);
+    // Refused for its rate (21 December 2026: no longer `busy`, which is
+    // left for what failed).
+    assert_eq!(code_of(&sixth), RefusalCode::RateLimited);
     assert!(message_of(&sixth).contains("five addresses a minute"));
     assert_eq!(carried(&setup).len(), MAX_OPENED_PER_MINUTE);
     assert_eq!(
         entries(&setup).last().unwrap().outcome,
-        AuditOutcome::Refused(RefusalCode::Busy)
+        AuditOutcome::Refused(RefusalCode::RateLimited)
     );
 
     // A minute after the first one, there is room again.
@@ -866,7 +868,7 @@ async fn each_client_has_its_own_five_and_all_together_have_a_limit_too() {
     }
     let first = call_as(&setup, "first", link("https://gitlab.example.org/x")).await;
     let second = call_as(&setup, "second", link("https://gitlab.example.org/x")).await;
-    assert_eq!(code_of(&first), RefusalCode::Busy);
+    assert_eq!(code_of(&first), RefusalCode::RateLimited);
     assert!(is_done(&second), "{second:?}");
 
     // A client that gives itself a new name every time is held by the
@@ -880,6 +882,7 @@ async fn each_client_has_its_own_five_and_all_together_have_a_limit_too() {
         )
         .await;
         if matches!(answer, ServerMessage::Refused { .. }) {
+            assert_eq!(code_of(&answer), RefusalCode::RateLimited);
             refused += 1;
         }
     }
@@ -938,7 +941,7 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
     }
     // Every name there is parses to a tool that is not one of these.
     let value: Value = serde_json::json!(Tool::NAMES.to_vec());
-    assert_eq!(value.as_array().unwrap().len(), 36);
+    assert_eq!(value.as_array().unwrap().len(), 37);
 }
 
 #[tokio::test]
@@ -949,7 +952,13 @@ async fn the_answer_a_client_gets_names_no_host_and_no_address() {
     let answer = call(&setup, link("https://docs.example.net/a?token=xyz")).await;
 
     // Done, with nothing in it: the client learns nothing it did not say.
-    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(
+        answer,
+        ServerMessage::Done {
+            id: ID,
+            changed: None
+        }
+    );
     // Level of the tools.
     assert_eq!(link("https://x.example/").level(), Level::Navigate);
 }

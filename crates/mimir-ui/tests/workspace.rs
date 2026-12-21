@@ -19,8 +19,8 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::mcp::{serve, Connection};
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode,
-    ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
+    AgentInfo, AgentStatus, Change, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat,
+    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
@@ -6389,48 +6389,49 @@ fn the_window_arranges_panes_for_a_client(cx: &mut TestAppContext) {
 
     assert_eq!(
         carry(&mut setup, Tool::FocusPane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Focused { pane: 1 }))
     );
     assert_eq!(setup.active(), Some(PaneId(1)));
 
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 2 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Minimized { pane: 2 }))
     );
     assert_eq!(setup.shape(), "[1 3]");
-    // Doing it twice is no failure: the pane is as asked.
+    // Doing it twice is no failure: the pane is as asked, and the window
+    // says that nothing changed.
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 2 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Nothing {}))
     );
 
     // Giving the keyboard to a minimised pane brings it back.
     assert_eq!(
         carry(&mut setup, Tool::FocusPane { pane: 2 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Focused { pane: 2 }))
     );
     assert_eq!(setup.shape(), "[1 2 3]");
     assert_eq!(setup.active(), Some(PaneId(2)));
 
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 3 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Minimized { pane: 3 }))
     );
     assert_eq!(
         carry(&mut setup, Tool::RestorePane { pane: 3 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Restored { pane: 3 }))
     );
     assert_eq!(setup.shape(), "[1 2 3]");
 
     assert_eq!(
         carry(&mut setup, Tool::ZoomPane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Zoomed { pane: 1, on: true }))
     );
     let zoomed = panes_for_the_gate(&mut setup);
     assert!(zoomed[0].zoomed && !zoomed[1].zoomed);
     assert_eq!(
         carry(&mut setup, Tool::ZoomPane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Zoomed { pane: 1, on: false }))
     );
     assert!(!panes_for_the_gate(&mut setup)[0].zoomed);
     // Nothing of this reached a program.
@@ -6543,7 +6544,7 @@ fn a_pane_is_named_for_a_client_and_an_empty_name_takes_it_away(cx: &mut TestApp
                 name: "build".into()
             }
         ),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Named { pane: 1 }))
     );
     assert_eq!(name_of(&mut setup, 1).as_deref(), Some("build"));
     let heading = setup
@@ -6563,7 +6564,7 @@ fn a_pane_is_named_for_a_client_and_an_empty_name_takes_it_away(cx: &mut TestApp
                 name: String::new()
             }
         ),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Unnamed { pane: 1 }))
     );
     assert_eq!(name_of(&mut setup, 1), None);
 
@@ -6714,7 +6715,10 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
             text: "cargo test".into(),
         },
     );
-    assert_eq!(written, Ok(Carried::Done));
+    assert_eq!(
+        written,
+        Ok(Carried::Changed(Change::TextWritten { pane: 1, bytes: 10 }))
+    );
     assert_eq!(
         setup.core.take(),
         [Request::Paste {
@@ -6735,7 +6739,7 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
 
     assert_eq!(
         carry(&mut setup, Tool::SendEnter { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Entered { pane: 1 }))
     );
     assert_eq!(
         setup.core.take(),
@@ -6754,7 +6758,10 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
             text: "q\u{3}".into(),
         },
     );
-    assert_eq!(keys, Ok(Carried::Done));
+    assert_eq!(
+        keys,
+        Ok(Carried::Changed(Change::TextWritten { pane: 2, bytes: 2 }))
+    );
     assert_eq!(
         setup.core.take(),
         [Request::Input {
@@ -6769,7 +6776,11 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
 fn bytes_of_key(setup: &mut Setup, pane: PaneId, key: NamedKey) -> Vec<u8> {
     setup.core.take();
     let carried = carry(setup, Tool::SendKey { pane: pane.0, key });
-    assert_eq!(carried, Ok(Carried::Done), "{key:?}");
+    assert_eq!(
+        carried,
+        Ok(Carried::Changed(Change::KeySent { pane: pane.0, key })),
+        "{key:?}"
+    );
     match setup.core.take().as_slice() {
         [Request::Input { pane: to, bytes }] => {
             assert_eq!(*to, pane, "{key:?}");
@@ -6891,7 +6902,7 @@ fn a_pane_is_closed_for_a_client_by_the_core(cx: &mut TestAppContext) {
 
     assert_eq!(
         carry(&mut setup, Tool::ClosePane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Closed { pane: 1 }))
     );
 
     assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
@@ -7072,7 +7083,7 @@ fn the_question_for_a_name_shows_the_pane_the_old_and_the_new_name_and_two_answe
                 name: "db-test".into()
             }
         ),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Named { pane: 2 }))
     );
     let tool = Tool::NamePane {
         pane: 2,
@@ -7952,7 +7963,7 @@ fn a_client_ends_a_session_without_a_pane_and_the_user_sees_it(cx: &mut TestAppC
         },
     );
 
-    assert_eq!(carried, Ok(Carried::Done));
+    assert_eq!(carried, Ok(Carried::Changed(Change::SessionEnded {})));
     assert_eq!(
         setup.core.take(),
         [Request::EndHostSession {
@@ -10330,7 +10341,13 @@ fn run_command_empties_the_input_line_then_writes_the_command_and_enter(cx: &mut
             command: "git status".into(),
         },
     );
-    assert!(matches!(carried, Ok(Carried::Done)), "{carried:?}");
+    assert!(
+        matches!(
+            carried,
+            Ok(Carried::Changed(Change::CommandRun { pane: 1 }))
+        ),
+        "{carried:?}"
+    );
     assert_eq!(
         setup.core.take(),
         [Request::Input {
@@ -11188,7 +11205,10 @@ fn the_inbox_is_shown_for_a_client_and_the_keyboard_stays_where_it_is(cx: &mut T
     *setup.core.states.borrow_mut() = vec![waiting_in(1, Some("/home/u/a"))];
     a_round(&mut setup);
 
-    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert_eq!(
+        carry(&mut setup, Tool::ShowInbox {}),
+        Ok(Carried::Changed(Change::InboxShown {}))
+    );
 
     assert!(inbox_shown(&mut setup));
     assert!(setup.cx.debug_bounds("inbox").is_some());
@@ -11200,7 +11220,10 @@ fn the_inbox_is_shown_for_a_client_and_the_keyboard_stays_where_it_is(cx: &mut T
     assert!(setup.core.take().contains(&input(2, b"x")));
 
     // Again: nothing changes.
-    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert_eq!(
+        carry(&mut setup, Tool::ShowInbox {}),
+        Ok(Carried::Changed(Change::Nothing {}))
+    );
     assert!(inbox_shown(&mut setup));
     assert!(!inbox_has_keyboard(&mut setup));
     setup.core.take();
@@ -11214,7 +11237,10 @@ fn the_inbox_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppContex
     setup.cx.simulate_keystrokes("ctrl-,");
     assert!(settings_shown(&mut setup));
 
-    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert_eq!(
+        carry(&mut setup, Tool::ShowInbox {}),
+        Ok(Carried::Changed(Change::InboxShown {}))
+    );
 
     // The page stays, with the keyboard; the inbox waits behind it.
     assert!(settings_shown(&mut setup));
@@ -11234,13 +11260,16 @@ fn the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle(
     let mut setup = open_three(cx);
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Minimized { pane: 1 }))
     );
-    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert_eq!(
+        carry(&mut setup, Tool::ShowInbox {}),
+        Ok(Carried::Changed(Change::InboxShown {}))
+    );
 
     assert_eq!(
         carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::AgentPanelShown { pane: 1 }))
     );
 
     // The pane is back and active, and the panel shows its agent in the
@@ -11252,7 +11281,7 @@ fn the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle(
     // A second call leaves the panel out.
     assert_eq!(
         carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::AgentPanelShown { pane: 1 }))
     );
     assert!(panel_out_for(&mut setup, 1));
     assert!(panel_shown(&mut setup));
@@ -11270,7 +11299,7 @@ fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
     // Nothing is out: nothing changes.
     assert_eq!(
         carry(&mut setup, Tool::HideAgentPanel {}),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Nothing {}))
     );
     assert!(!panel_shown(&mut setup));
 
@@ -11280,7 +11309,7 @@ fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
 
     assert_eq!(
         carry(&mut setup, Tool::HideAgentPanel {}),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::AgentPanelHidden {}))
     );
 
     assert!(!panel_shown(&mut setup));
@@ -11290,11 +11319,14 @@ fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
     assert!(setup.core.take().contains(&input(1, b"x")));
 
     // The inbox in the place of the panel goes the same way.
-    assert_eq!(carry(&mut setup, Tool::ShowInbox {}), Ok(Carried::Done));
+    assert_eq!(
+        carry(&mut setup, Tool::ShowInbox {}),
+        Ok(Carried::Changed(Change::InboxShown {}))
+    );
     assert!(inbox_shown(&mut setup));
     assert_eq!(
         carry(&mut setup, Tool::HideAgentPanel {}),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::AgentPanelHidden {}))
     );
     assert!(!inbox_shown(&mut setup));
     assert!(!panel_shown(&mut setup));
@@ -11642,7 +11674,7 @@ fn a_pane_closed_by_a_client_is_not_asked_about_in_the_pane(cx: &mut TestAppCont
     // The user has confirmed it at the gate already.
     assert_eq!(
         carry(&mut setup, Tool::ClosePane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Closed { pane: 1 }))
     );
 
     assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(1) }]);
@@ -11656,7 +11688,7 @@ fn a_client_lets_a_pane_in_a_session_go_and_no_other(cx: &mut TestAppContext) {
 
     assert_eq!(
         carry(&mut setup, Tool::DetachPane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Detached { pane: 1 }))
     );
     assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(1) }]);
     // The user sees that a client did this.
@@ -12693,12 +12725,18 @@ fn a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one(cx: &mut Test
                 folder: None
             }
         ),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::TakenOutOfFolder { pane: 1 }))
     );
     setup.core.take();
+    let removed = carry(
+        &mut setup,
+        Tool::RemoveFolder {
+            folder: folder.clone(),
+        },
+    );
     assert_eq!(
-        carry(&mut setup, Tool::RemoveFolder { folder }),
-        Ok(Carried::Done)
+        removed,
+        Ok(Carried::Changed(Change::FolderRemoved { folder }))
     );
     assert_eq!(setup.shape(), "[1 2]");
     assert!(!setup
@@ -12755,7 +12793,7 @@ fn the_overview_is_shown_for_a_client_and_the_keyboard_stays_where_it_is(cx: &mu
 
     assert_eq!(
         carry(&mut setup, Tool::ShowTerminalOverview {}),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::TerminalOverviewShown {}))
     );
 
     // The page is there, in the view asked for, with a row for each pane;
@@ -12771,7 +12809,7 @@ fn the_overview_is_shown_for_a_client_and_the_keyboard_stays_where_it_is(cx: &mu
     // The other tool changes the view, and nothing else.
     assert_eq!(
         carry(&mut setup, Tool::ShowAgentOverview {}),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::AgentOverviewShown {}))
     );
     assert_eq!(overview_view(&mut setup), Some(OverviewView::Agents));
     assert!(!overview_has_keyboard(&mut setup));
@@ -12795,7 +12833,7 @@ fn the_overview_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppCon
 
     assert_eq!(
         carry(&mut setup, Tool::ShowAgentOverview {}),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::AgentOverviewShown {}))
     );
 
     // The page stays, with the keyboard; the overview waits behind it.
@@ -12816,7 +12854,7 @@ fn the_overview_from_the_sidebar_has_the_keyboard_and_a_row_leads_to_its_pane(
     let mut setup = open_two(cx);
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 1 }),
-        Ok(Carried::Done)
+        Ok(Carried::Changed(Change::Minimized { pane: 1 }))
     );
     choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
     assert!(overview_page(&mut setup).is_some());

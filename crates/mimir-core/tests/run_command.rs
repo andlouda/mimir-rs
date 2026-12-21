@@ -198,7 +198,7 @@ fn message_of(answer: &ServerMessage) -> String {
 }
 
 fn is_done(answer: &ServerMessage) -> bool {
-    matches!(answer, ServerMessage::Done { id: ID })
+    matches!(answer, ServerMessage::Done { id: ID, .. })
 }
 
 fn asked(setup: &Setup) -> usize {

@@ -23,8 +23,8 @@
 use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
 use mimir_core::reading;
 use mimir_proto::control::{
-    AgentInfo, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
-    MAX_AGENT_DIRECTORY,
+    AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
+    Tool, MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
 use mimir_term::{encode_key, KeyModifiers};
@@ -881,36 +881,51 @@ impl Workspace {
                     "A wait is not for the window to carry out.",
                 )));
             }
-            Tool::FocusPane { pane } => {
-                let pane = PaneId(pane);
+            // The gate knows the levels; nothing of the window goes into it.
+            Tool::CurrentAccess {} => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "What a client may do is not for the window to carry out.",
+                )));
+            }
+            Tool::FocusPane { pane: number } => {
+                let pane = PaneId(number);
                 if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
                 } else {
                     self.activate(pane, window, cx);
                 }
-                let _ = reply.send(Ok(Carried::Done));
+                let _ = reply.send(Ok(Carried::Changed(Change::Focused { pane: number })));
             }
-            Tool::MinimizePane { pane } => {
-                let pane = PaneId(pane);
-                if !self.is_minimized(pane) {
+            Tool::MinimizePane { pane: number } => {
+                let pane = PaneId(number);
+                // A pane that is minimised already stays so: nothing changed.
+                let change = if self.is_minimized(pane) {
+                    Change::Nothing {}
+                } else {
                     self.minimize(pane, window, cx);
-                }
-                let _ = reply.send(Ok(Carried::Done));
+                    Change::Minimized { pane: number }
+                };
+                let _ = reply.send(Ok(Carried::Changed(change)));
             }
-            Tool::RestorePane { pane } => {
-                let pane = PaneId(pane);
-                if self.is_minimized(pane) {
+            Tool::RestorePane { pane: number } => {
+                let pane = PaneId(number);
+                let change = if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
-                }
-                let _ = reply.send(Ok(Carried::Done));
+                    Change::Restored { pane: number }
+                } else {
+                    Change::Nothing {}
+                };
+                let _ = reply.send(Ok(Carried::Changed(change)));
             }
-            Tool::ZoomPane { pane } => {
-                let pane = PaneId(pane);
+            Tool::ZoomPane { pane: number } => {
+                let pane = PaneId(number);
                 if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
                 }
                 self.toggle_zoom(pane, window, cx);
-                let _ = reply.send(Ok(Carried::Done));
+                let on = self.zoomed == Some(pane);
+                let _ = reply.send(Ok(Carried::Changed(Change::Zoomed { pane: number, on })));
             }
             Tool::OpenPane { beside, side, name } => {
                 let edge = match side {
@@ -951,8 +966,13 @@ impl Workspace {
                 // it; an empty one takes the name away.
                 Ok(name) => {
                     self.note = Some(t!("notice.ai_named", pane = pane).into_owned());
+                    let change = if name.is_some() {
+                        Change::Named { pane }
+                    } else {
+                        Change::Unnamed { pane }
+                    };
                     self.set_pane_name(PaneId(pane), name, cx);
-                    let _ = reply.send(Ok(Carried::Done));
+                    let _ = reply.send(Ok(Carried::Changed(change)));
                 }
                 // The gate lets no such name through.
                 Err(_) => {
@@ -985,13 +1005,20 @@ impl Workspace {
             }
             Tool::MoveToFolder { pane, folder } => {
                 let into = folder.is_some();
+                let change = match &folder {
+                    Some(folder) => Change::PutInFolder {
+                        pane,
+                        folder: folder.clone(),
+                    },
+                    None => Change::TakenOutOfFolder { pane },
+                };
                 if self.put_in_folder(PaneId(pane), folder, cx) {
                     self.note = Some(if into {
                         t!("notice.ai_put_in_folder", pane = pane).into_owned()
                     } else {
                         t!("notice.ai_took_out_of_folder", pane = pane).into_owned()
                     });
-                    let _ = reply.send(Ok(Carried::Done));
+                    let _ = reply.send(Ok(Carried::Changed(change)));
                 } else {
                     let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
                 }
@@ -1000,7 +1027,7 @@ impl Workspace {
                 // Never a pane: its panes stay open under their hosts.
                 if self.remove_folder(&folder, cx) {
                     self.note = Some(t!("notice.ai_folder_removed").into_owned());
-                    let _ = reply.send(Ok(Carried::Done));
+                    let _ = reply.send(Ok(Carried::Changed(Change::FolderRemoved { folder })));
                 } else {
                     let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
                 }
@@ -1010,14 +1037,14 @@ impl Workspace {
                 // showed it.
                 if self.rename_folder(&folder, &name, cx) {
                     self.note = Some(t!("notice.ai_folder_renamed").into_owned());
-                    let _ = reply.send(Ok(Carried::Done));
+                    let _ = reply.send(Ok(Carried::Changed(Change::FolderRenamed { folder })));
                 } else {
                     let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
                 }
             }
             Tool::MoveFolder { folder, up } => {
                 if self.move_folder(&folder, up, cx) {
-                    let _ = reply.send(Ok(Carried::Done));
+                    let _ = reply.send(Ok(Carried::Changed(Change::FolderMoved { folder, up })));
                 } else {
                     let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
                 }
@@ -1051,7 +1078,8 @@ impl Workspace {
             }
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
-                self.send_for(Request::ClosePane { pane: PaneId(pane) }, reply, window, cx);
+                let request = Request::ClosePane { pane: PaneId(pane) };
+                self.send_for(request, Change::Closed { pane }, reply, window, cx);
             }
             // The program runs on; only a pane held in a session can go so.
             Tool::DetachPane { pane } => self.detach(PaneId(pane), Some(reply), window, cx),
@@ -1066,26 +1094,38 @@ impl Workspace {
                 let _ = reply.send(Ok(Carried::Inbox(self.waiting_for_client())));
             }
             Tool::ShowInbox {} => {
+                // An inbox that is out already stays: nothing changed.
+                let change = if self.agent_shown && self.inbox_shown {
+                    Change::Nothing {}
+                } else {
+                    Change::InboxShown {}
+                };
                 self.show_inbox_for_client(window, cx);
-                let _ = reply.send(Ok(Carried::Done));
+                let _ = reply.send(Ok(Carried::Changed(change)));
             }
             // The page comes forward without the keyboard; nothing of it
             // goes to the client.
             Tool::ShowTerminalOverview {} => {
                 self.show_overview_for_client(OverviewView::Terminals, window, cx);
-                let _ = reply.send(Ok(Carried::Done));
+                let _ = reply.send(Ok(Carried::Changed(Change::TerminalOverviewShown {})));
             }
             Tool::ShowAgentOverview {} => {
                 self.show_overview_for_client(OverviewView::Agents, window, cx);
-                let _ = reply.send(Ok(Carried::Done));
+                let _ = reply.send(Ok(Carried::Changed(Change::AgentOverviewShown {})));
             }
             Tool::ShowAgentPanel { pane } => {
                 self.show_agent_panel_for_client(PaneId(pane), window, cx);
-                let _ = reply.send(Ok(Carried::Done));
+                let _ = reply.send(Ok(Carried::Changed(Change::AgentPanelShown { pane })));
             }
             Tool::HideAgentPanel {} => {
+                // A panel that is away already stays away: nothing changed.
+                let change = if self.agent_shown {
+                    Change::AgentPanelHidden {}
+                } else {
+                    Change::Nothing {}
+                };
                 self.hide_agent_panel_for_client(window, cx);
-                let _ = reply.send(Ok(Carried::Done));
+                let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::SetTextSize { size } => match theme::TextSize::from_pixels(size) {
                 // Exactly what a button of the settings page does: at once,
@@ -1094,7 +1134,10 @@ impl Workspace {
                 Some(size) => {
                     self.note = Some(t!("notice.ai_text_size", size = size.pixels()).into_owned());
                     self.choose_text_size(size, window, cx);
-                    let _ = reply.send(Ok(Carried::Done));
+                    let change = Change::TextSize {
+                        size: u32::from(size.pixels()),
+                    };
+                    let _ = reply.send(Ok(Carried::Changed(change)));
                 }
                 // The gate refuses any other number before it gets here.
                 None => {
@@ -1112,7 +1155,7 @@ impl Workspace {
                     Some(host) => {
                         self.note = Some(t!("notice.ai_opened_link", host = host).into_owned());
                         cx.open_url(&url);
-                        let _ = reply.send(Ok(Carried::Done));
+                        let _ = reply.send(Ok(Carried::Changed(Change::LinkOpened {})));
                     }
                     None => {
                         let _ = reply.send(Err(refusal(
@@ -1131,6 +1174,11 @@ impl Workspace {
             Tool::WriteText { pane, text } => {
                 // The user sees that a client wrote, and where: never what.
                 self.note = Some(t!("notice.ai_wrote", pane = pane).into_owned());
+                // How much, never what.
+                let change = Change::TextWritten {
+                    pane,
+                    bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                };
                 let pane = PaneId(pane);
                 let request = if has_keys(&text) {
                     // The gate has asked the user for this one: it goes in
@@ -1148,7 +1196,7 @@ impl Workspace {
                         confirmed: true,
                     }
                 };
-                self.send_for(request, reply, window, cx);
+                self.send_for(request, change, reply, window, cx);
             }
             Tool::SendKey { pane, key } => {
                 // The mode the pane's terminal is in right now decides the
@@ -1170,7 +1218,7 @@ impl Workspace {
                     pane: PaneId(pane),
                     bytes,
                 };
-                self.send_for(request, reply, window, cx);
+                self.send_for(request, Change::KeySent { pane, key }, reply, window, cx);
             }
             Tool::RunCommand { pane, command } => {
                 // The gate has judged the command and the user or a rule of
@@ -1185,7 +1233,7 @@ impl Workspace {
                     pane: PaneId(pane),
                     bytes,
                 };
-                self.send_for(request, reply, window, cx);
+                self.send_for(request, Change::CommandRun { pane }, reply, window, cx);
             }
             Tool::SendEnter { pane } => {
                 self.note = Some(t!("notice.ai_entered", pane = pane).into_owned());
@@ -1193,17 +1241,18 @@ impl Workspace {
                     pane: PaneId(pane),
                     bytes: b"\r".to_vec(),
                 };
-                self.send_for(request, reply, window, cx);
+                self.send_for(request, Change::Entered { pane }, reply, window, cx);
             }
         }
         cx.notify();
     }
 
     /// Sends a request to the core and answers the gate with what became
-    /// of it.
+    /// of it: `change` once the core has done it.
     fn send_for(
         &mut self,
         request: Request,
+        change: Change,
         reply: Answer,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1211,7 +1260,7 @@ impl Workspace {
         let response = self.client.send(request);
         cx.spawn_in(window, async move |_, _| {
             let answer = match response.await {
-                Response::Done => Ok(Carried::Done),
+                Response::Done => Ok(Carried::Changed(change)),
                 Response::Error { .. } => Err(refusal(
                     RefusalCode::Busy,
                     "The pane did not take it: its program has ended or does not read.",
