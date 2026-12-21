@@ -20,7 +20,7 @@
 //! session file that could be that of the agent of an isolated pane is not
 //! (see `Workspace::told_agents`).
 
-use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
+use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict};
 use mimir_core::reading;
 use mimir_proto::control::{
     AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
@@ -31,11 +31,14 @@ use mimir_term::{encode_key, KeyModifiers};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
-use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Window};
+use std::time::{Duration, Instant};
+
+use gpui::{div, prelude::*, px, rgb, App, Context, Div, MouseButton, Window};
 
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
 use crate::ai_page::as_data;
+use crate::desktop_notice::question_notice;
 use crate::overview_page::OverviewView;
 use crate::pane_names::{self, SessionKey};
 use crate::split::Edge;
@@ -107,6 +110,9 @@ pub enum Ask {
         question: Confirmation,
         offer: Offer,
         answer: oneshot::Sender<Verdict>,
+        /// Told when the question stands before the user; the gate counts
+        /// the user's time from then.
+        shown: Shown,
     },
     /// Ask the user whether a client may do this. `id` names the question
     /// for taking it back.
@@ -114,6 +120,7 @@ pub enum Ask {
         id: u64,
         question: Confirmation,
         answer: oneshot::Sender<bool>,
+        shown: Shown,
     },
     /// Whether the shell of the pane waits at its prompt, as its host says.
     ShellWaits {
@@ -136,6 +143,12 @@ pub(super) struct Question {
     id: u64,
     question: Confirmation,
     answer: Responder,
+    /// Tells the gate when the user can see the question; it holds how
+    /// long the user then has.
+    shown: Shown,
+    /// When the question came to the front of the bar while the window
+    /// was the active one, by the window's clock. Its time runs from then.
+    since: Option<Instant>,
 }
 
 /// Where the user's answer goes, and which answers are offered.
@@ -182,6 +195,16 @@ const SHOWN_KEYS: usize = 300;
 pub const QUESTION_SHARE: f32 = 0.9;
 /// How many lines of the question the answers always leave in view.
 pub const QUESTION_LINES: f32 = 2.;
+
+/// How long the user has left to answer, as the bar says it.
+/// In whole seconds, rounded up: "0 s" only once the time is up.
+pub fn time_left_text(left: Duration) -> String {
+    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    t!("question.left", seconds = seconds).into_owned()
+}
+
+/// How often the bar is drawn anew while a question stands.
+const QUESTION_TICK: Duration = Duration::from_secs(1);
 
 /// The text a client wants to send, with every key in it named, so that
 /// no line break and no escape sequence reaches the screen as itself.
@@ -301,16 +324,27 @@ impl Workspace {
                 id,
                 question,
                 answer,
-            } => self.put_question(id, question, Responder::Plain(answer), cx),
+                shown,
+            } => self.put_question(id, question, Responder::Plain(answer), shown, window, cx),
             Ask::ConfirmOffer {
                 id,
                 question,
                 offer,
                 answer,
-            } => self.put_question(id, question, Responder::Offered(offer, answer), cx),
+                shown,
+            } => self.put_question(
+                id,
+                question,
+                Responder::Offered(offer, answer),
+                shown,
+                window,
+                cx,
+            ),
             Ask::Withdraw { id } => {
                 // Dropping the question tells whoever asked that it is gone.
                 self.questions.retain(|question| question.id != id);
+                // The next one comes to the front.
+                self.show_front(window, cx);
                 cx.notify();
             }
         }
@@ -318,11 +352,17 @@ impl Workspace {
 
     /// Puts a question before the user, unless it is about a pane no client
     /// may reach: then the answer is no.
+    ///
+    /// While the window is not the active one, the user cannot see the
+    /// bar: the desktop is told that a client asks, by the tool and the
+    /// number of the pane alone, and the window asks for attention.
     fn put_question(
         &mut self,
         id: u64,
         question: Confirmation,
         answer: Responder,
+        shown: Shown,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let reachable =
@@ -330,15 +370,88 @@ impl Workspace {
                 self.panes.contains_key(&pane) && !self.isolated.contains(&pane)
             });
         if reachable {
+            if !window.is_window_active() {
+                let number = question.tool.pane().and_then(|pane| {
+                    self.panes_in_order()
+                        .iter()
+                        .position(|known| *known == PaneId(pane))
+                        .map(|at| at + 1)
+                });
+                self.notifier
+                    .show(&question_notice(question.tool.name(), number));
+                window.request_attention();
+            }
             self.questions.push_back(Question {
                 id,
                 question,
                 answer,
+                shown,
+                since: None,
             });
+            self.show_front(window, cx);
         } else {
             answer.send(Verdict::Refuse);
         }
         cx.notify();
+    }
+
+    /// Starts the time of the question at the front of the bar, if the
+    /// user can see it: the window is the active one. Only then is the gate
+    /// told, and only once.
+    fn mark_front_shown(&mut self, window: &Window, cx: &App) {
+        if !window.is_window_active() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        if let Some(first) = self.questions.front_mut() {
+            if first.since.is_none() {
+                first.since = Some(now);
+                first.shown.now();
+            }
+        }
+    }
+
+    /// After the questions changed: shows the one at the front, and keeps
+    /// the clock of the bar going while a question stands and only then.
+    fn show_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.questions.is_empty() {
+            self.question_clock = None;
+            return;
+        }
+        self.mark_front_shown(window, cx);
+        if self.question_clock.is_none() {
+            self.question_clock = Some(cx.spawn_in(window, async move |this, cx| loop {
+                cx.background_executor().timer(QUESTION_TICK).await;
+                let standing = this.update_in(cx, |this, window, cx| {
+                    if this.questions.is_empty() {
+                        return false;
+                    }
+                    // A window that has become the active one shows its
+                    // question now; the time left is drawn anew.
+                    this.mark_front_shown(window, cx);
+                    cx.notify();
+                    true
+                });
+                if !matches!(standing, Ok(true)) {
+                    break;
+                }
+            }));
+        }
+    }
+
+    /// How long the user has left to answer the question that stands, by
+    /// the window's clock; `None` if none stands. A question whose time has
+    /// not begun has all of it.
+    pub fn question_left(&self, cx: &App) -> Option<Duration> {
+        let first = self.questions.front()?;
+        let patience = first.shown.patience();
+        Some(match first.since {
+            Some(since) => {
+                let now = cx.background_executor().now();
+                patience.saturating_sub(now.saturating_duration_since(since))
+            }
+            None => patience,
+        })
     }
 
     /// `Ask::Remotes`: every pane that may be asked is asked at once, so
@@ -646,20 +759,22 @@ impl Workspace {
     /// Answers the question that stands. Only a click on one of its two
     /// answers or the key for one of them gets here: the question never
     /// takes the keyboard, so nothing typed for a program can answer it.
-    fn answer_question(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
+    fn answer_question(&mut self, verdict: Verdict, window: &mut Window, cx: &mut Context<Self>) {
         self.question_words = None;
         if let Some(question) = self.questions.pop_front() {
             question.answer.send(verdict);
+            // The next one comes to the front.
+            self.show_front(window, cx);
             cx.notify();
         }
     }
 
-    pub(super) fn allow_ai(&mut self, _: &AllowAi, _: &mut Window, cx: &mut Context<Self>) {
-        self.answer_question(Verdict::Once, cx);
+    pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer_question(Verdict::Once, window, cx);
     }
 
-    pub(super) fn refuse_ai(&mut self, _: &RefuseAi, _: &mut Window, cx: &mut Context<Self>) {
-        self.answer_question(Verdict::Refuse, cx);
+    pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer_question(Verdict::Refuse, window, cx);
     }
 
     /// The bar with the question and its answers.
@@ -676,6 +791,7 @@ impl Workspace {
         let text = self.question()?;
         let first = self.questions.front()?;
         let id = first.id;
+        let left = self.question_left(cx);
         let answer = |name: &'static str, label: String| {
             div()
                 .id(name)
@@ -696,7 +812,7 @@ impl Workspace {
         let button = |name: &'static str, label: String, verdict: Verdict| {
             answer(name, label).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.answer_question(verdict, cx)),
+                cx.listener(move |this, _, window, cx| this.answer_question(verdict, window, cx)),
             )
         };
         let refuse = button(
@@ -770,6 +886,16 @@ impl Workspace {
                     .w_full()
                     .child(text),
             );
+        // How long the user has left, beside the answers: fixed words and
+        // a number, by the window's clock.
+        let time = left.map(|left| {
+            div()
+                .debug_selector(|| "ai-question-time".into())
+                .flex_none()
+                .mr_auto()
+                .text_color(rgb(theme::TEXT_FAINT))
+                .child(time_left_text(left))
+        });
         let answers = div()
             .id(("ai-question-answers", id))
             .debug_selector(|| "ai-question-answers".into())
@@ -779,7 +905,9 @@ impl Workspace {
             .flex()
             .flex_wrap()
             .justify_end()
+            .items_center()
             .gap(theme::m(theme::PAD_SMALL))
+            .children(time)
             .child(refuse)
             .children(always)
             .children(for_pane)

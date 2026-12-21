@@ -17,7 +17,9 @@
 //!    written the call is refused (`RefusalCode::Busy`): no tool without
 //!    its entry.
 //! 6. A call of `Level::Run` is confirmed by the user in Mimir's window,
-//!    within `CONFIRM_PATIENCE`; otherwise refused
+//!    within `CONFIRM_PATIENCE` from the moment the window shows the
+//!    question ([`Shown`]), which it has to do within `QUEUE_PATIENCE`;
+//!    otherwise refused
 //!    (`RefusalCode::NotConfirmed`, for a no and for no answer alike: a
 //!    client does not learn whether the user is there). After a yes, steps
 //!    1 to 3 are checked again: the question stood for a while.
@@ -187,6 +189,67 @@ pub const MAX_TEXT: usize = 64 << 10;
 /// How long the user gets to answer the question before a call of
 /// `Level::Run`. No answer in that time is a no.
 pub const CONFIRM_PATIENCE: Duration = Duration::from_secs(120);
+
+/// How long a question may wait to be shown at all: behind another
+/// question in the window, or in a window that is not the active one. A
+/// whole question before it fits, and some more.
+pub const QUEUE_PATIENCE: Duration = Duration::from_secs(150);
+
+/// Tells the gate that a question stands before the user now: from that
+/// moment on the user's time to answer runs, and it is
+/// [`Shown::patience`] long. The window calls [`Shown::now`] when the
+/// question comes to the front of its bar while the user can see it.
+pub struct Shown {
+    signal: Option<tokio::sync::oneshot::Sender<()>>,
+    patience: Duration,
+}
+
+impl Shown {
+    /// A signal for a question the user then has `patience` to answer, and
+    /// where the gate learns that it is shown.
+    pub fn new(patience: Duration) -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (signal, seen) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                signal: Some(signal),
+                patience,
+            },
+            seen,
+        )
+    }
+
+    /// The question is shown. Only the first call counts.
+    pub fn now(&mut self) {
+        if let Some(signal) = self.signal.take() {
+            let _ = signal.send(());
+        }
+    }
+
+    /// How long the user has to answer once the question is shown.
+    pub fn patience(&self) -> Duration {
+        self.patience
+    }
+}
+
+impl Default for Shown {
+    /// A signal nobody listens to, with the usual time to answer.
+    fn default() -> Self {
+        Self {
+            signal: None,
+            patience: CONFIRM_PATIENCE,
+        }
+    }
+}
+
+impl fmt::Debug for Shown {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Shown")
+            .field("told", &self.signal.is_none())
+            .field("patience", &self.patience)
+            .finish()
+    }
+}
 
 /// The most addresses one client has opened (or tried to) in a minute.
 pub const MAX_OPENED_PER_MINUTE: usize = 5;
@@ -803,6 +866,17 @@ pub trait Executor: Send + Sync + 'static {
         })
     }
 
+    /// The question as the gate puts it: with the answers `offer` says, and
+    /// `shown` to call when the user can see it. The gate gives the user
+    /// [`Shown::patience`] from that call on, and waits at most
+    /// [`QUEUE_PATIENCE`] for it. The default shows the question at once
+    /// and asks it as `confirm_offer` does.
+    fn ask_user(&self, question: Confirmation, offer: Offer, shown: Shown) -> Reply<'_, Verdict> {
+        let mut shown = shown;
+        shown.now();
+        self.confirm_offer(question, offer)
+    }
+
     /// The Git remote `origin` of the directory each of these panes works
     /// in, as an address on the web without a user or a password
     /// (`mimir_proto::Response::PaneRemote`), for the panes whose remote
@@ -1353,14 +1427,7 @@ impl Gate {
 
         // Steps 6 and 7.
         let outcome = self
-            .perform(
-                &record.client,
-                id,
-                tool,
-                opening,
-                judged,
-                permission.is_some(),
-            )
+            .perform(&record, id, tool, opening, judged, permission.is_some())
             .await;
 
         // Step 8.
@@ -1370,6 +1437,32 @@ impl Gate {
         };
         self.note(&record, became);
         outcome
+    }
+
+    /// Puts a question to the user and waits for the answer. The user's
+    /// time ([`Gate::confirm_patience`]) runs from the moment the window
+    /// says the question is shown; until then the gate waits at most
+    /// [`QUEUE_PATIENCE`]. Whatever is not an answer of the user in that
+    /// time is no.
+    async fn ask_user(&self, question: Confirmation, offer: Offer) -> Verdict {
+        let patience = self.confirm_patience();
+        let (shown, seen) = Shown::new(patience);
+        let mut asking = self.executor.ask_user(question, offer, shown);
+        let before_shown = timeout(QUEUE_PATIENCE, async {
+            tokio::select! {
+                verdict = &mut asking => Some(verdict),
+                // Shown, or the window let go of the signal without a
+                // word: either way the user's time runs from now.
+                _ = seen => None,
+            }
+        })
+        .await;
+        match before_shown {
+            Ok(Some(verdict)) => verdict,
+            Ok(None) => timeout(patience, asking).await.unwrap_or(Verdict::Refuse),
+            // Never shown in time.
+            Err(_) => Verdict::Refuse,
+        }
     }
 
     /// Steps 1 to 3: access, the level, and the pane the tool names.
@@ -1406,13 +1499,14 @@ impl Gate {
     /// Steps 6 and 7: the user's yes where it is needed, then the tool.
     async fn perform(
         &self,
-        client: &ClientInfo,
+        record: &Record,
         id: u64,
         tool: Tool,
         opening: Option<Opening>,
         judged: Option<Judged>,
         covered: bool,
     ) -> Result<ServerMessage, Refusal> {
+        let client = &record.client;
         let asks_for_host = opening.as_ref().is_some_and(|opening| opening.ask);
         if (tool.level() == Level::Run && !covered) || asks_for_host {
             // A simple command with no danger may be allowed by its
@@ -1433,10 +1527,15 @@ impl Gate {
                     !check.dangers.is_empty() || check.shown.is_some() || !check.words.is_empty()
                 }),
             };
-            let patience = self.confirm_patience();
-            let verdict = timeout(patience, self.executor.confirm_offer(question, offer))
-                .await
-                .unwrap_or(Verdict::Refuse);
+            // Dropped while the question stands (the client went or took
+            // the call back): the log says it was not confirmed.
+            let mut unanswered = Unanswered {
+                gate: self,
+                record,
+                armed: true,
+            };
+            let verdict = self.ask_user(question, offer).await;
+            unanswered.armed = false;
             // An answer the question did not offer is no.
             let fits = match verdict {
                 Verdict::CommandForPane(count) | Verdict::CommandAlways(count) => {
@@ -2257,6 +2356,28 @@ struct Record {
     /// cleaned, so a name of which nothing is left, or one refused for its
     /// length, is none. Never the name.
     named: bool,
+}
+
+/// Stands while a question waits for the user. If the call is dropped
+/// meanwhile (the client went, or `mimir mcp` ended the connection of a
+/// call that was taken back), the log gets what became of the call: not
+/// confirmed. Without it, `allowed` would stand alone in the log, as if the
+/// call had gone through.
+struct Unanswered<'a> {
+    gate: &'a Gate,
+    record: &'a Record,
+    armed: bool,
+}
+
+impl Drop for Unanswered<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.gate.note(
+                self.record,
+                AuditOutcome::Refused(RefusalCode::NotConfirmed),
+            );
+        }
+    }
 }
 
 /// The developer mode kept in the store, with the id of its entry: the

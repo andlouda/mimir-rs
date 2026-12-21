@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use mimir_core::access::{Carried, Confirmation, Executor, Gate, Offer, Refusal, Reply, Verdict};
+use mimir_core::access::{
+    Carried, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Verdict,
+};
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
@@ -96,6 +98,12 @@ impl Executor for WindowExecutor {
     }
 
     fn confirm_offer(&self, question: Confirmation, offer: Offer) -> Reply<'_, Verdict> {
+        self.ask_user(question, offer, Shown::default())
+    }
+
+    /// The window says through `shown` when the question stands before the
+    /// user: at the front of its bar while it is the active window.
+    fn ask_user(&self, question: Confirmation, offer: Offer, shown: Shown) -> Reply<'_, Verdict> {
         Box::pin(async move {
             let id = self.next_question.fetch_add(1, Ordering::Relaxed);
             let (answer, verdict) = oneshot::channel();
@@ -104,6 +112,7 @@ impl Executor for WindowExecutor {
                 question,
                 offer,
                 answer,
+                shown,
             };
             if self.asks.send(ask).await.is_err() {
                 return Verdict::Refuse;
@@ -176,6 +185,7 @@ impl Executor for WindowExecutor {
                 id,
                 question,
                 answer,
+                shown: Shown::default(),
             };
             if self.asks.send(ask).await.is_err() {
                 return false;
@@ -401,6 +411,9 @@ fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
         let over = rows.len().saturating_sub(count);
         rows.drain(..over);
     }
+    // An entry "allowed" before a question the user did not confirm
+    // reads "asked": it did not go through.
+    crate::audit_page::mark_asked(&mut rows);
     (rows, damaged)
 }
 

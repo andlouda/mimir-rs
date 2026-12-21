@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use mimir_proto::AgentState::{Done, Unknown, Waiting, Working};
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
-use mimir_ui::desktop_notice::{escaped, notice_for, notices, DesktopNotice, NoticeState};
+use mimir_ui::desktop_notice::{
+    escaped, notice_for, notices, question_notice, DesktopNotice, NoticeState,
+};
 
 fn agents(states: &[(u64, AgentState)]) -> HashMap<PaneId, PaneAgent> {
     states
@@ -132,6 +134,36 @@ fn a_notice_has_its_words_in_german_and_english() {
     assert_eq!(
         mimir_ui::text("desktop_notice.this_machine", "de"),
         "diesem Rechner"
+    );
+}
+
+#[test]
+fn a_question_of_an_ai_client_is_said_by_the_tool_and_the_number_of_the_pane() {
+    // Metadata alone: never who asks by the name it gave itself, never the
+    // text, command or name it wants to send.
+    assert_eq!(
+        question_notice("name_pane", Some(3)),
+        DesktopNotice {
+            summary: "An AI client asks".to_owned(),
+            body: "name_pane \u{b7} pane 3".to_owned(),
+        }
+    );
+    assert_eq!(
+        question_notice("open_link", None),
+        DesktopNotice {
+            summary: "An AI client asks".to_owned(),
+            body: "open_link".to_owned(),
+        }
+    );
+    for key in ["desktop_notice.question", "desktop_notice.question_body"] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.is_empty() && text != key, "{locale}: {key}");
+        }
+    }
+    assert_eq!(
+        mimir_ui::text("desktop_notice.question", "de"),
+        "Ein KI-Client fragt"
     );
 }
 

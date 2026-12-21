@@ -273,6 +273,9 @@ pub struct LogRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogOutcome {
     Allowed,
+    /// Passed the checks, and the user was asked; a later entry of the
+    /// same call says the user did not confirm it.
+    Asked,
     Done,
     /// With the refusal code as the log has it, e.g. "level".
     Refused(String),
@@ -417,6 +420,7 @@ pub fn role_text(role: &str) -> String {
 pub fn outcome_text(outcome: &LogOutcome) -> String {
     let code = match outcome {
         LogOutcome::Allowed => return t!("ai.outcome_allowed").into_owned(),
+        LogOutcome::Asked => return t!("ai.outcome_asked").into_owned(),
         LogOutcome::Done => return t!("ai.outcome_done").into_owned(),
         LogOutcome::Refused(code) => code.as_str(),
     };

@@ -1,5 +1,7 @@
 //! A notice on the desktop when an agent waits or is done and its pane is
-//! not in front (docs/SPEC.md, "Agentenmanagement", "Übersicht").
+//! not in front (docs/SPEC.md, "Agentenmanagement", "Übersicht"), and when
+//! an AI client asks the user something while the window is not the active
+//! one (docs/SPEC.md, "Rückbestätigung"; [`question_notice`]).
 //!
 //! # What a notice says
 //!
@@ -139,6 +141,23 @@ pub fn notice_for(
     DesktopNotice {
         summary: summary.into_owned(),
         body: t!("desktop_notice.body", pane = number, host = host).into_owned(),
+    }
+}
+
+/// The notice for a question of an AI client that the user has to answer
+/// in Mimir's window, while the window is not the one the user works in.
+/// `tool` is the fixed name of the tool ([`mimir_proto::control::Tool::name`]),
+/// `number` the number of its pane as the sidebar shows it, for a tool
+/// that names a pane. Nothing else reaches it: not the name the client
+/// gave itself, not the text, command, address or name it wants to send.
+pub fn question_notice(tool: &str, number: Option<usize>) -> DesktopNotice {
+    let body = match number {
+        Some(number) => t!("desktop_notice.question_body", tool = tool, pane = number).into_owned(),
+        None => tool.to_owned(),
+    };
+    DesktopNotice {
+        summary: t!("desktop_notice.question").into_owned(),
+        body,
     }
 }
 

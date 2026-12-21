@@ -419,6 +419,44 @@ pub fn outcome_mark(outcome: &LogOutcome) -> &'static str {
         LogOutcome::Done => AgentState::Done.mark(),
         LogOutcome::Refused(_) => AgentState::Failed.mark(),
         LogOutcome::Allowed => AgentState::Working.mark(),
+        LogOutcome::Asked => AgentState::Waiting.mark(),
+    }
+}
+
+/// Marks each entry "allowed" that was written before a question the user
+/// did not confirm as "asked". `rows` stand oldest first.
+///
+/// The gate writes "allowed" before it asks, and a second entry with what
+/// became of the call. The log has no id of a call: the second entry is
+/// the next one with the same client, tool, pane, level, key, size and
+/// address that says more than "allowed". If that one says the user did
+/// not confirm, the first was a question that did not go through. Only
+/// the word of the row changes, never an entry.
+pub fn mark_asked(rows: &mut [LogRow]) {
+    let same_call = |first: &LogRow, later: &LogRow| {
+        first.role == later.role
+            && first.client == later.client
+            && first.tool == later.tool
+            && first.pane == later.pane
+            && first.level == later.level
+            && first.key == later.key
+            && first.size == later.size
+            && first.address == later.address
+            && first.profile == later.profile
+    };
+    let asked: Vec<usize> = (0..rows.len())
+        .filter(|&at| rows[at].outcome == LogOutcome::Allowed && rows[at].allowed_by.is_none())
+        .filter(|&at| {
+            rows[at + 1..]
+                .iter()
+                .find(|later| same_call(&rows[at], later) && later.outcome != LogOutcome::Allowed)
+                .is_some_and(|later| {
+                    later.outcome == LogOutcome::Refused("not_confirmed".to_owned())
+                })
+        })
+        .collect();
+    for at in asked {
+        rows[at].outcome = LogOutcome::Asked;
     }
 }
 
@@ -789,7 +827,7 @@ impl AuditPage {
             match entry.outcome {
                 LogOutcome::Refused(_) => refused += 1,
                 LogOutcome::Done => done += 1,
-                LogOutcome::Allowed => {}
+                LogOutcome::Allowed | LogOutcome::Asked => {}
             }
             if !fits(entry, self.filter, &needle) {
                 continue;

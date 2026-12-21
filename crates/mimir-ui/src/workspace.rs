@@ -75,7 +75,7 @@ pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
 };
 
-pub use access::{Ask, QUESTION_LINES, QUESTION_SHARE};
+pub use access::{time_left_text, Ask, QUESTION_LINES, QUESTION_SHARE};
 pub use branch::BRANCHES_EVERY;
 
 actions!(
@@ -659,6 +659,10 @@ pub struct Workspace {
     /// What AI clients ask to do and the user has not answered yet, the
     /// oldest first.
     questions: VecDeque<access::Question>,
+    /// Draws the bar anew once a second while a question stands, for the
+    /// time it has left, and shows the question at the front once the
+    /// window is the active one. `None` while no question stands.
+    question_clock: Option<Task<()>>,
     /// How many of the offered words the user kept for "commands that
     /// begin so", for the question that stands (by its id).
     question_words: Option<(u64, usize)>,
@@ -823,6 +827,7 @@ impl Workspace {
             isolated: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
+            question_clock: None,
             question_words: None,
             tmux_offers: Vec::new(),
             names: HashMap::new(),

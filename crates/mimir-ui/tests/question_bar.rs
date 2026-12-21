@@ -11,17 +11,23 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     point, px, size, Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext,
 };
-use mimir_core::access::{Check, ClientInfo, Confirmation, Offer, Role, Verdict};
+use mimir_core::access::{
+    Check, ClientInfo, Confirmation, Offer, Role, Shown, Verdict, CONFIRM_PATIENCE,
+};
 use mimir_proto::control::Tool;
-use mimir_proto::{Event, PaneId, Request, Response};
+use mimir_proto::{Event, PaneId, Request, Response, TestPage};
 use mimir_ui::client::CoreClient;
+use mimir_ui::desktop_notice::{DesktopNotice, DesktopNotifier};
 use mimir_ui::theme::{TextSize, PROSE_LINE};
-use mimir_ui::workspace::{self, Ask, FirstPanes, Workspace, QUESTION_LINES, QUESTION_SHARE};
+use mimir_ui::workspace::{
+    self, time_left_text, Ask, FirstPanes, Workspace, QUESTION_LINES, QUESTION_SHARE,
+};
 
 /// The small window the question has to fit.
 const WIDTH: f32 = 480.;
@@ -69,6 +75,11 @@ impl Setup<'_> {
     }
 
     fn ask(&mut self, id: u64, tool: Tool, check: Option<Check>, offer: Offer) {
+        self.ask_shown(id, tool, check, offer, Shown::default());
+    }
+
+    /// Asks with `shown` to tell when the question stands before the user.
+    fn ask_shown(&mut self, id: u64, tool: Tool, check: Option<Check>, offer: Offer, shown: Shown) {
         let (answer, _verdict) = tokio::sync::oneshot::channel::<Verdict>();
         let question = Confirmation {
             client: ClientInfo {
@@ -85,12 +96,41 @@ impl Setup<'_> {
                     question,
                     offer,
                     answer,
+                    shown,
                 },
                 window,
                 cx,
             )
         });
         self.cx.run_until_parked();
+    }
+
+    /// How long the user has left for the question that stands.
+    fn left(&mut self) -> Option<Duration> {
+        self.workspace
+            .read_with(self.cx, |workspace, cx| workspace.question_left(cx))
+    }
+
+    fn question_text(&mut self) -> String {
+        self.workspace
+            .read_with(self.cx, |workspace, _| workspace.question())
+            .expect("the window asks")
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.cx.executor().advance_clock(time);
+        self.cx.run_until_parked();
+    }
+
+    fn activate_window(&mut self) {
+        self.cx.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
+        assert!(self.cx.update(|window, _| window.is_window_active()));
+    }
+
+    fn deactivate_window(&mut self) {
+        self.cx.deactivate_window();
+        assert!(!self.cx.update(|window, _| window.is_window_active()));
     }
 
     fn withdraw(&mut self, id: u64) {
@@ -127,12 +167,39 @@ impl Setup<'_> {
     }
 }
 
+/// Keeps every notice it is handed, in order.
+#[derive(Default)]
+struct Recorder {
+    notices: RefCell<Vec<DesktopNotice>>,
+}
+
+impl Recorder {
+    fn take(&self) -> Vec<DesktopNotice> {
+        self.notices.borrow_mut().drain(..).collect()
+    }
+}
+
+impl DesktopNotifier for Recorder {
+    fn show(&self, notice: &DesktopNotice) {
+        self.notices.borrow_mut().push(notice.clone());
+    }
+}
+
 /// One pane in a window of [`WIDTH`] × [`HEIGHT`].
 fn open(cx: &mut TestAppContext) -> Setup<'_> {
+    open_with(cx, Rc::new(Recorder::default()))
+}
+
+/// As [`open`], with notices going to `recorder`.
+fn open_with(cx: &mut TestAppContext, recorder: Rc<Recorder>) -> Setup<'_> {
     cx.update(workspace::init);
     let client: Rc<dyn CoreClient> = Rc::new(Core::default());
-    let (workspace, cx) =
-        cx.add_window_view(|window, cx| Workspace::new(client, FirstPanes::Plain, window, cx));
+    let notifier: Rc<dyn DesktopNotifier> = recorder;
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(client, FirstPanes::Plain, window, cx);
+        workspace.set_notifier(notifier);
+        workspace
+    });
     cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, window, cx| {
@@ -361,4 +428,124 @@ fn a_new_question_starts_at_its_beginning(cx: &mut TestAppContext) {
     let text = setup.bounds("ai-question-text");
     let words = setup.bounds("ai-question-words");
     assert!(near(words.top(), text.top()), "{words:?} in {text:?}");
+}
+
+#[gpui::test]
+fn the_time_left_counts_from_when_a_question_is_shown_and_the_next_gets_all_of_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    setup.activate_window();
+    let (first, mut first_seen) = Shown::new(CONFIRM_PATIENCE);
+    let (second, mut second_seen) = Shown::new(CONFIRM_PATIENCE);
+
+    setup.ask_shown(1, Tool::SendEnter { pane: 1 }, None, Offer::Once, first);
+    setup.ask_shown(
+        2,
+        Tool::NamePane {
+            pane: 1,
+            name: "build".to_owned(),
+        },
+        None,
+        Offer::Once,
+        second,
+    );
+
+    // The first stands and its time runs; the second waits, and its time
+    // does not.
+    assert!(setup.question_text().contains("send Enter"));
+    assert!(first_seen.try_recv().is_ok(), "the gate is told");
+    assert!(second_seen.try_recv().is_err(), "not shown yet");
+    assert_eq!(setup.left(), Some(CONFIRM_PATIENCE));
+    assert!(setup.shown("ai-question-time").is_some());
+
+    // The bar counts down by the window's clock.
+    setup.pass(Duration::from_secs(30));
+    assert_eq!(
+        setup.left(),
+        Some(CONFIRM_PATIENCE - Duration::from_secs(30))
+    );
+    assert!(second_seen.try_recv().is_err(), "still not shown");
+
+    // The first goes (its time is up at the gate): the second comes to the
+    // front with all of its time.
+    setup.withdraw(1);
+    assert!(setup.question_text().contains("name pane 1"));
+    assert!(second_seen.try_recv().is_ok(), "shown now");
+    assert_eq!(setup.left(), Some(CONFIRM_PATIENCE));
+}
+
+#[test]
+fn the_time_left_is_said_in_whole_seconds_rounded_up() {
+    assert_eq!(time_left_text(Duration::from_secs(120)), "120 s left");
+    assert_eq!(time_left_text(Duration::from_millis(89_100)), "90 s left");
+    assert_eq!(time_left_text(Duration::ZERO), "0 s left");
+    assert_eq!(mimir_ui::text("question.left", "de"), "noch %{seconds} s");
+}
+
+#[gpui::test]
+fn a_question_stands_in_the_bar_while_a_page_is_shown(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.show_page_for_test(TestPage::OverviewTerminals, window, cx)
+        });
+    setup.cx.run_until_parked();
+    assert!(setup.shown("overview-back").is_some(), "the page is shown");
+
+    setup.ask(1, Tool::SendEnter { pane: 1 }, None, Offer::Once);
+
+    for name in ["ai-question", "ai-question-allow", "ai-question-refuse"] {
+        assert!(setup.shown(name).is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn a_question_to_a_window_the_user_does_not_look_at_is_told_on_the_desktop(
+    cx: &mut TestAppContext,
+) {
+    let recorder = Rc::new(Recorder::default());
+    let mut setup = open_with(cx, recorder.clone());
+    setup.deactivate_window();
+    let (shown, mut seen) = Shown::new(CONFIRM_PATIENCE);
+
+    setup.ask_shown(
+        1,
+        Tool::NamePane {
+            pane: 1,
+            name: "secret-name".to_owned(),
+        },
+        None,
+        Offer::Once,
+        shown,
+    );
+
+    // Which tool and which pane, by the number the sidebar shows; never
+    // the name the client gave itself or the name it wants.
+    let notices = recorder.take();
+    assert_eq!(
+        notices,
+        [DesktopNotice {
+            summary: "An AI client asks".to_owned(),
+            body: "name_pane \u{b7} pane 1".to_owned(),
+        }]
+    );
+    // The user does not see the question yet: its time has not begun.
+    setup.pass(Duration::from_secs(30));
+    assert!(
+        seen.try_recv().is_err(),
+        "not shown while the window is not active"
+    );
+    assert_eq!(setup.left(), Some(CONFIRM_PATIENCE));
+
+    // The user comes to the window: the time begins within a second.
+    setup.activate_window();
+    setup.pass(Duration::from_millis(1_100));
+    assert!(seen.try_recv().is_ok(), "shown once the window is active");
+    assert!(setup.left().is_some_and(|left| left < CONFIRM_PATIENCE));
+
+    // A question to the window the user works in needs no notice.
+    setup.ask(2, Tool::SendEnter { pane: 1 }, None, Offer::Once);
+    assert!(recorder.take().is_empty());
 }

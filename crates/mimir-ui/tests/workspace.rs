@@ -14,7 +14,7 @@ use gpui::{
 };
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply, Role,
-    Service,
+    Service, Shown,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::mcp::{serve, Connection};
@@ -7002,6 +7002,7 @@ fn ask_the_user(setup: &mut Setup, id: u64, tool: Tool) -> Verdict {
                     id,
                     question,
                     answer,
+                    shown: Shown::default(),
                 },
                 window,
                 cx,
@@ -10370,6 +10371,7 @@ fn ask_with_check(
                     question,
                     offer,
                     answer,
+                    shown: Shown::default(),
                 },
                 window,
                 cx,

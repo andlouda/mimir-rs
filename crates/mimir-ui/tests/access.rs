@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_core::access::AccessSettings;
-use mimir_core::access::{Carried, ClientInfo, Confirmation, Executor, Refusal, Role};
+use mimir_core::access::{
+    Carried, ClientInfo, Confirmation, Executor, Offer, Refusal, Role, Shown, Verdict,
+};
 use mimir_core::mcp::{Connection, SocketConnection};
 use mimir_proto::control::Level;
 use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
@@ -210,6 +212,31 @@ async fn a_question_the_gate_stops_waiting_for_is_taken_out_of_the_window() {
     }
     // A yes that comes now reaches nobody.
     assert!(answer.send(true).is_err());
+}
+
+#[tokio::test]
+async fn the_window_tells_the_gate_when_a_question_is_shown_and_not_before() {
+    let (executor, mut window) = executor();
+    let (shown, mut seen) = Shown::new(Duration::from_secs(120));
+    let asking = tokio::spawn({
+        let executor = executor.clone();
+        async move { executor.ask_user(question(), Offer::Once, shown).await }
+    });
+    let Some(Ask::ConfirmOffer {
+        answer, mut shown, ..
+    }) = window.recv().await
+    else {
+        panic!("no question");
+    };
+    // The question is in the window, behind another or in a window the
+    // user does not look at: the user's time has not begun.
+    assert!(seen.try_recv().is_err(), "shown before the window said so");
+    assert_eq!(shown.patience(), Duration::from_secs(120));
+
+    shown.now();
+    assert!(seen.try_recv().is_ok(), "the gate learns it is shown");
+    answer.send(Verdict::Once).unwrap();
+    assert_eq!(asking.await.unwrap(), Verdict::Once);
 }
 
 #[tokio::test]

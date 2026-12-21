@@ -3672,7 +3672,10 @@ fn a_request_cancelled_while_mimir_has_it_runs_on_and_is_not_answered() {
 
     let ids: Vec<&Value> = served.answers.iter().map(|answer| &answer["id"]).collect();
     assert_eq!(ids, [2]);
-    // The control interface cannot take a call back.
+    // The control interface has no message that takes a call back, and
+    // this stand-in for Mimir has no connection to end: the call runs on.
+    // Over the socket the connection is ended instead (see
+    // `a_call_cancelled_while_it_waits_for_the_user_ends_its_connection`).
     assert_eq!(
         served.calls(),
         [Tool::SendEnter { pane: 3 }, Tool::ListPanes {}]
@@ -3928,6 +3931,126 @@ fn the_whole_way_from_a_client_to_a_socket_and_back() {
             r#"{"type":"call","id":1,"tool":{"type":"open_pane","side":"right"}}"#,
         ]
     );
+}
+
+#[test]
+fn a_call_cancelled_while_it_waits_for_the_user_ends_its_connection() {
+    let (_directory, path, listener) = listening();
+    let (go, may_go) = mpsc::channel();
+    // Plays Mimir: the first call waits for the user, who does not answer.
+    // Mimir learns that the client gave up only from its connection.
+    let mimir = thread::spawn(move || {
+        let greeting = line_of(&welcome().unwrap());
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        writer.write_all(&greeting).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let first: ClientMessage = serde_json::from_str(line.trim_end()).unwrap();
+        // The question stands; now the client cancels.
+        go.send(()).unwrap();
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        line.clear();
+        let gone = matches!(reader.read_line(&mut line), Ok(0));
+        if gone {
+            // The next request comes on a new connection.
+            let (stream, _) = listener.accept().unwrap();
+            reader = BufReader::new(stream.try_clone().unwrap());
+            writer = stream;
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            writer.write_all(&greeting).unwrap();
+        } else {
+            // Nobody ended the call: the user's time runs out, a no.
+            let ClientMessage::Call { id, .. } = &first else {
+                panic!("a call: {first:?}");
+            };
+            let no = ServerMessage::Refused {
+                id: Some(*id),
+                code: RefusalCode::NotConfirmed,
+                message: "not confirmed".into(),
+                level: None,
+            };
+            writer.write_all(&line_of(&no)).unwrap();
+        }
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let second: ClientMessage = serde_json::from_str(line.trim_end()).unwrap();
+        if let ClientMessage::Call { id, .. } = &second {
+            let done = ServerMessage::Done {
+                id: *id,
+                changed: None,
+            };
+            writer.write_all(&line_of(&done)).unwrap();
+        }
+        (gone, vec![first, second])
+    });
+    let (read_all, _all_read) = mpsc::channel();
+    let staged = BufReader::new(Staged {
+        first: input(&[tool_call(1, "send_enter", json!({"pane": 3}))]),
+        rest: input(&[cancelled(1), tool_call(2, "focus_pane", json!({"pane": 3}))]),
+        go: may_go,
+        held_back: true,
+        read_all,
+    });
+    let mut output = Vec::new();
+
+    serve(staged, &mut output, || SocketConnection::connect(&path))
+        .expect("the server ends when its input ends");
+
+    let (gone, heard) = mimir.join().unwrap();
+    // The connection of the cancelled call ends: Mimir drops the call and
+    // takes its question out of the window at once, instead of leaving it
+    // to stand for nobody.
+    assert!(gone, "the connection of the cancelled call was ended");
+    // As MCP says: a request that was cancelled gets no answer.
+    let ids: Vec<Value> = answers(&output)
+        .into_iter()
+        .map(|answer| answer["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(2)]);
+    let tools: Vec<Tool> = heard
+        .into_iter()
+        .filter_map(|message| match message {
+            ClientMessage::Call { tool, .. } => Some(tool),
+            ClientMessage::Hello { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [Tool::SendEnter { pane: 3 }, Tool::FocusPane { pane: 3 }]
+    );
+}
+
+#[test]
+fn send_enter_and_write_text_point_to_run_command_for_running_a_command() {
+    const POINTER: &str = "To run a command, use run_command: it is judged and can be \
+        allowed by a rule; send_enter always asks.";
+    let tools = listed_tools();
+    for name in ["send_enter", "write_text"] {
+        let description = tools[name]["description"].as_str().unwrap();
+        assert!(description.contains(POINTER), "{name}: {description}");
+    }
+    // And when the user did not say yes to Enter: no answer and a no read
+    // the same, both with the pointer.
+    let served = run_with(
+        input(&[tool_call(1, "send_enter", json!({"pane": 3}))]),
+        welcome,
+        refusing(RefusalCode::NotConfirmed),
+    );
+    let said = text_of(result_of(served.only()));
+    assert!(said.contains("did not confirm"), "{said}");
+    assert!(said.contains(POINTER), "{said}");
 }
 
 // The tools for the inbox and the agent panel, and the names of panes.

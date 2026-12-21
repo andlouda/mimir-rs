@@ -3098,3 +3098,111 @@ fn a_row_of_a_pane_opened_under_a_name_says_so_and_not_the_name() {
         "connect_profile"
     );
 }
+
+#[test]
+fn an_entry_written_before_a_question_the_user_did_not_confirm_reads_asked() {
+    let mut rows = vec![
+        // Asked, and the user said no (or nothing).
+        entry(
+            at(14, 0, 0),
+            "claude-code",
+            "send_enter",
+            Some(3),
+            Some(4),
+            LogOutcome::Allowed,
+        ),
+        // Another call in between, of another tool.
+        entry(
+            at(14, 0, 1),
+            "claude-code",
+            "list_panes",
+            None,
+            Some(1),
+            LogOutcome::Allowed,
+        ),
+        entry(
+            at(14, 0, 1),
+            "claude-code",
+            "list_panes",
+            None,
+            Some(1),
+            LogOutcome::Done,
+        ),
+        entry(
+            at(14, 2, 0),
+            "claude-code",
+            "send_enter",
+            Some(3),
+            Some(4),
+            refused("not_confirmed"),
+        ),
+        // Asked again, and the user said yes.
+        entry(
+            at(14, 3, 0),
+            "claude-code",
+            "send_enter",
+            Some(3),
+            Some(4),
+            LogOutcome::Allowed,
+        ),
+        entry(
+            at(14, 3, 5),
+            "claude-code",
+            "send_enter",
+            Some(3),
+            Some(4),
+            LogOutcome::Done,
+        ),
+        // Refused for another reason after it was allowed: stays as it is.
+        entry(
+            at(14, 4, 0),
+            "claude-code",
+            "send_enter",
+            Some(2),
+            Some(4),
+            LogOutcome::Allowed,
+        ),
+        entry(
+            at(14, 4, 1),
+            "claude-code",
+            "send_enter",
+            Some(2),
+            Some(4),
+            refused("level"),
+        ),
+        // Nothing more known yet: stays "allowed".
+        entry(
+            at(14, 5, 0),
+            "claude-code",
+            "send_enter",
+            Some(1),
+            Some(4),
+            LogOutcome::Allowed,
+        ),
+    ];
+
+    audit_page::mark_asked(&mut rows);
+
+    let outcomes: Vec<LogOutcome> = rows.iter().map(|row| row.outcome.clone()).collect();
+    assert_eq!(
+        outcomes,
+        [
+            LogOutcome::Asked,
+            LogOutcome::Allowed,
+            LogOutcome::Done,
+            refused("not_confirmed"),
+            LogOutcome::Allowed,
+            LogOutcome::Done,
+            LogOutcome::Allowed,
+            refused("level"),
+            LogOutcome::Allowed,
+        ]
+    );
+    // In words: it never reads as if it had gone through.
+    let line = audit_page::line_of(&rows[0], None);
+    assert_eq!(line.outcome, "asked");
+    assert_eq!(mimir_ui::text("ai.outcome_asked", "de"), "gefragt");
+    // Neither refused nor carried out: the filters count it with neither.
+    assert!(!passes(&rows[0], AuditFilter::Refused, ""));
+    assert!(!passes(&rows[0], AuditFilter::Done, ""));
+}
