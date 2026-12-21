@@ -639,6 +639,7 @@ async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_thro
     }
     let connect = Tool::ConnectProfile {
         profile: PROFILE.to_owned(),
+        name: None,
     };
     assert!(matches!(
         call(&setup, connect).await,

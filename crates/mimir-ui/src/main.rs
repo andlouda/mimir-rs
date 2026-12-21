@@ -315,6 +315,7 @@ fn main() -> ExitCode {
     place(PlaceKind::PaneNames, kept(pane_names::KIND));
     place(PlaceKind::Folders, kept(pane_folders::FOLDER_KIND));
     place(PlaceKind::PaneFolders, kept(pane_folders::MEMBER_KIND));
+    place(PlaceKind::PaneNumbers, kept(mimir_core::pane_numbers::KIND));
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);

@@ -37,7 +37,7 @@ use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
 use crate::ai_page::as_data;
 use crate::overview_page::OverviewView;
-use crate::pane_names;
+use crate::pane_names::{self, SessionKey};
 use crate::split::Edge;
 use crate::theme;
 
@@ -526,25 +526,56 @@ impl Workspace {
                 )
                 .into_owned()
             }
-            Tool::ConnectProfile { profile } => {
+            Tool::ConnectProfile { profile, name } => {
                 // By what the user calls the profile. One that is not
                 // there has no name: the call is refused when it is
                 // carried out.
-                let name = self
+                let label = self
                     .profiles
                     .iter()
                     .find(|known| known.id == *profile)
                     .map(|known| known.label())
                     .unwrap_or_default();
-                t!("question.connect", client = client, profile = name).into_owned()
+                let mut text =
+                    t!("question.connect", client = client, profile = label).into_owned();
+                // The name the new pane will carry, as the gate cleaned it:
+                // the one question these tools ask is also the one about
+                // the name.
+                if let Some(name) = name {
+                    text.push(' ');
+                    text.push_str(&t!("question.new_pane_name", name = as_data(name)));
+                }
+                text
             }
-            Tool::OpenHostSession { profile, session } => t!(
-                "question.open_session",
-                client = client,
-                session = session,
-                profile = self.profile_name(profile)
-            )
-            .into_owned(),
+            Tool::OpenHostSession {
+                profile,
+                session,
+                name,
+            } => {
+                let mut text = t!(
+                    "question.open_session",
+                    client = client,
+                    session = session,
+                    profile = self.profile_name(profile)
+                )
+                .into_owned();
+                if let Some(name) = name {
+                    // A session may carry a name from an earlier run. The
+                    // pane keeps it: a new name in its place would be a
+                    // renaming, and that is `name_pane`'s, asked on its
+                    // own. The question says so.
+                    text.push(' ');
+                    match self.kept_session_name(profile, session) {
+                        Some(old) if old != *name => text.push_str(&t!(
+                            "question.new_pane_name_kept",
+                            name = as_data(name),
+                            old = as_data(&old)
+                        )),
+                        _ => text.push_str(&t!("question.new_pane_name", name = as_data(name))),
+                    }
+                }
+                text
+            }
             Tool::EndHostSession { profile, session } => t!(
                 "question.end_session",
                 client = client,
@@ -852,6 +883,49 @@ impl Workspace {
         sound.then(|| name.to_owned())
     }
 
+    /// The name a session on a host carries from an earlier run, if the
+    /// names are kept and it has one.
+    fn kept_session_name(&self, profile: &str, session: &str) -> Option<String> {
+        let names = self.pane_names.as_ref()?;
+        names.name(&SessionKey::host(profile, session))
+    }
+
+    /// The answer to a call that opens a pane (`open_pane`,
+    /// `connect_profile`, `open_host_session`): it first gives the new pane
+    /// the name the call asked for, once the pane stands and before the
+    /// client hears its number. Without a name it is the answer itself. The
+    /// gate has cleaned the name; the window takes only one the field for
+    /// names would leave as it is. An isolated pane gets none: its number
+    /// does not reach the client either.
+    fn naming_new_pane(
+        &self,
+        name: Option<String>,
+        reply: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Answer {
+        let Some(name) = name.and_then(|name| pane_names::normalized(&name).ok().flatten()) else {
+            return reply;
+        };
+        let (opened, answered) = oneshot::channel();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answered
+                .await
+                .unwrap_or_else(|_| Err(refusal(RefusalCode::Busy, "The pane was not opened.")));
+            if let Ok(Carried::Opened { pane }) = &answer {
+                let pane = PaneId(*pane);
+                let _ = this.update(cx, |this, cx| {
+                    if !this.isolated.contains(&pane) {
+                        this.name_new_pane(pane, name, cx);
+                    }
+                });
+            }
+            let _ = reply.send(answer);
+        })
+        .detach();
+        opened
+    }
+
     fn carry_out(
         &mut self,
         tool: Tool,
@@ -933,33 +1007,8 @@ impl Workspace {
                     Some(Side::Right) | None => Edge::Right,
                 };
                 let placement = beside.map(PaneId).or(self.active).map(|pane| (pane, edge));
-                // Only a name as the field for names would leave it; the
-                // gate has cleaned it already.
-                let name = name.and_then(|name| pane_names::normalized(&name).ok().flatten());
-                match name {
-                    None => self.open_pane_for(placement, Some(reply), window, cx),
-                    Some(name) => {
-                        // The name is the new pane's once it stands, before
-                        // the client hears its number.
-                        let (opened, answered) = oneshot::channel();
-                        self.open_pane_for(placement, Some(opened), window, cx);
-                        cx.spawn_in(window, async move |this, cx| {
-                            let answer = answered.await.unwrap_or_else(|_| {
-                                Err(refusal(RefusalCode::Busy, "The pane was not opened."))
-                            });
-                            if let Ok(Carried::Opened { pane }) = &answer {
-                                let pane = PaneId(*pane);
-                                let _ = this.update(cx, |this, cx| {
-                                    if !this.isolated.contains(&pane) {
-                                        this.name_new_pane(pane, name, cx);
-                                    }
-                                });
-                            }
-                            let _ = reply.send(answer);
-                        })
-                        .detach();
-                    }
-                }
+                let reply = self.naming_new_pane(name, reply, window, cx);
+                self.open_pane_for(placement, Some(reply), window, cx);
             }
             Tool::NamePane { pane, name } => match pane_names::normalized(&name) {
                 // The user has said yes to this name, as the question showed
@@ -1062,15 +1111,23 @@ impl Workspace {
                     .collect();
                 let _ = reply.send(Ok(Carried::Profiles(profiles)));
             }
-            Tool::ConnectProfile { profile } => {
+            Tool::ConnectProfile { profile, name } => {
                 // As if the user had chosen the profile: the pane opens,
                 // and what `ssh` asks is asked in it.
+                let reply = self.naming_new_pane(name, reply, window, cx);
                 self.connect_for(profile, Some(reply), window, cx);
             }
             Tool::ListHostSessions { profile } => {
                 self.sessions_for_client(profile, reply, window, cx);
             }
-            Tool::OpenHostSession { profile, session } => {
+            Tool::OpenHostSession {
+                profile,
+                session,
+                name,
+            } => {
+                // A session that carries a name keeps it (see the question).
+                let name = name.filter(|_| self.kept_session_name(&profile, &session).is_none());
+                let reply = self.naming_new_pane(name, reply, window, cx);
                 self.open_session_for_client(profile, session, reply, window, cx);
             }
             Tool::EndHostSession { profile, session } => {

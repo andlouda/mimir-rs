@@ -65,6 +65,7 @@ fn entry(
         size: None,
         address: None,
         allowed_by: None,
+        named: false,
         outcome,
     }
 }
@@ -3065,4 +3066,35 @@ fn what_the_user_had_mimir_write_into_a_settings_file_of_claude_code_is_said_in_
         row.role = "mcp".to_owned();
         assert_eq!(mimir_ui::audit_page::line_of(&row, None).tool, word);
     }
+}
+
+#[test]
+fn a_row_of_a_pane_opened_under_a_name_says_so_and_not_the_name() {
+    // The log holds that a client named the pane it opened, never the
+    // name: that stands on the pane itself.
+    let named = LogRow {
+        named: true,
+        profile: Some("Build box".to_owned()),
+        ..entry(
+            1_766_160_001_000,
+            "claude-code",
+            "connect_profile",
+            None,
+            Some(4),
+            LogOutcome::Done,
+        )
+    };
+
+    let row = mimir_ui::audit_page::line_of(&named, None);
+    assert_eq!(row.tool, "connect_profile (with a name for the new pane)");
+    assert_eq!(row.pane.as_deref(), Some("profile Build box"));
+    // Without one the tool stands alone, as before.
+    let plain = LogRow {
+        named: false,
+        ..named
+    };
+    assert_eq!(
+        mimir_ui::audit_page::line_of(&plain, None).tool,
+        "connect_profile"
+    );
 }

@@ -666,6 +666,7 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             json!({"profile": "0123456789abcdef0123456789abcdef"}),
             Tool::ConnectProfile {
                 profile: "0123456789abcdef0123456789abcdef".into(),
+                name: None,
             },
         ),
         (
@@ -684,6 +685,7 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::OpenHostSession {
                 profile: "0123456789abcdef0123456789abcdef".into(),
                 session: "mimir-01234567-0123456789ab".into(),
+                name: None,
             },
         ),
         (
@@ -1438,6 +1440,80 @@ fn a_key_below_its_level_is_refused_in_words_that_name_the_level_of_that_key() {
 }
 
 // The tool that names a pane.
+
+#[test]
+fn a_pane_opened_on_a_host_is_named_through_mcp_as_it_is_opened() {
+    let tools = listed_tools();
+    for tool in ["connect_profile", "open_host_session"] {
+        let schema = &tools[tool]["inputSchema"];
+        let name = &schema["properties"]["name"];
+        assert_eq!(name["type"], "string", "{tool}");
+        let words = name["description"].as_str().unwrap();
+        assert!(words.contains("64 characters"), "{tool}: {words}");
+        // Not required: the old call stays the same call.
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("name")),
+            "{tool}"
+        );
+        let description = tools[tool]["description"].as_str().unwrap();
+        assert!(
+            description.contains("under the name in name"),
+            "{tool}: {description}"
+        );
+    }
+    // name_pane says where to give a name instead of asking for one later.
+    let later = tools["name_pane"]["description"].as_str().unwrap();
+    assert!(later.contains("connect_profile"), "{later}");
+
+    let profile = "0123456789abcdef0123456789abcdef";
+    let session = "mimir-01234567-0123456789ab";
+    let served = run(&[
+        tool_call(
+            1,
+            "connect_profile",
+            json!({"profile": profile, "name": "prod-db"}),
+        ),
+        tool_call(
+            2,
+            "open_host_session",
+            json!({"profile": profile, "session": session, "name": "logs"}),
+        ),
+    ]);
+    assert_eq!(
+        served.calls(),
+        [
+            Tool::ConnectProfile {
+                profile: profile.into(),
+                name: Some("prod-db".into()),
+            },
+            Tool::OpenHostSession {
+                profile: profile.into(),
+                session: session.into(),
+                name: Some("logs".into()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_list_of_panes_says_that_a_number_is_never_given_twice() {
+    let served = run(&[tool_call(1, "list_panes", json!({}))]);
+    let note = result_of(served.only())["structuredContent"]["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(note.contains("never given twice"), "{note}");
+    assert!(
+        note.contains("before Mimir restarted names no pane"),
+        "{note}"
+    );
+    let list = listed_tools();
+    let words = list["list_panes"]["description"].as_str().unwrap();
+    assert!(words.contains("never given twice"), "{words}");
+}
 
 #[test]
 fn a_pane_is_named_through_mcp_with_the_users_yes_and_opened_with_a_name() {
@@ -3898,9 +3974,16 @@ fn the_name_of_a_pane_is_listed_as_the_users_words_and_only_name_pane_and_open_p
     assert_eq!(naming, ["name_pane"]);
     for (tool, entry) in &tools {
         let properties = entry["inputSchema"]["properties"].as_object().unwrap();
+        // Since the same day a pane opened on a host may be named as it is
+        // opened, like one opened here.
         let takes_one = matches!(
             tool.as_str(),
-            "name_pane" | "open_pane" | "create_folder" | "rename_folder"
+            "name_pane"
+                | "open_pane"
+                | "connect_profile"
+                | "open_host_session"
+                | "create_folder"
+                | "rename_folder"
         );
         assert_eq!(properties.contains_key("name"), takes_one, "{tool}");
     }

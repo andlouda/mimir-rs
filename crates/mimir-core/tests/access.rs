@@ -599,6 +599,7 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::ListProfiles {},
         Tool::ConnectProfile {
             profile: PROFILE.to_owned(),
+            name: None,
         },
         Tool::ListHostSessions {
             profile: PROFILE.to_owned(),
@@ -606,6 +607,7 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::OpenHostSession {
             profile: PROFILE.to_owned(),
             session: SESSION.to_owned(),
+            name: None,
         },
         Tool::EndHostSession {
             profile: PROFILE.to_owned(),
@@ -744,6 +746,7 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             outcome: AuditOutcome::Refused(RefusalCode::Disabled),
             address: None,
             allowed_by: None,
+            named: false,
         }]
     );
 }
@@ -928,6 +931,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 outcome: AuditOutcome::Allowed,
                 address: None,
                 allowed_by: None,
+                named: false,
             },
             AuditEntry {
                 time: 2_000,
@@ -942,6 +946,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 outcome: AuditOutcome::Refused(RefusalCode::Protocol),
                 address: None,
                 allowed_by: None,
+                named: false,
             },
         ]
     );
@@ -1566,6 +1571,7 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
         outcome,
         address: None,
         allowed_by: None,
+        named: false,
     };
 
     call(&setup, key_on(3, NamedKey::ShiftTab)).await;
@@ -1823,6 +1829,7 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         outcome,
         address: None,
         allowed_by: None,
+        named: false,
     };
 
     // A call that is carried out: allowed, then done.
@@ -2108,6 +2115,39 @@ async fn a_pane_the_window_does_not_find_is_refused_like_an_isolated_one() {
 }
 
 #[tokio::test]
+async fn a_number_from_before_a_restart_is_refused_like_an_isolated_pane() {
+    // The window of a new run: its panes have numbers above those of the
+    // run before (`docs/SPEC.md`, "Panes", Nummer), here 1001 and 1002.
+    let setup = setup(ALL);
+    *setup.window.panes.lock().unwrap() = vec![pane(1001), pane(1002)];
+    setup.gate.set_isolated(1002, true);
+    let isolated = call(&setup, Tool::FocusPane { pane: 1002 }).await;
+
+    // A client still holds pane 7 from before Mimir restarted.
+    for tool in [
+        Tool::FocusPane { pane: 7 },
+        Tool::ReadPane {
+            pane: 7,
+            what: ReadWhat::Screen,
+            lines: None,
+            since: None,
+        },
+        Tool::SendEnter { pane: 7 },
+    ] {
+        let stale = call(&setup, tool.clone()).await;
+        assert_eq!(refused(&stale).0, RefusalCode::UnknownPane, "{tool:?}");
+        assert_eq!(refused(&stale).1, refused(&isolated).1, "{tool:?}");
+    }
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    // The pane of the new run is reached by its own number.
+    let focused = call(&setup, Tool::FocusPane { pane: 1001 }).await;
+    assert!(
+        !matches!(focused, ServerMessage::Refused { .. }),
+        "{focused:?}"
+    );
+}
+
+#[tokio::test]
 async fn neither_the_log_nor_a_refusal_holds_the_text_of_a_call_or_of_a_pane() {
     let setup = setup(ALL);
     setup.gate.set_isolated(2, true);
@@ -2292,6 +2332,13 @@ fn the_guide_says_what_an_agent_has_to_know() {
         // Who waits is read in one call, and waited for without polling.
         "`list_panes` gives each agent's state",
         "call `wait_for` (at most 4 min) instead of polling",
+        // A name is given as a pane is made, wherever it is made (owner,
+        // 21 December 2026); later only with the user's yes.
+        "Name a pane as you open it: pass `name` to `open_pane`, `connect_profile` or \
+         `open_host_session`.",
+        "`name_pane` and `rename_folder` ask the user every time.",
+        // Pane numbers outlive a restart of Mimir as numbers of no pane.
+        "A number is never given twice: one from before Mimir restarted names no pane.",
     ] {
         assert!(guide.contains(phrase), "{phrase:?}");
     }
@@ -2301,8 +2348,10 @@ fn the_guide_says_what_an_agent_has_to_know() {
     }
     // Short, and plain text. The line for the overview (21 December
     // 2026) made it one longer: the names of level 2 no longer fit in
-    // four lines.
-    assert!(Gate::guide().lines().count() <= 61);
+    // four lines. Two more the same day: where a name is given (three
+    // tools now, no longer one) and that a pane number is never given
+    // twice, each a line of its own.
+    assert!(Gate::guide().lines().count() <= 63);
     assert!(Gate::guide().is_ascii());
 }
 
@@ -2483,6 +2532,7 @@ async fn the_profiles_are_listed_with_their_ids_and_names_and_nothing_else() {
 async fn a_connection_to_a_host_is_made_only_with_the_users_yes_and_returns_the_new_pane() {
     let connect = || Tool::ConnectProfile {
         profile: PROFILE.to_owned(),
+        name: None,
     };
     // The user says no: nothing reaches the window to be carried out.
     let refusing = setup(ALL);
@@ -2535,6 +2585,7 @@ async fn a_profile_is_named_by_its_id_and_nothing_else_goes_on_to_the_window() {
             &setup,
             Tool::ConnectProfile {
                 profile: no_id.to_owned(),
+                name: None,
             },
         )
         .await;
@@ -2569,6 +2620,7 @@ async fn the_log_says_to_which_profile_a_client_connected() {
         &setup,
         Tool::ConnectProfile {
             profile: PROFILE.to_owned(),
+            name: None,
         },
     )
     .await;
@@ -2577,6 +2629,7 @@ async fn the_log_says_to_which_profile_a_client_connected() {
         &setup,
         Tool::ConnectProfile {
             profile: "../../etc/passwd".to_owned(),
+            name: None,
         },
     )
     .await;
@@ -2635,6 +2688,7 @@ async fn a_session_is_opened_or_ended_only_with_the_users_yes() {
     let open = || Tool::OpenHostSession {
         profile: PROFILE.to_owned(),
         session: SESSION.to_owned(),
+        name: None,
     };
     let end = || Tool::EndHostSession {
         profile: PROFILE.to_owned(),
@@ -2684,7 +2738,11 @@ async fn a_session_that_cannot_be_one_of_the_profile_goes_nowhere() {
             let tool = if end {
                 Tool::EndHostSession { profile, session }
             } else {
-                Tool::OpenHostSession { profile, session }
+                Tool::OpenHostSession {
+                    profile,
+                    session,
+                    name: None,
+                }
             };
             let answer = call(&setup, tool.clone()).await;
             assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{tool:?}");
@@ -3004,6 +3062,7 @@ async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
         outcome,
         address: None,
         allowed_by: None,
+        named: false,
     };
     let entries = setup.log.entries();
     assert_eq!(
@@ -3280,6 +3339,7 @@ async fn the_text_size_is_set_on_level_two_without_a_question_and_the_log_names_
         size: Some(18),
         address: None,
         allowed_by: None,
+        named: false,
         outcome,
     };
 

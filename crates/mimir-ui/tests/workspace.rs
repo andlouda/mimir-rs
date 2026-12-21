@@ -7572,6 +7572,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             outcome: mimir_ui::ai_page::LogOutcome::Done,
             address: None,
             allowed_by: None,
+            named: false,
         }],
         ..Default::default()
     }
@@ -7594,6 +7595,7 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
         outcome: LogOutcome::Done,
         address: None,
         allowed_by: None,
+        named: false,
     };
     // The log holds ids: one of a profile that is there, one of a profile
     // that was deleted since.
@@ -7806,6 +7808,7 @@ fn a_client_that_connects_gets_the_pane_and_the_user_sees_that_it_did(cx: &mut T
     let (reply, mut answer) = tokio::sync::oneshot::channel();
     let tool = Tool::ConnectProfile {
         profile: build_box().id,
+        name: None,
     };
 
     setup
@@ -7845,6 +7848,7 @@ fn a_client_cannot_connect_to_a_profile_that_is_not_there(cx: &mut TestAppContex
         &mut setup,
         Tool::ConnectProfile {
             profile: "000000000000000000000000000000ff".to_owned(),
+            name: None,
         },
     );
 
@@ -7864,6 +7868,7 @@ fn the_question_about_a_connection_names_the_profile(cx: &mut TestAppContext) {
         7,
         Tool::ConnectProfile {
             profile: build_box().id,
+            name: None,
         },
     );
 
@@ -7872,6 +7877,81 @@ fn the_question_about_a_connection_names_the_profile(cx: &mut TestAppContext) {
     assert!(asked.contains("Build box"), "{asked}");
     assert!(asked.contains("another machine"), "{asked}");
     assert!(!asked.contains(&build_box().id), "{asked}");
+}
+
+#[gpui::test]
+fn a_pane_a_client_opens_on_a_host_with_a_name_carries_it_before_the_client_hears_of_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = with_two_profiles(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::ConnectProfile {
+        profile: build_box().id,
+        name: Some("prod-db".to_owned()),
+    };
+
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    // The pane is asked for as without a name: the name is the window's.
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: None,
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(3);
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 3 })
+    );
+    assert_eq!(name_of(&mut setup, 3).as_deref(), Some("prod-db"));
+    let told = panes_for_the_gate(&mut setup);
+    let new = told.iter().find(|info| info.pane == 3).expect("listed");
+    assert_eq!(new.name.as_deref(), Some("prod-db"));
+    // The panes there were keep what they had.
+    assert_eq!(name_of(&mut setup, 1), None);
+}
+
+#[gpui::test]
+fn the_question_about_a_connection_shows_the_name_the_new_pane_will_get(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    let _verdict = ask_the_user(
+        &mut setup,
+        7,
+        Tool::ConnectProfile {
+            profile: build_box().id,
+            name: Some("prod-db".to_owned()),
+        },
+    );
+
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("Build box"), "{asked}");
+    assert!(asked.contains("“prod-db”"), "{asked}");
+    assert!(asked.contains("new pane"), "{asked}");
+
+    // Without a name the question says nothing of one.
+    setup.cx.dispatch_action(mimir_ui::workspace::RefuseAi);
+    setup.cx.run_until_parked();
+    let _verdict = ask_the_user(
+        &mut setup,
+        8,
+        Tool::ConnectProfile {
+            profile: build_box().id,
+            name: None,
+        },
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(!asked.contains("new pane"), "{asked}");
 }
 
 // The tools for sessions on a host, as the window carries them out.
@@ -7924,6 +8004,7 @@ fn a_client_opens_a_pane_for_a_session_without_one_and_the_user_sees_it(cx: &mut
     let tool = Tool::OpenHostSession {
         profile: build_box().id,
         session: WITHOUT_PANE.to_owned(),
+        name: None,
     };
 
     setup
@@ -7950,6 +8031,60 @@ fn a_client_opens_a_pane_for_a_session_without_one_and_the_user_sees_it(cx: &mut
     let notice = notice_of(&mut setup).expect("the user is told");
     assert!(notice.contains(WITHOUT_PANE), "{notice}");
     assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_pane_a_client_opens_for_a_session_with_a_name_carries_it(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    let tool = Tool::OpenHostSession {
+        profile: build_box().id,
+        session: WITHOUT_PANE.to_owned(),
+        name: Some("nightly".to_owned()),
+    };
+
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: Some(WITHOUT_PANE.to_owned()),
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(4);
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 4 })
+    );
+    assert_eq!(name_of(&mut setup, 4).as_deref(), Some("nightly"));
+}
+
+#[gpui::test]
+fn the_question_about_a_session_shows_the_name_the_new_pane_will_get(cx: &mut TestAppContext) {
+    let mut setup = with_a_session_without_a_pane(cx);
+
+    let _open = ask_the_user(
+        &mut setup,
+        7,
+        Tool::OpenHostSession {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+            name: Some("nightly".to_owned()),
+        },
+    );
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains(WITHOUT_PANE), "{asked}");
+    assert!(asked.contains("“nightly”"), "{asked}");
+    assert!(asked.contains("new pane"), "{asked}");
 }
 
 #[gpui::test]
@@ -7992,7 +8127,11 @@ fn a_client_cannot_reach_the_session_of_a_pane_through_the_tools_for_sessions(
         let tool = if end {
             Tool::EndHostSession { profile, session }
         } else {
-            Tool::OpenHostSession { profile, session }
+            Tool::OpenHostSession {
+                profile,
+                session,
+                name: None,
+            }
         };
         let carried = carry(&mut setup, tool);
         assert_eq!(
@@ -8015,6 +8154,7 @@ fn the_questions_about_a_session_name_the_session_and_the_profile(cx: &mut TestA
         Tool::OpenHostSession {
             profile: build_box().id,
             session: WITHOUT_PANE.to_owned(),
+            name: None,
         },
     );
     let asked = question(&mut setup).expect("the window asks");
@@ -13547,4 +13687,55 @@ fn escape_gives_up_a_drag_in_the_sidebar_and_does_not_reach_the_pane(cx: &mut Te
         request,
         Request::Input { bytes, .. } if bytes.contains(&0x1b)
     )));
+}
+
+#[gpui::test]
+fn a_session_that_has_a_name_keeps_it_when_a_client_opens_it_under_another(
+    cx: &mut TestAppContext,
+) {
+    // Giving a session that the user named another name would be a
+    // renaming, and that is asked on its own (name_pane).
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Plain, directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    build_box_with_a_session_without_a_pane(&mut setup);
+    let key = mimir_ui::pane_names::SessionKey::host(build_box().id, WITHOUT_PANE);
+    pane_names_in(directory.path())
+        .put(&key, "nightly")
+        .expect("the name is kept");
+    let tool = Tool::OpenHostSession {
+        profile: build_box().id,
+        session: WITHOUT_PANE.to_owned(),
+        name: Some("prod".to_owned()),
+    };
+
+    let _verdict = ask_the_user(&mut setup, 7, tool.clone());
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("“nightly”"), "{asked}");
+    assert!(asked.contains("“prod”"), "{asked}");
+    assert!(asked.contains("keeps that name"), "{asked}");
+    setup.cx.dispatch_action(mimir_ui::workspace::RefuseAi);
+    setup.cx.run_until_parked();
+
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.core.take();
+    setup.announce(4);
+    setup.cx.run_until_parked();
+
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 4 })
+    );
+    assert_eq!(name_of(&mut setup, 4).as_deref(), Some("nightly"));
+    assert_eq!(
+        kept_name(directory.path(), &key).as_deref(),
+        Some("nightly")
+    );
 }

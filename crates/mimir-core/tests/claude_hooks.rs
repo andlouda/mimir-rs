@@ -765,6 +765,7 @@ fn the_audit_log_takes_and_returns_every_word_of_a_write_of_hooks() {
         size: None,
         address: None,
         allowed_by: None,
+        named: false,
         outcome: AuditOutcome::Done,
     };
     assert!(log.record(&by_client).is_err());

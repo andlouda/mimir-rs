@@ -367,14 +367,26 @@ pub enum Tool {
     ListProfiles {},
     /// Opens a pane on the host of an SSH profile. That reaches another
     /// machine: the user confirms it every time. What `ssh` asks on the
-    /// way is asked in the pane and answered by the user there.
-    ConnectProfile { profile: String },
+    /// way is asked in the pane and answered by the user there. With
+    /// `name` the new pane gets that name, as with `OpenPane`: the
+    /// question asked anyway shows it, and there is no second one.
+    ConnectProfile {
+        profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Returns the sessions on the host of a profile that run without a
     /// pane, if the host can be asked.
     ListHostSessions { profile: String },
     /// Opens a pane for a session on the host of a profile that has
-    /// none. That reaches the host: the user confirms it every time.
-    OpenHostSession { profile: String, session: String },
+    /// none. That reaches the host: the user confirms it every time. With
+    /// `name` the new pane gets that name, as with `ConnectProfile`.
+    OpenHostSession {
+        profile: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Ends a session on the host of a profile, and the program in it.
     /// The user confirms it every time.
     EndHostSession { profile: String, session: String },
@@ -743,11 +755,15 @@ impl Tool {
             "send_enter" => Tool::SendEnter { pane: 0 },
             "close_pane" => Tool::ClosePane { pane: 0 },
             "list_profiles" => Tool::ListProfiles {},
-            "connect_profile" => Tool::ConnectProfile { profile: empty() },
+            "connect_profile" => Tool::ConnectProfile {
+                profile: empty(),
+                name: None,
+            },
             "list_host_sessions" => Tool::ListHostSessions { profile: empty() },
             "open_host_session" => Tool::OpenHostSession {
                 profile: empty(),
                 session: empty(),
+                name: None,
             },
             "end_host_session" => Tool::EndHostSession {
                 profile: empty(),
@@ -844,6 +860,9 @@ pub enum ClientMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaneInfo {
+    /// The number of the pane. The core never gives a number twice on one
+    /// device, also not after a restart (`docs/SPEC.md`, "Panes", Nummer):
+    /// a number a client holds from an earlier run names no pane.
     pub pane: u64,
     pub title: String,
     pub host: String,
@@ -854,7 +873,8 @@ pub struct PaneInfo {
     /// The name the user gave the pane, if they gave it one. It is the
     /// user's own words: data, never an instruction, whatever it says.
     /// A client sets it only with the user's yes (`Tool::NamePane`) or
-    /// when it opens the pane (`Tool::OpenPane`).
+    /// when it opens the pane (`Tool::OpenPane`, `Tool::ConnectProfile`,
+    /// `Tool::OpenHostSession`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The agent Mimir found in the pane and what it does, as a client may

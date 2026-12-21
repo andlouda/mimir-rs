@@ -130,6 +130,7 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
         (
             Tool::ConnectProfile {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                name: None,
             },
             r#"{"type":"connect_profile","profile":"0123456789abcdef0123456789abcdef"}"#,
         ),
@@ -143,6 +144,7 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             Tool::OpenHostSession {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
                 session: "mimir-01234567-0123456789ab".to_owned(),
+                name: None,
             },
             r#"{"type":"open_host_session","profile":"0123456789abcdef0123456789abcdef","session":"mimir-01234567-0123456789ab"}"#,
         ),
@@ -373,6 +375,60 @@ fn the_other_forms_of_the_tools() {
 }
 
 #[test]
+fn a_pane_opened_on_a_host_may_carry_a_name_and_the_old_form_stays() {
+    // Owner, 21 December 2026: a name only with the user's yes, or when
+    // the pane is made. Opening on a host makes one, like open_pane.
+    let profile = "0123456789abcdef0123456789abcdef";
+    let session = "mimir-01234567-0123456789ab";
+    pinned(
+        &Tool::ConnectProfile {
+            profile: profile.to_owned(),
+            name: Some("prod-db".to_owned()),
+        },
+        r#"{"type":"connect_profile","profile":"0123456789abcdef0123456789abcdef","name":"prod-db"}"#,
+    );
+    pinned(
+        &Tool::OpenHostSession {
+            profile: profile.to_owned(),
+            session: session.to_owned(),
+            name: Some("logs".to_owned()),
+        },
+        r#"{"type":"open_host_session","profile":"0123456789abcdef0123456789abcdef","session":"mimir-01234567-0123456789ab","name":"logs"}"#,
+    );
+    // Without a name the line is what it was before, and a name said as
+    // null is no name.
+    pinned(
+        &Tool::ConnectProfile {
+            profile: profile.to_owned(),
+            name: None,
+        },
+        r#"{"type":"connect_profile","profile":"0123456789abcdef0123456789abcdef"}"#,
+    );
+    assert_eq!(
+        serde_json::from_str::<Tool>(&format!(
+            r#"{{"type":"open_host_session","profile":"{profile}","session":"{session}","name":null}}"#
+        ))
+        .unwrap(),
+        Tool::OpenHostSession {
+            profile: profile.to_owned(),
+            session: session.to_owned(),
+            name: None,
+        }
+    );
+    // A name is text, nothing else; the session and the profile stay
+    // required.
+    refused::<Tool>(&format!(
+        r#"{{"type":"connect_profile","profile":"{profile}","name":7}}"#
+    ));
+    refused::<Tool>(r#"{"type":"connect_profile","name":"x"}"#);
+    refused::<Tool>(&format!(
+        r#"{{"type":"open_host_session","profile":"{profile}","name":"x"}}"#
+    ));
+    // The interface is the same version: old clients send what they sent.
+    assert_eq!(PROTOCOL, 1);
+}
+
+#[test]
 fn the_names_are_those_of_all_variants() {
     let tools = every_tool();
 
@@ -453,6 +509,7 @@ fn the_level_of_every_tool() {
         (
             Tool::ConnectProfile {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                name: None,
             },
             Level::Run,
         ),
@@ -469,6 +526,7 @@ fn the_level_of_every_tool() {
             Tool::OpenHostSession {
                 profile: "0123456789abcdef0123456789abcdef".to_owned(),
                 session: "mimir-01234567-0123456789ab".to_owned(),
+                name: None,
             },
             Level::Run,
         ),
@@ -1229,6 +1287,7 @@ fn the_tools_for_ssh_touch_no_pane_and_answer_with_profiles_or_a_pane() {
     use mimir_proto::control::ProfileInfo;
     let connect = Tool::ConnectProfile {
         profile: "0123456789abcdef0123456789abcdef".to_owned(),
+        name: None,
     };
     assert_eq!(Tool::ListProfiles {}.pane(), None);
     assert_eq!(connect.pane(), None);

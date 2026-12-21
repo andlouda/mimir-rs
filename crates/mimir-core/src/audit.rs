@@ -17,9 +17,11 @@
 //! {"time":1766160000002,"role":"mcp","client":"claude-code","tool":"open_link","level":2,"address":"https://example.org/a","outcome":"done"}
 //! ```
 //!
-//! `level`, `pane`, `profile`, `key`, `size`, `address` and `allowed_by`
-//! are left out when there is none. `size` is the text size a
-//! `set_text_size` call chose, one of `TEXT_SIZES`. `allowed_by` is
+//! `level`, `pane`, `profile`, `key`, `size`, `address`, `allowed_by` and
+//! `named` are left out when there is none. `size` is the text size a
+//! `set_text_size` call chose, one of `TEXT_SIZES`. `named` is `true` when
+//! the call gives the pane it opens a name, and stands only beside one of
+//! [`NAMING_TOOLS`]; the name itself is never written. `allowed_by` is
 //! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH) or
 //! the id of the rule that let a call of level 4 through without a
 //! question. Entries with the role `user` and the client
@@ -203,6 +205,12 @@ pub struct AuditEntry {
     /// user allowed the tool for that pane) or the id of the rule, in the
     /// form of an id. Anything else and the entry is not written.
     pub allowed_by: Option<String>,
+    /// The call gives the pane it opens a name (`open_pane`,
+    /// `connect_profile` or `open_host_session` with a name that is left
+    /// once it is cleaned). Never the name itself: the log holds no text of
+    /// a call. Only those three tools may say so; any other with this set
+    /// is not written.
+    pub named: bool,
     pub outcome: AuditOutcome,
 }
 
@@ -280,6 +288,8 @@ pub struct ReadEntry {
     pub address: Option<String>,
     /// `"pane"` or the id of a rule, as `AuditEntry` takes it.
     pub allowed_by: Option<String>,
+    /// The call gave the pane it opened a name, as `AuditEntry` takes it.
+    pub named: bool,
     pub outcome: ReadOutcome,
 }
 
@@ -676,7 +686,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             && entry.size.is_none()
             && entry.address.is_none()
             && entry.allowed_by.is_none());
-    if !hook_is_plain {
+    if !hook_is_plain || !named_fits(entry.named, role, tool) {
         return None;
     }
     let level_is_known = entry.level.is_none_or(|level| (1..=4).contains(&level));
@@ -727,6 +737,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         Some(_) => return None,
         None => String::new(),
     };
+    let named = if entry.named { r#","named":true"# } else { "" };
     let (outcome, code) = match entry.outcome {
         AuditOutcome::Allowed => ("allowed", String::new()),
         AuditOutcome::Done => ("done", String::new()),
@@ -736,7 +747,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{address}{allowed_by},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -809,6 +820,15 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         Some(_) => return None,
         None => None,
     };
+    // Written only as `true`, and only beside a tool that opens a pane.
+    let named = match fields.remove("named") {
+        Some(Value::Bool(true)) => true,
+        Some(_) => return None,
+        None => false,
+    };
+    if !named_fits(named, &role, &tool) {
+        return None;
+    }
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -832,8 +852,21 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         size,
         address,
         allowed_by,
+        named,
         outcome,
     })
+}
+
+/// The tools whose entry may say that they gave the pane they open a name
+/// (`crate::access::names_at_creation`). `name_pane` is not among them: it
+/// names a pane there is, asked every time, and its entry names the pane.
+pub const NAMING_TOOLS: [&str; 3] = ["open_pane", "connect_profile", "open_host_session"];
+
+/// Whether the mark of a name given at creation may stand in an entry of
+/// this role and tool: only in a call of a client to one of
+/// [`NAMING_TOOLS`].
+fn named_fits(named: bool, role: &str, tool: &str) -> bool {
+    !named || (ROLES.contains(&role) && NAMING_TOOLS.contains(&tool))
 }
 
 /// Whether this has the form of the id of an SSH profile: 32 characters

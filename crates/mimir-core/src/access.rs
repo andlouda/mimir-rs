@@ -353,7 +353,9 @@ pub fn is_enter(tool: &Tool) -> bool {
 /// Whether a tool gives a pane a name, or takes it away (`name_pane`).
 /// Asked once, every time, and nothing lasting covers it: a name decides
 /// which pane the user takes for which. A name given when a pane is
-/// opened is not this: the new pane has no other name yet.
+/// opened is not this (`names_at_creation`): the new pane has no other
+/// name yet, and the question a tool that opens on a host asks anyway
+/// shows the name.
 pub fn names_pane(tool: &Tool) -> bool {
     matches!(tool, Tool::NamePane { .. })
 }
@@ -1064,6 +1066,7 @@ impl Gate {
                     size: None,
                     address: None,
                     allowed_by: None,
+                    named: false,
                     outcome: AuditOutcome::Done,
                 };
                 kept &= self.audit.record(&entry).is_ok();
@@ -1268,6 +1271,7 @@ impl Gate {
             size: record.size,
             address: record.address.clone(),
             allowed_by: record.allowed_by.clone(),
+            named: record.named,
             outcome,
         }
     }
@@ -1293,8 +1297,10 @@ impl Gate {
             self.note(&record, AuditOutcome::Refused(refusal.code));
             return Err(refusal);
         }
-        // A name is asked about and carried out as it will stand.
+        // A name is asked about and carried out as it will stand, and the
+        // log says from here on whether the new pane gets one.
         let tool = with_clean_name(tool);
+        record.named = names_at_creation(&tool);
 
         // Step 4b: an address is made and judged before anything is
         // recorded as allowed or asked.
@@ -2091,6 +2097,7 @@ impl Service for Gate {
             size: None,
             address: None,
             allowed_by: None,
+            named: false,
             outcome,
         };
         match admitted {
@@ -2246,6 +2253,10 @@ struct Record {
     address: Option<String>,
     /// `"pane"` or the id of the rule that let the call through.
     allowed_by: Option<String>,
+    /// The call gives the pane it opens a name: set once the name is
+    /// cleaned, so a name of which nothing is left, or one refused for its
+    /// length, is none. Never the name.
+    named: bool,
 }
 
 /// The developer mode kept in the store, with the id of its entry: the
@@ -2385,7 +2396,7 @@ impl Record {
             level: tool.level().number(),
             pane: tool.pane(),
             profile: match tool {
-                Tool::ConnectProfile { profile }
+                Tool::ConnectProfile { profile, .. }
                 | Tool::ListHostSessions { profile }
                 | Tool::OpenHostSession { profile, .. }
                 | Tool::EndHostSession { profile, .. }
@@ -2408,6 +2419,7 @@ impl Record {
                 _ => None,
             },
             allowed_by: None,
+            named: false,
         }
     }
 }
@@ -2524,12 +2536,15 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         // The one rule for what may be opened, the same as for links in a
         // pane and in the agent panel.
         Tool::OpenLink { url } if !is_web_link(url) => NOT_A_LINK,
-        Tool::ConnectProfile { profile } | Tool::ListHostSessions { profile }
+        Tool::ConnectProfile { profile, .. } | Tool::ListHostSessions { profile }
             if !is_profile_id(profile) =>
         {
             NO_PROFILE_ID
         }
-        Tool::OpenHostSession { profile, session } | Tool::EndHostSession { profile, session }
+        Tool::OpenHostSession {
+            profile, session, ..
+        }
+        | Tool::EndHostSession { profile, session }
             if !host_sessions::belongs(profile, session) =>
         {
             NO_SESSION_OF_PROFILE
@@ -2545,9 +2560,16 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             ..
         } => SINCE_FOR_LAST_OUTPUT,
         Tool::WaitFor { timeout_ms, .. } if !(1..=MAX_WAIT_MS).contains(timeout_ms) => BAD_WAIT,
-        // The one rule for a name, the same as for a name the user types.
+        // The one rule for a name, the same as for a name the user types,
+        // also for a pane opened on a host under a name.
         Tool::NamePane { name, .. }
         | Tool::OpenPane {
+            name: Some(name), ..
+        }
+        | Tool::ConnectProfile {
+            name: Some(name), ..
+        }
+        | Tool::OpenHostSession {
             name: Some(name), ..
         } if pane_name::cleaned(name).is_err() => LONG_NAME,
         // A folder's name follows the one rule for names, and is not empty:
@@ -2591,7 +2613,8 @@ fn folder_fits(info: &FolderInfo) -> bool {
 
 /// The call with the name it gives as it will stand: without what a name
 /// may not hold and without space at its edges. Empty for `NamePane` takes
-/// the name away; for `OpenPane` it is no name. Called after `valid`.
+/// the name away; for `OpenPane`, `ConnectProfile` and `OpenHostSession`
+/// it is no name. Called after `valid`.
 fn with_clean_name(tool: Tool) -> Tool {
     match tool {
         Tool::CreateFolder { name } => Tool::CreateFolder {
@@ -2608,10 +2631,40 @@ fn with_clean_name(tool: Tool) -> Tool {
         Tool::OpenPane { beside, side, name } => Tool::OpenPane {
             beside,
             side,
-            name: name.and_then(|name| pane_name::cleaned(&name).ok().flatten()),
+            name: clean_new_name(name),
+        },
+        Tool::ConnectProfile { profile, name } => Tool::ConnectProfile {
+            profile,
+            name: clean_new_name(name),
+        },
+        Tool::OpenHostSession {
+            profile,
+            session,
+            name,
+        } => Tool::OpenHostSession {
+            profile,
+            session,
+            name: clean_new_name(name),
         },
         other => other,
     }
+}
+
+/// The name a new pane gets: cleaned, and none if nothing is left of it.
+fn clean_new_name(name: Option<String>) -> Option<String> {
+    name.and_then(|name| pane_name::cleaned(&name).ok().flatten())
+}
+
+/// Whether a call, as it will be carried out, gives the pane it opens a
+/// name. The one place that says which tools may do so: the audit log
+/// takes the mark from these three and no other.
+pub fn names_at_creation(tool: &Tool) -> bool {
+    matches!(
+        tool,
+        Tool::OpenPane { name: Some(_), .. }
+            | Tool::ConnectProfile { name: Some(_), .. }
+            | Tool::OpenHostSession { name: Some(_), .. }
+    )
 }
 
 /// Whether what the executor says of an agent is what a client may get:

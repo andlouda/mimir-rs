@@ -395,6 +395,7 @@ pub(crate) async fn record(
         size: None,
         address: None,
         allowed_by: None,
+        named: false,
         outcome: match refusal {
             Some(code) => AuditOutcome::Refused(code),
             None => AuditOutcome::Done,

@@ -821,6 +821,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::PaneNames,
         PlaceKind::Folders,
         PlaceKind::PaneFolders,
+        PlaceKind::PaneNumbers,
         PlaceKind::OldProfiles,
         PlaceKind::Vault,
         PlaceKind::ClaudeSettings,
@@ -844,6 +845,10 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
     // What is remembered about a session is its name, never what it showed.
     let sessions = mimir_ui::text(place_key(PlaceKind::HostSessions), "en");
     assert!(sessions.contains("Nothing a session showed"), "{sessions}");
+    // The pane numbers are a number of this device and nothing else.
+    let numbers = mimir_ui::text(place_key(PlaceKind::PaneNumbers), "en");
+    assert!(numbers.contains("never given twice"), "{numbers}");
+    assert!(numbers.contains("this device"), "{numbers}");
     // The file of the old Mimir is read at the user's wish and never
     // written: the page does not list it as something Mimir keeps without
     // saying so.

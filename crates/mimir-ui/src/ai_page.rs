@@ -263,6 +263,9 @@ pub struct LogRow {
     /// `"pane"` or the id of the rule that let the call through without a
     /// question.
     pub allowed_by: Option<String>,
+    /// The call gave the pane it opened a name. The name itself is not in
+    /// the log.
+    pub named: bool,
     pub outcome: LogOutcome,
 }
 
@@ -517,6 +520,7 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::ListProfiles {},
         Tool::ConnectProfile {
             profile: String::new(),
+            name: None,
         },
         Tool::ListHostSessions {
             profile: String::new(),
@@ -524,6 +528,7 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::OpenHostSession {
             profile: String::new(),
             session: String::new(),
+            name: None,
         },
         Tool::EndHostSession {
             profile: String::new(),

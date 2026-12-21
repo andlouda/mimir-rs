@@ -19,6 +19,7 @@ pub mod mcp;
 mod pane;
 pub mod pane_mark;
 pub mod pane_name;
+pub mod pane_numbers;
 mod profiles;
 pub mod pty;
 pub mod reading;

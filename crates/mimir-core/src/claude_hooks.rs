@@ -1424,6 +1424,7 @@ pub fn save(
         size: None,
         address: None,
         allowed_by: None,
+        named: false,
         outcome: AuditOutcome::Done,
     };
     write(path, current.as_deref(), &content, mode, &entry, audit)?;

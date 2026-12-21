@@ -425,6 +425,7 @@ fn rows_of(
                     size: entry.size,
                     address: entry.address,
                     allowed_by: entry.allowed_by,
+                    named: entry.named,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,

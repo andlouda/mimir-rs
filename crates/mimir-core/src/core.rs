@@ -24,6 +24,7 @@ use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
+use crate::pane_numbers::PaneNumbers;
 use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
@@ -408,6 +409,8 @@ impl Core {
             }));
             Arc::new(Mutex::new(guard))
         });
+        // Above every number an earlier run on this device gave.
+        let numbers = PaneNumbers::open(options.data.as_deref());
         let state = State {
             key,
             back: envelopes.downgrade(),
@@ -441,7 +444,7 @@ impl Core {
             last_agents: HashMap::new(),
             agent_askers: None,
             agents_unwanted: HashSet::new(),
-            next_pane: 1,
+            numbers,
         };
         tokio::spawn(run(state, receiver));
         (Self { envelopes }, events_receiver)
@@ -584,7 +587,9 @@ struct State {
     /// that off since, or deleted the profile. Until the next pane is
     /// opened for the profile; the profile is read from the disk then.
     agents_unwanted: HashSet<String>,
-    next_pane: u64,
+    /// Where the number of the next pane comes from: never one given
+    /// before on this device, also not in an earlier run.
+    numbers: PaneNumbers,
 }
 
 async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
@@ -1892,8 +1897,7 @@ impl State {
             clipboard_write,
         };
         let terminal = Terminal::with_options(columns.into(), rows.into(), options);
-        let pane = PaneId(self.next_pane);
-        self.next_pane += 1;
+        let pane = PaneId(self.numbers.give());
         let handle = pane::start(
             pane,
             terminal,
@@ -2333,6 +2337,7 @@ async fn carry_out(
         size: None,
         address: None,
         allowed_by: None,
+        named: false,
         outcome: AuditOutcome::Done,
     };
     let writer = Arc::clone(log);

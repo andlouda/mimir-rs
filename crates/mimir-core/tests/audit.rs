@@ -64,6 +64,7 @@ fn done(time: u64) -> AuditEntry {
         outcome: AuditOutcome::Done,
         address: None,
         allowed_by: None,
+        named: false,
     }
 }
 
@@ -103,6 +104,7 @@ fn read_done(time: u64) -> ReadEntry {
         outcome: ReadOutcome::Done,
         address: None,
         allowed_by: None,
+        named: false,
     }
 }
 
@@ -260,6 +262,7 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         outcome: AuditOutcome::Refused(RefusalCode::Disabled),
         address: None,
         allowed_by: None,
+        named: false,
     };
 
     setup.log.record(&hello).unwrap();
@@ -289,6 +292,7 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         outcome: AuditOutcome::Allowed,
         address: None,
         allowed_by: None,
+        named: false,
     };
     let without_both = AuditEntry {
         role: "test",
@@ -422,6 +426,7 @@ fn what_is_read_back_is_what_was_written() {
         outcome: AuditOutcome::Allowed,
         address: None,
         allowed_by: None,
+        named: false,
     };
     let refused = AuditEntry {
         time: u64::MAX,
@@ -436,6 +441,7 @@ fn what_is_read_back_is_what_was_written() {
         outcome: AuditOutcome::Refused(RefusalCode::Isolated),
         address: None,
         allowed_by: None,
+        named: false,
     };
     let hello = AuditEntry {
         time: START,
@@ -450,6 +456,7 @@ fn what_is_read_back_is_what_was_written() {
         outcome: AuditOutcome::Done,
         address: None,
         allowed_by: None,
+        named: false,
     };
 
     for entry in [&allowed, &refused, &hello] {
@@ -473,6 +480,7 @@ fn what_is_read_back_is_what_was_written() {
                     outcome: ReadOutcome::Allowed,
                     address: None,
                     allowed_by: None,
+                    named: false,
                 },
                 ReadEntry {
                     time: u64::MAX,
@@ -487,6 +495,7 @@ fn what_is_read_back_is_what_was_written() {
                     outcome: ReadOutcome::Refused("isolated".to_owned()),
                     address: None,
                     allowed_by: None,
+                    named: false,
                 },
                 ReadEntry {
                     time: START,
@@ -501,6 +510,7 @@ fn what_is_read_back_is_what_was_written() {
                     outcome: ReadOutcome::Done,
                     address: None,
                     allowed_by: None,
+                    named: false,
                 },
             ],
             damaged: 0,
@@ -2103,6 +2113,7 @@ fn what_the_user_switched_and_what_the_developer_mode_let_through_is_written_and
         tool: "run_command",
         level: Some(4),
         allowed_by: Some("developer_ssh".to_owned()),
+        named: false,
         ..done(START + 1)
     };
     log.record(&switched).unwrap();
@@ -2110,6 +2121,7 @@ fn what_the_user_switched_and_what_the_developer_mode_let_through_is_written_and
     // Another word for what let a call through is not taken.
     let other = AuditEntry {
         allowed_by: Some("developer".to_owned()),
+        named: false,
         ..done(START + 2)
     };
     assert!(log.record(&other).is_err());
@@ -2216,6 +2228,7 @@ fn hooked(tool: &'static str) -> AuditEntry {
         outcome: AuditOutcome::Done,
         address: None,
         allowed_by: None,
+        named: false,
     }
 }
 
@@ -2334,6 +2347,7 @@ fn an_entry_of_a_hook_with_anything_more_than_event_and_pane_is_not_written() {
         },
         AuditEntry {
             allowed_by: Some("pane".to_owned()),
+            named: false,
             ..hooked("hook_stop")
         },
     ];
@@ -2380,4 +2394,99 @@ fn an_entry_of_a_hook_on_an_ssh_host_names_the_profile_of_the_host() {
         assert!(setup.log.record(&by_hook).is_err(), "{tool}");
     }
     assert_eq!(setup.log.recent(10).unwrap().entries.len(), 3);
+}
+
+// A name given to a pane when it is opened (`docs/SPEC.md`, "Werkzeug für
+// Pane-Namen"): the log says that one was given, never which.
+
+/// A pane on a host that a client opened under a name.
+fn named_connect(time: u64) -> AuditEntry {
+    AuditEntry {
+        tool: "connect_profile",
+        level: Some(4),
+        pane: None,
+        profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        named: true,
+        ..done(time)
+    }
+}
+
+#[test]
+fn a_name_given_at_creation_is_written_as_a_mark_and_read_back() {
+    let setup = setup();
+
+    setup.log.record(&named_connect(START)).unwrap();
+    setup.log.record(&done(START + 1)).unwrap();
+
+    let written = text(&setup.root.join(CURRENT));
+    assert_eq!(
+        written.lines().next().unwrap(),
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\
+             \"tool\":\"connect_profile\",\"level\":4,\
+             \"profile\":\"0123456789abcdef0123456789abcdef\",\"named\":true,\
+             \"outcome\":\"done\"}}"
+        )
+    );
+    // Without a name the line is what it always was.
+    assert_eq!(
+        written.lines().nth(1).unwrap(),
+        done_line(START + 1).trim_end()
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert!(recent.entries[0].named);
+    assert!(!recent.entries[1].named);
+}
+
+#[test]
+fn only_the_tools_that_open_a_pane_may_say_that_they_named_it() {
+    for tool in ["open_pane", "connect_profile", "open_host_session"] {
+        let setup = setup();
+        let entry = AuditEntry {
+            tool,
+            ..named_connect(START)
+        };
+        setup.log.record(&entry).unwrap();
+        assert!(setup.log.recent(10).unwrap().entries[0].named, "{tool}");
+    }
+    // Naming afterwards is another thing: name_pane is asked every time,
+    // and its entry names the pane. Nor does a hook or the user's window
+    // name anything.
+    let setup = setup();
+    for entry in [
+        AuditEntry {
+            tool: "name_pane",
+            pane: Some(3),
+            profile: None,
+            ..named_connect(START)
+        },
+        AuditEntry {
+            tool: "read_pane",
+            ..named_connect(START)
+        },
+        AuditEntry {
+            named: true,
+            ..hooked(HOOK_EVENTS[0])
+        },
+    ] {
+        assert!(setup.log.record(&entry).is_err(), "{entry:?}");
+    }
+    let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
+    assert_eq!(written, "");
+
+    // A line on disk with anything else there is no entry.
+    let file = setup.root.join(CURRENT);
+    for odd in [json!(false), json!(1), json!("true"), json!(null)] {
+        let line = changed(|entry| entry["named"] = odd.clone());
+        let content = format!("{}{line}\n{}", done_line(START + 1), done_line(START + 3));
+        std::fs::write(&file, content).unwrap();
+        let recent = setup.log.recent(10).unwrap();
+        assert_eq!(times(&recent.entries), [START + 1, START + 3], "{odd}");
+        assert_eq!(recent.damaged, 1, "{odd}");
+    }
+    // And a read_pane that claims a name is no entry either.
+    let line = changed(|entry| entry["named"] = json!(true));
+    std::fs::write(&file, format!("{line}\n")).unwrap();
+    assert_eq!(setup.log.recent(10).unwrap().damaged, 1);
 }

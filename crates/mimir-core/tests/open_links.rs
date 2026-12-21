@@ -1191,10 +1191,12 @@ async fn the_tools_that_reach_another_machine_offer_once_and_no_and_accept_no_mo
     let tools = [
         Tool::ConnectProfile {
             profile: profile.clone(),
+            name: None,
         },
         Tool::OpenHostSession {
             profile: profile.clone(),
             session: session.clone(),
+            name: None,
         },
         Tool::EndHostSession { profile, session },
     ];
@@ -1831,4 +1833,150 @@ async fn a_pane_opened_with_a_name_is_asked_nothing_more_and_the_name_is_cleaned
     assert_eq!(code_of(&answer), RefusalCode::Invalid);
     assert_eq!(carried(&setup).len(), 2);
     assert_eq!(questions(&setup), 0);
+}
+
+// A name given when a pane is opened on a host (owner, 21 December 2026:
+// "nur ... mit Bestätigung und bei Erstellung der Pane").
+
+const A_PROFILE: &str = "0123456789abcdef0123456789abcdef";
+const A_SESSION: &str = "mimir-01234567-0123456789ab";
+
+fn connect_named(name: Option<&str>) -> Tool {
+    Tool::ConnectProfile {
+        profile: A_PROFILE.to_owned(),
+        name: name.map(str::to_owned),
+    }
+}
+
+fn open_session_named(name: Option<&str>) -> Tool {
+    Tool::OpenHostSession {
+        profile: A_PROFILE.to_owned(),
+        session: A_SESSION.to_owned(),
+        name: name.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn a_pane_opened_on_a_host_with_a_name_is_asked_about_once_with_the_name_as_it_will_stand() {
+    let tools: [fn(Option<&str>) -> Tool; 2] = [connect_named, open_session_named];
+    for named in tools {
+        let setup = setup();
+        run_on(&setup);
+        says(&setup, Verdict::Once);
+
+        let _ = call(&setup, named(Some(" prod-db\u{202e}\u{200b} \n"))).await;
+
+        // One question, the one these tools ask every time, with the name
+        // cleaned as the pane will carry it; what is asked is what is
+        // carried out.
+        assert_eq!(questions(&setup), 1);
+        assert_eq!(last_question(&setup).tool, named(Some("prod-db")));
+        assert_eq!(carried(&setup), vec![named(Some("prod-db"))]);
+        // Still once and no, as for every call that reaches a host.
+        assert_eq!(
+            *setup.window.offers.lock().unwrap(),
+            vec![Offer::Once],
+            "{:?}",
+            named(None)
+        );
+
+        // Nothing left of a name is no name.
+        let _ = call(&setup, named(Some("\u{200b} \t"))).await;
+        assert_eq!(carried(&setup).last(), Some(&named(None)));
+        assert_eq!(questions(&setup), 2);
+
+        // Too long is refused before anybody is asked or anything opens.
+        let answer = call(&setup, named(Some(&"y".repeat(65)))).await;
+        assert_eq!(code_of(&answer), RefusalCode::Invalid);
+        assert!(message_of(&answer).contains("64"), "{answer:?}");
+        assert_eq!(questions(&setup), 2);
+        assert_eq!(carried(&setup).len(), 2);
+
+        // A no is a no for the pane and for its name.
+        says(&setup, Verdict::Refuse);
+        let answer = call(&setup, named(Some("prod-db"))).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+        assert_eq!(carried(&setup).len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn the_developer_mode_opens_a_named_pane_on_a_host_with_the_cleaned_name_and_no_question() {
+    let setup = setup();
+    run_on(&setup);
+    setup.gate.set_developer(mimir_core::access::DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+
+    let _ = call(&setup, connect_named(Some("db\u{1b}[31m"))).await;
+    let _ = call(&setup, open_session_named(Some(" logs "))).await;
+
+    // The name goes the way the pane goes: at creation, cleaned like any
+    // other, and the mode lets nothing else through.
+    assert_eq!(questions(&setup), 0);
+    assert_eq!(
+        carried(&setup),
+        vec![
+            connect_named(Some("db[31m")),
+            open_session_named(Some("logs"))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_log_says_that_a_name_was_given_at_creation_and_never_the_name() {
+    let setup = setup();
+    run_on(&setup);
+    says(&setup, Verdict::Once);
+    let open = |name: Option<&str>| Tool::OpenPane {
+        beside: None,
+        side: None,
+        name: name.map(str::to_owned),
+    };
+
+    for tool in [
+        connect_named(Some("secret-project-x")),
+        open_session_named(Some("secret-project-x")),
+        open(Some("secret-project-x")),
+    ] {
+        let before = entries(&setup).len();
+        let _ = call(&setup, tool.clone()).await;
+        let logged = &entries(&setup)[before..];
+        assert!(!logged.is_empty(), "{tool:?}");
+        for entry in logged {
+            assert_eq!(entry.tool, tool.name());
+            assert!(entry.named, "{entry:?}");
+            assert!(
+                !format!("{entry:?}").contains("secret-project-x"),
+                "{entry:?}"
+            );
+        }
+    }
+
+    // Without a name, or with one of which nothing is left, it says none.
+    for tool in [
+        connect_named(None),
+        open_session_named(Some("\u{200b}")),
+        open(None),
+        Tool::FocusPane { pane: 1 },
+    ] {
+        let before = entries(&setup).len();
+        let _ = call(&setup, tool.clone()).await;
+        let logged = &entries(&setup)[before..];
+        assert!(!logged.is_empty(), "{tool:?}");
+        assert!(logged.iter().all(|entry| !entry.named), "{logged:?}");
+    }
+
+    // A name refused for its length was given to nothing.
+    let before = entries(&setup).len();
+    let _ = call(&setup, connect_named(Some(&"z".repeat(65)))).await;
+    let logged = &entries(&setup)[before..];
+    assert_eq!(logged.len(), 1);
+    assert!(!logged[0].named);
+    assert_eq!(
+        logged[0].outcome,
+        AuditOutcome::Refused(RefusalCode::Invalid)
+    );
 }
