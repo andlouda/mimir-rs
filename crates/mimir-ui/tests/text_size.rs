@@ -13,13 +13,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{px, Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use mimir_core::access::{Carried, Refusal};
+use mimir_proto::control::{RefusalCode, Tool, TEXT_SIZES};
 use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::client::CoreClient;
 use mimir_ui::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept};
 use mimir_ui::startup::{Persistence, Settings};
 use mimir_ui::terminal::Geometry;
 use mimir_ui::theme::{raster, TextSize, ROW_HEIGHT, TEXT_LINE};
-use mimir_ui::workspace::{self, FirstPanes, HeaderButton, OpenSettings, SplitRight, Workspace};
+use mimir_ui::workspace::{
+    self, Ask, FirstPanes, HeaderButton, OpenSettings, SplitRight, Workspace,
+};
 
 /// A core that opens every pane it is asked for and says "done" to the
 /// rest, and keeps what it was asked.
@@ -565,4 +569,125 @@ fn the_page_alone_says_which_step_was_chosen(cx: &mut TestAppContext) {
     let bar = cx.debug_bounds("settings-text-size-chosen").unwrap();
     let twelve = cx.debug_bounds("settings-text-size-12").unwrap();
     assert!(inside(bar, twelve));
+}
+
+// The tool of the control interface for the text size.
+
+/// Lets the window carry out a tool of a client, as the gate hands it on
+/// once it has passed every check.
+fn carry(setup: &mut Setup, tool: Tool) -> Result<Carried, Refusal> {
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::CarryOut(tool, reply), window, cx)
+        });
+    setup.cx.run_until_parked();
+    answer.try_recv().expect("the window answered")
+}
+
+#[test]
+fn the_steps_are_the_text_sizes_the_control_interface_takes() {
+    let steps: Vec<u32> = TextSize::STEPS
+        .iter()
+        .map(|&step| u32::from(step))
+        .collect();
+    assert_eq!(steps, TEXT_SIZES);
+}
+
+#[gpui::test]
+fn the_tool_sets_the_text_size_as_the_button_does_and_writes_the_settings_file(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("settings.json");
+    std::fs::write(&file, r#"{"persistence": "none"}"#).unwrap();
+    let mut setup = open_settings(cx, &file, false);
+
+    // First the button, for what the tool is to do alike.
+    let button = setup.bounds("settings-text-size-16");
+    setup.cx.simulate_click(button.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    assert_eq!(chosen_on_page(&mut setup), (size(16), TextSizeKept::InFile));
+    assert_eq!(Settings::load(&file).unwrap().text_size, size(16));
+
+    let carried = carry(&mut setup, Tool::SetTextSize { size: 18 });
+
+    assert_eq!(carried, Ok(Carried::Done));
+    let workspace_size = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.text_size());
+    assert_eq!(workspace_size, size(18));
+    assert_eq!(
+        setup.cx.update(|window, _| window.rem_size()),
+        size(18).rem_size()
+    );
+    assert_eq!(chosen_on_page(&mut setup), (size(18), TextSizeKept::InFile));
+    assert_eq!(marked(&mut setup), [18]);
+    assert_eq!(
+        Settings::load(&file),
+        Ok(Settings {
+            persistence: Persistence::None,
+            text_size: size(18),
+            ..Settings::default()
+        })
+    );
+    let left: Vec<_> = std::fs::read_dir(directory.path()).unwrap().collect();
+    assert_eq!(left.len(), 1, "nothing beside the file");
+    // The window says that a client did it, and to which size.
+    let notice = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .expect("a notice");
+    assert!(notice.contains("18"), "{notice}");
+}
+
+#[gpui::test]
+fn the_tool_does_not_write_a_settings_file_that_was_invalid_at_the_start(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("settings.json");
+    let content = r#"{"rendering": "fast"}"#;
+    std::fs::write(&file, content).unwrap();
+    let mut setup = open_settings(cx, &file, true);
+
+    let carried = carry(&mut setup, Tool::SetTextSize { size: 20 });
+
+    // It applies for this run, as the button would, and the file stays.
+    assert_eq!(carried, Ok(Carried::Done));
+    assert_eq!(
+        chosen_on_page(&mut setup),
+        (size(20), TextSizeKept::FileInvalid)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+}
+
+#[gpui::test]
+fn a_number_that_is_no_text_size_changes_nothing_in_the_window(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("settings.json");
+    let content = r#"{"persistence": "none"}"#;
+    std::fs::write(&file, content).unwrap();
+    let mut setup = open_settings(cx, &file, false);
+
+    for number in [0, 13, 15, 21, 4096] {
+        let carried = carry(&mut setup, Tool::SetTextSize { size: number });
+        assert!(
+            matches!(&carried, Err(refusal) if refusal.code == RefusalCode::Invalid),
+            "{number}: {carried:?}"
+        );
+    }
+
+    assert_eq!(
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.text_size()),
+        TextSize::DEFAULT
+    );
+    assert_eq!(
+        chosen_on_page(&mut setup),
+        (TextSize::DEFAULT, TextSizeKept::InFile)
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
 }

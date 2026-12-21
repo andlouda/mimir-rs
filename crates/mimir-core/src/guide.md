@@ -1,5 +1,4 @@
 # Mimir: guide for an agent that drives it
-
 Mimir is a Linux terminal for coding agents on SSH hosts. Its window is divided
 into panes. Each pane is one terminal: a shell or another program, on this
 machine or on an SSH host. You are a client of Mimir's control interface. You
@@ -13,7 +12,7 @@ each on its own: a higher level does not include a lower one.
    `list_host_sessions`. On by default.
 2. Navigate: `open_pane`, `focus_pane`, `minimize_pane`, `restore_pane`,
    `zoom_pane`, `show_agent_panel`, `hide_agent_panel`, `show_inbox`,
-   `open_reference`, `open_link`, `detach_pane`. On by default.
+   `open_reference`, `open_link`, `detach_pane`, `set_text_size`. On by default.
 3. Write: `write_text`; `send_key` for arrow-key dialogs. Off by default.
 4. Run: `run_command`, `send_enter`, `close_pane`, `connect_profile`,
    `open_host_session`, `end_host_session`, `send_key` with escape, ctrl_c or
@@ -56,5 +55,6 @@ each on its own: a higher level does not include a lower one.
   scrollback only if the last output and the screen do not hold the answer.
 - Before a call of level 3 or 4, name the pane and the purpose to the user, so
   that the question in Mimir's window does not come as a surprise.
+- Change the text size (`set_text_size`) only when the user asks for it.
 - After an action, read the pane again. If something is unclear, ask the user.
 - Report briefly: what you found, what you did, what is left open.

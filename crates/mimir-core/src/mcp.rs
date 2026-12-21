@@ -76,7 +76,7 @@ use std::time::{Duration, Instant};
 
 use mimir_proto::control::{
     AgentInfo, ClientMessage, Level, NamedKey, ReadWhat, ReferenceKind, RefusalCode, ServerMessage,
-    Tool, MAX_LINE, PROTOCOL,
+    Tool, MAX_LINE, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::AgentKind;
 use serde_json::{json, Map, Value};
@@ -1145,7 +1145,7 @@ fn with_message(sentence: &str, message: &str) -> String {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 25] {
+fn samples() -> [Tool; 26] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1202,6 +1202,7 @@ fn samples() -> [Tool; 25] {
         Tool::ShowAgentPanel { pane: 0 },
         Tool::HideAgentPanel {},
         Tool::DetachPane { pane: 0 },
+        Tool::SetTextSize { size: 14 },
     ]
 }
 
@@ -1268,6 +1269,7 @@ fn title(tool: &Tool) -> &'static str {
         Tool::ShowAgentPanel { .. } => "Show the agent panel for a pane",
         Tool::HideAgentPanel {} => "Hide the agent panel or the inbox",
         Tool::DetachPane { .. } => "Let a pane go while its session runs on",
+        Tool::SetTextSize { .. } => "Set the text size of the window",
     }
 }
 
@@ -1400,6 +1402,11 @@ fn description(tool: &Tool) -> String {
              the session is then listed without a pane and can be opened again. A pane that is \
              not held in a session is refused and stays as it is"
         }
+        Tool::SetTextSize { .. } => {
+            "Sets the size of the text in the whole window, terminal and chrome, to one of 12, \
+             14, 16, 18 and 20 pixels, as the buttons on Mimir's settings page do: at once, and \
+             kept in the settings file where that can be written; any other number is refused"
+        }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1445,6 +1452,8 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::ShowInbox {} | Tool::ShowAgentPanel { .. } | Tool::HideAgentPanel {} => {
             (false, false, true)
         }
+        // The same size a second time changes nothing.
+        Tool::SetTextSize { .. } => (false, false, true),
         // Each call opens the address once more in the browser.
         Tool::OpenReference { .. } | Tool::OpenLink { .. } => (false, false, false),
         // A session that has its pane is not opened a second time.
@@ -1628,6 +1637,16 @@ fn input_schema(tool: &Tool) -> Value {
             }),
             &["profile"],
         ),
+        Tool::SetTextSize { .. } => object_schema(
+            json!({
+                "size": {
+                    "type": "integer",
+                    "enum": TEXT_SIZES,
+                    "description": "The size of the text in pixels; 14 is Mimir's default.",
+                },
+            }),
+            &["size"],
+        ),
     }
 }
 
@@ -1701,7 +1720,8 @@ fn output_schema(tool: &Tool) -> Value {
         | Tool::OpenReference { .. }
         | Tool::OpenLink { .. }
         | Tool::ShowInbox {}
-        | Tool::HideAgentPanel {} => {
+        | Tool::HideAgentPanel {}
+        | Tool::SetTextSize { .. } => {
             object_schema(json!({"done": {"const": tool.name()}}), &["done"])
         }
         Tool::ReadInbox {} => {
@@ -1861,7 +1881,8 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             | Tool::OpenReference { .. }
             | Tool::OpenLink { .. }
             | Tool::ShowInbox {}
-            | Tool::HideAgentPanel {},
+            | Tool::HideAgentPanel {}
+            | Tool::SetTextSize { .. },
             ServerMessage::Done { .. },
         ) => {
             let structured = json!({"done": tool.name()});

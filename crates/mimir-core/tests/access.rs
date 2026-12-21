@@ -13,7 +13,7 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
     AgentInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL,
+    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::AgentKind;
 use tokio::sync::{mpsc, oneshot};
@@ -581,6 +581,7 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::ReadInbox {},
         Tool::ShowInbox {},
         Tool::HideAgentPanel {},
+        Tool::SetTextSize { size: 16 },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -601,8 +602,8 @@ fn the_calls_of_these_tests_cover_every_tool() {
     on_a_pane.dedup();
     // The lists, the connection to a host and the sessions there name
     // none, nor does `open_link`, nor who waits, the inbox and the side as
-    // a whole.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 10);
+    // a whole, nor the text size of the window.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 11);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -674,6 +675,7 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             pane: None,
             profile: None,
             key: None,
+            size: None,
             outcome: AuditOutcome::Refused(RefusalCode::Disabled),
             address: None,
             allowed_by: None,
@@ -857,6 +859,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 pane: None,
                 profile: None,
                 key: None,
+                size: None,
                 outcome: AuditOutcome::Allowed,
                 address: None,
                 allowed_by: None,
@@ -870,6 +873,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 pane: None,
                 profile: None,
                 key: None,
+                size: None,
                 outcome: AuditOutcome::Refused(RefusalCode::Protocol),
                 address: None,
                 allowed_by: None,
@@ -1278,6 +1282,7 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
         pane: Some(3),
         profile: None,
         key: Some(key),
+        size: None,
         outcome,
         address: None,
         allowed_by: None,
@@ -1528,6 +1533,7 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         pane,
         profile: None,
         key: None,
+        size: None,
         outcome,
         address: None,
         allowed_by: None,
@@ -2520,6 +2526,7 @@ async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
         pane: Some(pane),
         profile: None,
         key: None,
+        size: None,
         outcome,
         address: None,
         allowed_by: None,
@@ -2713,4 +2720,86 @@ async fn a_pane_is_let_go_with_the_level_for_navigating_and_without_a_question()
     assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
     assert_eq!(isolated, missing);
     assert_eq!(setup.window.carried(), [Tool::DetachPane { pane: 3 }]);
+}
+
+// The tool for the text size.
+
+#[tokio::test]
+async fn the_text_size_is_set_on_level_two_without_a_question_and_the_log_names_it() {
+    let tool = Tool::SetTextSize { size: 18 };
+    assert_eq!(tool.level(), Level::Navigate);
+    let entry = |outcome| AuditEntry {
+        time: 1_000,
+        role: "test",
+        client: "a test".to_owned(),
+        tool: "set_text_size",
+        level: Some(2),
+        pane: None,
+        profile: None,
+        key: None,
+        size: Some(18),
+        address: None,
+        allowed_by: None,
+        outcome,
+    };
+
+    let navigating = setup(only(Level::Navigate));
+    let answer = call(&navigating, tool.clone()).await;
+
+    assert_eq!(answer, ServerMessage::Done { id: ID });
+    assert_eq!(navigating.window.carried(), std::slice::from_ref(&tool));
+    assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
+    assert_eq!(
+        navigating.log.entries(),
+        [entry(AuditOutcome::Allowed), entry(AuditOutcome::Done)]
+    );
+
+    // Without level 2 it does not reach the window.
+    let reading = setup(only(Level::Read));
+    let answer = call(&reading, tool).await;
+    assert_eq!(refused(&answer).0, RefusalCode::Level);
+    assert_eq!(reading.window.acted(), Vec::<Asked>::new());
+    assert_eq!(
+        reading.log.entries(),
+        [entry(AuditOutcome::Refused(RefusalCode::Level))]
+    );
+}
+
+#[tokio::test]
+async fn every_text_size_of_the_list_is_taken_and_no_other_number() {
+    let setup = setup(ALL);
+    for size in TEXT_SIZES {
+        let answer = call(&setup, Tool::SetTextSize { size }).await;
+        assert_eq!(answer, ServerMessage::Done { id: ID }, "{size}");
+    }
+    let taken: Vec<Tool> = TEXT_SIZES
+        .iter()
+        .map(|&size| Tool::SetTextSize { size })
+        .collect();
+    assert_eq!(setup.window.carried(), taken);
+    let sizes: Vec<Option<u32>> = setup.log.entries().iter().map(|entry| entry.size).collect();
+    let expected: Vec<Option<u32>> = TEXT_SIZES
+        .iter()
+        .flat_map(|&size| [Some(size), Some(size)])
+        .collect();
+    assert_eq!(sizes, expected);
+
+    for size in [0, 1, 11, 13, 15, 17, 19, 21, 24, 200, u32::MAX] {
+        let before = setup.log.entries().len();
+        let answer = call(&setup, Tool::SetTextSize { size }).await;
+
+        // Refused as it is written, before anything is recorded as
+        // allowed: the one entry is the refusal, and it names no size.
+        let (code, message) = refused(&answer);
+        assert_eq!(code, RefusalCode::Invalid, "{size}");
+        assert!(message.contains("12, 14, 16, 18 and 20"), "{message}");
+        let entries = setup.log.entries();
+        assert_eq!(entries.len(), before + 1, "{size}");
+        let last = entries.last().expect("an entry");
+        assert_eq!(last.outcome, AuditOutcome::Refused(RefusalCode::Invalid));
+        assert_eq!(last.tool, "set_text_size");
+        assert_eq!(last.size, None, "{size}");
+    }
+    // None of them reached the window.
+    assert_eq!(setup.window.carried(), taken);
 }

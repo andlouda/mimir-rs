@@ -927,10 +927,10 @@ async fn a_line_that_is_no_message_is_refused_and_the_connection_closed() {
             r#"{"type":"call","id":7,"tool":{"type":"send_key","pane":1}}"#,
             Some(7),
         ),
-        // No tool sets the text size or the name of a pane, and who waits
-        // is read without arguments.
+        // A text size is a number, no tool sets the name of a pane, and
+        // who waits is read without arguments.
         (
-            r#"{"type":"call","id":8,"tool":{"type":"set_text_size","size":16}}"#,
+            r#"{"type":"call","id":8,"tool":{"type":"set_text_size","size":"16"}}"#,
             Some(8),
         ),
         (

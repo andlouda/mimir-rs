@@ -6937,6 +6937,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             pane: Some(3),
             profile: None,
             key: None,
+            size: None,
             outcome: mimir_ui::ai_page::LogOutcome::Done,
             address: None,
             allowed_by: None,
@@ -6958,6 +6959,7 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
         pane: None,
         profile: Some(profile.to_owned()),
         key: None,
+        size: None,
         outcome: LogOutcome::Done,
         address: None,
         allowed_by: None,
@@ -7073,7 +7075,7 @@ fn the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does(cx: &mut 
     };
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show its end.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(3200.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4200.)));
     setup.cx.run_until_parked();
     assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
     setup.core.take();

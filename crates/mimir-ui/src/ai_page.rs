@@ -255,6 +255,8 @@ pub struct LogRow {
     pub profile: Option<String>,
     /// The key a `send_key` call sent, by its name in the log.
     pub key: Option<String>,
+    /// The text size a `set_text_size` call chose, in pixels.
+    pub size: Option<u32>,
     /// The address a call opened or was refused to open, if it was about
     /// one. It was written by a client or made from a remote: data.
     pub address: Option<String>,
@@ -462,6 +464,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             number: 1,
         },
         Tool::OpenLink { url: String::new() },
+        // The text size, as the settings page sets it.
+        Tool::SetTextSize { size: 14 },
         Tool::WriteText {
             pane: 0,
             text: String::new(),
@@ -548,6 +552,7 @@ fn tool_words(name: &str) -> String {
         "show_agent_panel" => t!("ai.tool_show_agent_panel").into_owned(),
         "hide_agent_panel" => t!("ai.tool_hide_agent_panel").into_owned(),
         "show_inbox" => t!("ai.tool_show_inbox").into_owned(),
+        "set_text_size" => t!("ai.tool_set_text_size").into_owned(),
         "focus_pane" => t!("ai.tool_focus_pane").into_owned(),
         "open_pane" => t!("ai.tool_open_pane").into_owned(),
         "minimize_pane" => t!("ai.tool_minimize_pane").into_owned(),

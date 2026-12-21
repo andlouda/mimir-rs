@@ -868,6 +868,23 @@ impl Workspace {
                 self.hide_agent_panel_for_client(window, cx);
                 let _ = reply.send(Ok(Carried::Done));
             }
+            Tool::SetTextSize { size } => match theme::TextSize::from_pixels(size) {
+                // Exactly what a button of the settings page does: at once,
+                // and written to the settings file where there is one that
+                // may be written.
+                Some(size) => {
+                    self.note = Some(t!("notice.ai_text_size", size = size.pixels()).into_owned());
+                    self.choose_text_size(size, window, cx);
+                    let _ = reply.send(Ok(Carried::Done));
+                }
+                // The gate refuses any other number before it gets here.
+                None => {
+                    let _ = reply.send(Err(refusal(
+                        RefusalCode::Invalid,
+                        "A text size is one of 12, 14, 16, 18 and 20 (pixels).",
+                    )));
+                }
+            },
             Tool::OpenLink { url } => {
                 // The gate has judged the address; the window looks at the
                 // rule for links once more before it hands it to the system.

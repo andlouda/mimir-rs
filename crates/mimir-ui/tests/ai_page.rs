@@ -360,7 +360,8 @@ fn each_level_names_the_tools_it_covers() {
             "list_host_sessions"
         ]
     );
-    // The agent panel and the inbox are arranged like the panes.
+    // The agent panel and the inbox are arranged like the panes, and the
+    // text size like both.
     assert_eq!(
         names(Level::Navigate),
         [
@@ -374,7 +375,8 @@ fn each_level_names_the_tools_it_covers() {
             "show_inbox",
             "detach_pane",
             "open_reference",
-            "open_link"
+            "open_link",
+            "set_text_size"
         ]
     );
     // `send_key` stands at both levels it has: the keys that only move
@@ -1919,4 +1921,25 @@ fn the_tools_for_the_inbox_and_the_agent_panel_say_what_they_do_and_what_they_le
     assert!(list.contains("the name you gave a pane"), "{list}");
     let german = mimir_ui::text("ai.tool_list_panes", "de");
     assert!(german.contains("Namen"), "{german}");
+}
+
+#[test]
+fn the_tool_for_the_text_size_says_what_it_sets_and_where_it_is_kept() {
+    let words = Level::ALL
+        .into_iter()
+        .flat_map(level_tools)
+        .find(|tool| tool.name == "set_text_size")
+        .map(|tool| tool.words)
+        .expect("set_text_size is listed");
+    for part in ["12, 14, 16, 18 or 20", "settings page", "settings file"] {
+        assert!(words.contains(part), "{words}");
+    }
+    let german = mimir_ui::text("ai.tool_set_text_size", "de");
+    for part in [
+        "12, 14, 16, 18 oder 20",
+        "Seite Einstellungen",
+        "Einstellungsdatei",
+    ] {
+        assert!(german.contains(part), "{german}");
+    }
 }

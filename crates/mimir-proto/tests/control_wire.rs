@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use mimir_proto::control::{
     AgentInfo, ClientMessage, Level, Levels, NamedKey, PaneInfo, ReadWhat, ReferenceKind,
     RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
+    TEXT_SIZES,
 };
 use mimir_proto::AgentKind;
 use serde::de::DeserializeOwned;
@@ -58,6 +59,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ShowAgentPanel { .. } => 22,
         Tool::HideAgentPanel {} => 23,
         Tool::DetachPane { .. } => 24,
+        Tool::SetTextSize { .. } => 25,
     }
 }
 
@@ -179,6 +181,10 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
         (
             Tool::DetachPane { pane: 3 },
             r#"{"type":"detach_pane","pane":3}"#,
+        ),
+        (
+            Tool::SetTextSize { size: 16 },
+            r#"{"type":"set_text_size","size":16}"#,
         ),
     ]
 }
@@ -412,6 +418,8 @@ fn the_level_of_every_tool() {
         // A pane that is let go ends nothing: its program runs on in its
         // session, as for a pane that is minimised.
         (Tool::DetachPane { pane: 1 }, Level::Navigate),
+        // The text size arranges the window as well.
+        (Tool::SetTextSize { size: 18 }, Level::Navigate),
     ];
 
     // No variant is missing from the table.
@@ -458,7 +466,9 @@ fn the_pane_a_tool_touches() {
             // Who waits, the inbox and the side as a whole name no pane.
             | Tool::ReadInbox {}
             | Tool::ShowInbox {}
-            | Tool::HideAgentPanel {} => {
+            | Tool::HideAgentPanel {}
+            // The text size is the whole window's.
+            | Tool::SetTextSize { .. } => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -1327,7 +1337,6 @@ fn the_tools_for_the_inbox_and_the_agent_panel_take_nothing_more() {
         r#"{"type":"show_agent_panel","pane":"1"}"#,
         r#"{"type":"show_agent_panel","pane":-1}"#,
         r#"{"type":"show_agent_panel","pane":1,"focus":false}"#,
-        r#"{"type":"set_text_size","size":16}"#,
     ] {
         refused::<Tool>(wrong);
     }
@@ -1349,4 +1358,25 @@ fn a_pane_is_let_go_by_its_number_and_by_nothing_else() {
     refused::<Tool>(r#"{"type":"detach_pane","pane":-1}"#);
     refused::<Tool>(r#"{"type":"detach_pane","pane":3,"end":true}"#);
     refused::<Tool>(r#"{"type":"detach_pane","pane":3,"session":"s"}"#);
+}
+
+#[test]
+fn a_text_size_is_a_number_of_pixels_and_nothing_else() {
+    assert_eq!(TEXT_SIZES, [12, 14, 16, 18, 20]);
+    for size in TEXT_SIZES {
+        pinned(
+            &Tool::SetTextSize { size },
+            &format!(r#"{{"type":"set_text_size","size":{size}}}"#),
+        );
+    }
+    // Any number of the form is read; which numbers are sizes is the
+    // gate's to say, so that it refuses them in its own words.
+    let read: Tool = serde_json::from_str(r#"{"type":"set_text_size","size":13}"#).unwrap();
+    assert_eq!(read, Tool::SetTextSize { size: 13 });
+    refused::<Tool>(r#"{"type":"set_text_size"}"#);
+    refused::<Tool>(r#"{"type":"set_text_size","size":"16"}"#);
+    refused::<Tool>(r#"{"type":"set_text_size","size":-14}"#);
+    refused::<Tool>(r#"{"type":"set_text_size","size":14.5}"#);
+    refused::<Tool>(r#"{"type":"set_text_size","size":4294967296}"#);
+    refused::<Tool>(r#"{"type":"set_text_size","size":16,"pane":1}"#);
 }

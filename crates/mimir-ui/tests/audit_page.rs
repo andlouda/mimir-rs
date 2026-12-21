@@ -62,6 +62,7 @@ fn entry(
         pane,
         profile: None,
         key: None,
+        size: None,
         address: None,
         allowed_by: None,
         outcome,
@@ -3006,4 +3007,38 @@ fn a_row_of_a_key_says_which_key_beside_the_tool_and_the_pane() {
     };
     let shown = mimir_ui::audit_page::line_of(&odd, None).tool;
     assert!(!shown.contains('\u{1b}'), "{shown:?}");
+}
+
+#[test]
+fn a_row_of_a_text_size_says_which_size_beside_the_tool() {
+    let set = LogRow {
+        size: Some(18),
+        ..entry(
+            1_766_160_001_000,
+            "claude-code",
+            "set_text_size",
+            None,
+            Some(2),
+            LogOutcome::Done,
+        )
+    };
+
+    let row = mimir_ui::audit_page::line_of(&set, None);
+
+    assert_eq!(row.tool, "set_text_size 18");
+    assert_eq!(row.pane, None);
+    assert_eq!(row.level.as_deref(), Some("level 2"));
+    // A refused call names no size.
+    let refused_call = entry(
+        1_766_160_001_000,
+        "claude-code",
+        "set_text_size",
+        None,
+        Some(2),
+        refused("invalid"),
+    );
+    assert_eq!(
+        mimir_ui::audit_page::line_of(&refused_call, None).tool,
+        "set_text_size"
+    );
 }

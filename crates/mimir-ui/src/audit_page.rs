@@ -450,9 +450,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
         role: role_text(&entry.role),
         client: as_data(&entry.client),
         // A key that was sent stands beside the tool: a key is no secret.
-        tool: match entry.key.as_deref() {
-            Some(key) => format!("{} {}", as_data(&entry.tool), as_data(key)),
-            None => as_data(&entry.tool),
+        // So does a text size that was set.
+        tool: match (entry.key.as_deref(), entry.size) {
+            (Some(key), _) => format!("{} {}", as_data(&entry.tool), as_data(key)),
+            (None, Some(size)) => format!("{} {size}", as_data(&entry.tool)),
+            (None, None) => as_data(&entry.tool),
         },
         // A call is about a pane or about a profile: the one it names
         // stands here. The name of a profile is the user's word: data.

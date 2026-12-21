@@ -362,12 +362,21 @@ pub enum Tool {
     /// which is then listed without a pane. Refused for a pane that is not
     /// held in a session.
     DetachPane { pane: u64 },
+    /// Sets the size of the text in the whole window to one of
+    /// [`TEXT_SIZES`], in pixels, as the buttons of the settings page do:
+    /// at once, and kept in the settings file where that can be written.
+    /// Any other number is refused.
+    SetTextSize { size: u32 },
 }
+
+/// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
+/// the steps of the settings page. Any other number is no text size.
+pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 25] = [
+    pub const NAMES: [&'static str; 26] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -393,6 +402,7 @@ impl Tool {
         "show_agent_panel",
         "hide_agent_panel",
         "detach_pane",
+        "set_text_size",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -423,6 +433,7 @@ impl Tool {
             Tool::ShowAgentPanel { .. } => "show_agent_panel",
             Tool::HideAgentPanel {} => "hide_agent_panel",
             Tool::DetachPane { .. } => "detach_pane",
+            Tool::SetTextSize { .. } => "set_text_size",
         }
     }
 
@@ -449,7 +460,7 @@ impl Tool {
     ///
     /// `ReadInbox` reads who waits, like `ListPanes` reads which panes
     /// there are. Showing or hiding the inbox and the agent panel only
-    /// arranges the window: `Level::Navigate`.
+    /// arranges the window: `Level::Navigate`, and so does the text size.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -468,7 +479,8 @@ impl Tool {
             | Tool::OpenLink { .. }
             | Tool::ShowInbox {}
             | Tool::ShowAgentPanel { .. }
-            | Tool::HideAgentPanel {} => Level::Navigate,
+            | Tool::HideAgentPanel {}
+            | Tool::SetTextSize { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -495,7 +507,8 @@ impl Tool {
             | Tool::OpenLink { .. }
             | Tool::ReadInbox {}
             | Tool::ShowInbox {}
-            | Tool::HideAgentPanel {} => None,
+            | Tool::HideAgentPanel {}
+            | Tool::SetTextSize { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }

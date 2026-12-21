@@ -17,10 +17,12 @@
 //! {"time":1766160000002,"role":"mcp","client":"claude-code","tool":"open_link","level":2,"address":"https://example.org/a","outcome":"done"}
 //! ```
 //!
-//! `level`, `pane`, `profile`, `address` and `allowed_by` are left out when
-//! there is none. `allowed_by` is `"pane"`, `"developer_ssh"` (the developer
-//! mode with its switch SSH) or the id of the rule that let a call of level
-//! 4 through without a question. Entries with the role `user` and the client
+//! `level`, `pane`, `profile`, `key`, `size`, `address` and `allowed_by`
+//! are left out when there is none. `size` is the text size a
+//! `set_text_size` call chose, one of `TEXT_SIZES`. `allowed_by` is
+//! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH) or
+//! the id of the rule that let a call of level 4 through without a
+//! question. Entries with the role `user` and the client
 //! `window` say what the user switched about the developer mode; their tool
 //! is one of `USER_ACTIONS`. `code` stands behind a refusal and nowhere else, as `RefusalCode`
 //! is written on the wire.
@@ -71,7 +73,7 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, Per
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use mimir_proto::control::{NamedKey, RefusalCode, Tool};
+use mimir_proto::control::{NamedKey, RefusalCode, Tool, TEXT_SIZES};
 use serde_json::Value;
 
 /// The roles a client can have, as they stand in `AuditEntry::role`.
@@ -140,6 +142,9 @@ pub struct AuditEntry {
     /// The key a `send_key` call sends, by its name on the wire. The list of
     /// keys is closed: an entry with another name here is not written.
     pub key: Option<&'static str>,
+    /// The text size a `set_text_size` call chose, in pixels. One of
+    /// [`TEXT_SIZES`]: an entry with another number here is not written.
+    pub size: Option<u32>,
     /// The address a call opened or was refused to open: of `open_link`
     /// the one the client named (cleaned and cut if the call was refused
     /// for it), of `open_reference` the one Mimir made. One line of at
@@ -220,6 +225,8 @@ pub struct ReadEntry {
     pub profile: Option<String>,
     /// The name of a key, one of the closed list of `NamedKey`.
     pub key: Option<String>,
+    /// The text size of a `set_text_size` call, one of [`TEXT_SIZES`].
+    pub size: Option<u32>,
     /// The address of a call that opens one, in the form `AuditEntry`
     /// takes.
     pub address: Option<String>,
@@ -631,6 +638,12 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         Some(_) => return None,
         None => String::new(),
     };
+    let size = match entry.size {
+        Some(size) if TEXT_SIZES.contains(&size) => format!(r#","size":{size}"#),
+        // Not a text size: not a thing this log holds.
+        Some(_) => return None,
+        None => String::new(),
+    };
     // The second text of free form, again as a JSON string. It has the form
     // of one line, and a line that its escapes would make too long is not
     // written (checked below).
@@ -655,7 +668,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{address}{allowed_by},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{address}{allowed_by},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -709,6 +722,14 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         Some(_) => return None,
         None => None,
     };
+    let size = match fields.remove("size") {
+        Some(size) => Some(
+            size.as_u64()
+                .and_then(|size| u32::try_from(size).ok())
+                .filter(|size| TEXT_SIZES.contains(size))?,
+        ),
+        None => None,
+    };
 
     let address = match fields.remove("address") {
         Some(Value::String(address)) if is_address(&address) => Some(address),
@@ -740,6 +761,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         pane,
         profile,
         key,
+        size,
         address,
         allowed_by,
         outcome,

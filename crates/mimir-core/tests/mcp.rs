@@ -686,6 +686,11 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             json!({"pane": 3}),
             Tool::DetachPane { pane: 3 },
         ),
+        (
+            "set_text_size",
+            json!({"size": 16}),
+            Tool::SetTextSize { size: 16 },
+        ),
     ]
 }
 
@@ -1391,8 +1396,8 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
-            "show_inbox" | "hide_agent_panel" => {
-                // The side as a whole: no pane is named.
+            "show_inbox" | "hide_agent_panel" | "set_text_size" => {
+                // The side or the window as a whole: no pane is named.
                 assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
@@ -3562,8 +3567,90 @@ fn the_inbox_and_the_agent_panel_are_shown_and_hidden_on_level_two() {
         tools["hide_agent_panel"]["inputSchema"]["properties"],
         json!({})
     );
-    // There is no tool for the text size.
-    assert!(!tools.contains_key("set_text_size"));
+}
+
+// The tool for the text size.
+
+#[test]
+fn the_text_size_is_one_of_the_steps_and_set_on_level_two() {
+    let tools = listed_tools();
+    let tool = &tools["set_text_size"];
+    let description = tool["description"].as_str().unwrap();
+    for part in [
+        "level 2",
+        "12, 14, 16, 18 and 20",
+        "settings page",
+        "refused",
+    ] {
+        assert!(description.contains(part), "{part}: {description}");
+    }
+    assert_eq!(tool["inputSchema"]["required"], json!(["size"]));
+    let size = &tool["inputSchema"]["properties"]["size"];
+    assert_eq!(size["type"], "integer");
+    assert_eq!(size["enum"], json!([12, 14, 16, 18, 20]));
+    assert_eq!(
+        tool["outputSchema"]["properties"]["done"]["const"],
+        "set_text_size"
+    );
+    // The same size twice changes nothing; nothing is destroyed, and
+    // nothing beyond this machine is reached.
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(tool["annotations"]["destructiveHint"], false);
+    assert_eq!(tool["annotations"]["idempotentHint"], true);
+    assert_eq!(tool["annotations"]["openWorldHint"], false);
+
+    // Each step reaches Mimir as it is.
+    let lines: Vec<String> = [12, 14, 16, 18, 20]
+        .iter()
+        .enumerate()
+        .map(|(at, size)| tool_call(at, "set_text_size", json!({"size": size})))
+        .collect();
+    let served = run(&lines);
+    let heard: Vec<Tool> = [12, 14, 16, 18, 20]
+        .iter()
+        .map(|&size| Tool::SetTextSize { size })
+        .collect();
+    assert_eq!(served.calls(), heard);
+    for answer in &served.answers {
+        assert_eq!(
+            result_of(answer)["structuredContent"],
+            json!({"done": "set_text_size"})
+        );
+    }
+
+    // A size that is no number, or none at all, does not reach Mimir.
+    for arguments in [
+        json!({}),
+        json!({"size": "16"}),
+        json!({"size": -14}),
+        json!({"size": 14.5}),
+        json!({"size": 16, "pane": 1}),
+    ] {
+        let served = run(&[tool_call(1, "set_text_size", arguments.clone())]);
+        assert_eq!(error_of(served.only()).0, INVALID_PARAMS, "{arguments}");
+        assert_eq!(served.calls(), Vec::<Tool>::new(), "{arguments}");
+    }
+}
+
+#[test]
+fn a_text_size_mimir_refuses_is_said_to_the_agent_as_mimir_says_it() {
+    let served = run_with(
+        input(&[tool_call(1, "set_text_size", json!({"size": 13}))]),
+        welcome,
+        |id: u64, _: &Tool| {
+            Ok(ServerMessage::Refused {
+                id: Some(id),
+                code: RefusalCode::Invalid,
+                message: "A text size is one of 12, 14, 16, 18 and 20 (pixels).".into(),
+            })
+        },
+    );
+    // The number is Mimir's to judge: the call reaches it.
+    assert_eq!(served.calls(), [Tool::SetTextSize { size: 13 }]);
+    let result = result_of(served.only());
+    assert_eq!(result["isError"], true);
+    let text = text_of(result);
+    assert!(text.contains("12, 14, 16, 18 and 20"), "{text}");
 }
 
 #[test]

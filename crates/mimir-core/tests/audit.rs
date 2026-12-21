@@ -60,6 +60,7 @@ fn done(time: u64) -> AuditEntry {
         pane: Some(3),
         profile: None,
         key: None,
+        size: None,
         outcome: AuditOutcome::Done,
         address: None,
         allowed_by: None,
@@ -98,6 +99,7 @@ fn read_done(time: u64) -> ReadEntry {
         pane: Some(3),
         profile: None,
         key: None,
+        size: None,
         outcome: ReadOutcome::Done,
         address: None,
         allowed_by: None,
@@ -254,6 +256,7 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         pane: None,
         profile: None,
         key: None,
+        size: None,
         outcome: AuditOutcome::Refused(RefusalCode::Disabled),
         address: None,
         allowed_by: None,
@@ -282,6 +285,7 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         pane: None,
         profile: None,
         key: None,
+        size: None,
         outcome: AuditOutcome::Allowed,
         address: None,
         allowed_by: None,
@@ -414,6 +418,7 @@ fn what_is_read_back_is_what_was_written() {
         pane: Some(12),
         profile: None,
         key: None,
+        size: None,
         outcome: AuditOutcome::Allowed,
         address: None,
         allowed_by: None,
@@ -427,6 +432,7 @@ fn what_is_read_back_is_what_was_written() {
         pane: Some(u64::MAX),
         profile: None,
         key: None,
+        size: None,
         outcome: AuditOutcome::Refused(RefusalCode::Isolated),
         address: None,
         allowed_by: None,
@@ -440,6 +446,7 @@ fn what_is_read_back_is_what_was_written() {
         pane: None,
         profile: None,
         key: None,
+        size: None,
         outcome: AuditOutcome::Done,
         address: None,
         allowed_by: None,
@@ -462,6 +469,7 @@ fn what_is_read_back_is_what_was_written() {
                     pane: Some(12),
                     profile: None,
                     key: None,
+                    size: None,
                     outcome: ReadOutcome::Allowed,
                     address: None,
                     allowed_by: None,
@@ -475,6 +483,7 @@ fn what_is_read_back_is_what_was_written() {
                     pane: Some(u64::MAX),
                     profile: None,
                     key: None,
+                    size: None,
                     outcome: ReadOutcome::Refused("isolated".to_owned()),
                     address: None,
                     allowed_by: None,
@@ -488,6 +497,7 @@ fn what_is_read_back_is_what_was_written() {
                     pane: None,
                     profile: None,
                     key: None,
+                    size: None,
                     outcome: ReadOutcome::Done,
                     address: None,
                     allowed_by: None,
@@ -2111,4 +2121,82 @@ fn what_the_user_switched_and_what_the_developer_mode_let_through_is_written_and
     assert_eq!(read.entries[0].client, "window");
     assert_eq!(read.entries[0].tool, "developer_ssh_on");
     assert_eq!(read.entries[1].allowed_by.as_deref(), Some("developer_ssh"));
+}
+
+// The text size of a call that sets it.
+
+/// A call that set the text size of the window.
+fn size_set(time: u64, size: u32) -> AuditEntry {
+    AuditEntry {
+        tool: "set_text_size",
+        level: Some(2),
+        pane: None,
+        size: Some(size),
+        ..done(time)
+    }
+}
+
+#[test]
+fn a_text_size_is_written_beside_the_tool_and_read_back() {
+    let setup = setup();
+
+    setup.log.record(&size_set(START, 18)).unwrap();
+    setup.log.record(&done(START + 1)).unwrap();
+
+    let written = text(&setup.root.join(CURRENT));
+    assert_eq!(
+        written.lines().next().unwrap(),
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\
+             \"tool\":\"set_text_size\",\"level\":2,\"size\":18,\"outcome\":\"done\"}}"
+        )
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(recent.entries[0].tool, "set_text_size");
+    assert_eq!(recent.entries[0].size, Some(18));
+    // An entry that names no size has none when it is read.
+    assert_eq!(recent.entries[1].size, None);
+}
+
+#[test]
+fn every_text_size_of_the_list_is_taken_and_no_other_number_is_written_or_read() {
+    for size in mimir_proto::control::TEXT_SIZES {
+        let setup = setup();
+        setup.log.record(&size_set(START, size)).unwrap();
+        let recent = setup.log.recent(10).unwrap();
+        assert_eq!(recent.damaged, 0, "{size}");
+        assert_eq!(recent.entries[0].size, Some(size));
+    }
+    for no_size in [0, 13, 15, 21, 4096, u32::MAX] {
+        let setup = setup();
+        assert!(
+            setup.log.record(&size_set(START, no_size)).is_err(),
+            "{no_size}"
+        );
+        let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
+        assert_eq!(written, "", "{no_size}");
+    }
+
+    // A line on disk with anything else there is no entry.
+    let setup = setup();
+    let file = setup.root.join(CURRENT);
+    for odd in [
+        json!(13),
+        json!(-14),
+        json!(14.5),
+        json!("14"),
+        json!(null),
+        json!([14]),
+        json!(4_294_967_310_u64),
+    ] {
+        let line = changed(|entry| entry["size"] = odd.clone());
+        let content = format!("{}{line}\n{}", done_line(START + 1), done_line(START + 3));
+        std::fs::write(&file, content).unwrap();
+
+        let recent = setup.log.recent(10).unwrap();
+
+        assert_eq!(times(&recent.entries), [START + 1, START + 3], "{odd}");
+        assert_eq!(recent.damaged, 1, "{odd}");
+    }
 }

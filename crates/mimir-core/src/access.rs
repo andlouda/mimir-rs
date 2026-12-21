@@ -109,7 +109,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
     AgentInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool, WaitingInfo,
-    MAX_AGENT_DIRECTORY, PROTOCOL,
+    MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
 };
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
@@ -894,6 +894,7 @@ impl Gate {
                     pane: None,
                     profile: None,
                     key: None,
+                    size: None,
                     address: None,
                     allowed_by: None,
                     outcome: AuditOutcome::Done,
@@ -1097,6 +1098,7 @@ impl Gate {
             pane: record.pane,
             profile: record.profile.clone(),
             key: record.key,
+            size: record.size,
             address: record.address.clone(),
             allowed_by: record.allowed_by.clone(),
             outcome,
@@ -1334,6 +1336,7 @@ impl Gate {
             | Tool::ShowInbox {}
             | Tool::ShowAgentPanel { .. }
             | Tool::HideAgentPanel {}
+            | Tool::SetTextSize { .. }
             | Tool::ClosePane { .. }
             | Tool::DetachPane { .. } => Expected::Done,
         };
@@ -1728,6 +1731,7 @@ impl Service for Gate {
             pane: None,
             profile: None,
             key: None,
+            size: None,
             address: None,
             allowed_by: None,
             outcome,
@@ -1783,6 +1787,10 @@ struct Record {
     /// The key a `Tool::SendKey` sends. A key is no secret and no content:
     /// the list of keys is closed, so the log names it.
     key: Option<&'static str>,
+    /// The text size a `Tool::SetTextSize` chooses, if it is one of
+    /// `TEXT_SIZES`. Any other number is refused and not taken into the
+    /// log.
+    size: Option<u32>,
     /// The address the call opens or was refused to open.
     address: Option<String>,
     /// `"pane"` or the id of the rule that let the call through.
@@ -1916,6 +1924,10 @@ impl Record {
                 Tool::SendKey { key, .. } => Some(key.name()),
                 _ => None,
             },
+            size: match tool {
+                Tool::SetTextSize { size } if TEXT_SIZES.contains(size) => Some(*size),
+                _ => None,
+            },
             address: match tool {
                 Tool::OpenLink { url } => clean_address(url),
                 _ => None,
@@ -1970,6 +1982,9 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
     }
 }
 
+/// What `Tool::SetTextSize` is told when its number is no text size.
+const NOT_A_TEXT_SIZE: &str = "A text size is one of 12, 14, 16, 18 and 20 (pixels).";
+
 /// What `Tool::ConnectProfile` is told when it names no id.
 const NO_PROFILE_ID: &str =
     "A profile is named by its id, as list_profiles gives it: 32 characters of 0-9 and a-f.";
@@ -2015,6 +2030,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         {
             NO_SESSION_OF_PROFILE
         }
+        Tool::SetTextSize { size } if !TEXT_SIZES.contains(size) => NOT_A_TEXT_SIZE,
         _ => return Ok(()),
     };
     Err(fixed(RefusalCode::Invalid, wrong))
