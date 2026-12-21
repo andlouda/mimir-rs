@@ -493,3 +493,23 @@ Entschieden nach "Sicherheit und Stabilität zuerst":
 5. **Kein Werkzeug** bekommt Agent, Programm oder Verzeichnis über diesen Weg; `list_panes` nennt weiter Titel oder "Shell". Die Testschnittstelle lässt isolierte Panes aus der Antwort weg wie bei den Branches.
 
 **Offen:** Eine Shell ohne Kind nennt sich selbst ("bash · src"); ob das Fenster dann lieber "Shell · src" sagen soll, ist Geschmack und bleibt so, bis der Eigentümer etwas sagt.
+
+## Hooks, Manager, Seite Hooks, Ordner: Entscheidungen beim Planen
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, neue Leitlinie "Der sichere Weg ist der einfache", "Arbeitsweise mit Managern", "Hooks als erste Quelle", "Manager mit Unteragenten", "Seite Hooks", "Werkzeuge für Ordner", "Keine Werkzeuge für Hooks", "Panes" (In der Leiste ändern und Kennzeichen), "Sidebar" (Ordner).
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und der neuen Leitlinie, in `docs/SPEC.md` nachgetragen:
+
+1. **Name der Variablen: `MIMIR_PANE_MARK` für alle Panes.** Statt einer zweiten Kennung trägt jetzt auch jedes lokale Pane die Marke, die Shells auf Hosts ohne Sitzung schon tragen (32 zufällige Hexadezimalziffern, nie angezeigt). Dazu `MIMIR_HOOK_SOCKET` mit dem Pfad des Sockets, nur lokal. Auf SSH-Hosts kommt nichts Neues dazu: Dort gibt es keinen Socket von Mimir, der Hook endet sofort.
+2. **Die Marke ist eine Behauptung, der Beweis ist der Prozessbaum.** Die Marke steht in der Umgebung und lässt sich von jedem Programm desselben Nutzers lesen und nachmachen. Der Kern glaubt sie deshalb nicht allein: Er fragt den Socket nach dem verbundenen Prozess (Anmeldedaten des Gegenübers, vom System, nicht vom Hook) und verlangt, dass der erste Prozess des Panes unter dessen Vorfahren ist. Eine unbekannte Marke (tmux-Sitzung aus einem früheren Lauf) gilt nur, wenn genau ein lokales Pane so bewiesen wird. Restrisiko: Ein Programm, das aus dem Pane heraus gestartet wurde und weiterläuft (etwa mit `nohup`), kann für dieses Pane sprechen; es ist derselbe Nutzer im selben Pane.
+3. **Pfad und Form des Sockets:** `$XDG_RUNTIME_DIR/mimir-rs/hook.sock`, im selben Verzeichnis nur für den Nutzer wie die Steuerschnittstelle; eine Zeile JSON je Verbindung (`{"v":1,"mark":…,"event":{…}}`, höchstens 4096 Bytes), ein Byte als Quittung. Kein Netz.
+4. **Der Hook nimmt nur Metadaten mit.** Prompt, Nachricht, Titel, Eingabe eines Tools, letzte Antwort und Verzeichnis verlassen `mimir-hook` nie. Damit kommt Text eines Agenten über diesen Weg gar nicht erst bei Mimir an; die Freigabe in der Inbox liest den Befehl weiter aus der Sitzungsdatei.
+5. **Kein `onFailure` an den empfohlenen Hooks.** Sie beobachten nur; ein hängender Mimir darf keinen Agenten aufhalten. Die Einmal-Freigabe mit `onFailure: "block"` bleibt ein eigener, späterer Schritt.
+6. **Hooks zuerst, solange einer spricht.** Für ein Pane gilt der Zustand der Hooks, sobald ein Hook für das Pane gesprochen hat und dort ein Claude Code läuft; sonst die Sitzungsdatei. Wer nur einen Teil der empfohlenen Hooks einträgt, kann einen veralteten Zustand sehen; die Seite Hooks sagt, welche fehlen.
+7. **Werkzeuge bleiben, wie sie sind.** Die genaue Zuordnung über Hooks würde erlauben, `read_agent` und `read_inbox` mehr sagen zu lassen. Das ist eine eigene Entscheidung des Eigentümers; bis dahin bekommt kein Client etwas aus den Hooks.
+8. **Kein Werkzeug für Hooks** (Steuerschnittstelle): Ein Hook ist ein Befehl mit den Rechten des Nutzers. Ein Client, der Hooks lesen oder setzen dürfte, könnte sich selbst Rechte geben. Ein Test hält fest, dass kein Werkzeug sie berührt.
+9. **Werkzeuge für Ordner** ja, mit Stufen wie bei Pane-Namen: Umbenennen fragt jedes Mal (Stufe 4, nur "einmal"/"ablehnen"); Anlegen, Verschieben, Entfernen und Zuordnen sind Stufe 2. Ein isoliertes Pane steht in keiner Liste eines Clients und lässt sich von ihm nicht in einen Ordner legen.
+10. **Die Datei des Nutzers wird nur im Teil `hooks` geändert.** serde_json läuft im Workspace ohne `preserve_order`; die ganze Datei neu zu schreiben, würde die Reihenfolge aller Schlüssel umwerfen. Ein kleiner Scanner findet den Teil `hooks` und ersetzt nur ihn; das Ergebnis wird gelesen und mit dem Erwarteten verglichen, bevor es geschrieben wird. Ein Verweis (Symlink) wird nie überschrieben, weil das ihn durch eine Datei ersetzen würde.
+11. **Mimirs eigene Einstellungsdatei** liegt unter `<Datenverzeichnis>/claude/settings.json`. Mimir startet keine Agenten; die Seite zeigt den Befehl `claude --settings <Datei>`.
+12. **Host als Kennzeichen nur in der Kopfzeile:** Die Zeile der Sidebar steht schon unter ihrem Host (in einem Ordner nennt sie ihn leise).

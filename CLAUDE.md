@@ -20,6 +20,7 @@ Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Hosts. Es zeigt, was je
 - **Lokal zuerst.** Jede Funktion muss ohne Konto und ohne zusätzlichen Dienst funktionieren. Sync-Server, Mimir-Backend, Agentenmanager und OpenBao sind Ergänzungen, nie Voraussetzung; fällt einer aus, arbeitet Mimir mit den lokalen Daten weiter.
 
   Prüfstein für jede Funktion: Geht sie noch, wenn nur das Gerät und die SSH-Hosts erreichbar sind? Wenn nein, ist sie falsch gebaut.
+- **Der sichere Weg ist der einfache.** "Mimir soll es Leuten sozusagen auch einfach machen best practise, sicherheit und stabilität zu gewaehrleisten" (Vorgabe des Eigentümers vom 21. Dezember 2026). Sichere Vorgaben ab Werk, empfohlene Einrichtung in einem Schritt (und genau wieder entfernbar), jede Seite sagt, was an ist und was fehlt, mit Hinweisen zum bewährten Vorgehen und Links auf die Dokumentation des Herstellers.
 
 ## Nicht bauen
 
