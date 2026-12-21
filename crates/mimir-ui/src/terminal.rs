@@ -142,6 +142,10 @@ pub enum TerminalViewEvent {
     /// the host into this pane, without Enter, or to copy it. The user's
     /// own act alone: no tool leads here.
     PublicKeyRequested,
+    /// The user chose "Record of the agents" in the context menu: the
+    /// owner shows the page "Verlauf" for this pane (docs/SPEC.md,
+    /// "Aufzeichnung der Agenten", "Im Fenster").
+    RecordRequested,
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -1865,6 +1869,14 @@ impl TerminalView {
             label: self.simple_commands_words(),
             enabled: true,
             action: |_, cx| cx.emit(TerminalViewEvent::SimpleCommandsRequested),
+        });
+        // What the agents of this pane did: in every pane, as the action
+        // in the agent panel; the page says when nothing is recorded.
+        entries.push(MenuEntry {
+            selector: "menu-record",
+            label: t!("menu.record").into_owned(),
+            enabled: true,
+            action: |_, cx| cx.emit(TerminalViewEvent::RecordRequested),
         });
         // Only where the pane is held in a session that outlives it.
         if self.detachable {

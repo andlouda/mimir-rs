@@ -64,6 +64,7 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-p", "keys.toggle_agent_panel", Scope::Window),
     shortcut("ctrl-shift-i", "keys.toggle_isolation", Scope::Window),
     shortcut("ctrl-shift-x", "keys.toggle_simple_commands", Scope::Window),
+    shortcut("ctrl-shift-h", "keys.show_record", Scope::Window),
     shortcut("ctrl-shift-y", "keys.ai_allow", Scope::Window),
     shortcut("ctrl-shift-n", "keys.ai_refuse", Scope::Window),
     shortcut("ctrl-shift-s", "keys.open_ssh", Scope::Window),

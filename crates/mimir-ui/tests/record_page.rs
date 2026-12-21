@@ -411,3 +411,84 @@ fn a_row_of_an_entry_and_its_words() {
     };
     assert_ne!(pane, host());
 }
+
+/// Whether the control with this name wears the frame of the keyboard: a
+/// border in the colour of text where it stands.
+fn outlined(cx: &mut VisualTestContext, selector: &str) -> bool {
+    let place = bounds(cx, selector);
+    let left = f32::from(place.left());
+    let top = f32::from(place.top());
+    let colour: gpui::Hsla = gpui::rgb(theme::TEXT).into();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            quad.border_color == colour
+                && quad.border_widths.top.0 > 0.
+                && (quad.bounds.origin.x.0 / scale - left).abs() < 1.
+                && (quad.bounds.origin.y.0 / scale - top).abs() < 1.
+        })
+    })
+}
+
+/// docs/SPEC.md, "Aufzeichnung der Agenten", "Tasten auf der Seite
+/// Verlauf": Tab and Shift+Tab walk every control in the order of reading
+/// and round again, Enter and Space do what a click does, Escape leaves the
+/// page from anywhere, the search field too.
+#[gpui::test]
+fn tab_walks_every_control_in_reading_order_and_enter_space_and_escape_act(
+    cx: &mut TestAppContext,
+) {
+    use gpui::VisualContext as _;
+    let (page, cx, events) = open(cx, state(session()));
+    cx.focus(&page);
+    cx.run_until_parked();
+    // The page comes with the keyboard on the way back.
+    assert!(outlined(cx, "record-back"));
+
+    // On from the way back: the filter (its chosen option wears the
+    // frame), the field, and round to the band.
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "record-filter-all"));
+    // Left and right choose in the filter.
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        page.read_with(cx, |page, _| page.filter()),
+        RecordFilter::Tools
+    );
+    cx.simulate_keystrokes("left");
+    assert_eq!(
+        page.read_with(cx, |page, _| page.filter()),
+        RecordFilter::All
+    );
+    cx.simulate_keystrokes("tab tab");
+    assert!(outlined(cx, "record-again"));
+    for control in ["record-copy", "record-delete", "record-back"] {
+        cx.simulate_keystrokes("tab");
+        assert!(outlined(cx, control), "{control}");
+        assert!(!outlined(cx, "record-again"), "one frame at a time");
+    }
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert!(outlined(cx, "record-again"));
+
+    // Enter does what a click on "Read again" does.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [RecordPageEvent::RefreshRequested]);
+
+    // "Delete …" with Enter: the question comes with the keyboard on the
+    // no, and its two answers stand next in the order of Tab.
+    cx.simulate_keystrokes("tab tab enter");
+    assert!(page.read_with(cx, |page, _| page.delete_asked()));
+    assert!(outlined(cx, "record-delete-no"));
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "record-delete-yes"));
+    // Space on the no keeps the record.
+    cx.simulate_keystrokes("shift-tab space");
+    assert!(!page.read_with(cx, |page, _| page.delete_asked()));
+    assert!(outlined(cx, "record-delete"));
+    assert_eq!(events.borrow().len(), 1, "nothing deleted");
+
+    // Escape from the search field leaves the page.
+    cx.simulate_keystrokes("tab tab tab");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(events.borrow().last(), Some(&RecordPageEvent::Closed));
+}

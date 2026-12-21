@@ -66,9 +66,16 @@ impl Tag {
 
 /// The tag of a pane, a row or a profile of a server for maintenance
 /// (`docs/SPEC.md`, "Wofür ein Profil ist"): quiet, for it is no state that
-/// waits for the user. It stands first, so that it gives way last.
+/// waits for the user. It stands first and never gives way: where room is
+/// short the name is cut before it, so that a pane for maintenance is
+/// always known as one.
 pub fn server_tag() -> Tag {
     Tag::quiet(t!("tag.server").into_owned())
+}
+
+/// Whether a tag is the one of a server ([`server_tag`]).
+pub fn is_server(tag: &Tag) -> bool {
+    *tag == server_tag()
 }
 
 /// The short word for an agent, the same in every language: "CC" for

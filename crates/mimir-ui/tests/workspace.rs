@@ -16588,6 +16588,46 @@ fn listed_key() -> mimir_proto::ssh::SshKeyInfo {
 /// Opens the context menu of a pane and chooses "Insert public key…".
 fn insert_public_key(setup: &mut Setup, pane: u64) {
     let at = setup.grid(pane).center();
+// The page "Verlauf" of a pane from its context menu and from a key
+// (docs/SPEC.md, "Aufzeichnung der Agenten", "Im Fenster").
+
+/// Whose record the page "Verlauf" shows, if it stands in the place of the
+/// panes.
+fn record_page_of(setup: &mut Setup) -> Option<mimir_ui::record_page::RecordFor> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .record_page()
+            .map(|page| page.read(cx).state().of.clone())
+    })
+}
+
+fn pane_record(pane: u64) -> mimir_ui::record_page::RecordFor {
+    mimir_ui::record_page::RecordFor::Pane {
+        pane: PaneId(pane),
+        number: usize::try_from(pane).expect("a small number"),
+    }
+}
+
+/// Whether the window asked the core for the record of this pane, as the
+/// user and not for a client.
+fn record_asked_for(requests: &[Request], pane: u64) -> bool {
+    requests.iter().any(|request| {
+        matches!(
+            request,
+            Request::ReadRecord {
+                scope: mimir_proto::RecordScope::Pane { pane: asked },
+                for_client: false,
+                ..
+            } if *asked == PaneId(pane)
+        )
+    })
+}
+
+#[gpui::test]
+fn the_context_menu_of_a_pane_shows_the_record_of_that_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.take();
+    let at = setup.grid(1).center();
     setup
         .cx
         .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
@@ -16709,4 +16749,173 @@ fn a_hardware_key_that_refuses_its_pin_is_said_and_made_without_it_only_when_ask
         ),
         "{asked:?}"
     );
+    let entry = painted_at(&mut setup, "menu-record").expect("the entry");
+    setup.cx.simulate_click(entry.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+
+    assert_eq!(record_page_of(&mut setup), Some(pane_record(1)));
+    assert!(record_asked_for(&setup.core.take(), 1));
+}
+
+#[gpui::test]
+fn ctrl_shift_h_shows_the_record_of_the_active_pane_from_anywhere_and_escape_leaves_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+
+    // From the pane that has the keyboard.
+    setup.cx.simulate_keystrokes("ctrl-shift-h");
+    setup.cx.run_until_parked();
+    assert_eq!(record_page_of(&mut setup), Some(pane_record(2)));
+    let asked = setup.core.take();
+    assert!(record_asked_for(&asked, 2));
+    // The key is the window's: nothing of it reaches the program.
+    assert!(!asked
+        .iter()
+        .any(|request| matches!(request, Request::Input { .. })));
+
+    // Escape leaves the page; the pane is back.
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+    assert_eq!(record_page_of(&mut setup), None);
+
+    // From another page: the record takes its place.
+    setup.cx.dispatch_action(OpenSettings);
+    setup.cx.run_until_parked();
+    assert!(settings_shown(&mut setup));
+    setup.cx.simulate_keystrokes("ctrl-shift-h");
+    setup.cx.run_until_parked();
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(record_page_of(&mut setup), Some(pane_record(2)));
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.run_until_parked();
+
+    // An isolated pane too: isolation is about clients, not about what the
+    // user sees in the window.
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert_eq!(isolated(&mut setup), [2]);
+    setup.core.take();
+    setup.cx.simulate_keystrokes("ctrl-shift-h");
+    setup.cx.run_until_parked();
+    assert_eq!(record_page_of(&mut setup), Some(pane_record(2)));
+    assert!(record_asked_for(&setup.core.take(), 2));
+}
+
+// "Server" never gives way in a header or a row of the sidebar: the name is
+// cut before it (docs/SPEC.md, "Wofür ein Profil ist", Kennzeichen).
+
+/// Pane 3 on a server, with a title long enough that its header and its
+/// row have to give way somewhere.
+fn a_server_pane_with_a_long_title(cx: &mut TestAppContext) -> Setup<'_> {
+    let mut setup = open_two(cx);
+    connect_to(&mut setup, mail_server());
+    setup.event(Event::Title {
+        pane: PaneId(3),
+        title: Some(
+            "a very long title of a maintenance shell "
+                .repeat(3)
+                .trim()
+                .to_owned(),
+        ),
+    });
+    setup.cx.run_until_parked();
+    setup
+}
+
+fn set_text_size_of(setup: &mut Setup, pixels: u32) {
+    let text = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.set_text_size(text, window, cx)
+        });
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn server_never_gives_way_in_a_narrow_header_the_name_is_cut_at_text_sizes_12_14_and_20(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = a_server_pane_with_a_long_title(cx);
+    let buttons = [
+        HeaderButton::AgentPanel,
+        HeaderButton::SplitRight,
+        HeaderButton::SplitDown,
+        HeaderButton::Zoom,
+        HeaderButton::Minimize,
+        HeaderButton::Close,
+    ];
+    for pixels in [12, 14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        let scale = pixels as f32 / 14.;
+        let mut checked = 0;
+        for width in (300..=1800).rev().step_by(50) {
+            setup.cx.simulate_resize(size(px(width as f32), px(700.)));
+            redraw(&mut setup);
+            let header = setup.header_bounds(3);
+            // A header narrower than the room it keeps for a title before
+            // it shows a single button has no room for a word at all.
+            if f32::from(header.size.width) < 80. * scale {
+                continue;
+            }
+            checked += 1;
+            let at = format!("{width} px, text size {pixels}");
+            let tags = header_tags_of(&mut setup, 3);
+            assert_eq!(
+                tags.first().map(|(text, _)| text.as_str()),
+                Some(SERVER_TAG),
+                "Server gave way at {at}: {tags:?}"
+            );
+            let chip = painted_at(&mut setup, "pane-tag-3-0")
+                .unwrap_or_else(|| panic!("no Server in the header at {at}"));
+            let slack = px(0.5);
+            assert!(chip.left() >= header.left() - slack, "{at}");
+            assert!(chip.right() <= header.right() + slack, "{at}");
+            assert!(chip.top() >= header.top() - slack, "{at}");
+            assert!(chip.bottom() <= header.bottom() + slack, "{at}");
+            // Before every button that is there, which it does not cover.
+            for button in buttons {
+                let place = setup.workspace.read_with(setup.cx, |workspace, _| {
+                    workspace.header_button_bounds(PaneId(3), button)
+                });
+                if let Some(place) = place {
+                    assert!(chip.right() <= place.left() + px(1.), "{at}: over {button:?}");
+                }
+            }
+            // The name is cut before it, never laid over it.
+            let name = setup.workspace.read_with(setup.cx, |workspace, _| {
+                workspace.header_name_bounds(PaneId(3))
+            });
+            if let Some(name) = name {
+                assert!(name.right() <= chip.left() + px(1.), "{at}: over the name");
+            }
+        }
+        assert!(checked > 5, "too few widths checked at text size {pixels}");
+    }
+}
+
+#[gpui::test]
+fn server_never_gives_way_in_the_row_of_the_sidebar_the_label_is_cut_at_text_sizes_12_14_and_20(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = a_server_pane_with_a_long_title(cx);
+    for pixels in [12, 14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        for width in [1800., 900.] {
+            setup.cx.simulate_resize(size(px(width), px(700.)));
+            redraw(&mut setup);
+            let at = format!("{width} px, text size {pixels}");
+            let sidebar = painted_at(&mut setup, "sidebar").expect("the sidebar");
+            let chip = painted_at(&mut setup, "sidebar-server-3")
+                .unwrap_or_else(|| panic!("no Server in the row at {at}"));
+            let slack = px(0.5);
+            assert!(
+                chip.left() >= sidebar.left() - slack && chip.right() <= sidebar.right() + slack,
+                "{at}: {chip:?} not in {sidebar:?}"
+            );
+        }
+    }
 }

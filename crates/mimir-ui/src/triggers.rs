@@ -477,6 +477,9 @@ const ALL: &[Trigger] = &[
         &["keys.toggle_isolation"],
         Parity::Exception(Reason::Isolation),
     ),
+    // The page "Verlauf" of the active pane: a client reads the same
+    // record with read_record, for a pane it may see.
+    shown("workspace::ShowRecord", &["keys.show_record"], READ_RECORD),
     shown(
         "workspace::AllowAi",
         &["keys.ai_allow"],
@@ -532,6 +535,10 @@ const ALL: &[Trigger] = &[
     entry("menu:terminal.copy-output", CLIPBOARD),
     entry("menu:terminal.rename-pane", tools(&["name_pane"])),
     entry("menu:terminal.detach-pane", tools(&["detach_pane"])),
+    entry("menu:terminal.simple-commands", RIGHTS),
+    // "Record" in the menu of a pane: the page "Verlauf" of that pane, as
+    // the action in the agent panel.
+    entry("menu:terminal.record", READ_RECORD),
     entry("pointer:click-pane", FOCUS),
     entry("pointer:terminal-select-and-middle-paste", CLIPBOARD),
     entry("pointer:terminal-wheel", READ_BACK),
@@ -572,6 +579,7 @@ const ALL: &[Trigger] = &[
         "event:TerminalViewEvent.DetachRequested",
         tools(&["detach_pane"]),
     ),
+    entry("event:TerminalViewEvent.RecordRequested", READ_RECORD),
     entry("event:TerminalViewEvent.Resize", NOT_USER),
     entry("click:close-question.close", tools(&["close_pane"])),
     entry("click:close-question.detach", tools(&["detach_pane"])),
@@ -1081,6 +1089,7 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
+        TerminalViewEvent::RecordRequested => on_list!("event:TerminalViewEvent.RecordRequested"),
         TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
     }
 }

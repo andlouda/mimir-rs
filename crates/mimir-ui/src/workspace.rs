@@ -125,6 +125,9 @@ actions!(
         /// Asks the core to let simple AI commands run unasked in the
         /// active pane, or to have them asked again.
         ToggleSimpleCommands,
+        /// Shows the page "Verlauf" with the record of what the agents of
+        /// the active pane did.
+        ShowRecord,
         /// Says yes to what an AI client asks to do.
         AllowAi,
         /// Says no to what an AI client asks to do.
@@ -252,6 +255,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-x", ToggleSimpleCommands, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-h", ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
         // With Shift a digit key arrives on Linux as the sign above the
@@ -4366,7 +4370,7 @@ impl Workspace {
     }
 
     /// The tags of a pane in the header and the sidebar, in their order:
-    /// "Server" first for a pane of a server (it gives way last), then
+    /// "Server" first for a pane of a server (it never gives way), then
     /// those of its agent with what the checking hook decided, tmux and
     /// the host where one is given. The mark of simple commands that run
     /// unasked and the load are added where they stand.
@@ -5348,6 +5352,13 @@ impl Workspace {
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
+            // The record of the pane whose menu it was, as the action in
+            // the agent panel shows it for the active pane.
+            TerminalViewEvent::RecordRequested => {
+                if self.panes.contains_key(&pane) {
+                    self.show_pane_record(pane, window, cx);
+                }
+            }
             TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
             TerminalViewEvent::PasteImage { bytes, format } => {
                 self.take_picture(pane, bytes, *format, cx)
@@ -5850,8 +5861,9 @@ impl Workspace {
     /// of [`tags::agent_tags`], then the load of its host, as many as fit.
     /// They stand at the right end, before the buttons, and give way
     /// first: whole or not at all, from the end, in the room the name
-    /// leaves, so the load goes first. Counted in measures of the default
-    /// text size. None before the pane was laid out.
+    /// leaves, so the load goes first; "Server" never does, the name is cut
+    /// before it. Counted in measures of the default text size. None before
+    /// the pane was laid out.
     pub fn header_tags(&self, pane: PaneId) -> Vec<tags::Tag> {
         let Some(rect) = self.pane_rect(pane) else {
             return Vec::new();
@@ -5864,15 +5876,11 @@ impl Workspace {
             .sum();
         let heading = self.pane_heading(pane).unwrap_or_default();
         // The mark that the user lets simple AI commands run unasked here
-        // stands first and never gives way: the others give way before it.
-        let unasked_room = self
-            .simple_commands_tag(pane)
-            .as_ref()
-            .map_or(0., |tag| tags::TAG_GAP + tags::tag_width(tag));
+        // and "Server" never give way: the others give way before them.
         let room = (rect.width - buttons) / scale
             - 2. * theme::PAD
             - heading.chars().count() as f32 * CELL
-            - unasked_room;
+            - self.steadfast_width(pane);
         // The host where the header does not name it already: a pane on a
         // host that the user named. A pane of this machine names none, as
         // its heading does not.
@@ -5882,13 +5890,35 @@ impl Workspace {
             .filter(|_| self.names.contains_key(&pane))
             .map(String::as_str);
         let mut wanted = self.pane_tags(pane, host);
+        // "Server" stands first and never gives way, so that a pane for
+        // maintenance is known as one at every width: the name is cut
+        // before it (`render_pane`), the other tags give way before it.
+        let server = wanted
+            .first()
+            .is_some_and(tags::is_server)
+            .then(|| wanted.remove(0));
         // That the record keeps the prompts of this agent, quietly, before
         // the load of the host.
         if self.records_prompts(pane) {
             wanted.push(tags::prompts_tag());
         }
         wanted.extend(self.loads.get(&pane).and_then(tags::load_tag));
-        tags::fitting(&wanted, room)
+        server
+            .into_iter()
+            .chain(tags::fitting(&wanted, room))
+            .collect()
+    }
+
+    /// How wide the tags of the header of a pane are that never give way:
+    /// the mark of simple AI commands that run unasked, and "Server". In
+    /// measures of the default text size, each with the gap before it. The
+    /// room of the other tags and the spot of the name end before them.
+    fn steadfast_width(&self, pane: PaneId) -> f32 {
+        self.simple_commands_tag(pane)
+            .into_iter()
+            .chain(self.is_server_pane(pane).then(tags::server_tag))
+            .map(|tag| tags::TAG_GAP + tags::tag_width(&tag))
+            .sum()
     }
 
     /// The pointer moved with the left button held.
@@ -6684,6 +6714,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_vault))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::toggle_simple_commands))
+            .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
@@ -6834,6 +6865,7 @@ impl Element for Arranger {
                             header,
                             workspace.has_agent_action(pane),
                             workspace.pane_heading(pane).unwrap_or_default(),
+                            workspace.steadfast_width(pane),
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -6846,7 +6878,7 @@ impl Element for Arranger {
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
         let mut buttons = Vec::new();
         let mut spots = Vec::new();
-        for (pane, header, agent, heading) in headers {
+        for (pane, header, agent, heading, steadfast) in headers {
             let shown = header_buttons(to_rect(header), scale, agent);
             // The header in which a pane is being named is the field's:
             // a press there places the cursor and moves no pane.
@@ -6854,8 +6886,10 @@ impl Element for Arranger {
                 let hitbox = window.insert_hitbox(header, HitboxBehavior::Normal);
                 grips.push((Grip::Pane(pane), hitbox));
                 // The name: where its text stands, as far as the header
-                // leaves it room before the buttons.
-                let used: f32 = shown.iter().map(|(_, place)| place.width).sum();
+                // leaves it room before the buttons and the tags that never
+                // give way.
+                let used: f32 = shown.iter().map(|(_, place)| place.width).sum::<f32>()
+                    + steadfast * scale;
                 if let Some(spot) = name_spot(header, &heading, used, scale, window) {
                     let hitbox = window.insert_hitbox(spot, HitboxBehavior::Normal);
                     grips.push((Grip::Name(pane), hitbox));

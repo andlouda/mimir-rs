@@ -3401,14 +3401,14 @@ impl Sidebar {
                 let pane = agent.pane;
                 // The mark that the user lets simple AI commands run
                 // unasked here stands right after the label and never gives
-                // way. The other tags, and in a folder the host, take the
-                // room the label leaves: they give way before it, whole or
-                // not at all.
-                let (unasked, mut wanted): (Vec<Tag>, Vec<Tag>) = agent
-                    .tags
-                    .iter()
-                    .cloned()
-                    .partition(|tag| tag.look == tags::TagLook::Unasked);
+                // way, and "Server" after it never does either: the label is
+                // cut first. The other tags, and in a folder the host, take
+                // the room the label leaves: they give way before it, whole
+                // or not at all.
+                let (fixed, mut wanted): (Vec<Tag>, Vec<Tag>) =
+                    agent.tags.iter().cloned().partition(|tag| {
+                        tag.look == tags::TagLook::Unasked || tags::is_server(tag)
+                    });
                 if let Some(host) = &agent.host {
                     wanted.push(Tag {
                         text: host.clone(),
@@ -3423,14 +3423,19 @@ impl Sidebar {
                     - CELL
                     - CELL * agent.label.chars().count().min(LABEL_KEPT) as f32
                     - running_width(agent)
-                    - unasked
+                    - fixed
                         .iter()
                         .map(|tag| tags::TAG_GAP + tags::tag_width(tag))
                         .sum::<f32>();
                 let shown = tags::fitting(&wanted, room);
-                let unasked = unasked
-                    .first()
+                let unasked = fixed
+                    .iter()
+                    .find(|tag| tag.look == tags::TagLook::Unasked)
                     .map(|tag| tags::chip(tag, format!("sidebar-simple-{}", pane.0)));
+                let server = fixed
+                    .iter()
+                    .find(|tag| tags::is_server(tag))
+                    .map(|tag| tags::chip(tag, format!("sidebar-server-{}", pane.0)));
                 let tag_row = (!shown.is_empty()).then(|| {
                     div()
                         .flex_1()
@@ -3473,6 +3478,7 @@ impl Sidebar {
                             .gap(m(tags::TAG_GAP))
                             .child(state_tile(agent))
                             .children(unasked)
+                            .children(server)
                             .children(tag_row),
                     )
                     .children(right_end(agent))

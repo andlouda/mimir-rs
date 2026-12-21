@@ -14,7 +14,7 @@ use mimir_proto::{
     PaneId, RecordLevel, RecordScope, RecordShownInfo, Request, Response, UiResponse,
 };
 
-use super::Workspace;
+use super::{ShowRecord, Workspace};
 use crate::record_page::{RecordFor, RecordPage, RecordPageEvent, RecordState, MOST_ENTRIES};
 
 /// What the core is asked for, for what the page shows.
@@ -91,6 +91,19 @@ impl Workspace {
     ) {
         let number = usize::try_from(pane.0).unwrap_or(usize::MAX);
         self.show_record(RecordFor::Pane { pane, number }, window, cx);
+    }
+
+    /// Ctrl+Shift+H: the record of the active pane, from wherever the
+    /// keyboard is in the window. Nothing without an active pane.
+    pub(super) fn show_active_record(
+        &mut self,
+        _: &ShowRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.active.filter(|pane| self.panes.contains_key(pane)) {
+            self.show_pane_record(pane, window, cx);
+        }
     }
 
     /// The record of the host of a profile, or of this machine.

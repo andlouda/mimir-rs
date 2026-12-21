@@ -428,3 +428,18 @@ fn the_menu_asks_the_owner_to_switch_simple_ai_commands_and_says_which_way(
         ]
     );
 }
+
+#[gpui::test]
+fn the_menu_asks_the_owner_to_show_the_record_of_the_pane(cx: &mut TestAppContext) {
+    let (_view, cx, events, geometry) = open(cx);
+    right_click(cx, geometry.cell_center(5, 10));
+    // In every pane, as the action in the agent panel: the page says when
+    // nothing is recorded.
+    assert!(cx.debug_bounds("menu-record").is_some());
+
+    click_entry(cx, "menu-record");
+
+    assert!(cx.debug_bounds("context-menu").is_none());
+    // The pane shows no page itself: its owner does.
+    assert_eq!(*events.borrow(), [TerminalViewEvent::RecordRequested]);
+}

@@ -778,3 +778,20 @@ fn what_is_typed_into_a_pane_is_what_the_writing_tools_do() {
     ))
     .contains(&"detach_pane"));
 }
+
+#[test]
+fn the_record_of_a_pane_from_its_menu_and_its_key_is_what_read_record_reads() {
+    // docs/SPEC.md, "Aufzeichnung der Agenten", "Weitere Wege zur Seite
+    // eines Panes": the entry of the context menu and Ctrl+Shift+H lead to
+    // the page "Verlauf" of a pane, as the action in the agent panel does.
+    let id = triggers::terminal_event(&TerminalViewEvent::RecordRequested);
+    assert!(names(id).contains(&"read_record"), "{id} should name read_record");
+    for id in ["menu:terminal.record", "workspace::ShowRecord"] {
+        assert_eq!(names(id), ["read_record"], "{id}");
+    }
+    let key = triggers::by_id("workspace::ShowRecord").expect("on the list");
+    assert_eq!(key.shortcuts, ["keys.show_record"]);
+    assert!(shortcuts::all()
+        .iter()
+        .any(|shortcut| shortcut.keys == "ctrl-shift-h" && shortcut.label == "keys.show_record"));
+}
