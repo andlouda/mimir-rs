@@ -524,3 +524,12 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und der neuen Leitlinie, in
 3. **Übernommene Marken.** Eine Marke, die der Kern nicht kennt (Sitzung aus einem früheren Lauf), gilt nach einem Beweis über den Prozessbaum für dieses Pane; der Kern merkt sie sich für den Rest des Laufs.
 4. **Kein Socket, kein Hinweis.** Lässt sich der Socket nicht binden, läuft Mimir ohne Hooks weiter (Sitzungsdateien wie bisher); die Einstellungsseite nennt den Socket nur, wenn er gebunden ist.
 5. **Offen:** `Capabilities.hooks` sagt für diesen Rechner weiter "nein"; die Fähigkeit meint das Eintragen von Hooks auf einem Host (Einmal-Freigabe) und wird mit ihr gesetzt.
+
+## Manager mit Unteragenten: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Manager mit Unteragenten"; `crates/mimir-core/src/hooks.rs`, `agent.rs`; `crates/mimir-agents/src/transcript.rs`; `crates/mimir-ui/src/sidebar.rs`, `agent_panel.rs`, `workspace/agent.rs`.
+
+1. **`idle_prompt` wie `Stop`:** sonst meldete die Leerlauf-Notiz nach 60 Sekunden einen Manager als fertig, dessen Unteragenten noch laufen.
+2. **Tool-Ereignisse nach dem Zug** mit `agent_id` gelten als die eines Unteragenten. Restrisiko: Ein älteres Claude Code ohne `agent_id` an diesen Ereignissen beendet das Warten zu früh; der Manager steht dann als arbeitend da, bis das nächste Ereignis kommt, und wird beim letzten `SubagentStop` nicht fertig. Ungeprüft gegen ein echtes Claude Code (braucht die echte Anmeldung des Eigentümers).
+3. **Aus der Sitzungsdatei** zählen nur offene Aufrufe von `Agent` und `Task`; "wartet auf Unteragenten" kann eine Datei nie sagen, weil sie kein `Stop` kennt.

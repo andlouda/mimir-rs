@@ -15,14 +15,16 @@ use gpui::{
     MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
     Window,
 };
+use mimir_proto::WaitsFor;
 use mimir_term::{Reference, ReferenceSign};
 use mimir_ui::agent_panel::{
     self, answer_links, answer_links_with_remote, cleaned, is_web_link, names_another_address,
-    names_references, reference_address, skipped_text, state_mark, state_words, turn_time, typed,
-    web_addresses, AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
-    MOST_TARGET, REPLACEMENT, SAID_FOR, TYPED_COLUMNS, TYPED_LINES,
+    names_references, reference_address, shown_state, skipped_text, state_mark, state_words,
+    turn_time, typed, web_addresses, AgentPanel, AgentPanelEvent, PanelContent, PanelPart,
+    PanelState, PanelTurn, MOST_TARGET, REPLACEMENT, SAID_FOR, TYPED_COLUMNS, TYPED_LINES,
 };
 use mimir_ui::markdown::{DocPoint, Document, MarkdownView, COPIED_FOR};
+use mimir_ui::sidebar::Manager;
 use mimir_ui::theme::{FAILED, TEXT, TEXT_LINE, WAITING, WAITING_SURFACE};
 
 type Events = Rc<RefCell<Vec<AgentPanelEvent>>>;
@@ -2217,4 +2219,82 @@ fn the_references_follow_the_remote_the_owner_tells(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(links(&panel, cx), Vec::<String>::new());
     assert!(events.borrow().is_empty());
+}
+
+// A manager: how many subagents it runs and what it waits for.
+
+#[test]
+fn what_the_agent_waits_for_comes_before_what_its_file_says() {
+    let waits_for = |waits_for| Manager {
+        subagents: 2,
+        waits_for,
+    };
+    for file in [
+        PanelState::Working,
+        PanelState::Waiting,
+        PanelState::Done,
+        PanelState::Unknown,
+    ] {
+        // Nothing to wait for: the file says it.
+        assert_eq!(shown_state(file, waits_for(None)), file);
+        // A manager that waits for its subagents works, also after its
+        // turn ended in the file.
+        assert_eq!(
+            shown_state(file, waits_for(Some(WaitsFor::Subagents))),
+            PanelState::Working
+        );
+        // A permission or an input: it waits for the user.
+        for asked in [WaitsFor::Permission, WaitsFor::Input] {
+            assert_eq!(
+                shown_state(file, waits_for(Some(asked))),
+                PanelState::Waiting
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn the_head_says_how_many_subagents_run_and_what_the_agent_waits_for(cx: &mut TestAppContext) {
+    let (panel, cx, _events) = open(cx);
+    show(
+        &panel,
+        cx,
+        PanelContent {
+            state: PanelState::Done,
+            ..answer("I started three subagents.")
+        },
+    );
+    // Nothing to say: no words.
+    assert!(!shown(cx, "agent-panel-manager"));
+
+    // Its turn is over, its subagents run: it works, and no lamp is lit.
+    let manager = Manager {
+        subagents: 3,
+        waits_for: Some(WaitsFor::Subagents),
+    };
+    panel.update(cx, |panel, cx| panel.set_manager(manager, cx));
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |panel, _| panel.manager()), manager);
+    let strip = bounds(cx, "agent-panel-strip");
+    assert!(inside(bounds(cx, "agent-panel-manager"), strip));
+    assert!(shown(cx, "agent-panel-state"));
+    assert_eq!(lit(cx, WAITING), 0);
+    assert_eq!(lit(cx, WAITING_SURFACE), 0);
+    assert_eq!(manager.words().as_deref(), Some("waits for 3 subagents"));
+
+    // A subagent asks for a permission: the user is waited for.
+    let asks = Manager {
+        subagents: 3,
+        waits_for: Some(WaitsFor::Permission),
+    };
+    panel.update(cx, |panel, cx| panel.set_manager(asks, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "agent-panel-manager"));
+    assert_eq!(lit(cx, WAITING), 1);
+
+    // Back to nothing: the words go.
+    panel.update(cx, |panel, cx| panel.set_manager(Manager::default(), cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "agent-panel-manager"));
+    assert_eq!(lit(cx, WAITING), 0);
 }

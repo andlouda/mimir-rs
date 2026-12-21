@@ -16,12 +16,12 @@ use gpui::{
     point, px, size, Bounds, Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent,
     Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_proto::PaneId;
+use mimir_proto::{PaneId, WaitsFor};
 use mimir_ui::sidebar::{
     self, foot_plan, format_duration, lamp_text, lamp_text_in, session_tail, visible_lines,
     waiting_count, without_pane_text, AgentRow, DirectoryGroup, Folded, FootTexts, HostGroup, Line,
-    Overview, PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall,
-    PROFILE_MARK,
+    Manager, Overview, PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent, Tally, Target,
+    ToolCall, PROFILE_MARK,
 };
 use mimir_ui::theme::{
     AgentKind, AgentState, FAILED, GAP, LINE, PAD, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
@@ -38,6 +38,7 @@ fn agent(pane: u64, label: &str, state: AgentState) -> AgentRow {
         tool: None,
         minimized: false,
         digit: None,
+        manager: Manager::default(),
     }
 }
 
@@ -51,6 +52,7 @@ fn shell(pane: u64, title: &str) -> AgentRow {
         tool: None,
         minimized: false,
         digit: None,
+        manager: Manager::default(),
     }
 }
 
@@ -4252,4 +4254,137 @@ fn the_foot_never_overlaps_the_list_above_it_also_in_a_low_window(cx: &mut TestA
             }
         }
     }
+}
+
+// Managers: how many subagents an agent runs and what it waits for.
+
+fn manager(subagents: u32, waits_for: Option<WaitsFor>) -> Manager {
+    Manager {
+        subagents,
+        waits_for,
+    }
+}
+
+#[test]
+fn a_manager_says_its_subagents_and_what_it_waits_for_in_words() {
+    let english = |subagents, waits_for| manager(subagents, waits_for).words_in("en");
+    let german = |subagents, waits_for| manager(subagents, waits_for).words_in("de");
+
+    // Nothing to say.
+    assert_eq!(english(0, None), None);
+    assert_eq!(german(0, None), None);
+    // Subagents that run.
+    assert_eq!(english(1, None).as_deref(), Some("1 subagent"));
+    assert_eq!(english(3, None).as_deref(), Some("3 subagents"));
+    assert_eq!(german(1, None).as_deref(), Some("1 Unteragent"));
+    assert_eq!(german(3, None).as_deref(), Some("3 Unteragenten"));
+    // What it waits for.
+    assert_eq!(
+        german(0, Some(WaitsFor::Permission)).as_deref(),
+        Some("wartet auf Freigabe")
+    );
+    assert_eq!(
+        german(0, Some(WaitsFor::Input)).as_deref(),
+        Some("wartet auf Eingabe")
+    );
+    assert_eq!(
+        german(3, Some(WaitsFor::Subagents)).as_deref(),
+        Some("wartet auf 3 Unteragenten")
+    );
+    assert_eq!(
+        german(1, Some(WaitsFor::Subagents)).as_deref(),
+        Some("wartet auf 1 Unteragenten")
+    );
+    assert_eq!(
+        german(0, Some(WaitsFor::Subagents)).as_deref(),
+        Some("wartet auf Unteragenten")
+    );
+    assert_eq!(
+        english(0, Some(WaitsFor::Permission)).as_deref(),
+        Some("waits for permission")
+    );
+    assert_eq!(
+        english(0, Some(WaitsFor::Input)).as_deref(),
+        Some("waits for input")
+    );
+    assert_eq!(
+        english(2, Some(WaitsFor::Subagents)).as_deref(),
+        Some("waits for 2 subagents")
+    );
+    // Waiting for the user while subagents run: both.
+    assert_eq!(
+        german(2, Some(WaitsFor::Permission)).as_deref(),
+        Some("wartet auf Freigabe · 2 Unteragenten")
+    );
+    assert_eq!(
+        english(1, Some(WaitsFor::Input)).as_deref(),
+        Some("waits for input · 1 subagent")
+    );
+    // The language of the interface is English in the tests.
+    assert_eq!(
+        manager(3, Some(WaitsFor::Subagents)).words().as_deref(),
+        Some("waits for 3 subagents")
+    );
+}
+
+/// The overview with this manager at pane 1 (line 2), which works, with
+/// or without its tool.
+fn with_manager(manager: Manager, tool: bool) -> Overview {
+    let mut overview = overview();
+    for row in overview
+        .hosts
+        .iter_mut()
+        .flat_map(|host| &mut host.directories)
+        .flat_map(|directory| &mut directory.rows)
+        .filter(|row| row.pane == PaneId(1))
+    {
+        row.manager = manager;
+        if !tool {
+            row.tool = None;
+        }
+    }
+    overview
+}
+
+#[gpui::test]
+fn the_row_of_a_manager_says_its_subagents_and_what_it_waits_for(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, overview());
+    // Nothing to say: no words.
+    assert!(named(cx, "sidebar-manager-1".to_owned()).is_none());
+
+    // Its turn is over and it waits for its subagents: no tool runs.
+    let waits = with_manager(manager(3, Some(WaitsFor::Subagents)), false);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(waits, cx));
+    let line = line_row(cx, 2);
+    let words = named(cx, "sidebar-manager-1".to_owned()).expect("the words of the manager");
+    assert!(inside(words, line));
+    // A manager that waits for its subagents works: it lights no lamp.
+    let shown = sidebar.read_with(cx, |sidebar, _| sidebar.overview().clone());
+    assert_eq!(waiting_count(&shown), 0);
+
+    // It works, with subagents and a tool of its own: the words, then the
+    // tool, at the right end of the line.
+    let works = with_manager(manager(2, None), true);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(works, cx));
+    let line = line_row(cx, 2);
+    let words = named(cx, "sidebar-manager-1".to_owned()).expect("the words of the manager");
+    let tool = running_part(cx, 1, "name").expect("the name of the tool");
+    assert!(inside(words, line));
+    assert!(inside(tool, line));
+    assert!(words.right() <= tool.left());
+
+    // A pane without an agent says nothing of subagents, whatever it was
+    // given.
+    let mut overview = overview();
+    for row in overview
+        .hosts
+        .iter_mut()
+        .flat_map(|host| &mut host.directories)
+        .flat_map(|directory| &mut directory.rows)
+        .filter(|row| row.pane == PaneId(3))
+    {
+        row.manager = manager(2, None);
+    }
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview, cx));
+    assert!(named(cx, "sidebar-manager-3".to_owned()).is_none());
 }

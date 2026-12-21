@@ -160,7 +160,7 @@ use gpui::{
     FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, SharedString, Stateful, Window,
 };
-use mimir_proto::PaneId;
+use mimir_proto::{PaneId, WaitsFor};
 use rust_i18n::t;
 
 use crate::page;
@@ -277,6 +277,68 @@ pub struct AgentRow {
     /// The digit that, with Ctrl and Shift, gives the keyboard to this
     /// pane: 1 to 9 for the first nine.
     pub digit: Option<u8>,
+    /// How many subagents the agent runs and what it waits for.
+    pub manager: Manager,
+}
+
+/// How many subagents an agent runs right now and what it waits for, as
+/// the core said: what tells a manager that waits for its subagents from
+/// an agent that is done or waits for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Manager {
+    pub subagents: u32,
+    pub waits_for: Option<WaitsFor>,
+}
+
+impl Manager {
+    /// The two in words, in the language of the interface, e.g. "3
+    /// subagents" or "waits for 3 subagents"; nothing if there are no
+    /// subagents and the agent waits for nothing.
+    pub fn words(self) -> Option<String> {
+        manager_words(self, |key| t!(key).into_owned())
+    }
+
+    /// [`Manager::words`] in a given language, whatever the language of the
+    /// interface is. For tests and tools.
+    pub fn words_in(self, locale: &str) -> Option<String> {
+        manager_words(self, |key| t!(key, locale = locale).into_owned())
+    }
+}
+
+/// The words of [`Manager`]. `text` looks up the text of a translation key;
+/// the texts name the number themselves, as those of the lamp do.
+fn manager_words(manager: Manager, text: impl Fn(&str) -> String) -> Option<String> {
+    let number = manager.subagents.to_string();
+    let counted = |one: &str, many: &str| {
+        let key = if manager.subagents == 1 { one } else { many };
+        text(key).replace(LAMP_NUMBER, &number)
+    };
+    let waits = match manager.waits_for {
+        None => None,
+        Some(WaitsFor::Permission) => Some(text("manager.waits_for_permission")),
+        Some(WaitsFor::Input) => Some(text("manager.waits_for_input")),
+        Some(WaitsFor::Subagents) if manager.subagents == 0 => {
+            Some(text("manager.waits_for_subagents"))
+        }
+        // The number is in these words already.
+        Some(WaitsFor::Subagents) => {
+            return Some(counted(
+                "manager.waits_for_subagents_one",
+                "manager.waits_for_subagents_many",
+            ))
+        }
+    };
+    let count =
+        (manager.subagents > 0).then(|| counted("manager.subagents_one", "manager.subagents_many"));
+    match (waits, count) {
+        (Some(waits), Some(count)) => Some(
+            text("manager.both")
+                .replace("%{waits}", &waits)
+                .replace("%{subagents}", &count),
+        ),
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        (None, None) => None,
+    }
 }
 
 /// A tool call of an agent that runs: the name of the tool and how long it
@@ -1751,7 +1813,7 @@ impl Sidebar {
                     .when(self.active == Some(pane), |row| row.bg(rgb(SURFACE_RAISED)))
                     .children(digit)
                     .child(state_tile(agent))
-                    .children(running(agent))
+                    .children(right_end(agent))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -2078,6 +2140,47 @@ fn state_tile(agent: &AgentRow) -> Div {
         .when_some(lamp, |tile, lamp| tile.bg(rgb(lamp)))
         .child(mark)
         .child(div().min_w_0().truncate().child(agent.label.clone()))
+}
+
+/// What stands at the right end of the line of a pane: how many subagents
+/// its agent runs and what it waits for, then the tool that runs (or the
+/// mark of a pane that is put away).
+fn right_end(agent: &AgentRow) -> Option<Div> {
+    let note = manager_note(agent);
+    let running = running(agent);
+    if note.is_none() && running.is_none() {
+        return None;
+    }
+    // The words of a manager may be cut short where the room is narrow;
+    // the tool that runs and the mark never are.
+    Some(
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(m(PAD))
+            .children(note)
+            .children(running),
+    )
+}
+
+/// How many subagents the agent of a pane runs and what it waits for, in
+/// words; nothing for a pane without an agent, or with nothing to say.
+/// Where the room is narrow they end with the sign of a cut, as the label
+/// does.
+fn manager_note(agent: &AgentRow) -> Option<Div> {
+    agent.state?;
+    let words = agent.manager.words()?;
+    let pane = agent.pane;
+    Some(
+        div()
+            .debug_selector(move || format!("sidebar-manager-{pane}"))
+            .min_w_0()
+            .truncate()
+            .text_size(m(TEXT_SMALL))
+            .text_color(rgb(TEXT_MUTED))
+            .child(words),
+    )
 }
 
 /// What an agent at work runs right now and for how long, for the right end

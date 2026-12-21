@@ -80,4 +80,5 @@ pub use state::{running_call, state, AgentState, Ending, RunningCall, TOOLS_THAT
 pub use transcript::{
     last_answer, read, read_bytes, read_with_ending, Part, Role, Transcript, Turn, MAX_LINE_BYTES,
     MAX_OPEN_CALLS, MAX_READ_BYTES, MAX_RUNNING_NAME, MAX_TOOL_LINE, MAX_TOOL_NAME, MAX_TURNS,
+    SUBAGENT_TOOLS,
 };

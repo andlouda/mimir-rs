@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use mimir_proto::AgentState::{Done, Unknown, Waiting, Working};
-use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId};
+use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
 use mimir_ui::desktop_notice::{escaped, notice_for, notices, DesktopNotice, NoticeState};
 
 fn agents(states: &[(u64, AgentState)]) -> HashMap<PaneId, PaneAgent> {
@@ -20,6 +20,8 @@ fn agents(states: &[(u64, AgentState)]) -> HashMap<PaneId, PaneAgent> {
                     state,
                     running: None,
                     from_hooks: false,
+                    subagents: 0,
+                    waits_for: None,
                 },
             )
         })
@@ -140,4 +142,33 @@ fn the_body_goes_to_the_service_as_text_and_never_as_markup() {
         "Pane 2 on &lt;b&gt;box&lt;/b&gt; &amp; co"
     );
     assert_eq!(escaped("Pane 1 on this machine"), "Pane 1 on this machine");
+}
+
+/// A manager whose turn is over while this many subagents run.
+fn manager_waiting(subagents: u32) -> HashMap<PaneId, PaneAgent> {
+    let mut agents = agents(&[(1, Working)]);
+    for agent in agents.values_mut() {
+        agent.subagents = subagents;
+        agent.waits_for = Some(WaitsFor::Subagents);
+        agent.from_hooks = true;
+    }
+    agents
+}
+
+#[test]
+fn a_manager_that_waits_for_its_subagents_gets_no_notice_until_they_are_over() {
+    let notified = |before: &HashMap<PaneId, PaneAgent>, now: &HashMap<PaneId, PaneAgent>| {
+        notices(before, now, None, &none_isolated(), false)
+    };
+    let working = agents(&[(1, Working)]);
+    // Its turn ends while three subagents run: not done, not waiting.
+    assert!(notified(&working, &manager_waiting(3)).is_empty());
+    // One after the other they end: still nothing.
+    assert!(notified(&manager_waiting(3), &manager_waiting(1)).is_empty());
+    // Also not for a manager that is new and already waits for them.
+    assert!(notified(&HashMap::new(), &manager_waiting(2)).is_empty());
+    // The last one is over: now it is done, and that is said once.
+    let done = agents(&[(1, Done)]);
+    assert_eq!(notified(&manager_waiting(1), &done), [PaneId(1)]);
+    assert!(notified(&done, &done).is_empty());
 }

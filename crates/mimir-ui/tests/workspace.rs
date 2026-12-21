@@ -9317,6 +9317,8 @@ fn pane_agent(pane: u64, kind: AgentKind, state: AgentState) -> PaneAgent {
         state,
         running: None,
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     }
 }
 
@@ -10703,6 +10705,8 @@ fn waiting_in(pane: u64, directory: Option<&str>) -> PaneAgent {
         state: AgentState::Waiting,
         running: None,
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     }
 }
 

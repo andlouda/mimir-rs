@@ -889,6 +889,8 @@ async fn a_pane_without_a_session_is_asked_about_by_the_program_the_core_started
             state: AgentState::Working,
             running: None,
             from_hooks: false,
+            subagents: 0,
+            waits_for: None,
         }]
     );
 
@@ -1021,6 +1023,8 @@ fn in_proj(pane: PaneId, state: AgentState) -> PaneAgent {
         state,
         running: None,
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     }
 }
 
@@ -1042,6 +1046,8 @@ async fn the_agents_of_all_panes_are_listed_in_order_each_with_what_it_does() {
         state,
         running: None,
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     };
     // Exactly the panes with an agent, in the order of their numbers. The
     // pane with nothing but a shell is not among them.

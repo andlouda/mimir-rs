@@ -33,7 +33,7 @@ use mimir_agents::{
 };
 use mimir_proto::{
     AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, GitHead, PaneAgent,
-    PaneBranch, PaneForeground, PaneId, Response, RunningTool, Said,
+    PaneBranch, PaneForeground, PaneId, Response, RunningTool, Said, WaitsFor,
 };
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -93,6 +93,10 @@ pub(crate) struct Asked {
 pub(crate) struct Hooked {
     pub(crate) state: mimir_proto::AgentState,
     pub(crate) running: Option<RunningTool>,
+    /// How many subagents run, at most 64.
+    pub(crate) subagents: u32,
+    /// What the agent waits for, if anything.
+    pub(crate) waits_for: Option<WaitsFor>,
 }
 
 /// What is kept of a session from one round to the next: which state of
@@ -105,6 +109,9 @@ pub(crate) struct Remembered {
     /// The tool call that runs, while the agent works: its name and when
     /// it was called.
     pub(crate) running: Option<RunningTool>,
+    /// How many subagents the agent runs: its open calls of `Agent` or
+    /// `Task`, at most 64.
+    pub(crate) subagents: u32,
 }
 
 /// The agent that a round found in a pane.
@@ -411,7 +418,13 @@ async fn in_pane(
     hooked: Option<Hooked>,
 ) -> InPane {
     let directory = host.working_directory(agent.pid).await.ok().flatten();
-    if let (AgentKind::ClaudeCode, Some(Hooked { state, running })) = (agent.kind, hooked) {
+    if let (AgentKind::ClaudeCode, Some(hooked)) = (agent.kind, hooked) {
+        let Hooked {
+            state,
+            running,
+            subagents,
+            waits_for,
+        } = hooked;
         // Only while it works does a tool run, as for the session file.
         let running = running.filter(|_| state == mimir_proto::AgentState::Working);
         return InPane {
@@ -422,6 +435,8 @@ async fn in_pane(
                 state,
                 running,
                 from_hooks: true,
+                subagents: subagents.min(MAX_SUBAGENTS),
+                waits_for,
             },
             remembered: None,
         };
@@ -436,6 +451,10 @@ async fn in_pane(
     let running = remembered
         .as_ref()
         .and_then(|session| session.running.clone());
+    let subagents = remembered.as_ref().map_or(0, |session| session.subagents);
+    // A file never says that the agent waits for its subagents, nor for a
+    // permission: it cannot tell either.
+    let waits_for = None;
     InPane {
         agent: PaneAgent {
             pane,
@@ -444,6 +463,8 @@ async fn in_pane(
             state: doing,
             running,
             from_hooks: false,
+            subagents,
+            waits_for,
         },
         remembered,
     }
@@ -464,45 +485,77 @@ async fn session_state(
     if let Some(known) = known.filter(|known| known.stamp == current.stamp) {
         return Ok(Some(known));
     }
-    let Some((doing, running)) = state_in(host, &current).await? else {
+    let Some(StateRead {
+        state: doing,
+        running,
+        subagents,
+    }) = state_in(host, &current).await?
+    else {
         return Ok(None);
     };
     Ok(Some(Remembered {
         stamp: current.stamp,
         state: doing,
         running,
+        subagents,
     }))
 }
 
-/// What the agent does, read from the end of its session file, and the
-/// tool call that runs while it works. `None` if the file went away
-/// between the listing and now.
+/// What a round reads of the end of a session file.
+struct StateRead {
+    state: mimir_proto::AgentState,
+    running: Option<RunningTool>,
+    subagents: u32,
+}
+
+/// The most subagents a round says an agent runs.
+const MAX_SUBAGENTS: u32 = 64;
+
+/// How many subagents the agent of a transcript runs, at most
+/// [`MAX_SUBAGENTS`].
+fn subagents_in(transcript: &Transcript) -> u32 {
+    u32::try_from(transcript.open_subagents)
+        .unwrap_or(MAX_SUBAGENTS)
+        .min(MAX_SUBAGENTS)
+}
+
+/// What the agent does, read from the end of its session file, the tool
+/// call that runs while it works, and how many subagents it runs. `None`
+/// if the file went away between the listing and now.
 ///
 /// Little of the file is read ([`STATE_END_BYTES`]). Only if that end says
 /// nothing and the file is longer (its last entry is larger than what was
 /// read, as the result of a tool can be) is as much read as for the answer
 /// about one pane. What was read is let go of here: only the state and the
 /// plain name of the tool that runs leave.
-async fn state_in(
-    host: &dyn Host,
-    current: &Current,
-) -> Result<Option<(mimir_proto::AgentState, Option<RunningTool>)>, HostError> {
-    let (told, running) = {
+async fn state_in(host: &dyn Host, current: &Current) -> Result<Option<StateRead>, HostError> {
+    let (told, running, subagents) = {
         let Some((transcript, ending)) = read_end(host, current, STATE_END_BYTES).await? else {
             return Ok(None);
         };
         let told = state(&transcript, ending);
-        (told, running_call(&transcript, ending))
+        (
+            told,
+            running_call(&transcript, ending),
+            subagents_in(&transcript),
+        )
     };
     if told != AgentState::Unknown || current.stamp.size <= STATE_END_BYTES {
-        return Ok(Some((state_of(told), running.map(running_of))));
+        return Ok(Some(StateRead {
+            state: state_of(told),
+            running: running.map(running_of),
+            subagents,
+        }));
     }
     let most = end_bytes_for(current.stamp.size);
     let Some((transcript, ending)) = read_end(host, current, most).await? else {
         return Ok(None);
     };
-    let running = running_call(&transcript, ending).map(running_of);
-    Ok(Some((state_of(state(&transcript, ending)), running)))
+    Ok(Some(StateRead {
+        state: state_of(state(&transcript, ending)),
+        running: running_call(&transcript, ending).map(running_of),
+        subagents: subagents_in(&transcript),
+    }))
 }
 
 enum Found {
@@ -1325,6 +1378,8 @@ mod tests {
                 name: "Bash".to_owned(),
                 since_ms: Some(7),
             }),
+            subagents: 0,
+            waits_for: Some(WaitsFor::Permission),
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1351,6 +1406,8 @@ mod tests {
                 name: "Edit".to_owned(),
                 since_ms: Some(9),
             }),
+            subagents: 0,
+            waits_for: None,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1379,6 +1436,106 @@ mod tests {
         assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
         assert!(!found[0].agent.from_hooks);
         assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+    }
+
+    /// A session file in which the agent started three subagents in one
+    /// message and one of them is over.
+    fn three_subagents_one_over() -> Vec<u8> {
+        let mut session = prompt(10);
+        session.extend_from_slice(
+            br#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"a1","name":"Agent","input":{}},{"type":"tool_use","id":"a2","name":"Agent","input":{}},{"type":"tool_use","id":"a3","name":"Task","input":{}}]}}"#,
+        );
+        session.push(b'\n');
+        session.extend_from_slice(
+            br#"{"type":"user","timestamp":"2026-10-07T10:00:09Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a2","content":"x"}]}}"#,
+        );
+        session.push(b'\n');
+        session
+    }
+
+    #[tokio::test]
+    async fn subagents_come_from_the_hooks_first_and_from_the_session_file_otherwise() {
+        let host = Told::with(three_subagents_one_over());
+
+        // Without hooks: the open calls of `Agent` and `Task` in the file,
+        // and never what the agent waits for.
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![asked(1)],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert!(!found[0].agent.from_hooks);
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(found[0].agent.subagents, 2);
+        assert_eq!(found[0].agent.waits_for, None);
+        let kept = found[0].remembered.clone().expect("the session was read");
+        assert_eq!(kept.subagents, 2);
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+
+        // The file has not changed: what was kept is said again, unread.
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                known: Some(kept),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.subagents, 2);
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+
+        // With hooks: what they counted, and what the agent waits for; the
+        // file is not read.
+        let manager = Hooked {
+            state: mimir_proto::AgentState::Working,
+            running: None,
+            subagents: 5,
+            waits_for: Some(WaitsFor::Subagents),
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(manager.clone()),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert!(found[0].agent.from_hooks);
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(found[0].agent.subagents, 5);
+        assert_eq!(found[0].agent.waits_for, Some(WaitsFor::Subagents));
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+
+        // Hooks that count none: none, even though the file has two.
+        let none = Hooked {
+            subagents: 0,
+            waits_for: None,
+            ..manager.clone()
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(none),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.subagents, 0);
+
+        // Never more than 64.
+        let too_many = Hooked {
+            subagents: 1000,
+            ..manager
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(too_many),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.subagents, 64);
     }
 
     #[tokio::test]

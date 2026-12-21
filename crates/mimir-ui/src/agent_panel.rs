@@ -95,6 +95,7 @@ use gpui::{
 };
 use mimir_core::forge;
 use mimir_proto::control::ReferenceKind;
+use mimir_proto::WaitsFor;
 use mimir_term::links::{hides, MAX_ADDRESS_BYTES};
 use mimir_term::{references, Reference, ReferenceSign};
 use rust_i18n::t;
@@ -106,6 +107,7 @@ use crate::markdown::{
 };
 use crate::page::{self, Tone};
 use crate::shortcuts;
+use crate::sidebar::Manager;
 use crate::theme::{
     self, m, AgentState, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD, PAD_SMALL, PROSE_FONT,
     PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
@@ -438,6 +440,19 @@ pub fn state_mark(state: PanelState) -> &'static str {
     }
 }
 
+/// The state the head of the panel shows: what the session file says,
+/// unless the core knows better what the agent waits for (from its hooks).
+/// A manager that waits for its subagents works, whatever its file says of
+/// its ended turn; one that waits for a permission or an input waits for
+/// the user, which a file cannot tell.
+pub fn shown_state(state: PanelState, manager: Manager) -> PanelState {
+    match manager.waits_for {
+        Some(WaitsFor::Subagents) => PanelState::Working,
+        Some(WaitsFor::Permission | WaitsFor::Input) => PanelState::Waiting,
+        None => state,
+    }
+}
+
 /// What an agent does right now, in words.
 pub fn state_words(state: PanelState) -> String {
     match state {
@@ -748,6 +763,9 @@ pub struct AgentPanel {
     /// The Git remote of the pane whose agent the panel shows, as the owner
     /// told it (`set_remote`). References are links only with it.
     remote: Option<String>,
+    /// How many subagents the agent runs and what it waits for, as the
+    /// owner told it (`set_manager`).
+    manager: Manager,
 }
 
 impl EventEmitter<AgentPanelEvent> for AgentPanel {}
@@ -778,7 +796,25 @@ impl AgentPanel {
             focus_handle: cx.focus_handle(),
             measured_at: None,
             remote: None,
+            manager: Manager::default(),
         }
+    }
+
+    /// How many subagents the agent the panel shows runs and what it waits
+    /// for, as the core said in its last round; the default for none and
+    /// for nothing. The head of the panel says it in words.
+    pub fn set_manager(&mut self, manager: Manager, cx: &mut Context<Self>) {
+        if self.manager == manager {
+            return;
+        }
+        self.manager = manager;
+        cx.notify();
+    }
+
+    /// What the owner told last of the subagents and of what the agent
+    /// waits for.
+    pub fn manager(&self) -> Manager {
+        self.manager
     }
 
     /// The Git remote of the directory of the pane whose agent the panel
@@ -1607,19 +1643,16 @@ impl AgentPanel {
 /// user the state is a lit tile, and the row behind it is the surface of
 /// that lamp across the panel: the one thing in the panel that has a
 /// colour, and only then.
-fn state_strip(content: &PanelContent) -> Div {
-    let waiting = content.state == PanelState::Waiting;
-    let words = format!(
-        "{} {}",
-        state_mark(content.state),
-        state_words(content.state)
-    );
+fn state_strip(content: &PanelContent, manager: Manager) -> Div {
+    let shown = shown_state(content.state, manager);
+    let waiting = shown == PanelState::Waiting;
+    let words = format!("{} {}", state_mark(shown), state_words(shown));
     let state = div()
         .debug_selector(|| "agent-panel-state".into())
         .flex_none()
         .whitespace_nowrap()
         .child(words);
-    let state = match content.state {
+    let state = match shown {
         PanelState::Waiting => state
             .px(m(PAD_SMALL))
             .rounded(m(RADIUS))
@@ -1640,6 +1673,16 @@ fn state_strip(content: &PanelContent) -> Div {
             .text_color(rgb(if waiting { TEXT } else { TEXT_MUTED }))
             .child(place)
     });
+    // How many subagents run and what the agent waits for: beside the
+    // state, in the same quiet voice as the place.
+    let manager = manager.words().map(|words| {
+        div()
+            .debug_selector(|| "agent-panel-manager".into())
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(rgb(if waiting { TEXT } else { TEXT_MUTED }))
+            .child(words)
+    });
     div()
         .debug_selector(|| "agent-panel-strip".into())
         .flex_none()
@@ -1655,6 +1698,7 @@ fn state_strip(content: &PanelContent) -> Div {
         .border_color(rgb(LINE))
         .when(waiting, |strip| strip.bg(rgb(WAITING_SURFACE)))
         .child(state)
+        .children(manager)
         .children(place)
 }
 
@@ -1906,7 +1950,7 @@ impl Render for AgentPanel {
             return panel.child(head).child(empty);
         };
 
-        let head = head.child(state_strip(content));
+        let head = head.child(state_strip(content, self.manager));
         // Entries that could not be read are missing from the turns: that
         // says how complete the list is, so it stands above the list, as
         // bright as text that is read, and does not scroll away.

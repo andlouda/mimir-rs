@@ -58,6 +58,9 @@ pub const MAX_RUNNING_NAME: usize = 48;
 /// How many tool calls without their result are kept while reading: the
 /// newest.
 pub const MAX_OPEN_CALLS: usize = 64;
+/// The tools of Claude Code with which an agent starts a subagent. Older
+/// versions name it `Task`, newer ones `Agent`.
+pub const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 
 /// With what an entry in the name of the user starts that the user did not
 /// type: the echo of a command of Claude Code and its output, a reminder, a
@@ -115,6 +118,14 @@ pub struct Transcript {
     /// digits, `_`, `-` and `.`. Such a name is not cleaned and shown; it
     /// is not shown at all.
     pub last_open_call: Option<RunningCall>,
+    /// How many of the open tool calls of the agent start a subagent (a
+    /// tool of [`SUBAGENT_TOOLS`]), by the same rules as
+    /// [`Transcript::last_open_call`]: a call with its `id` and without a
+    /// result yet, ended by a prompt, the note that the user broke the turn
+    /// off, the summary of a shortened session and a message of the agent
+    /// that closes without a tool call. What the agent and a subagent said
+    /// to each other does not count. At most [`MAX_OPEN_CALLS`].
+    pub open_subagents: usize,
 }
 
 /// What one side said before the other did: a prompt of the user, or one
@@ -290,6 +301,8 @@ struct OpenCall {
     id: String,
     /// What is shown of it; `None` if its name is not plain.
     call: Option<RunningCall>,
+    /// Whether it starts a subagent: its tool is one of [`SUBAGENT_TOOLS`].
+    starts_subagent: bool,
 }
 
 impl Reader {
@@ -459,9 +472,9 @@ impl Reader {
         if id.is_empty() {
             return;
         }
-        let call = block
-            .get("name")
-            .and_then(Value::as_str)
+        let name = block.get("name").and_then(Value::as_str);
+        let starts_subagent = name.is_some_and(|name| SUBAGENT_TOOLS.contains(&name));
+        let call = name
             .filter(|name| is_plain_name(name))
             .map(|name| RunningCall {
                 name: name.to_owned(),
@@ -470,6 +483,7 @@ impl Reader {
         self.open_calls.push_back(OpenCall {
             id: id.to_owned(),
             call,
+            starts_subagent,
         });
         if self.open_calls.len() > MAX_OPEN_CALLS {
             self.open_calls.pop_front();
@@ -502,6 +516,11 @@ impl Reader {
     }
 
     fn finish(self) -> (Transcript, Ending) {
+        let open_subagents = self
+            .open_calls
+            .iter()
+            .filter(|open| open.starts_subagent)
+            .count();
         let transcript = Transcript {
             turns: self.turns.into_iter().map(|kept| kept.turn).collect(),
             skipped: self.skipped,
@@ -511,6 +530,7 @@ impl Reader {
                 .into_iter()
                 .next_back()
                 .and_then(|open| open.call),
+            open_subagents,
         };
         (transcript, self.ending)
     }

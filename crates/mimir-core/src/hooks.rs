@@ -28,7 +28,7 @@
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use mimir_proto::{AgentState, PaneAgent, PaneId, RunningTool};
+use mimir_proto::{AgentState, PaneAgent, PaneId, RunningTool, WaitsFor};
 use serde_json::{Map, Value};
 
 use crate::agent::{Hooked, Root};
@@ -354,6 +354,12 @@ pub(crate) struct HookState {
     /// The ids of the subagents that have started and not stopped, at most
     /// [`MAX_OPEN`].
     pub(crate) subagents: Vec<String>,
+    /// What the agent waits for, if anything: a permission, an input, or
+    /// its subagents.
+    pub(crate) waits_for: Option<WaitsFor>,
+    /// The turn of the agent ended (`Stop`) while subagents ran: it works
+    /// on through them until the last one is over, and is then done.
+    pub(crate) turn_ended: bool,
 }
 
 impl HookState {
@@ -366,7 +372,21 @@ impl HookState {
             last_ms: 0,
             open_tasks: Vec::new(),
             subagents: Vec::new(),
+            waits_for: None,
+            turn_ended: false,
         }
+    }
+
+    /// How many subagents run: the larger of the open calls of `Agent` or
+    /// `Task` and the subagents that have started and not stopped, so that
+    /// one subagent is not counted twice. At most [`MAX_OPEN`].
+    pub(crate) fn subagent_count(&self) -> u32 {
+        let count = self
+            .open_tasks
+            .len()
+            .max(self.subagents.len())
+            .min(MAX_OPEN);
+        u32::try_from(count).unwrap_or(0)
     }
 
     /// What a round shows of it: the state and, while the agent works, the
@@ -379,6 +399,8 @@ impl HookState {
                 .running
                 .clone()
                 .filter(|_| state == AgentState::Working),
+            subagents: self.subagent_count(),
+            waits_for: self.waits_for,
         })
     }
 }
@@ -405,9 +427,16 @@ const ASKING: [&str; 3] = [
 ///   runs. A session other than the one kept replaces everything.
 /// - `UserPromptSubmit`: it works. `PreToolUse`: it works and the tool
 ///   runs. `PostToolUse`, `PostToolUseFailure`: it works, no tool runs.
-/// - `PermissionRequest`, a notice that asks the user: it waits.
-/// - The notice `idle_prompt`: it is done. Other notices change nothing.
-/// - `Stop`: it is done, no tool runs.
+/// - `PermissionRequest`, the notice `permission_prompt`: it waits for a
+///   permission. The notices `elicitation_dialog`, `agent_needs_input`: it
+///   waits for an input.
+/// - `Stop`, the notice `idle_prompt`: it is done, no tool runs; but while
+///   subagents run (open calls of `Agent` or `Task`, `SubagentStart` without
+///   its `SubagentStop`) it works and waits for them, and is done when the
+///   last of them is over. Tool events of a subagent (with an `agent_id`)
+///   in that time leave it waiting for them. Other notices change nothing.
+/// - A prompt, a tool event of the agent itself and `SessionStart` end
+///   every wait.
 /// - `SessionEnd`: nothing is kept.
 ///
 /// An event of another session than the one kept starts anew with it.
@@ -444,17 +473,41 @@ pub(crate) fn apply(
     Some(change(kept, event, now_ms))
 }
 
+/// The notices of Claude Code that ask the user for a permission.
+const ASKING_PERMISSION: &str = "permission_prompt";
+
 /// The change an event makes to what is kept of its session.
 fn change(mut kept: HookState, event: &HookEvent, now_ms: u64) -> HookState {
     kept.last_ms = now_ms;
+    // An event of a tool that a subagent calls, after the turn of the agent
+    // ended: the agent itself does nothing new, it still waits for its
+    // subagents (a permission the subagent asked for has been answered).
+    let of_a_subagent = event.agent_id.is_some()
+        && matches!(
+            event.name,
+            HookEventName::PreToolUse
+                | HookEventName::PostToolUse
+                | HookEventName::PostToolUseFailure
+        );
+    if kept.turn_ended && of_a_subagent {
+        kept.state = Some(AgentState::Working);
+        kept.running = None;
+        kept.waits_for = Some(WaitsFor::Subagents);
+        return kept;
+    }
     match event.name {
-        HookEventName::SessionStart | HookEventName::Stop => {
+        HookEventName::SessionStart => {
             kept.state = Some(AgentState::Done);
             kept.running = None;
+            kept.waits_for = None;
+            kept.turn_ended = false;
         }
+        HookEventName::Stop => end_turn(&mut kept),
         HookEventName::UserPromptSubmit => {
             kept.state = Some(AgentState::Working);
             kept.running = None;
+            kept.waits_for = None;
+            kept.turn_ended = false;
         }
         HookEventName::PreToolUse => {
             kept.state = Some(AgentState::Working);
@@ -462,22 +515,41 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64) -> HookState {
                 name: name.clone(),
                 since_ms: Some(now_ms),
             });
-            let starts_agent = matches!(event.tool_name.as_deref(), Some("Agent" | "Task"));
-            if let (true, Some(id)) = (starts_agent, &event.tool_use_id) {
+            kept.waits_for = None;
+            kept.turn_ended = false;
+            if let (true, Some(id)) = (starts_subagent(event), &event.tool_use_id) {
                 add(&mut kept.open_tasks, id);
             }
         }
         HookEventName::PostToolUse | HookEventName::PostToolUseFailure => {
-            kept.state = Some(AgentState::Working);
-            kept.running = None;
             if let Some(id) = &event.tool_use_id {
                 kept.open_tasks.retain(|open| open != id);
             }
+            if kept.turn_ended && starts_subagent(event) {
+                // A subagent of the ended turn is over.
+                end_turn(&mut kept);
+            } else {
+                kept.state = Some(AgentState::Working);
+                kept.running = None;
+                kept.waits_for = None;
+                kept.turn_ended = false;
+            }
         }
-        HookEventName::PermissionRequest => kept.state = Some(AgentState::Waiting),
+        HookEventName::PermissionRequest => {
+            kept.state = Some(AgentState::Waiting);
+            kept.waits_for = Some(WaitsFor::Permission);
+        }
         HookEventName::Notification => match event.notification_type.as_deref() {
-            Some(asking) if ASKING.contains(&asking) => kept.state = Some(AgentState::Waiting),
-            Some("idle_prompt") => kept.state = Some(AgentState::Done),
+            Some(ASKING_PERMISSION) => {
+                kept.state = Some(AgentState::Waiting);
+                kept.waits_for = Some(WaitsFor::Permission);
+            }
+            Some(asking) if ASKING.contains(&asking) => {
+                kept.state = Some(AgentState::Waiting);
+                kept.waits_for = Some(WaitsFor::Input);
+            }
+            // Idle at its prompt: as at the end of its turn.
+            Some("idle_prompt") => end_turn(&mut kept),
             _ => {}
         },
         HookEventName::SubagentStart => {
@@ -489,10 +561,35 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64) -> HookState {
             if let Some(id) = &event.agent_id {
                 kept.subagents.retain(|open| open != id);
             }
+            if kept.turn_ended {
+                end_turn(&mut kept);
+            }
         }
         HookEventName::SessionEnd | HookEventName::PreCompact => {}
     }
     kept
+}
+
+/// Whether the tool of an event starts a subagent.
+fn starts_subagent(event: &HookEvent) -> bool {
+    matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
+}
+
+/// The turn of the agent is over, or it waits idle at its prompt: it is
+/// done, unless subagents still run. Then it is neither done nor does it
+/// wait for the user: it works, waiting for its subagents, until the last
+/// one is over.
+fn end_turn(kept: &mut HookState) {
+    kept.running = None;
+    if kept.subagent_count() > 0 {
+        kept.state = Some(AgentState::Working);
+        kept.waits_for = Some(WaitsFor::Subagents);
+        kept.turn_ended = true;
+    } else {
+        kept.state = Some(AgentState::Done);
+        kept.waits_for = None;
+        kept.turn_ended = false;
+    }
 }
 
 /// The session file a hook named, as a place below the home of the user:
@@ -948,6 +1045,267 @@ mod tests {
         assert!(!kept.open_tasks.contains(&"a0".to_owned()));
     }
 
+    fn subagent(name: HookEventName, id: &str) -> HookEvent {
+        HookEvent {
+            agent_id: Some(id.to_owned()),
+            ..event(name)
+        }
+    }
+
+    /// A tool event that a subagent sent.
+    fn tool_of_subagent(name: HookEventName, tool_name: &str, id: &str) -> HookEvent {
+        HookEvent {
+            agent_id: Some("s1".to_owned()),
+            ..tool(name, tool_name, id)
+        }
+    }
+
+    /// State, count and what it waits for after these events.
+    fn told(events: &[HookEvent]) -> (Option<AgentState>, u32, Option<WaitsFor>) {
+        let kept = after(events).expect("something is kept");
+        (kept.state, kept.subagent_count(), kept.waits_for)
+    }
+
+    #[test]
+    fn the_count_is_the_larger_of_open_calls_and_started_subagents() {
+        use HookEventName as E;
+        let start = event(E::SessionStart);
+        assert_eq!(told(std::slice::from_ref(&start)).1, 0);
+        // Two calls of `Agent`, one of `Task`; no subagent has said it
+        // started yet.
+        let calls = [
+            start.clone(),
+            tool(E::PreToolUse, "Agent", "a1"),
+            tool(E::PreToolUse, "Agent", "a2"),
+            tool(E::PreToolUse, "Task", "a3"),
+        ];
+        assert_eq!(told(&calls).1, 3);
+        // Their subagents start: each is one of the calls, not one more.
+        let mut started = calls.to_vec();
+        started.push(subagent(E::SubagentStart, "s1"));
+        started.push(subagent(E::SubagentStart, "s2"));
+        assert_eq!(told(&started).1, 3);
+        // A subagent starts without a call (in the background, its call
+        // already over).
+        let alone = [
+            start.clone(),
+            subagent(E::SubagentStart, "s1"),
+            subagent(E::SubagentStart, "s2"),
+        ];
+        assert_eq!(told(&alone).1, 2);
+        let mut one_stopped = alone.to_vec();
+        one_stopped.push(subagent(E::SubagentStop, "s1"));
+        assert_eq!(told(&one_stopped).1, 1);
+        // Another tool, and the same subagent twice, count nothing more.
+        let mut more = alone.to_vec();
+        more.push(tool(E::PreToolUse, "Bash", "b1"));
+        more.push(subagent(E::SubagentStart, "s2"));
+        assert_eq!(told(&more).1, 2);
+        // The calls end with their result, with or without failure.
+        let mut ended = calls.to_vec();
+        ended.push(tool(E::PostToolUse, "Agent", "a1"));
+        ended.push(tool(E::PostToolUseFailure, "Task", "a3"));
+        assert_eq!(told(&ended).1, 1);
+        // A new session forgets the count.
+        let mut other = calls.to_vec();
+        other.push(HookEvent {
+            session_id: Some("11111111-2222-4333-8444-555555555555".to_owned()),
+            ..event(E::UserPromptSubmit)
+        });
+        assert_eq!(told(&other).1, 0);
+    }
+
+    #[test]
+    fn what_the_agent_waits_for_comes_from_the_permission_and_the_notices() {
+        use HookEventName as E;
+        let start = event(E::SessionStart);
+        let works = [start.clone(), event(E::UserPromptSubmit)];
+        assert_eq!(told(&works), (Some(AgentState::Working), 0, None));
+
+        let permission = |last: HookEvent| {
+            let mut events = works.to_vec();
+            events.push(last);
+            told(&events)
+        };
+        let waits = |what: WaitsFor| -> (Option<AgentState>, u32, Option<WaitsFor>) {
+            (Some(AgentState::Waiting), 0, Some(what))
+        };
+        assert_eq!(
+            permission(event(E::PermissionRequest)),
+            waits(WaitsFor::Permission)
+        );
+        assert_eq!(
+            permission(notice("permission_prompt")),
+            waits(WaitsFor::Permission)
+        );
+        assert_eq!(
+            permission(notice("elicitation_dialog")),
+            waits(WaitsFor::Input)
+        );
+        assert_eq!(
+            permission(notice("agent_needs_input")),
+            waits(WaitsFor::Input)
+        );
+        // Idle at the prompt: done, and waiting for nothing.
+        assert_eq!(
+            permission(notice("idle_prompt")),
+            (Some(AgentState::Done), 0, None)
+        );
+        // Other notices leave the wait as it is.
+        let mut events = works.to_vec();
+        events.push(event(E::PermissionRequest));
+        events.push(notice("auth_success"));
+        assert_eq!(told(&events), waits(WaitsFor::Permission));
+
+        // Every one of these ends the wait.
+        for ends in [
+            event(E::UserPromptSubmit),
+            tool(E::PreToolUse, "Bash", "b1"),
+            tool(E::PostToolUse, "Bash", "b1"),
+            tool(E::PostToolUseFailure, "Bash", "b1"),
+            event(E::Stop),
+            event(E::SessionStart),
+        ] {
+            for asked in [event(E::PermissionRequest), notice("elicitation_dialog")] {
+                let mut events = works.to_vec();
+                events.push(asked.clone());
+                events.push(ends.clone());
+                assert_eq!(told(&events).2, None, "{asked:?} then {ends:?}");
+                assert_ne!(
+                    told(&events).0,
+                    Some(AgentState::Waiting),
+                    "{asked:?} then {ends:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_manager_whose_turn_ends_while_subagents_run_works_and_waits_for_them() {
+        use HookEventName as E;
+        let manager = [
+            event(E::SessionStart),
+            event(E::UserPromptSubmit),
+            tool(E::PreToolUse, "Agent", "a1"),
+            subagent(E::SubagentStart, "s1"),
+            subagent(E::SubagentStart, "s2"),
+            tool(E::PostToolUse, "Agent", "a1"),
+            event(E::Stop),
+        ];
+        // Not done, not waiting for the user: working, for its subagents.
+        let kept = after(&manager).unwrap();
+        assert_eq!(kept.state, Some(AgentState::Working));
+        assert_eq!(kept.waits_for, Some(WaitsFor::Subagents));
+        assert_eq!(kept.subagent_count(), 2);
+        assert_eq!(kept.running, None);
+        let seen = kept.seen().unwrap();
+        assert_eq!(seen.state, mimir_proto::AgentState::Working);
+        assert_eq!(seen.subagents, 2);
+        assert_eq!(seen.waits_for, Some(WaitsFor::Subagents));
+
+        // One stops: it still waits for the other.
+        let mut events = manager.to_vec();
+        events.push(subagent(E::SubagentStop, "s1"));
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Working), 1, Some(WaitsFor::Subagents))
+        );
+        // Idle at its prompt meanwhile: still waiting for them, not done.
+        events.push(notice("idle_prompt"));
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Working), 1, Some(WaitsFor::Subagents))
+        );
+        // What the other subagent does is not the manager's doing.
+        events.push(tool_of_subagent(E::PreToolUse, "Bash", "b1"));
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Working), 1, Some(WaitsFor::Subagents))
+        );
+        assert_eq!(after(&events).unwrap().running, None);
+        // It asks the user for a permission: the manager waits for that.
+        events.push(HookEvent {
+            agent_id: Some("s2".to_owned()),
+            ..event(E::PermissionRequest)
+        });
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Waiting), 1, Some(WaitsFor::Permission))
+        );
+        // Answered: the tool of the subagent ends, and the manager waits for
+        // its subagent again.
+        events.push(tool_of_subagent(E::PostToolUse, "Bash", "b1"));
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Working), 1, Some(WaitsFor::Subagents))
+        );
+        // The last one stops: now it is done.
+        events.push(subagent(E::SubagentStop, "s2"));
+        assert_eq!(told(&events), (Some(AgentState::Done), 0, None));
+        assert!(!after(&events).unwrap().turn_ended);
+    }
+
+    #[test]
+    fn a_manager_is_done_when_the_last_call_of_a_subagent_ends_after_its_turn() {
+        use HookEventName as E;
+        // Two calls are open when the turn ends (no SubagentStart: an
+        // older Claude Code).
+        let mut events = vec![
+            event(E::SessionStart),
+            event(E::UserPromptSubmit),
+            tool(E::PreToolUse, "Task", "t1"),
+            tool(E::PreToolUse, "Agent", "t2"),
+            event(E::Stop),
+        ];
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Working), 2, Some(WaitsFor::Subagents))
+        );
+        events.push(tool(E::PostToolUse, "Task", "t1"));
+        assert_eq!(
+            told(&events),
+            (Some(AgentState::Working), 1, Some(WaitsFor::Subagents))
+        );
+        events.push(tool(E::PostToolUseFailure, "Agent", "t2"));
+        assert_eq!(told(&events), (Some(AgentState::Done), 0, None));
+    }
+
+    #[test]
+    fn a_stop_without_subagents_is_done_and_a_prompt_ends_the_wait_for_them() {
+        use HookEventName as E;
+        let plain = [
+            event(E::SessionStart),
+            event(E::UserPromptSubmit),
+            tool(E::PreToolUse, "Bash", "b1"),
+            event(E::Stop),
+        ];
+        assert_eq!(told(&plain), (Some(AgentState::Done), 0, None));
+
+        let waiting = vec![
+            event(E::SessionStart),
+            event(E::UserPromptSubmit),
+            subagent(E::SubagentStart, "s1"),
+            event(E::Stop),
+        ];
+        // The user types the next prompt: it works on, for the user, with
+        // its subagent still counted.
+        let mut events = waiting.clone();
+        events.push(event(E::UserPromptSubmit));
+        assert_eq!(told(&events), (Some(AgentState::Working), 1, None));
+        // Its subagent stops while it works: it stays working.
+        events.push(subagent(E::SubagentStop, "s1"));
+        assert_eq!(told(&events), (Some(AgentState::Working), 0, None));
+        // A tool of its own after the turn ended: it works again.
+        let mut events = waiting.clone();
+        events.push(tool(E::PreToolUse, "Bash", "b2"));
+        assert_eq!(told(&events), (Some(AgentState::Working), 1, None));
+        // A new start ends the wait.
+        let mut events = waiting;
+        events.push(event(E::SessionStart));
+        let (state, _, waits_for) = told(&events);
+        assert_eq!((state, waits_for), (Some(AgentState::Done), None));
+    }
+
     #[test]
     fn the_session_file_is_taken_only_where_claude_code_keeps_this_session() {
         let home = Path::new("/home/u");
@@ -1003,6 +1361,8 @@ mod tests {
             state: AgentState::Working,
             running: None,
             from_hooks: true,
+            subagents: 0,
+            waits_for: None,
         };
         // Claude Code in 1 and 3; OpenCode in 2; nothing in 4.
         keep_where_claude_runs(

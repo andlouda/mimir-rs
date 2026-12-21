@@ -3414,6 +3414,7 @@ impl Workspace {
                             // The first nine can be reached with
                             // Ctrl+Shift+digit.
                             digit: u8::try_from(index).ok().filter(|digit| *digit <= 9),
+                            manager: self.manager_of(pane),
                         }
                     })
                     .collect();

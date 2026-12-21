@@ -845,6 +845,8 @@ fn the_question_about_the_agents_of_all_panes_and_its_answer() {
                 state: AgentState::Waiting,
                 running: None,
                 from_hooks: false,
+                subagents: 0,
+                waits_for: None,
             },
             // The host did not tell where it works, and no session was read.
             PaneAgent {
@@ -854,6 +856,8 @@ fn the_question_about_the_agents_of_all_panes_and_its_answer() {
                 state: AgentState::Unknown,
                 running: None,
                 from_hooks: false,
+                subagents: 0,
+                waits_for: None,
             },
         ],
     };
@@ -892,6 +896,8 @@ fn the_agent_of_a_pane_has_no_place_for_what_its_session_says() {
         state: AgentState::Working,
         running: None,
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     };
     // The pane, the kind, where it works, what it does: that is all of it.
     let sent = as_json(&agent);
@@ -934,6 +940,8 @@ fn the_tool_an_agent_runs_comes_by_its_name_and_start_and_nothing_else() {
             since_ms: Some(1_791_367_205_000),
         }),
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     };
     let sent = json!({
         "pane": 1,
@@ -1566,6 +1574,8 @@ fn an_agent_whose_state_its_hooks_told_says_so_and_only_then() {
         state: AgentState::Waiting,
         running: None,
         from_hooks: true,
+        subagents: 0,
+        waits_for: None,
     };
     let sent = json!({
         "pane": 2,
@@ -1591,4 +1601,68 @@ fn an_agent_whose_state_its_hooks_told_says_so_and_only_then() {
     // It is a yes or a no, nothing else.
     let odd = json!({"pane": 2, "kind": "claude_code", "state": "waiting", "from_hooks": "yes"});
     assert!(serde_json::from_value::<PaneAgent>(odd).is_err());
+}
+
+#[test]
+fn an_agent_says_how_many_subagents_it_runs_and_what_it_waits_for() {
+    use mimir_proto::{AgentKind, AgentState, PaneAgent, WaitsFor};
+
+    let manager = PaneAgent {
+        pane: PaneId(3),
+        kind: AgentKind::ClaudeCode,
+        directory: None,
+        state: AgentState::Working,
+        running: None,
+        from_hooks: true,
+        subagents: 3,
+        waits_for: Some(WaitsFor::Subagents),
+    };
+    let sent = json!({
+        "pane": 3,
+        "kind": "claude_code",
+        "state": "working",
+        "from_hooks": true,
+        "subagents": 3,
+        "waits_for": "subagents",
+    });
+    assert_eq!(as_json(&manager), sent);
+    assert_eq!(serde_json::from_value::<PaneAgent>(sent).unwrap(), manager);
+
+    for (what, name) in [
+        (WaitsFor::Permission, "permission"),
+        (WaitsFor::Input, "input"),
+        (WaitsFor::Subagents, "subagents"),
+    ] {
+        assert_eq!(as_json(&what), json!(name));
+        assert_eq!(
+            serde_json::from_value::<WaitsFor>(json!(name)).unwrap(),
+            what
+        );
+    }
+
+    // No subagents and nothing to wait for: both are left out, and a
+    // message without them reads as before.
+    let plain = PaneAgent {
+        subagents: 0,
+        waits_for: None,
+        ..manager.clone()
+    };
+    let sent = json!({"pane": 3, "kind": "claude_code", "state": "working", "from_hooks": true});
+    assert_eq!(as_json(&plain), sent);
+    assert_eq!(serde_json::from_value::<PaneAgent>(sent).unwrap(), plain);
+
+    // A count is a number, what it waits for one of three words.
+    for (key, odd) in [
+        ("subagents", json!("3")),
+        ("subagents", json!(-1)),
+        ("waits_for", json!("the user")),
+        ("waits_for", json!(1)),
+    ] {
+        let mut with_odd = json!({"pane": 3, "kind": "claude_code", "state": "working"});
+        with_odd[key] = odd;
+        assert!(
+            serde_json::from_value::<PaneAgent>(with_odd).is_err(),
+            "{key}"
+        );
+    }
 }

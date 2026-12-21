@@ -17,7 +17,7 @@ use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use mimir_proto::ssh::SshProfile;
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, Event,
-    HostSession, PaneAgent, PaneId, Request, Response, Said, VaultStatus,
+    HostSession, PaneAgent, PaneId, Request, Response, Said, VaultStatus, WaitsFor,
 };
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::{DesktopNotice, DesktopNotifier};
@@ -325,6 +325,8 @@ fn pane_agent(pane: u64, state: AgentState) -> PaneAgent {
         state,
         running: None,
         from_hooks: false,
+        subagents: 0,
+        waits_for: None,
     }
 }
 
@@ -898,4 +900,118 @@ fn a_notice_names_the_host_and_nothing_of_the_pane_or_the_directory(cx: &mut Tes
             assert!(!text.contains(DIRECTORY_MARKER), "{text}");
         }
     }
+}
+
+// A manager that waits for its subagents.
+
+/// A manager in this pane whose turn ended while this many subagents run.
+fn manager_waiting(pane: u64, subagents: u32) -> PaneAgent {
+    PaneAgent {
+        from_hooks: true,
+        subagents,
+        waits_for: Some(WaitsFor::Subagents),
+        ..pane_agent(pane, AgentState::Working)
+    }
+}
+
+#[gpui::test]
+fn a_manager_that_waits_for_its_subagents_is_not_in_the_inbox_and_lights_no_lamp(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.agents_do(vec![
+        manager_waiting(1, 3),
+        pane_agent(2, AgentState::Waiting),
+    ]);
+    setup.a_round();
+    setup.ask_for_the_inbox();
+
+    // Only the agent that waits for the user is in the inbox and counted
+    // by the lamp.
+    assert_eq!(setup.panes_in_inbox(), [2]);
+    let waiting = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        mimir_ui::sidebar::waiting_count(workspace.sidebar().read(cx).overview())
+    });
+    assert_eq!(waiting, 1);
+    // Its row says what it waits for.
+    let row = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .find(|row| row.pane == PaneId(1))
+            .cloned()
+            .expect("the row of pane 1")
+    });
+    assert_eq!(row.state, Some(mimir_ui::theme::AgentState::Working));
+    assert_eq!(
+        row.manager,
+        mimir_ui::sidebar::Manager {
+            subagents: 3,
+            waits_for: Some(WaitsFor::Subagents),
+        }
+    );
+    assert_eq!(
+        row.manager.words().as_deref(),
+        Some("waits for 3 subagents")
+    );
+}
+
+#[gpui::test]
+fn a_manager_that_waits_for_its_subagents_gets_no_notice_that_it_is_done(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.activate_window();
+    setup.agents_do(vec![pane_agent(1, AgentState::Working)]);
+    setup.a_round();
+    assert_eq!(setup.notices(), []);
+
+    // Pane 2 has the keyboard; pane 1 is not in front. Its turn ends while
+    // its subagents run, and they end one by one.
+    for subagents in [3, 2, 1] {
+        setup.agents_do(vec![manager_waiting(1, subagents)]);
+        setup.a_round();
+        assert_eq!(setup.notices(), [], "{subagents}");
+    }
+    // The last one is over: now it is done.
+    setup.agents_do(vec![pane_agent(1, AgentState::Done)]);
+    setup.a_round();
+    assert_eq!(
+        setup.notices(),
+        [DesktopNotice {
+            summary: "Claude Code is done".to_owned(),
+            body: "Pane 1 on this machine".to_owned(),
+        }]
+    );
+}
+
+#[gpui::test]
+fn the_agent_panel_says_what_the_manager_of_its_pane_waits_for(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.agents_do(vec![manager_waiting(2, 4)]);
+    setup.a_round();
+    // Pane 2 has the keyboard; the panel comes for it.
+    setup.cx.dispatch_action(ToggleAgentPanel);
+    setup.cx.run_until_parked();
+    setup.a_round();
+    let manager = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.agent_panel().read(cx).manager()
+    });
+    assert_eq!(
+        manager,
+        mimir_ui::sidebar::Manager {
+            subagents: 4,
+            waits_for: Some(WaitsFor::Subagents),
+        }
+    );
+    // Its subagents are over: the panel says so with the next round.
+    setup.agents_do(vec![pane_agent(2, AgentState::Done)]);
+    setup.a_round();
+    let manager = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.agent_panel().read(cx).manager()
+    });
+    assert_eq!(manager, mimir_ui::sidebar::Manager::default());
 }

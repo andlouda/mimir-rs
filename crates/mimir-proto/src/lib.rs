@@ -485,6 +485,32 @@ pub struct PaneAgent {
     /// false, so that a message without it reads as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_hooks: bool,
+    /// How many subagents the agent runs right now, at most 64. Left out
+    /// of the message when there are none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub subagents: u32,
+    /// What the agent waits for, if it waits for something: the user (a
+    /// permission, an input) or its own subagents. Left out of the message
+    /// when it waits for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<WaitsFor>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// What an agent waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsFor {
+    /// The user's yes to a tool call.
+    Permission,
+    /// An answer of the user to a question of the agent.
+    Input,
+    /// Its subagents: its turn has ended while they still run. It neither
+    /// waits for the user nor is it done.
+    Subagents,
 }
 
 /// A tool call of an agent that runs: the name of the tool and when it was

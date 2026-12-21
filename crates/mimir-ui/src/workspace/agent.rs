@@ -103,7 +103,7 @@ use crate::agent_panel::{
 use crate::desktop_notice::{notice_for, notices, DesktopNotice, DesktopNotifier, NoticeState};
 use crate::inbox::{Inbox, InboxCall, InboxEntry, InboxEvent};
 use crate::layout::PanelPlace;
-use crate::sidebar::ToolCall;
+use crate::sidebar::{Manager, ToolCall};
 use crate::theme;
 
 /// How often the core is asked while the panel is shown.
@@ -458,6 +458,7 @@ impl Workspace {
             .and_then(|agent| agent.session.as_ref())
             .map(|session| session.stamp.clone());
         self.agent_shows = Some((pane, stamp));
+        self.tell_panel_manager(cx);
         let content = agent.map(panel_content);
         // References in the answers lead where the remote of this pane
         // says. The pane asks for it where an answer names one and what it
@@ -612,6 +613,7 @@ impl Workspace {
         if agents != self.agents {
             self.order_waits(&agents);
             self.agents = agents;
+            self.tell_panel_manager(cx);
             self.update_sidebar(cx);
             self.update_inbox(cx);
             // Someone new may wait: the inbox, if it is shown, asks for
@@ -689,6 +691,28 @@ impl Workspace {
             + 1;
         let host = self.pane_hosts.get(&agent.pane).map(String::as_str);
         Some(notice_for(agent.kind, state, host, number))
+    }
+
+    /// How many subagents the agent of a pane runs and what it waits for,
+    /// as the core said last; the default for a pane without an agent.
+    pub(super) fn manager_of(&self, pane: PaneId) -> Manager {
+        self.agents
+            .get(&pane)
+            .map_or_else(Manager::default, |agent| Manager {
+                subagents: agent.subagents,
+                waits_for: agent.waits_for,
+            })
+    }
+
+    /// Tells the panel how many subagents the agent it shows runs and what
+    /// it waits for.
+    fn tell_panel_manager(&mut self, cx: &mut Context<Self>) {
+        let manager = self
+            .agent_shows
+            .as_ref()
+            .map_or_else(Manager::default, |(pane, _)| self.manager_of(*pane));
+        self.agent_panel
+            .update(cx, |panel, cx| panel.set_manager(manager, cx));
     }
 
     /// The agent of a pane, what it does and the tool call that runs, as

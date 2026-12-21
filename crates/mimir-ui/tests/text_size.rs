@@ -53,6 +53,8 @@ impl CoreClient for Core {
                         state: mimir_proto::AgentState::Working,
                         running: None,
                         from_hooks: false,
+                        subagents: 0,
+                        waits_for: None,
                     })
                     .collect(),
             },

@@ -30,6 +30,8 @@ impl CoreClient for AgreeingCore {
                     state: AgentState::Waiting,
                     running: None,
                     from_hooks: false,
+                    subagents: 0,
+                    waits_for: None,
                 }],
             },
             Request::Agent { .. } => Response::Agent {

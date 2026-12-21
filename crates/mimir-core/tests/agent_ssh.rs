@@ -368,6 +368,8 @@ async fn an_agent_in_a_pane_on_a_host_is_found_over_the_connection_of_the_pane()
             state: AgentState::Working,
             running: None,
             from_hooks: false,
+            subagents: 0,
+            waits_for: None,
         }]
     );
     // The host was asked, beside the session and over the connection the

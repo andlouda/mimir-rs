@@ -62,6 +62,7 @@ fn agent_called(tools: &[&str]) -> Transcript {
         skipped: 0,
         damaged: 0,
         last_open_call: None,
+        open_subagents: 0,
     }
 }
 
@@ -622,4 +623,126 @@ fn every_way_a_file_can_end_but_work_has_no_running_call() {
     assert_eq!(running_call(&transcript, Ending::Answer), None);
     assert_eq!(running_call(&transcript, Ending::BrokenOff), None);
     assert_eq!(running_call(&transcript, Ending::Nothing), None);
+}
+
+// How many subagents the agent runs: its open calls of `Agent` or `Task`.
+
+/// How many subagents the end of a file with these lines says run.
+fn subagents_of(lines: &[&str]) -> usize {
+    read_with_ending(&lines.join("\n")).0.open_subagents
+}
+
+/// An entry of the agent that starts subagents, one call of `tool` for
+/// each id, all in one message.
+fn starts(tool: &str, ids: &[&str]) -> String {
+    let calls: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            format!(r#"{{"type":"tool_use","id":"{id}","name":"{tool}","input":{{"description":"look"}}}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{{"id":"m1","stop_reason":"tool_use","content":[{}]}}}}"#,
+        calls.join(",")
+    )
+}
+
+/// The result of the call `id`, in the name of the user.
+fn result_of(id: &str) -> String {
+    format!(
+        r#"{{"type":"user","timestamp":"2026-10-07T10:01:00Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"x"}}]}}}}"#
+    )
+}
+
+#[test]
+fn every_open_call_of_agent_or_task_is_a_subagent_that_runs() {
+    assert_eq!(subagents_of(&[PROMPT]), 0);
+    // Other tools start no subagent.
+    assert_eq!(subagents_of(&[PROMPT, TOOL]), 0);
+    for tool in ["Agent", "Task"] {
+        let one = starts(tool, &["a1"]);
+        assert_eq!(subagents_of(&[PROMPT, one.as_str()]), 1, "{tool}");
+        let done = result_of("a1");
+        assert_eq!(
+            subagents_of(&[PROMPT, one.as_str(), done.as_str()]),
+            0,
+            "{tool}"
+        );
+    }
+    // Only the names exactly as Claude Code writes them.
+    for other in ["agent", "TaskOutput", "Agents", "mcp__x__Agent"] {
+        let call = starts(other, &["a1"]);
+        assert_eq!(subagents_of(&[PROMPT, call.as_str()]), 0, "{other}");
+    }
+    // A call without an id can never end: it is not counted.
+    let without_id = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Agent","input":{}}]}}"#;
+    assert_eq!(subagents_of(&[PROMPT, without_id]), 0);
+}
+
+#[test]
+fn parallel_calls_in_one_message_are_counted_each_until_its_result() {
+    let three = starts("Agent", &["a1", "a2", "a3"]);
+    let (one, two, three_done) = (result_of("a1"), result_of("a2"), result_of("a3"));
+    assert_eq!(subagents_of(&[PROMPT, three.as_str()]), 3);
+    assert_eq!(subagents_of(&[PROMPT, three.as_str(), two.as_str()]), 2);
+    assert_eq!(
+        subagents_of(&[PROMPT, three.as_str(), two.as_str(), one.as_str()]),
+        1
+    );
+    // The agent works while it waits for them.
+    assert_eq!(
+        state_of(&[PROMPT, three.as_str(), two.as_str(), one.as_str()]),
+        AgentState::Working
+    );
+    assert_eq!(
+        subagents_of(&[
+            PROMPT,
+            three.as_str(),
+            two.as_str(),
+            one.as_str(),
+            three_done.as_str()
+        ]),
+        0
+    );
+    // Each in an entry of its own, with a Bash call among them.
+    let first = starts("Task", &["t1"]);
+    let second = starts("Agent", &["t2"]);
+    assert_eq!(
+        subagents_of(&[PROMPT, first.as_str(), TOOL, second.as_str()]),
+        2
+    );
+}
+
+#[test]
+fn what_is_said_between_agent_and_subagent_counts_no_subagent() {
+    let task = starts("Task", &["t"]);
+    // The subagent starts a subagent of its own, and a result with the id of
+    // the agent's call comes inside: both are not the agent's.
+    let inside = r#"{"type":"assistant","isSidechain":true,"message":{"id":"s1","content":[{"type":"tool_use","id":"s","name":"Agent","input":{}}]}}"#;
+    let inside_done = r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}}"#;
+    assert_eq!(subagents_of(&[PROMPT, inside]), 0);
+    assert_eq!(
+        subagents_of(&[PROMPT, task.as_str(), inside, inside_done]),
+        1
+    );
+}
+
+#[test]
+fn what_ends_open_calls_ends_the_count_of_subagents() {
+    let two = starts("Agent", &["a1", "a2"]);
+    let broken_off = r#"{"type":"user","timestamp":"2026-10-07T10:00:07Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+    let summary = r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued."}}"#;
+    for ending in [PROMPT, broken_off, summary, ANSWER] {
+        assert_eq!(subagents_of(&[PROMPT, two.as_str(), ending]), 0, "{ending}");
+    }
+    // A note of Claude Code does not end them.
+    assert_eq!(subagents_of(&[PROMPT, two.as_str(), META]), 2);
+}
+
+#[test]
+fn no_more_subagents_are_counted_than_open_calls_are_kept() {
+    let ids: Vec<String> = (0..100).map(|number| format!("a{number}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let many = starts("Agent", &ids);
+    assert_eq!(subagents_of(&[PROMPT, many.as_str()]), 64);
 }
