@@ -32,6 +32,7 @@ use crate::host::{
     MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::pane::Backend;
+use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
@@ -65,8 +66,9 @@ const SSH_FAILED: i32 = 255;
 /// `sshd` hands every command to the user's login shell, and a bash that
 /// is started that way may read `~/.bashrc` before the command runs; what
 /// such a file exported would reach a shell that is to have nothing of
-/// the host's settings through its environment.
-const FRESH_ENVIRONMENT: &str = r#"for name in XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do
+/// the host's settings through its environment. The mark of a pane
+/// without a session ([`crate::pane_mark`]) is Mimir's and stays.
+const FRESH_ENVIRONMENT: &str = r#"for name in MIMIR_PANE_MARK XDG_RUNTIME_DIR SSH_AUTH_SOCK SSH_TTY SSH_CLIENT SSH_CONNECTION TERM_PROGRAM_VERSION TERM_PROGRAM COLORTERM TMUX_TMPDIR TMUX_PANE TMUX TZ LC_CTYPE LC_ALL LANG TERM SHELL LOGNAME USER HOME; do
   eval "[ -n \"\${$name+set}\" ] && set -- \"$name=\$$name\" \"\$@\""
 done
 exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@""#;
@@ -177,6 +179,22 @@ const END_SESSION: &str =
     r#"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null kill-session -t "=$1" 2>/dev/null"#;
 /// Starts the user's shell in the directory `$1`.
 const SHELL_IN: &str = r#"cd -- "$1" || exit 125; exec "${SHELL:-/bin/sh}" -l"#;
+/// Puts the mark `$1` of a pane without a session into the environment and
+/// starts the words after `$2` in the directory `$2`, or where the login
+/// put them if that is empty. The mark is 32 hexadecimal digits that were
+/// checked before; it is a word of its own, never part of the script.
+const MARKED_START: &str = r#"MIMIR_PANE_MARK=$1; export MIMIR_PANE_MARK; shift; if [ -n "$1" ]; then cd -- "$1" || exit 125; fi; shift; exec "$@""#;
+/// Puts the mark `$1` into the environment and starts the user's shell as a
+/// login shell, in the directory `$2` if that is not empty.
+const MARKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; export MIMIR_PANE_MARK; if [ -n "$2" ]; then cd -- "$2" || exit 125; fi; exec "${SHELL:-/bin/sh}" -l"#;
+/// What the system of the host says of the processes whose environment
+/// holds exactly the mark `$1`, in the form `crate::pane_mark::marked_root_in`
+/// reads: the `Uid:` line of this script's own process (the login user),
+/// then for each such process its `Uid:` line and its `stat` line. Only
+/// the processes whose environment the login user may read are found. The
+/// mark is a word of its own and is never put into this script's own
+/// environment. Without `grep -z` nothing is found, and nothing is told.
+const FIND_MARKED: &str = r#"me=$(grep '^Uid:' "/proc/$$/status" 2>/dev/null) || exit 0; printf '%s\n' "$me"; for file in $(grep -l -z -x -F -e "MIMIR_PANE_MARK=$1" /proc/[0-9]*/environ 2>/dev/null); do dir=${file%/environ}; owner=$(grep '^Uid:' "$dir/status" 2>/dev/null) || continue; stat=$(cat -- "$dir/stat" 2>/dev/null) || continue; printf '%s\n%s\n' "$owner" "$stat"; done; exit 0"#;
 
 /// The exit code of a script of Mimir's that did not find on the host what
 /// it was asked for.
@@ -721,6 +739,20 @@ impl SshHost {
     /// for it; the user's shell if none is named. The place is the
     /// caller's to keep until the session has ended.
     pub fn open_at(&self, place: &Place, spec: SessionSpec) -> Result<Session, HostError> {
+        self.open_with_mark(place, spec, None)
+    }
+
+    /// The same, and without a session the program gets the mark of its
+    /// pane in its environment ([`crate::pane_mark`]), whichever way the
+    /// profile starts the shell: by it the host finds the shell of the pane
+    /// again ([`Host::marked_shell`]). A session in tmux gets no mark: tmux
+    /// says what runs in it.
+    pub fn open_with_mark(
+        &self,
+        place: &Place,
+        spec: SessionSpec,
+        mark: Option<&PaneMark>,
+    ) -> Result<Session, HostError> {
         // The shell of the pane is started the way the profile says. A
         // program that was named is started as it was named, and a
         // session that is there already has its shell.
@@ -740,15 +772,28 @@ impl SshHost {
                 .ok_or_else(|| invalid("the directory is not text"))?,
             None => "",
         };
-        let remote = match &spec.command {
-            Some(command) if command.is_empty() => return Err(invalid("the command is empty")),
-            Some(command) => {
+        // Only a mark of the one form reaches the host, whoever made it. A
+        // shell without one cannot be found again, which is no harm.
+        let mark = mark.and_then(|mark| PaneMark::parse(mark.as_str()));
+        let remote = match (&spec.command, &mark) {
+            (Some(command), _) if command.is_empty() => {
+                return Err(invalid("the command is empty"))
+            }
+            (Some(command), None) => {
                 let mut arguments = vec![directory];
                 arguments.extend(command.iter().map(String::as_str));
                 Some(remote_command(START, &arguments)?)
             }
-            None if directory.is_empty() => None,
-            None => Some(remote_command(SHELL_IN, &[directory])?),
+            (Some(command), Some(mark)) => {
+                let mut arguments = vec![mark.as_str(), directory];
+                arguments.extend(command.iter().map(String::as_str));
+                Some(remote_command(MARKED_START, &arguments)?)
+            }
+            // The login shell, started by Mimir and not by `sshd`, so that
+            // the mark is in its environment.
+            (None, Some(mark)) => Some(remote_command(MARKED_SHELL, &[mark.as_str(), directory])?),
+            (None, None) if directory.is_empty() => None,
+            (None, None) => Some(remote_command(SHELL_IN, &[directory])?),
         };
         let mut arguments = self.making();
         // A terminal on the host, also for a named program.
@@ -769,11 +814,15 @@ impl SshHost {
     /// are more than tmux takes in a command: they wait in an option of
     /// Mimir's tmux server, put there in pieces, until the shell of the
     /// session has read them.
+    ///
+    /// Without a session the shell gets the mark, as with
+    /// [`Self::open_with_mark`].
     pub async fn open_with_settings(
         &self,
         place: &Place,
         spec: SessionSpec,
         settings: &str,
+        mark: Option<&PaneMark>,
     ) -> Result<Session, HostError> {
         if settings.len() > MAX_SHELL_SETTINGS {
             return Err(invalid(format!(
@@ -795,11 +844,17 @@ impl SshHost {
         };
         let Some(session) = spec.session.clone() else {
             let command = own(OWN_SHELL, settings);
-            // All of it is one word for the login shell on the host.
-            let words: Vec<&str> = std::iter::once("")
+            // All of it is one word for the login shell on the host, after
+            // the mark if there is one.
+            let (script, before) = match mark {
+                Some(mark) => (MARKED_START, vec![mark.as_str(), ""]),
+                None => (START, vec![""]),
+            };
+            let words: Vec<&str> = before
+                .into_iter()
                 .chain(command.iter().map(String::as_str))
                 .collect();
-            if remote_command(START, &words)?.len() > MAX_REMOTE_LINE {
+            if remote_command(script, &words)?.len() > MAX_REMOTE_LINE {
                 return Err(invalid(
                     "the file with the shell settings is too large to carry in one command",
                 ));
@@ -808,7 +863,7 @@ impl SshHost {
                 command: Some(command),
                 ..spec
             };
-            return self.open_at(place, spec);
+            return self.open_with_mark(place, spec, mark);
         };
         check_session(&session).map_err(|failure| invalid(failure.to_string()))?;
         let pieces = settings_pieces(settings)?;
@@ -1298,6 +1353,32 @@ impl Host for SshHost {
                 Ok(told) => Ok(crate::host::shell_waits_in(&told)),
                 Err(HostError::NotConnected) => Err(HostError::NotConnected),
                 Err(_) => Ok(Some(false)),
+            }
+        })
+    }
+
+    /// Looked for among the processes of the login user on the host, with
+    /// a fixed script that is given the mark as a word of its own. Whatever
+    /// keeps the host from saying it is no shell: only a connection that is
+    /// not there is said as such.
+    fn marked_shell<'a>(
+        &'a self,
+        mark: &'a PaneMark,
+    ) -> Answer<'a, Result<Option<u32>, HostError>> {
+        Box::pin(async move {
+            // Checked once more: only a mark of the one form goes to the
+            // host.
+            let Some(mark) = PaneMark::parse(mark.as_str()) else {
+                return Ok(None);
+            };
+            let most = Most::Whole(MAX_MARKED_LISTING);
+            match self
+                .side_within(FIND_MARKED, &[mark.as_str()], None, most)
+                .await
+            {
+                Ok(told) => Ok(marked_root_in(&told)),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                Err(_) => Ok(None),
             }
         })
     }

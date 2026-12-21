@@ -36,6 +36,7 @@ use tokio::time::timeout;
 
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
+use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
@@ -315,6 +316,19 @@ pub trait Host: Send + Sync + 'static {
     /// certain: a host that cannot tell refuses, it never guesses yes.
     fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("say whether a shell waits")) })
+    }
+
+    /// The number of the shell that was started without a session with
+    /// this mark in its environment ([`crate::pane_mark`]): of the
+    /// processes of the login user whose environment holds exactly the
+    /// mark, the one whose parent does not. `None` if there is no such
+    /// process or more than one, or if the host cannot say it for certain.
+    /// The mark is never shown, logged or put into a message.
+    fn marked_shell<'a>(
+        &'a self,
+        _mark: &'a PaneMark,
+    ) -> Answer<'a, Result<Option<u32>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("find a shell by its mark")) })
     }
 }
 
@@ -842,6 +856,10 @@ pub(crate) fn shell_waits_in(told: &[u8]) -> Option<bool> {
     for line in lines.filter(|line| !line.is_empty()) {
         match ProcessStat::read(line) {
             Some(child) if child.group != shell.terminal_group => {}
+            // A child that has ended and was not reaped yet runs nothing
+            // and reads nothing: bash leaves the one that fed it its own
+            // settings (`--rcfile <(...)`) so for as long as it lives.
+            Some(child) if child.ended() => {}
             // A child in the foreground, or a line that is no process.
             _ => return Some(false),
         }
@@ -853,6 +871,8 @@ pub(crate) fn shell_waits_in(told: &[u8]) -> Option<bool> {
 struct ProcessStat<'a> {
     /// The name of the program, as the system keeps it (at most 15 bytes).
     name: &'a str,
+    /// The state letter of the process (`R`, `S`, `Z` ...).
+    state: &'a str,
     /// The process group.
     group: i64,
     /// The foreground group of its terminal; -1 without a terminal.
@@ -860,6 +880,12 @@ struct ProcessStat<'a> {
 }
 
 impl<'a> ProcessStat<'a> {
+    /// Whether the process has ended and only waits to be reaped (zombie)
+    /// or is about to go (dead).
+    fn ended(&self) -> bool {
+        matches!(self.state, "Z" | "X")
+    }
+
     /// The name stands in brackets and may hold anything, brackets too:
     /// it runs to the last closing bracket of the line.
     fn read(line: &'a str) -> Option<Self> {
@@ -876,6 +902,7 @@ impl<'a> ProcessStat<'a> {
         }
         Some(Self {
             name,
+            state: fields[0],
             group: fields[2].parse().ok()?,
             terminal_group: fields[5].parse().ok()?,
         })
@@ -1079,6 +1106,19 @@ mod tests {
             stat(41, "vim", 41, 41)
         );
         assert_eq!(shell_waits_in(job.as_bytes()), Some(false));
+        // A child that has ended and waits to be reaped holds nothing.
+        let zombie = format!(
+            "{}children 41\n41 (bash) Z 40 40 40 34816 40 4194560 0\n",
+            stat(40, "bash", 40, 40)
+        );
+        assert_eq!(shell_waits_in(zombie.as_bytes()), Some(true));
+        // A child that runs in the foreground group holds it, whatever its
+        // state letter.
+        let reading = format!(
+            "{}children 41\n41 (cat) D 40 40 40 34816 40 4194560 0\n",
+            stat(40, "bash", 40, 40)
+        );
+        assert_eq!(shell_waits_in(reading.as_bytes()), Some(false));
         // A shell without job control runs its child in its own group.
         let script = format!(
             "{}children 41\n{}",

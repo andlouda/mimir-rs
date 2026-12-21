@@ -13,6 +13,7 @@ pub mod host;
 mod host_sessions;
 pub mod mcp;
 mod pane;
+pub mod pane_mark;
 mod profiles;
 pub mod pty;
 pub mod secrets;

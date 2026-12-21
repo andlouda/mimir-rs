@@ -3530,10 +3530,11 @@ async fn whether_a_shell_waits_on_the_host_is_no_for_a_program_and_nothing_when_
 /// A "host" without tmux whose package manager and `sudo` are stand-ins
 /// that only write down how they were called, into `record`: nothing is
 /// ever installed. `id` is the real one, so that the host says who the
-/// user is.
+/// user is, and so are `cat` and `grep`, with which the host finds the
+/// shell of a pane and tells whether it waits.
 struct PackageHost {
     /// Where the stand-ins are: the whole `PATH` of the host.
-    _bin: tempfile::TempDir,
+    bin: tempfile::TempDir,
     server: Server,
     record: PathBuf,
 }
@@ -3556,11 +3557,26 @@ impl PackageHost {
             "apt-get",
             &format!("#!/bin/sh\nprintf 'apt-get %s\\n' \"$*\" {to_record}\n"),
         );
-        symlink("/usr/bin/id", bin.path().join("id")).unwrap();
+        for program in ["id", "cat", "grep"] {
+            let found = ["/usr/bin", "/bin"]
+                .iter()
+                .map(|directory| Path::new(directory).join(program))
+                .find(|path| path.exists())
+                .unwrap_or_else(|| panic!("{program} is not installed"));
+            symlink(found, bin.path().join(program)).unwrap();
+        }
         let server = Server::start_with(bin.path().to_str().unwrap())?;
         server.know_host_key();
+        // A login shell on the "host" reads the settings of the system,
+        // which give it the system's PATH with the real `sudo` on it. The
+        // user's own settings there put the stand-ins back in its place:
+        // nothing a test types may reach the real one.
+        let path_again = format!("PATH='{}'; export PATH\n", bin.path().display());
+        for file in [".bash_profile", ".profile", ".zprofile"] {
+            std::fs::write(server.path("home").join(file), &path_again).unwrap();
+        }
         Some(Self {
-            _bin: bin,
+            bin,
             server,
             record,
         })
@@ -3633,7 +3649,6 @@ async fn a_host_without_tmux_is_offered_the_command_of_its_package_manager() {
 }
 
 #[tokio::test]
-#[ignore = "the target: needs a way to tell that the shell of a pane without a session waits (docs/BLOCKED.md, \"tmux fehlt\")"]
 async fn the_yes_types_exactly_the_offered_command_into_the_pane() {
     let Some(host) = PackageHost::start() else {
         return;
@@ -3641,13 +3656,22 @@ async fn the_yes_types_exactly_the_offered_command_into_the_pane() {
     let data = tempfile::tempdir().unwrap();
     let (core, mut events) = core_for(&host.server, data.path());
     let pane = pane_without_tmux(&core, &mut events, &host.server).await;
-    // The shell is at its prompt.
-    core.request(Request::Input {
+    // The shell is at its prompt, and its `sudo` is the stand-in: nothing
+    // here may reach the real one.
+    let stand_in = format!("sudo=<{}>", host.bin.path().join("sudo").display());
+    let which = answer_in(
+        &core,
+        &mut events,
         pane,
-        bytes: b"echo ready-$((40 + 2))\n".to_vec(),
-    })
+        "echo \"sudo=<$(command -v sudo)>\"",
+        &[
+            stand_in.as_str(),
+            "sudo=</usr/bin/sudo>",
+            "sudo=</bin/sudo>",
+        ],
+    )
     .await;
-    printed(&mut events, pane, "ready-42").await;
+    assert_eq!(which, stand_in);
 
     let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
         .await
@@ -3672,10 +3696,21 @@ async fn the_yes_types_exactly_the_offered_command_into_the_pane() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
-/// What holds today (docs/BLOCKED.md, "tmux fehlt"): for a pane without a
-/// session the host cannot say whether its shell waits at the prompt, so
-/// the yes types nothing and says why. The window offers the command to
-/// copy instead.
+/// Whether the core says that the shell of a pane waits at its prompt.
+async fn waits_at_prompt(core: &Core, pane: PaneId) -> Option<bool> {
+    let answer = timeout(PATIENCE, core.request(Request::ShellWaits { pane }))
+        .await
+        .expect("an answer in time");
+    match answer {
+        Response::ShellWaits { waits } => waits,
+        other => panic!("no answer about the shell: {other:?}"),
+    }
+}
+
+/// Where it cannot be told which shell on the host is the pane's, nothing
+/// is typed: here a program that left the pane carries its mark too, so
+/// that two processes with the mark have a parent without it. The window
+/// offers the command to copy instead.
 #[tokio::test]
 async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
     let Some(host) = PackageHost::start() else {
@@ -3690,7 +3725,25 @@ async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
     })
     .await;
     printed(&mut events, pane, "ready-42").await;
+    // The shell alone carries the mark: it is found, and it waits.
+    assert_eq!(waits_at_prompt(&core, pane).await, Some(true));
+    // A program that leaves the pane takes the mark with it.
+    let left = host.server.path("home").join("left.pid");
+    core.request(Request::Input {
+        pane,
+        bytes: b"(/bin/sleep 120 >/dev/null 2>&1 & echo $! >\"$HOME/left.pid\")\n".to_vec(),
+    })
+    .await;
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo left-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "left-42").await;
 
+    // Two processes with the mark and a parent without it: which one is
+    // the pane's shell cannot be told.
+    assert_eq!(waits_at_prompt(&core, pane).await, None);
     let answer = timeout(PATIENCE, core.request(Request::InstallTmux { pane }))
         .await
         .expect("an answer in time");
@@ -3703,6 +3756,120 @@ async fn the_yes_types_nothing_where_it_cannot_be_told_that_the_shell_waits() {
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(host.recorded(), "", "nothing ran");
+    // The program that left the pane is ended with the test.
+    if let Ok(number) = std::fs::read_to_string(&left) {
+        let _ = Command::new("kill")
+            .arg("--")
+            .arg(number.trim())
+            .stderr(Stdio::null())
+            .status();
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn the_shell_of_a_pane_without_a_session_is_found_by_its_mark_however_it_starts() {
+    use mimir_proto::ssh::SshShell;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let own = server.path("own-settings.bashrc");
+    std::fs::write(&own, "OWN=yes\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    for shell in [SshShell::Host, SshShell::Clean, SshShell::Own] {
+        let profile = stored_as(&core, &server, |profile| {
+            profile.shell = shell;
+            if shell == SshShell::Own {
+                profile.shell_settings = own.to_string_lossy().into_owned();
+            }
+        })
+        .await;
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane");
+        };
+        shell_is_there(&mut events, pane).await;
+        // The mark is in the environment of the shell, whichever way it
+        // started. What is typed is echoed with the name of the variable
+        // in it; what the shell prints has the length of its value there.
+        let length = answer_in(
+            &core,
+            &mut events,
+            pane,
+            "echo \"mark-length=<${#MIMIR_PANE_MARK}>\"",
+            &["mark-length=<32>", "mark-length=<0>"],
+        )
+        .await;
+        assert_eq!(length, "mark-length=<32>", "{shell:?}");
+        // At its prompt the shell is found by the mark, and it waits.
+        assert_eq!(waits_at_prompt(&core, pane).await, Some(true), "{shell:?}");
+        // A program that reads what is typed holds the terminal: then it
+        // does not.
+        core.request(Request::Input {
+            pane,
+            bytes: b"echo reading-$((40 + 2)); /bin/sh -c 'read line; echo got-$line'\n".to_vec(),
+        })
+        .await;
+        printed(&mut events, pane, "reading-42").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(waits_at_prompt(&core, pane).await, Some(false), "{shell:?}");
+        core.request(Request::Input {
+            pane,
+            bytes: b"mine\n".to_vec(),
+        })
+        .await;
+        printed(&mut events, pane, "got-mine").await;
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn every_pane_without_a_session_has_a_mark_of_its_own() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let mut marks = Vec::new();
+    for _ in 0..2 {
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane");
+        };
+        shell_is_there(&mut events, pane).await;
+        core.request(Request::Input {
+            pane,
+            bytes: b"echo \"mark=<$MIMIR_PANE_MARK>\"\n".to_vec(),
+        })
+        .await;
+        let mut output = Vec::new();
+        let mark = loop {
+            match timeout(PATIENCE, events.recv()).await {
+                Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                    output.extend_from_slice(&bytes);
+                    let text = String::from_utf8_lossy(&output).into_owned();
+                    let found = text.match_indices("mark=<").find_map(|(at, _)| {
+                        let value = text.get(at + 6..at + 6 + 32)?;
+                        let closed = text.get(at + 38..at + 39) == Some(">");
+                        let digits = value.bytes().all(|byte| byte.is_ascii_hexdigit());
+                        (closed && digits).then(|| value.to_owned())
+                    });
+                    if let Some(found) = found {
+                        break found;
+                    }
+                }
+                Ok(Some(_)) => {}
+                other => panic!(
+                    "no mark: {other:?} after {:?}",
+                    String::from_utf8_lossy(&output)
+                ),
+            }
+        };
+        // Both panes' shells are told apart by their marks.
+        assert_eq!(waits_at_prompt(&core, pane).await, Some(true));
+        marks.push(mark);
+    }
+    assert_ne!(marks[0], marks[1]);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 

@@ -17,6 +17,7 @@ use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE
 use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
+use crate::pane_mark::PaneMark;
 use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::secrets::{
@@ -265,6 +266,7 @@ impl Core {
             events,
             panes: HashMap::new(),
             remote_sessions: HashMap::new(),
+            pane_marks: HashMap::new(),
             processes: HashMap::new(),
             sessions: HashMap::new(),
             agent_states: HashMap::new(),
@@ -365,6 +367,10 @@ struct State {
     /// The session on its host that the pane of an SSH profile was opened
     /// for, by pane. Whether the host keeps it is the host's to say.
     remote_sessions: HashMap<PaneId, String>,
+    /// The mark in the environment of the shell of every pane on a host,
+    /// by pane: by it the host finds that shell if it runs without a
+    /// session. Never shown, logged or put into a message.
+    pane_marks: HashMap<PaneId, PaneMark>,
     /// The program of every pane that the core started itself in a
     /// terminal of its own, by pane.
     processes: HashMap<PaneId, ProcessNumber>,
@@ -453,6 +459,7 @@ impl State {
             Request::ClosePane { pane } => {
                 self.sessions.remove(&pane);
                 self.remote_sessions.remove(&pane);
+                self.pane_marks.remove(&pane);
                 self.processes.remove(&pane);
                 self.pane_hosts.remove(&pane);
                 // Nothing of the agent of a pane outlives the pane.
@@ -915,9 +922,13 @@ impl State {
                     return;
                 }
                 // The host of the pane, as for the remote: asked beside the
-                // sessions, never with a new connection.
+                // sessions, never with a new connection. On a host the
+                // shell of a pane without a session is found by its mark.
                 let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
-                    Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
+                    Some(host) => (
+                        Arc::clone(host) as Arc<dyn Host>,
+                        self.shell_root_on_host(pane),
+                    ),
                     None => (Arc::clone(&self.host), self.root_here(pane)),
                 };
                 tokio::spawn(async move {
@@ -972,6 +983,21 @@ impl State {
     fn root_on_host(&self, pane: PaneId) -> Option<agent::Root> {
         let session = self.remote_sessions.get(&pane).cloned();
         session.map(agent::Root::Session)
+    }
+
+    /// Where the shell of a pane on a host is found, to tell whether it
+    /// waits at its prompt: in the session of the pane, or, where the host
+    /// keeps none, by the mark in the shell's environment. A pane without
+    /// either has no shell that Mimir could ask for.
+    fn shell_root_on_host(&self, pane: PaneId) -> Option<agent::Root> {
+        let session = self.remote_sessions.get(&pane).cloned();
+        match self.pane_marks.get(&pane) {
+            Some(mark) => Some(agent::Root::Marked {
+                session,
+                mark: mark.clone(),
+            }),
+            None => session.map(agent::Root::Session),
+        }
     }
 
     /// Answers which panes have an agent and what each agent does, with
@@ -1219,7 +1245,7 @@ impl State {
                 return;
             }
         };
-        let root = self.root_on_host(pane);
+        let root = self.shell_root_on_host(pane);
         let back = self.back.clone();
         tokio::spawn(async move {
             let offer = match tmux_offer::ask(host.as_ref()).await {
@@ -1247,7 +1273,6 @@ impl State {
             // Nothing is typed into a program that is not the shell at its
             // prompt: an editor or an agent would take the command for
             // text. A host that cannot say counts as no.
-            // needs ShellWaits (other lead)
             let waits = match root {
                 Some(root) => match agent::shell_waits(host.as_ref(), root).await {
                     Response::ShellWaits { waits } => waits,
@@ -1423,6 +1448,10 @@ impl State {
                     None => PathBuf::from(&profile.shell_settings),
                 },
             );
+        // The mark of the shell of this pane, new for every pane. Without
+        // the random source of the system the pane opens without one: its
+        // shell cannot be found then, and nothing is ever typed into it.
+        let mark = PaneMark::new();
         // A session that is taken up is entered whatever the profile asks
         // for by now: it is there.
         if wants_session || taken_up.is_some() {
@@ -1443,7 +1472,11 @@ impl State {
             let pane = self.adopt(opened, size.columns, size.rows);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             self.remote_sessions.insert(pane, session.clone());
+            if let Some(mark) = &mark {
+                self.pane_marks.insert(pane, mark.clone());
+            }
             let plan = Plan {
+                mark,
                 own_settings: own_settings.clone(),
                 wants_session: true,
                 session,
@@ -1463,7 +1496,11 @@ impl State {
         let opened = Session::new(Backend::Staged(staged), from_stages);
         let pane = self.adopt(opened, size.columns, size.rows);
         self.pane_hosts.insert(pane, Arc::clone(&host));
+        if let Some(mark) = &mark {
+            self.pane_marks.insert(pane, mark.clone());
+        }
         let plan = Plan {
+            mark,
             own_settings,
             wants_session: false,
             session: String::new(),
@@ -2093,6 +2130,9 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
 
 /// What the steps of a pane on a host need to know.
 struct Plan {
+    /// The mark for the environment of the shell, if it starts without a
+    /// session.
+    mark: Option<PaneMark>,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
     own_settings: Option<PathBuf>,
@@ -2156,6 +2196,7 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         }
     }
     let Plan {
+        mark,
         own_settings,
         wants_session,
         session,
@@ -2194,10 +2235,13 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
     // the user's own settings. A file that cannot be read or carried ends
     // the pane with the reason: no shell with other settings than those
     // that were asked for.
+    // A shell without a session gets the mark of its pane; a session has
+    // none.
+    let mark = mark.as_ref().filter(|_| !kept);
     let opened = match own_settings.filter(|_| !resumed) {
-        None => host.open_at(&place, spec),
+        None => host.open_with_mark(&place, spec, mark),
         Some(file) => match read_settings(&file).await {
-            Ok(settings) => host.open_with_settings(&place, spec, &settings).await,
+            Ok(own) => host.open_with_settings(&place, spec, &own, mark).await,
             Err(failure) => Err(failure),
         },
     };

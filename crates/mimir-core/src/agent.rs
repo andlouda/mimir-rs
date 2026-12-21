@@ -36,6 +36,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::host::{FileInfo, HomePath, Host, HostError};
+use crate::pane_mark::PaneMark;
 
 /// How much of the end of a session file is read for one answer, at least.
 /// A session of a long day is larger; what the user reads is at its end.
@@ -56,6 +57,13 @@ pub(crate) enum Root {
     Process(u32),
     /// A session on the host: the host says what runs in it.
     Session(String),
+    /// A pane on a host that may have a session or a shell without one:
+    /// the session if the host has it, else the shell that carries the
+    /// mark of the pane ([`crate::pane_mark`]).
+    Marked {
+        session: Option<String>,
+        mark: PaneMark,
+    },
 }
 
 /// The panes of one host that a round asks about.
@@ -346,6 +354,23 @@ async fn first_of(host: &dyn Host, root: Root) -> Result<Option<u32>, HostError>
     match root {
         Root::Process(process) => Ok(Some(process)),
         Root::Session(session) => host.first_process(&session).await,
+        Root::Marked { session, mark } => {
+            if let Some(session) = session {
+                match host.first_process(&session).await {
+                    Ok(Some(first)) => return Ok(Some(first)),
+                    // No such session, or a host that keeps none: the
+                    // shell was started without one, with the mark.
+                    Ok(None) | Err(HostError::NotSupported(_)) => {}
+                    Err(other) => return Err(other),
+                }
+            }
+            // Only a shell started without a session carries the mark: a
+            // session that is gone finds nothing here.
+            match host.marked_shell(&mark).await {
+                Err(HostError::NotSupported(_)) => Ok(None),
+                other => other,
+            }
+        }
     }
 }
 
@@ -629,6 +654,112 @@ mod tests {
                 Ok(Some(self.session[from..].to_vec()))
             })
         }
+    }
+
+    /// A host with or without tmux, on which a shell (40) may carry the
+    /// mark of a pane. Only that shell waits at its prompt.
+    struct Marks {
+        /// What tmux says runs in a session; `None` on a host without tmux.
+        session: Option<Option<u32>>,
+        /// The one shell with the mark, if there is one.
+        marked: Option<u32>,
+        asked_for_mark: AtomicUsize,
+    }
+
+    impl Marks {
+        fn new(session: Option<Option<u32>>, marked: Option<u32>) -> Self {
+            Self {
+                session,
+                marked,
+                asked_for_mark: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl Host for Marks {
+        fn name(&self) -> String {
+            "marks".to_owned()
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+
+        fn open(&self, _spec: SessionSpec) -> Result<Session, HostError> {
+            Err(HostError::NotSupported("start programs"))
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn first_process<'a>(
+            &'a self,
+            _session: &'a str,
+        ) -> Answer<'a, Result<Option<u32>, HostError>> {
+            Box::pin(async move {
+                match self.session {
+                    Some(first) => Ok(first),
+                    None => Err(HostError::NotSupported("say what runs in a session")),
+                }
+            })
+        }
+
+        fn shell_waits(&self, process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
+            Box::pin(async move { Ok(Some(process == 40)) })
+        }
+
+        fn marked_shell<'a>(
+            &'a self,
+            _mark: &'a PaneMark,
+        ) -> Answer<'a, Result<Option<u32>, HostError>> {
+            Box::pin(async move {
+                self.asked_for_mark.fetch_add(1, Ordering::SeqCst);
+                Ok(self.marked)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shell_of_a_pane_on_a_host_is_in_its_session_or_found_by_its_mark() {
+        let mark = PaneMark::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let marked = |session: Option<&str>| Root::Marked {
+            session: session.map(str::to_owned),
+            mark: mark.clone(),
+        };
+        // A session that runs: its first process, and no mark is looked
+        // for.
+        let host = Marks::new(Some(Some(70)), Some(40));
+        assert_eq!(first_of(&host, marked(Some("s"))).await.unwrap(), Some(70));
+        assert_eq!(host.asked_for_mark.load(Ordering::SeqCst), 0);
+        // A host without tmux keeps no session: the shell with the mark.
+        let host = Marks::new(None, Some(40));
+        assert_eq!(first_of(&host, marked(Some("s"))).await.unwrap(), Some(40));
+        // No such session on the host: the same.
+        let host = Marks::new(Some(None), Some(40));
+        assert_eq!(first_of(&host, marked(Some("s"))).await.unwrap(), Some(40));
+        // A pane of a profile that asks for no session.
+        assert_eq!(first_of(&host, marked(None)).await.unwrap(), Some(40));
+        assert_eq!(
+            shell_waits(&host, marked(None)).await,
+            Response::ShellWaits { waits: Some(true) }
+        );
+
+        // No shell that is the one with the mark: nothing, and so it
+        // cannot be told whether a shell waits.
+        let host = Marks::new(None, None);
+        assert_eq!(first_of(&host, marked(Some("s"))).await.unwrap(), None);
+        assert_eq!(
+            shell_waits(&host, marked(None)).await,
+            Response::ShellWaits { waits: None }
+        );
+        // A host that cannot look for a mark: nothing, and no failure.
+        let told = Told::with(Vec::new());
+        assert_eq!(first_of(told.as_ref(), marked(None)).await.unwrap(), None);
     }
 
     /// A pane whose first process is the shell of [`Told`].

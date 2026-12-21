@@ -11,7 +11,8 @@
 //! ([`Request::InstallTmux`]). "Go on without tmux" closes the bar and
 //! sends nothing. "Copy the command" puts it on the clipboard: the core
 //! types it only where the host can tell that the shell of the pane waits
-//! at its prompt, which a host without a session cannot yet.
+//! at its prompt (for a pane without a session, by the mark in the
+//! environment of its shell), and copying is the way where it cannot.
 //!
 //! Where the core knows no command (no package manager it knows, neither
 //! root nor `sudo`, or a tmux that is only too old), the bar says to
@@ -126,9 +127,10 @@ impl Workspace {
 
     /// "Copy the command": the command goes to the clipboard, for the user
     /// to paste into the pane themselves. Mimir types it only where it can
-    /// tell that the shell of the pane waits at its prompt, and on a host
-    /// without a session it cannot (docs/BLOCKED.md, "tmux fehlt"). The
-    /// offer stays until the user goes on without tmux.
+    /// tell that the shell of the pane waits at its prompt, which a host
+    /// cannot where the mark of the shell is found twice or not at all
+    /// (docs/BLOCKED.md, "tmux fehlt"). The offer stays until the user goes
+    /// on without tmux.
     pub(super) fn copy_tmux_command(&mut self, cx: &mut Context<Self>) {
         let Some(command) = self
             .shown_offer()
