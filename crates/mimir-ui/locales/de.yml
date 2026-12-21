@@ -350,6 +350,7 @@ ai.tool_list_panes: "listet die Panes auf, die nicht isoliert sind: Nummer, Tite
 ai.tool_read_pane: "liest, was ein Pane zeigt: den Bildschirm, den Verlauf oder die Ausgabe des letzten Befehls"
 ai.tool_read_agent: "sagt, ob in einem Pane ein Coding-Agent läuft, welcher und in welchem Verzeichnis; was der Agent gesagt hat oder tut, erfährt ein Client nicht, das siehst du im Agent-Panel"
 ai.tool_read_inbox: "sagt, wer auf dich wartet: Pane, Agent und Host, wie die Inbox sie listet; nichts davon, was der Agent gesagt oder aufgerufen hat, und kein Pane, dessen Warten von einem isolierten stammen könnte"
+ai.tool_wait_for: "wartet, bis der Agent eines Panes seinen Zustand ändert oder den genannten erreicht, höchstens vier Minuten, und sagt dann seinen Zustand wie list_panes; höchstens zwei Wartende je Client zugleich"
 ai.tool_show_agent_panel: "zeigt das Agent-Panel mit dem Agenten eines Panes; das Pane bekommt die Tastatur wie bei focus_pane"
 ai.tool_hide_agent_panel: "blendet das Agent-Panel oder die Inbox aus"
 ai.tool_show_inbox: "zeigt die Inbox am Platz des Agent-Panels; die Tastatur bleibt, wo sie ist"

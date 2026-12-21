@@ -350,6 +350,7 @@ ai.tool_list_panes: "lists the panes that are not isolated: number, title, host 
 ai.tool_read_pane: "reads what a pane shows: the screen, the scrollback or the output of the last command"
 ai.tool_read_agent: "says whether a coding agent runs in a pane, which one and in which directory; what the agent said or does is not told to a client, you see that in the agent panel"
 ai.tool_read_inbox: "says who waits for you: pane, agent and host, as the inbox lists them; nothing of what the agent said or called, and no pane whose waiting could come from an isolated one"
+ai.tool_wait_for: "waits until the agent of a pane changes its state or reaches the one named, at most four minutes, and then says its state as list_panes does; at most two waits for a client at once"
 ai.tool_show_agent_panel: "shows the agent panel with the agent of a pane; the pane gets the keyboard as with focus_pane"
 ai.tool_hide_agent_panel: "hides the agent panel or the inbox"
 ai.tool_show_inbox: "shows the inbox in the place of the agent panel; the keyboard stays where it is"

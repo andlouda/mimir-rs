@@ -29,6 +29,11 @@ pub const PROTOCOL: u32 = 1;
 /// The most bytes a line may have, in either direction.
 pub const MAX_LINE: usize = 4 << 20;
 
+/// The longest wait `Tool::WaitFor` takes, in milliseconds: four minutes.
+/// It stays below the patience of `mimir mcp` for one call (five minutes),
+/// so that a wait ends with an answer and not with a broken connection.
+pub const MAX_WAIT_MS: u64 = 240_000;
+
 /// The longest directory of an agent that `Tool::ReadAgent` returns: what
 /// Linux takes for a path. A longer one is not told at all.
 pub const MAX_AGENT_DIRECTORY: usize = 4096;
@@ -273,6 +278,40 @@ impl ReferenceKind {
     }
 }
 
+/// What `Tool::WaitFor` waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitUntil {
+    /// The state of the agent becomes another than it was at the call.
+    Change,
+    /// The agent works.
+    Working,
+    /// The agent waits for the user.
+    Waiting,
+    /// The agent is done.
+    Done,
+}
+
+impl WaitUntil {
+    /// Every condition, in the order of the variants.
+    pub const ALL: [WaitUntil; 4] = [
+        WaitUntil::Change,
+        WaitUntil::Working,
+        WaitUntil::Waiting,
+        WaitUntil::Done,
+    ];
+
+    /// The condition as it stands on the wire.
+    pub fn word(self) -> &'static str {
+        match self {
+            WaitUntil::Change => "change",
+            WaitUntil::Working => "working",
+            WaitUntil::Waiting => "waiting",
+            WaitUntil::Done => "done",
+        }
+    }
+}
+
 /// A tool call. `Tool::level` is the one place that says which level each
 /// tool needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +468,17 @@ pub enum Tool {
     ShowTerminalOverview {},
     /// The same with the view of the agents: a row for each agent found.
     ShowAgentOverview {},
+    /// Waits until the state of the agent in a pane, as `Tool::ListPanes`
+    /// tells it, is another than at the call (`until` left out or
+    /// `WaitUntil::Change`), or is the one named (at once if it is so
+    /// already), or until `timeout_ms` milliseconds have passed: from 1 to
+    /// [`MAX_WAIT_MS`]. The answer is `ServerMessage::Waited`.
+    WaitFor {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<WaitUntil>,
+        timeout_ms: u64,
+    },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -438,7 +488,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 35] = [
+    pub const NAMES: [&'static str; 36] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -474,6 +524,7 @@ impl Tool {
         "move_folder",
         "show_terminal_overview",
         "show_agent_overview",
+        "wait_for",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -514,6 +565,7 @@ impl Tool {
             Tool::MoveFolder { .. } => "move_folder",
             Tool::ShowTerminalOverview {} => "show_terminal_overview",
             Tool::ShowAgentOverview {} => "show_agent_overview",
+            Tool::WaitFor { .. } => "wait_for",
         }
     }
 
@@ -547,6 +599,9 @@ impl Tool {
     /// user, and a name decides which pane the user means before every
     /// other call of that level. The same holds for `RenameFolder`.
     ///
+    /// `WaitFor` reads the state of an agent as `ListPanes` does; it only
+    /// waits first: `Level::Read`.
+    ///
     /// The folders are read like the list of panes. Making, ordering and
     /// removing them, and putting a pane into one, only arranges the
     /// sidebar: `Level::Navigate`. No folder tool closes or ends a pane.
@@ -558,7 +613,8 @@ impl Tool {
             | Tool::ListHostSessions { .. }
             | Tool::ReadAgent { .. }
             | Tool::ReadInbox {}
-            | Tool::ListFolders {} => Level::Read,
+            | Tool::ListFolders {}
+            | Tool::WaitFor { .. } => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -631,7 +687,8 @@ impl Tool {
             | Tool::OpenReference { pane, .. }
             | Tool::ShowAgentPanel { pane }
             | Tool::NamePane { pane, .. }
-            | Tool::MoveToFolder { pane, .. } => Some(*pane),
+            | Tool::MoveToFolder { pane, .. }
+            | Tool::WaitFor { pane, .. } => Some(*pane),
         }
     }
 }
@@ -885,6 +942,16 @@ pub enum ServerMessage {
     Folders { id: u64, folders: Vec<FolderInfo> },
     /// The answer to `Tool::CreateFolder`: the id of the new folder.
     FolderCreated { id: u64, folder: String },
+    /// The answer to `Tool::WaitFor`. `met` is false if the time ran out
+    /// first. `agent` is the agent of the pane as `Tool::ListPanes` tells
+    /// it at that moment; missing if no agent was found there.
+    Waited {
+        id: u64,
+        pane: u64,
+        met: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentStatus>,
+    },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     Refused {

@@ -86,7 +86,7 @@
 //!   left moves it back to the pane it came from. That pane stays the
 //!   active one all the while: the panel shows its agent.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -625,6 +625,7 @@ impl Workspace {
             // Claude Code in a pane of a host without Mimir's hooks: the
             // offer to set them up, once per host and run.
             self.offer_hooks_for_agents(cx);
+            self.tell_agents();
             self.tell_panel_manager(cx);
             self.update_sidebar(cx);
             self.update_inbox(cx);
@@ -951,6 +952,30 @@ impl Workspace {
             |pane| self.isolated.contains(&PaneId(pane)),
             |pane| self.is_local_pane(PaneId(pane)),
         )
+    }
+
+    /// Hands the agents of the panes to `sink` now and whenever they
+    /// change, with the panes that are on an SSH host. The gate of the
+    /// control interface waits on them (`wait_for`); it applies the same
+    /// rule as [`Workspace::told_agents`] with its own isolated panes.
+    pub fn tell_agents_to(&mut self, sink: impl Fn(Vec<PaneAgent>, BTreeSet<u64>) + 'static) {
+        self.agents_told = Some(Box::new(sink));
+        self.tell_agents();
+    }
+
+    /// Tells the agents to whoever wants them.
+    fn tell_agents(&self) {
+        let Some(sink) = &self.agents_told else {
+            return;
+        };
+        let agents: Vec<PaneAgent> = self.agents.values().cloned().collect();
+        let remote: BTreeSet<u64> = agents
+            .iter()
+            .map(|agent| agent.pane)
+            .filter(|pane| !self.is_local_pane(*pane))
+            .map(|pane| pane.0)
+            .collect();
+        sink(agents, remote);
     }
 
     /// Whether a pane runs on this machine: it has no SSH host and no

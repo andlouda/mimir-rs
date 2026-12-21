@@ -14,6 +14,8 @@ use std::rc::Rc;
 type FolderPanes = Vec<(Folder, Vec<PaneId>)>;
 /// Hosts with their panes that are in no folder.
 type HostPanes = Vec<(String, Vec<PaneId>)>;
+/// Who is told the agents of the panes, with the panes on an SSH host.
+type AgentsSink = Box<dyn Fn(Vec<mimir_proto::PaneAgent>, std::collections::BTreeSet<u64>)>;
 
 use gpui::{
     actions, div, fill, font, outline, point, prelude::*, px, relative, rgb, rgba, size,
@@ -681,6 +683,10 @@ pub struct Workspace {
     folders: Vec<Folder>,
     /// The folder each pane in one is in, by the id of the folder.
     pane_folder: HashMap<PaneId, String>,
+    /// Who is told the agents of the panes whenever they change: the gate
+    /// of the control interface, for `wait_for`. With the panes that are
+    /// on an SSH host.
+    agents_told: Option<AgentsSink>,
     /// Where the folders and which session's pane is in which are kept;
     /// `None` without a place for Mimir's data.
     pane_folders: Option<PaneFolders>,
@@ -824,6 +830,7 @@ impl Workspace {
             naming: None,
             folders: Vec::new(),
             pane_folder: HashMap::new(),
+            agents_told: None,
             pane_folders: None,
             name_spots: Vec::new(),
             asking_to_close: HashSet::new(),

@@ -15,7 +15,8 @@ use std::time::Duration;
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
     AgentInfo, AgentStatus, ClientMessage, FolderInfo, Levels, NamedKey, PaneInfo, ReadWhat,
-    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
+    RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo, MAX_LINE, MAX_READ_LINES,
+    PROTOCOL,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde_json::{json, Map, Value};
@@ -295,6 +296,12 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
         Tool::CreateFolder { .. } => ServerMessage::FolderCreated {
             id,
             folder: FOLDER.into(),
+        },
+        Tool::WaitFor { pane, .. } => ServerMessage::Waited {
+            id,
+            pane: *pane,
+            met: true,
+            agent: panes()[0].agent.clone(),
         },
         _ => ServerMessage::Done { id },
     })
@@ -777,6 +784,15 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::ShowTerminalOverview {},
         ),
         ("show_agent_overview", json!({}), Tool::ShowAgentOverview {}),
+        (
+            "wait_for",
+            json!({"pane": 3, "until": "waiting", "timeout_ms": 5000}),
+            Tool::WaitFor {
+                pane: 3,
+                until: Some(WaitUntil::Waiting),
+                timeout_ms: 5000,
+            },
+        ),
     ]
 }
 
@@ -1238,6 +1254,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 | "read_agent"
                 | "read_inbox"
                 | "list_folders"
+                | "wait_for"
         );
         let destroys = matches!(
             *name,
@@ -1594,6 +1611,17 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             | "show_agent_overview" => {
                 // The side or the window as a whole: no pane is named.
                 assert_eq!(structured, &json!({"done": name}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "wait_for" => {
+                assert_eq!(structured["pane"], 3);
+                assert_eq!(structured["met"], true);
+                assert_eq!(
+                    structured["agent"],
+                    serde_json::to_value(&panes()[0].agent).unwrap()
+                );
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("time ran out"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "read_inbox" => {
@@ -4054,4 +4082,57 @@ fn letting_a_pane_go_is_described_as_navigating_and_ends_nothing() {
         .collect();
     arguments.sort_unstable();
     assert_eq!(arguments, ["pane"]);
+}
+
+#[test]
+fn a_wait_says_whether_it_was_met_and_what_it_waits_for() {
+    let tools = listed_tools();
+    let wait = &tools["wait_for"];
+    assert_eq!(
+        wait["inputSchema"]["required"],
+        json!(["pane", "timeout_ms"])
+    );
+    assert_eq!(
+        wait["inputSchema"]["properties"]["until"]["enum"],
+        json!(["change", "working", "waiting", "done"])
+    );
+    assert_eq!(
+        wait["inputSchema"]["properties"]["timeout_ms"]["maximum"],
+        240_000
+    );
+    let description = wait["description"].as_str().unwrap();
+    assert!(description.contains("level 1"), "{description}");
+    assert!(description.contains("instead of"), "{description}");
+    assert!(
+        description.contains("other calls to Mimir wait too"),
+        "{description}"
+    );
+
+    // The time ran out, and no agent was found: both fit the schema.
+    let line = || tool_call(1, "wait_for", json!({"pane": 2, "timeout_ms": 10}));
+    let served = run_with(input(&[line()]), welcome, |id, _: &Tool| {
+        Ok(ServerMessage::Waited {
+            id,
+            pane: 2,
+            met: false,
+            agent: None,
+        })
+    });
+    let result = result_of(served.only());
+    assert_eq!(result["isError"], false);
+    let structured = &result["structuredContent"];
+    fits(&wait["outputSchema"], structured).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(structured["met"], false);
+    assert!(structured.get("agent").is_none());
+
+    // An answer about another pane is not passed on as this one.
+    let served = run_with(input(&[line()]), welcome, |id, _: &Tool| {
+        Ok(ServerMessage::Waited {
+            id,
+            pane: 5,
+            met: true,
+            agent: None,
+        })
+    });
+    assert_eq!(result_of(served.only())["isError"], true);
 }

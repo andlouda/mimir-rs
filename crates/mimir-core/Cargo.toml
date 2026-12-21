@@ -22,6 +22,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Time that stands still in tests of waits (`start_paused`).
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

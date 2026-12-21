@@ -949,6 +949,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
 
     cx.update(|cx| {
         if let Ok(workspace) = window.entity(cx) {
+            // The gate waits on the agents (`wait_for`): it hears them
+            // whenever they change.
+            if let Some(access) = &access {
+                let gate = access.gate.clone();
+                workspace.update(cx, |workspace, _| {
+                    workspace.tell_agents_to(move |agents, remote| gate.set_agents(agents, remote));
+                });
+            }
             let access = access.clone();
             let refresh = refresh.clone();
             let audit_refresh = audit_refresh.clone();

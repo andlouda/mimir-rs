@@ -874,6 +874,13 @@ impl Workspace {
                     "The list of panes is not for the window to carry out.",
                 )));
             }
+            // The gate waits itself, on the agents the window pushes.
+            Tool::WaitFor { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "A wait is not for the window to carry out.",
+                )));
+            }
             Tool::FocusPane { pane } => {
                 let pane = PaneId(pane);
                 if self.is_minimized(pane) {

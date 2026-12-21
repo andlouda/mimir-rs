@@ -793,7 +793,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Agent { id, .. }
         | ServerMessage::Inbox { id, .. }
         | ServerMessage::Folders { id, .. }
-        | ServerMessage::FolderCreated { id, .. } => Some(*id),
+        | ServerMessage::FolderCreated { id, .. }
+        | ServerMessage::Waited { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }
 }

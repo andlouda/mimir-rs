@@ -8,7 +8,7 @@ see and do only what its tools allow, and Mimir checks every call first.
 Every tool needs one level. The user switches each level on or off at any time,
 each on its own: a higher level does not include a lower one.
 1. Read: `list_panes`, `read_pane`, `read_agent`, `read_inbox`, `list_profiles`,
-   `list_host_sessions`, `list_folders`. On by default.
+   `list_host_sessions`, `list_folders`, `wait_for`. On by default.
 2. Navigate: `open_pane`, `focus_pane`, `minimize_pane`, `restore_pane`,
    `zoom_pane`, `show_agent_panel`, `hide_agent_panel`, `show_inbox`,
    `open_reference`, `open_link`, `detach_pane`, `set_text_size`,
@@ -50,12 +50,12 @@ each on its own: a higher level does not include a lower one.
 - `read_agent` says whether an agent runs in a pane, which one and in which
   directory, not what it said or does: the user sees that in the agent panel.
   `list_panes` gives each agent's state, `read_inbox` who waits for the user.
+  To wait for a state, call `wait_for` (at most 4 min) instead of polling.
 - Read before you write: look at what a pane shows before you put text into it.
 - Prefer `read_pane` with `last_output` over `scrollback`, and read only what
   you need: `lines` (the last N) or `since` (the `marker` of your last read).
 - Before a call of level 3 or 4, name the pane and the purpose to the user, so
   that the question in Mimir's window does not come as a surprise.
 - Change the text size only when asked. Name a pane as you open it (`open_pane`
-  with `name`); `name_pane` later is put to the user every time, and so is
-  `rename_folder`. Folders only sort panes; removing one closes no pane. After
-  an action, read the pane again. If unclear, ask. Report briefly.
+  with `name`): `name_pane` and `rename_folder` ask the user every time. Folders
+  only sort panes. After an action, read the pane again. Ask if unclear.

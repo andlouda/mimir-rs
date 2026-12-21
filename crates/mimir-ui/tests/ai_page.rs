@@ -356,6 +356,7 @@ fn each_level_names_the_tools_it_covers() {
             "read_pane",
             "read_agent",
             "read_inbox",
+            "wait_for",
             "list_folders",
             "list_profiles",
             "list_host_sessions"
@@ -1999,6 +2000,17 @@ fn the_tools_for_the_inbox_and_the_agent_panel_say_what_they_do_and_what_they_le
     assert!(list.contains("the name you gave a pane"), "{list}");
     let german = mimir_ui::text("ai.tool_list_panes", "de");
     assert!(german.contains("Namen"), "{german}");
+    // Waiting for an agent says how long at most and how many at once.
+    let wait = words("wait_for");
+    assert!(
+        wait.contains("four minutes") && wait.contains("two waits"),
+        "{wait}"
+    );
+    let german = mimir_ui::text("ai.tool_wait_for", "de");
+    assert!(
+        german.contains("vier Minuten") && german.contains("zwei Wartende"),
+        "{german}"
+    );
 }
 
 #[test]

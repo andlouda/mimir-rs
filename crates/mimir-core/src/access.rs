@@ -117,6 +117,20 @@
 //! isolated panes out once more and keeps a folder only in the form of an
 //! id.
 //!
+//! # Waiting for an agent
+//!
+//! `wait_for` (level 1) waits in the gate until the state of the agent in
+//! a pane, as [`told_agents`] tells it, changes or reaches the one named,
+//! or until its time is up (at most [`MAX_WAIT_MS`]). The window pushes
+//! the agents whenever they change ([`Gate::set_agents`]); that, an
+//! isolation, a closed pane and a change of the settings wake every wait
+//! (a `tokio::sync::watch`). Nothing polls and nothing sleeps but the one
+//! timer of the time limit. A pane that is isolated or closed while it is
+//! waited on ends the wait with the answer for a pane that does not exist.
+//! At most [`MAX_WAITS_PER_CLIENT`] waits for each client and
+//! [`MAX_WAITS_ALL_CLIENTS`] for all together; the place of a wait is
+//! freed when its future is dropped, also when the client goes.
+//!
 //! # What is kept out of logs
 //!
 //! The audit entries hold fixed words, numbers and the cleaned name of the
@@ -133,13 +147,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
     AgentInfo, AgentStatus, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
-    RefusalCode, ServerMessage, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES, PROTOCOL,
-    TEXT_SIZES,
+    RefusalCode, ServerMessage, Tool, WaitUntil, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES,
+    MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentState, PaneAgent};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
-use tokio::time::timeout;
+use tokio::sync::watch;
+use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
 use crate::command::{self, Danger};
@@ -163,6 +178,14 @@ pub const MAX_OPENED_PER_MINUTE: usize = 5;
 pub const MAX_OPENED_ALL_CLIENTS_PER_MINUTE: usize = 15;
 /// How long the gate counts opened addresses back.
 const OPEN_WINDOW_MS: u64 = 60_000;
+/// The most waits (`wait_for`) one client has at once.
+pub const MAX_WAITS_PER_CLIENT: usize = 2;
+/// The most waits all clients together have at once. A client that gives
+/// itself a new name for every connection is held by this.
+pub const MAX_WAITS_ALL_CLIENTS: usize = 8;
+/// How many closed panes the gate remembers, for a wait that begins just
+/// as its pane is closed. Pane numbers are not used again.
+const CLOSED_KEPT: usize = 256;
 /// How long the executor gets to ask the hosts for the remotes of panes.
 pub const REMOTES_PATIENCE: Duration = Duration::from_secs(10);
 /// What the audit entry says of a call that a permission for the pane let
@@ -231,6 +254,8 @@ const KEYS_IN_COMMAND: &str = "A command holds no control characters but line br
      a key goes with send_key.";
 const SSH_FILES: &str = "Mimir never lets a client reach SSH files or the programs that handle \
      keys; no answer, rule or mode changes that.";
+const BAD_WAIT: &str = "A wait takes timeout_ms from 1 to 240000 (four minutes).";
+const TOO_MANY_WAITS: &str = "Too many waits run at once; let one end before the next.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
      tell; write the text with write_text and send Enter with send_enter instead.";
 
@@ -725,7 +750,7 @@ pub trait Executor: Send + Sync + 'static {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>>;
 
     /// Carries out a tool that passed every check. Never called with
-    /// `Tool::ListPanes`.
+    /// `Tool::ListPanes` or `Tool::WaitFor`: the gate answers those.
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>>;
 
     /// Asks the user in Mimir's own window. `false` also if the window
@@ -791,6 +816,20 @@ struct State {
     /// When each client had an address opened, within the last minute.
     opened: HashMap<(&'static str, String), VecDeque<u64>>,
     opened_all: VecDeque<u64>,
+    /// How many waits each client has right now, and all together.
+    waits: HashMap<(&'static str, String), usize>,
+    waits_all: usize,
+    /// The panes that were closed, the newest [`CLOSED_KEPT`].
+    closed: BTreeSet<u64>,
+}
+
+/// The agents of the panes as the window pushed them last, with their
+/// directories (never told to a client as such), and which panes are not
+/// on this machine. Only [`told_agents`] reads them.
+#[derive(Default)]
+struct Agents {
+    agents: Vec<PaneAgent>,
+    remote: BTreeSet<u64>,
 }
 
 /// Decides about every call of every client. See the description of this
@@ -807,6 +846,8 @@ pub struct Gate {
     /// Milliseconds since the Unix epoch.
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     state: Mutex<State>,
+    /// The agents, and the bell every wait listens to.
+    agents: watch::Sender<Agents>,
 }
 
 impl Gate {
@@ -838,8 +879,29 @@ impl Gate {
                 developer: DeveloperMode::default(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
+                waits: HashMap::new(),
+                waits_all: 0,
+                closed: BTreeSet::new(),
             }),
+            agents: watch::Sender::new(Agents::default()),
         }
+    }
+
+    /// The agents of the panes as the core reported them to the window,
+    /// and which panes are on an SSH host. Only the window calls this,
+    /// every time they change; every wait looks again.
+    pub fn set_agents(&self, agents: Vec<PaneAgent>, remote: BTreeSet<u64>) {
+        self.agents.send_replace(Agents { agents, remote });
+    }
+
+    /// How many waits (`wait_for`) run right now.
+    pub fn waits(&self) -> usize {
+        self.state().waits_all
+    }
+
+    /// Wakes every wait to look again. Never called with the state locked.
+    fn ring(&self) {
+        self.agents.send_modify(|_| {});
     }
 
     pub fn settings(&self) -> AccessSettings {
@@ -850,6 +912,7 @@ impl Gate {
     /// for the user's answer.
     pub fn set_settings(&self, settings: AccessSettings) {
         self.state().settings = settings;
+        self.ring();
     }
 
     /// Marks a pane as isolated or not. Only the window calls this: there
@@ -868,6 +931,8 @@ impl Gate {
         } else {
             state.isolated.remove(&pane);
         }
+        drop(state);
+        self.ring();
     }
 
     pub fn is_isolated(&self, pane: u64) -> bool {
@@ -880,6 +945,13 @@ impl Gate {
         state.isolated.remove(&pane);
         state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
         state.pane_commands.retain(|(allowed, _)| *allowed != pane);
+        // A wait on it ends; one that begins just now does not start.
+        state.closed.insert(pane);
+        while state.closed.len() > CLOSED_KEPT {
+            state.closed.pop_first();
+        }
+        drop(state);
+        self.ring();
     }
 
     /// How long the user gets to answer a question; `CONFIRM_PATIENCE`
@@ -1383,6 +1455,16 @@ impl Gate {
 
         let expected = match &tool {
             Tool::ListPanes {} => return self.list(id).await,
+            Tool::WaitFor {
+                pane,
+                until,
+                timeout_ms,
+            } => {
+                let until = until.unwrap_or(WaitUntil::Change);
+                return self
+                    .wait(client, id, &tool, *pane, until, *timeout_ms)
+                    .await;
+            }
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Expected::Opened
@@ -1786,6 +1868,97 @@ impl Gate {
             .collect()
     }
 
+    /// `Tool::WaitFor`, after every check: waits for the condition, for
+    /// the time or for the pane to go. Woken by [`Gate::ring`] alone.
+    ///
+    /// Cancel safe: dropping the future frees the place of the wait.
+    async fn wait(
+        &self,
+        client: &ClientInfo,
+        id: u64,
+        tool: &Tool,
+        pane: u64,
+        until: WaitUntil,
+        timeout_ms: u64,
+    ) -> Result<ServerMessage, Refusal> {
+        let _place = self.take_wait(client)?;
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        // Subscribed before the first look: whatever changes after it
+        // wakes the wait.
+        let mut bell = self.agents.subscribe();
+        let mut first: Option<Option<AgentState>> = None;
+        let (met, agent) = loop {
+            self.still_waits_on(tool, pane)?;
+            let isolated = self.isolated();
+            let agent = {
+                let agents = bell.borrow_and_update();
+                told_agents(
+                    &agents.agents,
+                    |other| isolated.contains(&other),
+                    |other| !agents.remote.contains(&other),
+                )
+                .remove(&pane)
+            };
+            let state = agent.as_ref().map(|agent| agent.state);
+            let at_call = *first.get_or_insert(state);
+            let met = match until {
+                WaitUntil::Change => state != at_call,
+                WaitUntil::Working => state == Some(AgentState::Working),
+                WaitUntil::Waiting => state == Some(AgentState::Waiting),
+                WaitUntil::Done => state == Some(AgentState::Done),
+            };
+            if met {
+                break (true, agent);
+            }
+            tokio::select! {
+                rung = bell.changed() => {
+                    // The sender lives as long as the gate; if it is gone
+                    // nothing will change any more.
+                    if rung.is_err() {
+                        break (false, agent);
+                    }
+                }
+                () = sleep_until(deadline) => break (false, agent),
+            }
+        };
+        // As for every tool: access, the level and the pane once more,
+        // right before the answer.
+        self.check(tool).await?;
+        self.still_waits_on(tool, pane)?;
+        Ok(ServerMessage::Waited {
+            id,
+            pane,
+            met,
+            agent,
+        })
+    }
+
+    /// Whether a wait on this pane may go on: access and the level are on,
+    /// and the pane is neither isolated nor closed. Refused like a pane
+    /// that does not exist otherwise.
+    fn still_waits_on(&self, tool: &Tool, pane: u64) -> Result<(), Refusal> {
+        self.admit(tool)?;
+        let state = self.state();
+        if state.isolated.contains(&pane) || state.closed.contains(&pane) {
+            return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
+        }
+        Ok(())
+    }
+
+    /// Takes the place of one wait for this client, or refuses if it or
+    /// all clients together have as many as they may.
+    fn take_wait(&self, client: &ClientInfo) -> Result<WaitPlace<'_>, Refusal> {
+        let key = (client.role.name(), client.name.clone());
+        let mut state = self.state();
+        let mine = state.waits.get(&key).copied().unwrap_or(0);
+        if mine >= MAX_WAITS_PER_CLIENT || state.waits_all >= MAX_WAITS_ALL_CLIENTS {
+            return Err(fixed(RefusalCode::Busy, TOO_MANY_WAITS));
+        }
+        *state.waits.entry(key.clone()).or_default() += 1;
+        state.waits_all += 1;
+        Ok(WaitPlace { gate: self, key })
+    }
+
     /// `Tool::ListPanes`: the panes without the isolated ones, and how many
     /// of those there are. A folder that is not named by an id of the
     /// store's form is left out of a pane: nothing else reaches a client
@@ -2003,6 +2176,30 @@ fn stored_developer(store: &Store) -> Option<(String, DeveloperMode)> {
         .filter_map(|entry| Some((entry.modified, entry.id.clone(), (*entry.value.as_ref()?))))
         .max_by_key(|(modified, id, _)| (*modified, id.clone()))
         .map(|(_, id, mode)| (id, mode))
+}
+
+/// The place of one wait. Dropping it, at the end of the wait or with the
+/// future of a client that went, gives the place back.
+struct WaitPlace<'a> {
+    gate: &'a Gate,
+    key: (&'static str, String),
+}
+
+impl Drop for WaitPlace<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.state();
+        let none_left = match state.waits.get_mut(&self.key) {
+            Some(count) => {
+                *count = count.saturating_sub(1);
+                *count == 0
+            }
+            None => false,
+        };
+        if none_left {
+            state.waits.remove(&self.key);
+        }
+        state.waits_all = state.waits_all.saturating_sub(1);
+    }
 }
 
 /// What the gate found when it judged a call (step 4c).
@@ -2265,6 +2462,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             since: Some(_),
             ..
         } => SINCE_FOR_LAST_OUTPUT,
+        Tool::WaitFor { timeout_ms, .. } if !(1..=MAX_WAIT_MS).contains(timeout_ms) => BAD_WAIT,
         // The one rule for a name, the same as for a name the user types.
         Tool::NamePane { name, .. }
         | Tool::OpenPane {

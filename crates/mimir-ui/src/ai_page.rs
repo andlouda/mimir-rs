@@ -451,6 +451,12 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         // Beside what a pane shows: which agent runs in it, and who waits.
         Tool::ReadAgent { pane: 0 },
         Tool::ReadInbox {},
+        // Waiting for an agent reads its state, as the list of panes does.
+        Tool::WaitFor {
+            pane: 0,
+            until: None,
+            timeout_ms: 1,
+        },
         Tool::FocusPane { pane: 0 },
         Tool::OpenPane {
             beside: None,
@@ -598,6 +604,7 @@ fn tool_words(name: &str) -> String {
         "read_pane" => t!("ai.tool_read_pane").into_owned(),
         "read_agent" => t!("ai.tool_read_agent").into_owned(),
         "read_inbox" => t!("ai.tool_read_inbox").into_owned(),
+        "wait_for" => t!("ai.tool_wait_for").into_owned(),
         "show_agent_panel" => t!("ai.tool_show_agent_panel").into_owned(),
         "hide_agent_panel" => t!("ai.tool_hide_agent_panel").into_owned(),
         "show_inbox" => t!("ai.tool_show_inbox").into_owned(),

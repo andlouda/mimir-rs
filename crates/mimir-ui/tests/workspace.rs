@@ -11123,6 +11123,44 @@ fn hooks_of_a_pane_on_an_ssh_host_do_not_prove_its_state_to_a_client(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_gate_hears_the_agents_whenever_they_change_with_the_panes_on_a_host(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    let heard: Rc<RefCell<Vec<HeardAgents>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let heard = heard.clone();
+        setup.workspace.update(setup.cx, |workspace, _| {
+            workspace.tell_agents_to(move |agents, remote| {
+                let panes = agents.iter().map(|agent| agent.pane.0).collect();
+                heard
+                    .borrow_mut()
+                    .push((panes, remote.into_iter().collect()));
+            })
+        });
+    }
+    // Told at once, with what is known now: nothing.
+    assert_eq!(*heard.borrow(), [(Vec::new(), Vec::new())]);
+
+    *setup.core.states.borrow_mut() = vec![
+        working_in(1, Some("/home/u/a")),
+        waiting_in(3, Some("/home/u/b")),
+    ];
+    a_round(&mut setup);
+    // The same answer again changes nothing and is not told again.
+    a_round(&mut setup);
+
+    let heard = heard.borrow();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    let (mut panes, remote) = heard[1].clone();
+    panes.sort_unstable();
+    assert_eq!(panes, [1, 3]);
+    // Pane 3 is on the host of the profile.
+    assert_eq!(remote, [3]);
+}
+
+#[gpui::test]
 fn list_panes_names_the_folder_of_a_pane_by_its_id(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     let folder = setup
@@ -13212,3 +13250,7 @@ fn a_profile_with_its_hooks_switched_on_is_on_the_page_before_it_connects(cx: &m
     assert!(!views[0].hooks.connected);
     assert!(!views[0].hooks.active);
 }
+
+/// What the gate heard of the agents at one time: the panes with an agent
+/// and the panes on SSH hosts.
+type HeardAgents = (Vec<u64>, Vec<u64>);

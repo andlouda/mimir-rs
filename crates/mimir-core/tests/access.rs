@@ -2,20 +2,21 @@
 //! confirmation and the audit entries. The window behind the gate and the
 //! log are small ones that remember what they were asked.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::access::{
     told_agents, AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Refusal, Reply,
-    Role, Service, CONFIRM_PATIENCE, MAX_TEXT,
+    Role, Service, CONFIRM_PATIENCE, MAX_TEXT, MAX_WAITS_ALL_CLIENTS, MAX_WAITS_PER_CLIENT,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
 use mimir_proto::control::{
     AgentInfo, AgentStatus, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat,
-    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
-    MAX_READ_LINES, PROTOCOL, TEXT_SIZES,
+    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo,
+    MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
 use tokio::sync::{mpsc, oneshot};
@@ -633,6 +634,13 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         },
         Tool::ShowTerminalOverview {},
         Tool::ShowAgentOverview {},
+        // A wait names a pane, but carries nothing out and asks nobody:
+        // its own tests are below. A millisecond, so that it ends at once.
+        Tool::WaitFor {
+            pane,
+            until: None,
+            timeout_ms: 1,
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -654,8 +662,9 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // The lists, the connection to a host and the sessions there name
     // none, nor does `open_link`, nor who waits, the inbox and the side as
     // a whole, nor the text size of the window, nor the tools for folders
-    // but the one that puts a pane into one, nor the overview.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 18);
+    // but the one that puts a pane into one, nor the overview. The wait
+    // names a pane but stands with the others: it reaches no window.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 19);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -2215,6 +2224,9 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "open a page in the user's browser, which is logged in",
         "Prefer `open_reference` (pane, kind, number): Mimir makes the address",
         "never one you read in a pane",
+        // Who waits is read in one call, and waited for without polling.
+        "`list_panes` gives each agent's state",
+        "call `wait_for` (at most 4 min) instead of polling",
     ] {
         assert!(guide.contains(phrase), "{phrase:?}");
     }
@@ -3484,4 +3496,341 @@ async fn no_folder_tool_closes_a_pane() {
         assert!(tool.name().contains("folder"), "{tool:?}");
     }
     assert_eq!(setup.window.carried().len(), 6);
+}
+
+// Waiting for the agent of a pane. Time stands still in these tests and
+// moves only when nothing else can happen: no test sleeps for real.
+
+fn wait_on(pane: u64, until: Option<WaitUntil>, timeout_ms: u64) -> Tool {
+    Tool::WaitFor {
+        pane,
+        until,
+        timeout_ms,
+    }
+}
+
+/// Claude Code in a pane on this machine, in this state, by its hooks.
+fn agent_in(pane: u64, state: AgentState) -> PaneAgent {
+    PaneAgent {
+        pane: PaneId(pane),
+        kind: AgentKind::ClaudeCode,
+        directory: None,
+        state,
+        running: None,
+        from_hooks: true,
+        subagents: 0,
+        waits_for: None,
+    }
+}
+
+/// The window tells the gate the agents, all on this machine.
+fn agents_now(setup: &Setup, agents: Vec<PaneAgent>) {
+    setup.gate.set_agents(agents, BTreeSet::new());
+}
+
+/// Lets the calls beside the test run until this many waits stand.
+async fn waiting_calls(setup: &Setup, count: usize) {
+    while setup.gate.waits() != count {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Whether a wait was met, and the state it tells.
+fn waited(answer: &ServerMessage) -> (bool, Option<AgentState>) {
+    match answer {
+        ServerMessage::Waited {
+            id: ID,
+            pane: _,
+            met,
+            agent,
+        } => (*met, agent.as_ref().map(|agent| agent.state)),
+        other => panic!("not the answer to a wait: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_a_state_the_agent_is_in_already_is_answered_at_once() {
+    let setup = setup(only(Level::Read));
+    agents_now(&setup, vec![agent_in(2, AgentState::Waiting)]);
+    let began = tokio::time::Instant::now();
+
+    let answer = call(&setup, wait_on(2, Some(WaitUntil::Waiting), MAX_WAIT_MS)).await;
+
+    assert_eq!(waited(&answer), (true, Some(AgentState::Waiting)));
+    assert_eq!(tokio::time::Instant::now(), began);
+    // Nothing was carried out or asked; the call stands in the log with
+    // its level and its pane, and no word of the state.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    let entries: Vec<(&str, Option<u8>, Option<u64>, AuditOutcome)> = setup
+        .log
+        .entries()
+        .iter()
+        .map(|entry| (entry.tool, entry.level, entry.pane, entry.outcome))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("wait_for", Some(1), Some(2), AuditOutcome::Allowed),
+            ("wait_for", Some(1), Some(2), AuditOutcome::Done),
+        ]
+    );
+    assert_eq!(setup.gate.waits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_is_answered_when_the_window_tells_a_change() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+    let began = tokio::time::Instant::now();
+
+    let running = start(&setup, wait_on(2, None, 10_000));
+    waiting_calls(&setup, 1).await;
+    // Another pane changing is no change of this one.
+    agents_now(
+        &setup,
+        vec![
+            agent_in(2, AgentState::Working),
+            agent_in(1, AgentState::Done),
+        ],
+    );
+    tokio::task::yield_now().await;
+    assert_eq!(setup.gate.waits(), 1);
+    agents_now(&setup, vec![agent_in(2, AgentState::Waiting)]);
+    let answer = finish(running).await;
+
+    assert_eq!(waited(&answer), (true, Some(AgentState::Waiting)));
+    assert!(tokio::time::Instant::now() - began < Duration::from_secs(10));
+    assert_eq!(setup.gate.waits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_ends_when_its_time_is_up() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+    let began = tokio::time::Instant::now();
+
+    let answer = call(&setup, wait_on(2, Some(WaitUntil::Done), 5_000)).await;
+
+    // Not met, with the state it has.
+    assert_eq!(waited(&answer), (false, Some(AgentState::Working)));
+    let waited_for = tokio::time::Instant::now() - began;
+    assert!(waited_for >= Duration::from_millis(5_000), "{waited_for:?}");
+    assert!(waited_for < Duration::from_millis(5_100), "{waited_for:?}");
+    let outcomes = setup.log.outcomes();
+    assert_eq!(outcomes, [AuditOutcome::Allowed, AuditOutcome::Done]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pane_without_an_agent_is_waited_on_like_any_other() {
+    let setup = setup(ALL);
+
+    let answer = call(&setup, wait_on(1, None, 1_000)).await;
+    assert_eq!(waited(&answer), (false, None));
+
+    // An agent that appears is a change.
+    let running = start(&setup, wait_on(1, None, 10_000));
+    waiting_calls(&setup, 1).await;
+    agents_now(&setup, vec![agent_in(1, AgentState::Working)]);
+    assert_eq!(
+        waited(&finish(running).await),
+        (true, Some(AgentState::Working))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_of_no_time_or_of_more_than_four_minutes_is_refused() {
+    let setup = setup(ALL);
+
+    for timeout_ms in [0, MAX_WAIT_MS + 1, u64::MAX] {
+        let answer = call(&setup, wait_on(2, None, timeout_ms)).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{timeout_ms}");
+    }
+    assert_eq!(setup.gate.waits(), 0);
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    // An isolated pane is refused as unknown before the time is looked
+    // at, as for every call that is wrong in itself.
+    setup.gate.set_isolated(2, true);
+    let isolated = call(&setup, wait_on(2, None, 0)).await;
+    let missing = call(&setup, wait_on(404, None, 0)).await;
+    assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+    assert_eq!(isolated, missing);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_needs_level_one() {
+    let setup = setup(all_but(Level::Read));
+    agents_now(&setup, vec![agent_in(2, AgentState::Waiting)]);
+
+    let answer = call(&setup, wait_on(2, Some(WaitUntil::Waiting), 1_000)).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Level);
+    assert_eq!(setup.window.asked(), Vec::<Asked>::new());
+    assert_eq!(
+        setup.log.outcomes(),
+        [AuditOutcome::Refused(RefusalCode::Level)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_isolated_pane_is_waited_on_as_little_as_one_that_does_not_exist() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Waiting)]);
+    setup.gate.set_isolated(2, true);
+
+    let isolated = call(&setup, wait_on(2, Some(WaitUntil::Waiting), 1_000)).await;
+    let missing = call(&setup, wait_on(404, Some(WaitUntil::Waiting), 1_000)).await;
+
+    assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+    assert_eq!(isolated, missing);
+    assert_eq!(setup.gate.waits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pane_isolated_while_it_is_waited_on_ends_the_wait_as_unknown() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+    let missing = call(&setup, wait_on(404, None, 1_000)).await;
+
+    let running = start(&setup, wait_on(2, None, 10_000));
+    waiting_calls(&setup, 1).await;
+    setup.gate.set_isolated(2, true);
+    let answer = finish(running).await;
+
+    // Not a change, not the time: the pane is gone for the client.
+    assert_eq!(answer, missing);
+    assert_eq!(setup.gate.waits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pane_closed_while_it_is_waited_on_ends_the_wait_as_unknown() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+    let missing = call(&setup, wait_on(404, None, 1_000)).await;
+
+    let running = start(&setup, wait_on(2, None, 10_000));
+    waiting_calls(&setup, 1).await;
+    setup.window.close(2);
+    setup.gate.forget_pane(2);
+    let answer = finish(running).await;
+
+    assert_eq!(answer, missing);
+    assert_eq!(setup.gate.waits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_ends_when_access_is_switched_off() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+
+    let running = start(&setup, wait_on(2, None, 10_000));
+    waiting_calls(&setup, 1).await;
+    setup.gate.set_settings(off(ALL));
+    let answer = finish(running).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Disabled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_tells_the_state_by_the_rule_for_isolated_panes() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(3, true);
+    // Pane 1 reads its state from a session file in the place of the
+    // isolated agent; pane 2 has hooks, but on an SSH host, where they
+    // prove nothing; pane 3 is isolated.
+    let from_session = PaneAgent {
+        from_hooks: false,
+        directory: Some("/home/u/my.proj".to_owned()),
+        ..agent_in(1, AgentState::Waiting)
+    };
+    let isolated = PaneAgent {
+        from_hooks: false,
+        directory: Some("/home/u/my-proj".to_owned()),
+        ..agent_in(3, AgentState::Working)
+    };
+    setup.gate.set_agents(
+        vec![from_session, agent_in(2, AgentState::Waiting), isolated],
+        BTreeSet::from([2]),
+    );
+
+    // Neither waits as far as a client may know: the time runs out.
+    for pane in [1, 2] {
+        let answer = call(&setup, wait_on(pane, Some(WaitUntil::Waiting), 1_000)).await;
+        assert_eq!(
+            waited(&answer),
+            (false, Some(AgentState::Unknown)),
+            "{pane}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_has_two_waits_at_most_and_a_wait_it_gives_up_frees_its_place() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+
+    let first = start(&setup, wait_on(2, Some(WaitUntil::Done), 60_000));
+    let second = start(&setup, wait_on(2, Some(WaitUntil::Done), 60_000));
+    waiting_calls(&setup, MAX_WAITS_PER_CLIENT).await;
+
+    let third = call(&setup, wait_on(2, Some(WaitUntil::Working), 1_000)).await;
+    assert_eq!(refused(&third).0, RefusalCode::Busy);
+    // The refusal is in the log, after the entry that let it through.
+    let outcomes = setup.log.outcomes();
+    assert_eq!(
+        outcomes[outcomes.len() - 2..],
+        [
+            AuditOutcome::Allowed,
+            AuditOutcome::Refused(RefusalCode::Busy)
+        ]
+    );
+
+    // A client that goes drops its call: the place is free again.
+    first.abort();
+    waiting_calls(&setup, 1).await;
+    let again = call(&setup, wait_on(2, Some(WaitUntil::Working), 1_000)).await;
+    assert_eq!(waited(&again), (true, Some(AgentState::Working)));
+
+    agents_now(&setup, vec![agent_in(2, AgentState::Done)]);
+    assert_eq!(
+        waited(&finish(second).await),
+        (true, Some(AgentState::Done))
+    );
+    assert_eq!(setup.gate.waits(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_clients_together_have_a_bound_on_waits_too() {
+    let setup = setup(ALL);
+    agents_now(&setup, vec![agent_in(2, AgentState::Working)]);
+    let named = |name: String| ClientInfo {
+        role: Role::Mcp,
+        name,
+    };
+
+    // A client that takes a new name for each wait gains nothing.
+    let mut running = Vec::new();
+    for number in 0..MAX_WAITS_ALL_CLIENTS {
+        let gate = setup.gate.clone();
+        let client = named(format!("client {number}"));
+        running.push(tokio::spawn(async move {
+            gate.call(&client, ID, wait_on(2, Some(WaitUntil::Done), 60_000))
+                .await
+        }));
+    }
+    waiting_calls(&setup, MAX_WAITS_ALL_CLIENTS).await;
+    let one_more = setup
+        .gate
+        .call(
+            &named("a new name".to_owned()),
+            ID,
+            wait_on(2, Some(WaitUntil::Done), 1_000),
+        )
+        .await;
+    assert_eq!(refused(&one_more).0, RefusalCode::Busy);
+
+    agents_now(&setup, vec![agent_in(2, AgentState::Done)]);
+    for wait in running {
+        assert_eq!(waited(&finish(wait).await), (true, Some(AgentState::Done)));
+    }
+    assert_eq!(setup.gate.waits(), 0);
 }

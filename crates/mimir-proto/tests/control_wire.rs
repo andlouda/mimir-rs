@@ -6,8 +6,8 @@ use std::fmt::Debug;
 
 use mimir_proto::control::{
     AgentInfo, AgentStatus, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo, ReadWhat,
-    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
-    MAX_LINE, PROTOCOL, TEXT_SIZES,
+    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo,
+    MAX_AGENT_DIRECTORY, MAX_LINE, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -69,6 +69,7 @@ fn place(tool: &Tool) -> usize {
         Tool::MoveFolder { .. } => 32,
         Tool::ShowTerminalOverview {} => 33,
         Tool::ShowAgentOverview {} => 34,
+        Tool::WaitFor { .. } => 35,
     }
 }
 
@@ -246,6 +247,14 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
         (
             Tool::ShowAgentOverview {},
             r#"{"type":"show_agent_overview"}"#,
+        ),
+        (
+            Tool::WaitFor {
+                pane: 3,
+                until: Some(WaitUntil::Waiting),
+                timeout_ms: 5000,
+            },
+            r#"{"type":"wait_for","pane":3,"until":"waiting","timeout_ms":5000}"#,
         ),
     ]
 }
@@ -594,6 +603,15 @@ fn the_level_of_every_tool() {
         // reads nothing for the client.
         (Tool::ShowTerminalOverview {}, Level::Navigate),
         (Tool::ShowAgentOverview {}, Level::Navigate),
+        // Waiting reads the state of an agent, as the list of panes does.
+        (
+            Tool::WaitFor {
+                pane: 1,
+                until: None,
+                timeout_ms: 1,
+            },
+            Level::Read,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -1001,6 +1019,60 @@ fn a_pane_says_its_agent_its_tmux_and_its_folder_in_fixed_words() {
         r#"{"pane":1,"title":"t","host":"h","active":true,"minimized":false,"zoomed":false,"#,
         r#""tags":"CC working"}"#
     ));
+}
+
+#[test]
+fn a_wait_names_its_pane_its_condition_and_its_time_and_nothing_else() {
+    // Without until it waits for a change.
+    pinned(
+        &Tool::WaitFor {
+            pane: 2,
+            until: None,
+            timeout_ms: 1000,
+        },
+        r#"{"type":"wait_for","pane":2,"timeout_ms":1000}"#,
+    );
+    let words: Vec<&str> = WaitUntil::ALL.iter().map(|until| until.word()).collect();
+    assert_eq!(words, ["change", "working", "waiting", "done"]);
+    for until in WaitUntil::ALL {
+        pinned(&until, &format!("\"{}\"", until.word()));
+    }
+    assert_eq!(MAX_WAIT_MS, 240_000);
+    refused::<Tool>(r#"{"type":"wait_for","pane":2}"#);
+    refused::<Tool>(r#"{"type":"wait_for","timeout_ms":5}"#);
+    refused::<Tool>(r#"{"type":"wait_for","pane":2,"timeout_ms":5,"until":"unknown"}"#);
+    refused::<Tool>(r#"{"type":"wait_for","pane":2,"timeout_ms":-5}"#);
+    refused::<Tool>(r#"{"type":"wait_for","pane":2,"timeout_ms":5,"poll_ms":1}"#);
+
+    // The answer: whether it was met, and the agent as list_panes says.
+    pinned(
+        &ServerMessage::Waited {
+            id: 7,
+            pane: 2,
+            met: true,
+            agent: Some(AgentStatus {
+                kind: AgentKind::ClaudeCode,
+                state: AgentState::Done,
+                waits_for: None,
+                subagents: 0,
+                from_hooks: true,
+            }),
+        },
+        concat!(
+            r#"{"type":"waited","id":7,"pane":2,"met":true,"#,
+            r#""agent":{"kind":"claude_code","state":"done","from_hooks":true}}"#
+        ),
+    );
+    pinned(
+        &ServerMessage::Waited {
+            id: 8,
+            pane: 2,
+            met: false,
+            agent: None,
+        },
+        r#"{"type":"waited","id":8,"pane":2,"met":false}"#,
+    );
+    refused::<ServerMessage>(r#"{"type":"waited","id":8,"pane":2,"met":false,"text":"x"}"#);
 }
 
 #[test]
