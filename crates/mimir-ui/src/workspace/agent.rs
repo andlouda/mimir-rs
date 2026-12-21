@@ -592,6 +592,12 @@ impl Workspace {
     }
 
     fn agents_answered(&mut self, response: Response, window: &Window, cx: &mut Context<Self>) {
+        // With the agents, while there are panes on SSH hosts: whether the
+        // hooks of those hosts reach Mimir can change with a connection
+        // (the core asks no host for it).
+        if !self.pane_profiles.is_empty() {
+            self.ask_host_hooks(cx);
+        }
         // An answer that is none says nothing about any pane. What stood
         // at the panes is then not left standing as if it were still true:
         // the lamp says who waits now.
@@ -613,6 +619,9 @@ impl Workspace {
         if agents != self.agents {
             self.order_waits(&agents);
             self.agents = agents;
+            // Claude Code in a pane of a host without Mimir's hooks: the
+            // offer to set them up, once per host and run.
+            self.offer_hooks_for_agents(cx);
             self.tell_panel_manager(cx);
             self.update_sidebar(cx);
             self.update_inbox(cx);

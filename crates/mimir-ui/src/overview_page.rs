@@ -552,6 +552,9 @@ pub struct OverviewPage {
     cursor: Option<PaneId>,
     /// The keyboard on the two views.
     switch_focus: FocusHandle,
+    /// Whether the hooks of each SSH host of the panes reach Mimir, by the
+    /// name of the host, in the order of the sidebar.
+    host_hooks: Vec<(String, bool)>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -565,6 +568,7 @@ impl OverviewPage {
             rows,
             cursor: None,
             switch_focus: cx.focus_handle(),
+            host_hooks: Vec::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
@@ -623,6 +627,57 @@ impl OverviewPage {
         self.rows = rows;
         self.settle_cursor();
         cx.notify();
+    }
+
+    /// Tells the page for every SSH host of the panes whether its hooks
+    /// reach Mimir. Above the table each host says "Hooks on" or "Hooks
+    /// off", quietly; without hosts nothing stands there.
+    pub fn set_host_hooks(&mut self, hooks: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        if self.host_hooks != hooks {
+            self.host_hooks = hooks;
+            cx.notify();
+        }
+    }
+
+    /// What the page says above the table about the hooks of the hosts.
+    pub fn host_hooks(&self) -> &[(String, bool)] {
+        &self.host_hooks
+    }
+
+    /// The hosts and their hooks as quiet tags in a row, above the names of
+    /// the columns; `None` without SSH hosts.
+    fn host_hooks_row(&self) -> Option<Div> {
+        if self.host_hooks.is_empty() {
+            return None;
+        }
+        let tags = self
+            .host_hooks
+            .iter()
+            .enumerate()
+            .map(|(place, (host, active))| {
+                let host = as_data(host);
+                let state = crate::hooks_page::host_tag_text(*active);
+                let tag = crate::tags::Tag {
+                    text: t!("overview.host_hooks", host = host, state = state).into_owned(),
+                    look: crate::tags::TagLook::Quiet,
+                };
+                crate::tags::chip(&tag, format!("overview-host-hooks-{place}"))
+            });
+        Some(
+            div()
+                .debug_selector(|| "overview-host-hooks".into())
+                .flex_none()
+                .min_h(m(ROW_HEIGHT))
+                .px(m(PAD))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(m(PAD_SMALL))
+                .child(page::column_head(
+                    t!("overview.host_hooks_title").into_owned(),
+                ))
+                .children(tags),
+        )
     }
 
     /// Shows this view, as the owner asks. It is not told back.
@@ -1105,7 +1160,18 @@ impl Render for OverviewPage {
                 t!("overview.no_agents").into_owned(),
             ),
         };
-        let head = Self::head(self.view);
+        // The hooks of the hosts stand with the names of the columns: the
+        // rows stay the children that follow them, as the cursor counts.
+        let head = match self.host_hooks_row() {
+            Some(hosts) => div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(hosts)
+                .child(Self::head(self.view))
+                .into_any_element(),
+            None => Self::head(self.view).into_any_element(),
+        };
         let is_empty = rows.is_empty();
         // The table: the names of the columns, then a row each. The rows
         // are children of the part that scrolls, so that the cursor can be

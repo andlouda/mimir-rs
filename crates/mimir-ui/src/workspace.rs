@@ -21,7 +21,7 @@ use gpui::{
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox,
     HitboxBehavior, ImageFormat, InspectorElementId, KeyBinding, KeyDownEvent, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
-    SharedString, Style, Subscription, Task, TextAlign, TextRun, Window,
+    SharedString, Style, Subscription, Task, TextAlign, TextRun, WeakEntity, Window,
 };
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
@@ -64,6 +64,7 @@ mod access;
 mod agent;
 mod branch;
 mod host_clipboard;
+mod host_hooks;
 mod overview;
 mod tmux_offer;
 
@@ -701,6 +702,11 @@ pub struct Workspace {
     /// Asks the core where in Git the panes work, for as long as the
     /// window is there.
     _branches_watch: Option<Task<()>>,
+    /// The hooks of the SSH hosts: what the core said, what was read on a
+    /// host, plans and the offer in a pane.
+    host_hooks: host_hooks::HostHooksState,
+    /// The window itself, for the listeners of what a pane shows.
+    weak: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
 }
 
@@ -828,6 +834,8 @@ impl Workspace {
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
+            host_hooks: host_hooks::HostHooksState::default(),
+            weak: cx.weak_entity(),
             focus_handle: cx.focus_handle(),
         };
         match first {
@@ -839,6 +847,8 @@ impl Workspace {
         workspace.look_at_this_machine(window, cx);
         workspace.watch_agents(window, cx);
         workspace.watch_branches(cx);
+        // How the hooks of the SSH hosts stand is the core's to say.
+        workspace.ask_host_hooks(cx);
         workspace
     }
 
@@ -1951,6 +1961,10 @@ impl Workspace {
                 if !self.panes.contains_key(&pane) {
                     return;
                 }
+                // A connection that ended: how the hooks of its host stand.
+                if self.pane_profiles.contains_key(&pane) {
+                    self.ask_host_hooks(cx);
+                }
                 // A connection that ended badly leaves its pane: what ssh
                 // said there is the only place that says why, and it must
                 // not vanish with the pane. The user closes it.
@@ -2047,6 +2061,8 @@ impl Workspace {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, profile);
+                        // A connect: how the hooks of the host stand now.
+                        this.ask_host_hooks(cx);
                         // The host may have named the session before this
                         // answer came.
                         this.session_known(pane, cx);
@@ -2341,6 +2357,8 @@ impl Workspace {
                 // No pane of the profile is left to list anything under.
                 self.host_sessions.remove(&profile);
             }
+            // The connection may be gone with it: the core says.
+            self.ask_host_hooks(cx);
         }
         self.coming_back.remove(&id);
         self.kept.remove(&id);
@@ -2609,10 +2627,26 @@ impl Workspace {
                     // system opens it with the program it has for the web.
                     // Mimir connects to nothing itself.
                     HooksPageEvent::LinkChosen(url) => cx.open_url(url),
+                    HooksPageEvent::HostsReadRequested => this.read_all_hosts(cx),
+                    HooksPageEvent::HostReadRequested { profile } => {
+                        this.ask_host_file(profile.clone(), cx);
+                        this.ask_host_hooks(cx);
+                    }
+                    HooksPageEvent::HostPlanRequested { profile, change } => {
+                        this.plan_host_hooks(profile.clone(), *change, cx)
+                    }
+                    HooksPageEvent::HostApplyRequested { profile, plan } => {
+                        this.apply_host_hooks(profile.clone(), plan.clone(), window, cx)
+                    }
+                    HooksPageEvent::HostPlanDropped { profile } => this.drop_host_plan(profile, cx),
                 },
             );
             self.hooks = Some((page, events));
             self.tell_open_page(cx);
+            // The SSH hosts: what the window knows now, and what the core
+            // says now.
+            self.tell_host_hooks(cx);
+            self.ask_host_hooks(cx);
         }
         self.drag = None;
         self.hovered = None;
@@ -2881,6 +2915,8 @@ impl Workspace {
                         this.profiles = profiles.clone();
                         // The sidebar lists those that have no pane.
                         this.update_sidebar(cx);
+                        // A switch for the hooks may have changed.
+                        this.ask_host_hooks(cx);
                         this.show_profiles(profiles, window, cx);
                     }
                     Response::Error { message, .. } => {
@@ -2967,6 +3003,12 @@ impl Workspace {
         match event {
             SshPageEvent::Closed => self.close_settings(window, cx),
             SshPageEvent::ImportRequested => self.import_profiles(window, cx),
+            // The page "Hooks" shows the core's plan; nothing is written
+            // before the user says yes there.
+            SshPageEvent::HooksSetUpRequested { id } => {
+                self.show_hooks(window, cx);
+                self.plan_host_hooks(id.clone(), mimir_proto::HostHooksChange::SetUp, cx);
+            }
             SshPageEvent::ConnectRequested { id } => self.connect(id.clone(), window, cx),
             SshPageEvent::SaveRequested(request) => self.save_profile(request, window, cx),
             SshPageEvent::DeleteRequested { id } => {
@@ -3192,6 +3234,8 @@ impl Workspace {
                         }
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, id.clone());
+                        // A connect: how the hooks of the host stand now.
+                        this.ask_host_hooks(cx);
                         // The host may have named the session before this
                         // answer came.
                         this.session_known(pane, cx);
@@ -3326,6 +3370,8 @@ impl Workspace {
                         }
                         this.pane_hosts.insert(pane, label);
                         this.pane_profiles.insert(pane, profile);
+                        // A connect: how the hooks of the host stand now.
+                        this.ask_host_hooks(cx);
                         this.wants_session.insert(pane);
                         this.taken_up.insert(pane);
                         this.sessions.insert(pane, name);
@@ -3417,6 +3463,8 @@ impl Workspace {
                             this.pane_hosts.insert(pane, label);
                             this.pane_profiles.insert(pane, profile);
                             this.wants_session.insert(pane);
+                            // A connect: how the hooks of the host stand.
+                            this.ask_host_hooks(cx);
                         }
                         // The session has one pane: the new one. Its name
                         // goes along.
@@ -3952,6 +4000,8 @@ impl Workspace {
         self.tell_open_page(cx);
         // The overview shows the same panes.
         self.update_overview(cx);
+        // The hosts the panes are on, with their hooks.
+        self.tell_host_hooks(cx);
     }
 
     fn handle_sidebar_event(
@@ -5221,6 +5271,9 @@ impl Workspace {
                     })
                     .children(tag_row),
             )
+            // The offer to set up the hooks of its host: a line in the
+            // pane, never over it.
+            .children(self.hooks_offer_line(id))
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
     }

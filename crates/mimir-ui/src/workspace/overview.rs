@@ -107,6 +107,8 @@ impl Workspace {
             let events = cx.subscribe_in(&page, window, Self::handle_overview_event);
             self.overview = Some((page, events));
             self.tell_open_page(cx);
+            // The hosts of the panes with their hooks.
+            self.tell_host_hooks(cx);
         }
         self.drag = None;
         self.hovered = None;

@@ -49,8 +49,14 @@
 //!   once, and asks to save or discard a draft first.
 //! - **What happened is said in words**, under the file it is about.
 //!
+//! The SSH hosts stand first, a section each (see [`host`]): where agents
+//! mostly run, the hooks of Claude Code reach Mimir over the connection,
+//! and the page shows and changes them through the core, with the user's
+//! yes to an exact plan.
+//!
 //! The keyboard: Tab and Shift+Tab go through every control in the order
-//! it is read (the band, then each file from its command to its draft,
+//! it is read (the band, then each SSH host from Set up to the answers to
+//! its plan, then each file from its command to its draft,
 //! with an open form where it stands, then the links of the notes), round
 //! the ends; the control with the keyboard wears the frame in the colour
 //! of text, and Enter or Space does what a click does. Escape leaves the
@@ -76,6 +82,13 @@ use mimir_core::claude_hooks::{
 };
 use rust_i18n::t;
 use serde_json::Value;
+
+mod host;
+
+pub use host::{
+    file_after_text, forward_text, host_file_text, host_outcome_text, host_state_text,
+    host_tag_text, problem_text, sender_text, HostOutcome, HostView,
+};
 
 use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -216,6 +229,21 @@ pub enum HooksPageEvent {
     /// The user wants a page of the documentation, in the program the
     /// system has for the web.
     LinkChosen(String),
+    /// The user wants everything about the SSH hosts read again.
+    HostsReadRequested,
+    /// The user wants the settings file on the host of this profile read
+    /// again.
+    HostReadRequested { profile: String },
+    /// The user wants to see what a setup or a removal on the host of this
+    /// profile would write. Nothing is written for it.
+    HostPlanRequested {
+        profile: String,
+        change: mimir_proto::HostHooksChange,
+    },
+    /// The user's yes to the plan with this token, the one the page showed.
+    HostApplyRequested { profile: String, plan: String },
+    /// The user does not want the plan for this profile.
+    HostPlanDropped { profile: String },
 }
 
 /// What the page says after an action on a file.
@@ -331,6 +359,13 @@ enum Stop {
     Discard(Which),
     /// A link of a note: the number of the note and the page.
     Doc(usize, &'static str),
+    /// The actions of the section of an SSH host, by its place: set up,
+    /// remove, read again, and the yes and the no to a plan.
+    HostSetUp(usize),
+    HostRemove(usize),
+    HostRead(usize),
+    HostConfirm(usize),
+    HostCancel(usize),
 }
 
 /// The controls of the frame being built, in the order they are read,
@@ -435,6 +470,10 @@ pub struct HooksPage {
     /// The place in the order of Tab of the control that had the keyboard
     /// last: the one standing there takes it if that control is gone.
     last_at: Option<usize>,
+    /// The SSH hosts, as the owner handed them over.
+    hosts: Vec<HostView>,
+    /// What the sections of the hosts showed in the last frame, by place.
+    shown_hosts: Vec<host::ShownHost>,
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
@@ -517,6 +556,8 @@ impl HooksPage {
             want: None,
             reveal: None,
             last_at: None,
+            hosts: Vec::new(),
+            shown_hosts: Vec::new(),
         }
     }
 
@@ -962,7 +1003,11 @@ impl HooksPage {
             self.focus_stop(stop, window, cx);
         }
         match stop {
-            Stop::Again => self.reload(cx),
+            Stop::Again => {
+                self.reload(cx);
+                // The hosts are the core's to read: the owner asks it.
+                cx.emit(HooksPageEvent::HostsReadRequested);
+            }
             Stop::Back => cx.emit(HooksPageEvent::Closed),
             Stop::Copy => self.copy_command(cx),
             Stop::SetUp(which) => self.set_up_recommended(which, cx),
@@ -985,6 +1030,11 @@ impl HooksPage {
                     self.open_doc(url, cx);
                 }
             }
+            Stop::HostSetUp(_)
+            | Stop::HostRemove(_)
+            | Stop::HostRead(_)
+            | Stop::HostConfirm(_)
+            | Stop::HostCancel(_) => self.host_pressed(stop, cx),
             // A field takes the keyboard by its own click.
             Stop::Matcher | Stop::Target | Stop::Timeout => {}
         }
@@ -1905,6 +1955,8 @@ impl Render for HooksPage {
             .child(again)
             .child(back);
         let mut blocks: Vec<AnyElement> = Vec::new();
+        // The SSH hosts first: that is where agents mostly run.
+        self.host_blocks(&mut stops, &mut blocks, cx);
         stops.push(&mut blocks, false, self.program_row());
         for index in 0..self.files.len() {
             self.file_blocks(index, &mut stops, &mut blocks, cx);

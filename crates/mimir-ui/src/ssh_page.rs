@@ -237,6 +237,10 @@ pub enum SshPageEvent {
     /// does that, tells the user what came of it and hands over the new
     /// list.
     ImportRequested,
+    /// The user wants Mimir's hooks set up on the host of this saved
+    /// profile. The owner shows on the page "Hooks" exactly what would be
+    /// written where; nothing is written before the user says yes there.
+    HooksSetUpRequested { id: String },
 }
 
 /// A profile to save, and the secrets the user typed for it.
@@ -498,6 +502,8 @@ enum Switch {
     AgentHost,
     LayoutOnHost,
     ClipboardWrite,
+    /// Report the hooks of Claude Code on this host to Mimir.
+    Hooks,
 }
 
 impl Switch {
@@ -508,6 +514,7 @@ impl Switch {
             Switch::AgentHost => "ssh-switch-agents",
             Switch::LayoutOnHost => "ssh-switch-layout",
             Switch::ClipboardWrite => "ssh-switch-clipboard",
+            Switch::Hooks => "ssh-switch-hooks",
         }
     }
 
@@ -518,6 +525,7 @@ impl Switch {
             Switch::AgentHost => t!("ssh.agent_host").into_owned(),
             Switch::LayoutOnHost => t!("ssh.layout_on_host").into_owned(),
             Switch::ClipboardWrite => t!("ssh.clipboard_write").into_owned(),
+            Switch::Hooks => t!("ssh.hooks").into_owned(),
         }
     }
 }
@@ -618,6 +626,8 @@ enum Stop {
         jump: bool,
     },
     Switch(Switch),
+    /// The action that sets up Mimir's hooks on the host of the profile.
+    SetUpHooks,
     Save,
     Cancel,
     /// The answer to the open question that does what was asked for.
@@ -656,18 +666,30 @@ enum Act {
     Import,
     Pick(Pick),
     Toggle(Switch),
-    Choose { jump: bool },
-    TakeKey { jump: bool, path: String },
-    AskForget { jump: bool },
+    Choose {
+        jump: bool,
+    },
+    TakeKey {
+        jump: bool,
+        path: String,
+    },
+    AskForget {
+        jump: bool,
+    },
+    /// Set up the hooks on the host of the saved profile with this id.
+    SetUpHooks(String),
     Save,
     Cancel,
-    Answer { question: Question, yes: bool },
+    Answer {
+        question: Question,
+        yes: bool,
+    },
 }
 
 impl Act {
     /// Whether the owner decides where the keyboard goes after this.
     fn hands_over(&self) -> bool {
-        matches!(self, Act::Close | Act::Connect(_))
+        matches!(self, Act::Close | Act::Connect(_) | Act::SetUpHooks(_))
     }
 }
 
@@ -1594,6 +1616,7 @@ impl SshPage {
             Switch::AgentHost => draft.agent_host,
             Switch::LayoutOnHost => draft.layout_on_host && draft.tmux,
             Switch::ClipboardWrite => draft.clipboard_write,
+            Switch::Hooks => draft.hooks,
         }
     }
 
@@ -1602,7 +1625,11 @@ impl SshPage {
     fn is_available(&self, switch: Switch) -> bool {
         match switch {
             Switch::LayoutOnHost => self.is_on(Switch::Tmux),
-            Switch::Jump | Switch::Tmux | Switch::AgentHost | Switch::ClipboardWrite => true,
+            Switch::Jump
+            | Switch::Tmux
+            | Switch::AgentHost
+            | Switch::ClipboardWrite
+            | Switch::Hooks => true,
         }
     }
 
@@ -1632,6 +1659,7 @@ impl SshPage {
                 }
             }
             Switch::ClipboardWrite => draft.clipboard_write = !draft.clipboard_write,
+            Switch::Hooks => draft.hooks = !draft.hooks,
         }
         editor.refused = false;
         cx.notify();
@@ -1849,6 +1877,7 @@ impl SshPage {
                     self.ask(Question::Forget { id, jump }, window, cx);
                 }
             }
+            Act::SetUpHooks(id) => cx.emit(SshPageEvent::HooksSetUpRequested { id }),
             Act::Save => self.save(window, cx),
             Act::Cancel => self.cancel(window, cx),
             Act::Answer { question, yes } => self.answer(question, yes, window, cx),
@@ -2826,6 +2855,47 @@ impl SshPage {
         self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(switch));
     }
 
+    /// The switch for the hooks of the host, with what it does in one
+    /// sentence, and for a saved profile the way to set them up on the
+    /// host now: the page "Hooks" shows first what would be written.
+    fn hooks_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ssh.section_hooks").into_owned());
+        let help = t!("ssh.hooks_help").into_owned();
+        self.switch_block(blocks, Switch::Hooks, Some(help), window, cx);
+        if draft.id.is_empty() {
+            let hint = prose(t!("ssh.hooks_save_first").into_owned())
+                .text_color(rgb(TEXT_FAINT))
+                .debug_selector(|| "ssh-hooks-save-first".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(hint));
+            return;
+        }
+        let set_up = self.button(
+            Button {
+                stop: Some(Stop::SetUpHooks),
+                act: Act::SetUpHooks(draft.id.clone()),
+                selector: "ssh-hooks-set-up".into(),
+                label: t!("ssh.hooks_set_up").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(m(PAD))
+            .child(set_up)
+            .child(prose(t!("ssh.hooks_set_up_help").into_owned()).text_color(rgb(TEXT_MUTED)));
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(row));
+    }
+
     /// The start of a group of the editor: its name on a rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
         let section = page::section(title);
@@ -3005,6 +3075,8 @@ impl SshPage {
         let layout_hint = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
         self.switch_block(blocks, Switch::LayoutOnHost, layout_hint, window, cx);
         self.switch_block(blocks, Switch::ClipboardWrite, None, window, cx);
+
+        self.hooks_blocks(blocks, &draft, window, cx);
 
         self.section(blocks, t!("ssh.section_shell").into_owned());
         let shell = self.choice(Choice::Shell, window, cx);

@@ -97,8 +97,8 @@ fn lab() -> SshProfile {
         shell_settings: "~/.bashrc".into(),
         clipboard_write: true,
         secret_source: Some("vault".into()),
-        hooks: false,
-        hooks_declined: false,
+        hooks: true,
+        hooks_declined: true,
     }
 }
 
@@ -2100,6 +2100,10 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     let profile = draft(&page, cx);
     assert!(profile.tmux && profile.agent_host && profile.layout_on_host);
     assert!(profile.clipboard_write);
+    // Then the switch for the hooks of the host, in a group of its own. A
+    // new profile has no action to set them up yet: it is not saved.
+    cx.simulate_keystrokes("tab space");
+    assert!(draft(&page, cx).hooks);
 
     // Then the shell. From this last stop of the main part Tab goes round
     // to the band, which is read first: Save, Cancel, the way back, and on
@@ -2307,4 +2311,65 @@ fn the_page_paints_no_background(cx: &mut TestAppContext) {
     resize(cx, NARROW);
     assert!(shown(cx, "ssh-notes"));
     assert!(tallest_rectangle(cx) < limit, "{}", tallest_rectangle(cx));
+}
+
+#[gpui::test]
+fn the_switch_for_the_hooks_of_a_host_goes_round_through_the_saved_profile(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+
+    // Off by default, and what it does stands beside it.
+    click(cx, "ssh-edit-0");
+    assert!(shown(cx, "ssh-switch-hooks"));
+    assert!(!draft(&page, cx).hooks);
+    click(cx, "ssh-switch-hooks");
+    assert!(draft(&page, cx).hooks);
+    assert!(unsaved(&page, cx));
+    click(cx, "ssh-save");
+    let requests = saved(&events);
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].profile.hooks);
+    assert!(!requests[0].profile.hooks_declined);
+    page.update(cx, |page, cx| page.save_done(cx));
+
+    // A profile that has it on shows it on; turned off and saved, it is off
+    // and the "not for this host" of the offer is kept as it was.
+    click(cx, "ssh-edit-1");
+    assert!(draft(&page, cx).hooks);
+    click(cx, "ssh-switch-hooks");
+    click(cx, "ssh-save");
+    let requests = saved(&events);
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].profile.hooks);
+    assert!(requests[1].profile.hooks_declined);
+}
+
+#[gpui::test]
+fn a_saved_profile_leads_to_the_setup_of_its_hooks_and_a_new_one_says_to_save_first(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server()]);
+
+    click(cx, "ssh-new");
+    assert!(!shown(cx, "ssh-hooks-set-up"));
+    assert!(shown(cx, "ssh-hooks-save-first"));
+    click(cx, "ssh-cancel");
+
+    click(cx, "ssh-edit-0");
+    assert!(!shown(cx, "ssh-hooks-save-first"));
+    // From the keyboard as well: the action stands after the switch.
+    click(cx, "ssh-switch-hooks");
+    click(cx, "ssh-switch-hooks");
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(
+        *events.borrow(),
+        [SshPageEvent::HooksSetUpRequested {
+            id: "p-build".into()
+        }]
+    );
+    // Asking writes nothing and saves nothing.
+    assert!(saved(&events).is_empty());
 }

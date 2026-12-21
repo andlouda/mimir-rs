@@ -22,8 +22,13 @@ use mimir_core::claude_hooks::{
     self, add_recommended, backup_path, FileState, SaveError, Which, KNOWN_EVENTS,
     RECOMMENDED_EVENTS,
 };
+use mimir_proto::{
+    HookSenderKind, HostFileAfter, HostHookEntry, HostHooks, HostHooksChange, HostHooksForward,
+    HostHooksPlan, HostHooksProblem, HostSettingsFile,
+};
 use mimir_ui::hooks_page::{
-    self, HooksPage, HooksPageEvent, HooksSetup, Outcome, DOCS, MISSING_MARK, ON_MARK,
+    self, file_after_text, forward_text, host_state_text, host_tag_text, sender_text, HooksPage,
+    HooksPageEvent, HooksSetup, HostOutcome, HostView, Outcome, DOCS, MISSING_MARK, ON_MARK,
 };
 use mimir_ui::theme::TEXT;
 use serde_json::{json, Value};
@@ -831,4 +836,337 @@ fn the_form_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
     let rows = page.read_with(cx, |page, _| page.rows(Which::User));
     assert_eq!(rows[1].target.as_deref(), Some("/usr/local/bin/new"));
     assert!(home.logged().is_empty(), "a draft is not written");
+}
+
+// ---------------------------------------------------------------------------
+// The SSH hosts: a section each, filled by the owner from the core.
+
+/// An agent VM whose hooks reach Mimir.
+fn vm_hooks(forward: HostHooksForward) -> HostHooks {
+    HostHooks {
+        profile: "p-vm".into(),
+        switched_on: true,
+        declined: false,
+        connected: true,
+        active: forward == HostHooksForward::Up,
+        forward,
+        sender: Some(HookSenderKind::Python3),
+        dropped: 3,
+    }
+}
+
+/// The settings file on the VM with one of Mimir's entries on.
+fn vm_file() -> HostSettingsFile {
+    HostSettingsFile {
+        profile: "p-vm".into(),
+        path: "/home/dev/.claude/settings.json".into(),
+        exists: true,
+        problem: None,
+        read_only: None,
+        hooks: Some(r#"{"Stop":[]}"#.into()),
+        entries: vec![
+            HostHookEntry {
+                event: "Stop".into(),
+                matcher: None,
+                on: true,
+            },
+            HostHookEntry {
+                event: "Notification".into(),
+                matcher: Some("permission_prompt".into()),
+                on: false,
+            },
+        ],
+        claude_found: true,
+    }
+}
+
+fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
+    HostHooksPlan {
+        profile: "p-vm".into(),
+        token: "plan-1".into(),
+        change,
+        path: "/home/dev/.claude/settings.json".into(),
+        socket_directory: "/home/dev/.mimir-rs".into(),
+        hooks_before: None,
+        hooks_after: Some(r#"{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}"#.into()),
+        file_after: HostFileAfter::Written,
+    }
+}
+
+fn vm(forward: HostHooksForward) -> HostView {
+    let mut view = HostView::new("agent-vm".into(), vm_hooks(forward));
+    view.file = Some(vm_file());
+    view
+}
+
+fn with_hosts(page: &Entity<HooksPage>, cx: &mut VisualTestContext, hosts: Vec<HostView>) {
+    page.update(cx, |page, cx| page.set_hosts(hosts, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_host_section_says_in_words_how_its_hooks_stand_for_every_forward_state(
+    cx: &mut TestAppContext,
+) {
+    let home = Home::new();
+    let (page, cx, events) = open(cx, home.setup());
+    assert!(!shown(cx, "hooks-host-0-section"), "no host, no section");
+
+    let failed = |problem| HostHooksForward::Failed { problem };
+    let cases = [
+        (
+            HostHooksForward::Up,
+            ON_MARK,
+            "on: events of this host reach Mimir",
+        ),
+        (
+            HostHooksForward::Off,
+            MISSING_MARK,
+            "not forwarded on this connection yet",
+        ),
+        (
+            failed(HostHooksProblem::ForwardRefused),
+            MISSING_MARK,
+            "AllowStreamLocalForwarding no",
+        ),
+        (
+            failed(HostHooksProblem::DirectoryUnsafe),
+            MISSING_MARK,
+            "~/.mimir-rs on the host is not safe",
+        ),
+        (
+            failed(HostHooksProblem::NoSender),
+            MISSING_MARK,
+            "neither perl with IO::Socket::UNIX nor python3",
+        ),
+        (
+            failed(HostHooksProblem::NoHookServer),
+            MISSING_MARK,
+            "no socket for hooks in this run",
+        ),
+        (
+            failed(HostHooksProblem::PathUnusable),
+            MISSING_MARK,
+            "does not do for a Unix socket",
+        ),
+        (
+            failed(HostHooksProblem::NotConnected),
+            MISSING_MARK,
+            "no connection to the host",
+        ),
+        (
+            failed(HostHooksProblem::HostFailed),
+            MISSING_MARK,
+            "did not answer as expected",
+        ),
+    ];
+    for (forward, mark, words) in cases {
+        with_hosts(&page, cx, vec![vm(forward)]);
+        let (shown_mark, text) = host_state_text(&vm_hooks(forward));
+        assert_eq!(shown_mark, mark, "{forward:?}");
+        assert!(text.contains(words), "{forward:?}: {text}");
+        // Forwarding has its own row, with the same reason where it failed.
+        let forwarding = forward_text(forward);
+        match forward {
+            HostHooksForward::Up => assert!(forwarding.starts_with("up"), "{forwarding}"),
+            HostHooksForward::Off => assert_eq!(forwarding, "not set up"),
+            HostHooksForward::Failed { .. } => {
+                assert!(forwarding.contains(words), "{forwarding}");
+                assert!(forwarding.contains("next connect"), "{forwarding}");
+            }
+        }
+        for part in [
+            "section",
+            "state",
+            "switch",
+            "connection",
+            "forward",
+            "sender",
+            "dropped",
+            "file",
+            "file-state",
+            "claude",
+            "entry-0",
+            "entry-1",
+            "set-up",
+            "remove",
+            "read",
+        ] {
+            assert!(
+                shown(cx, &format!("hooks-host-0-{part}")),
+                "{forward:?}: {part}"
+            );
+        }
+    }
+    // Off because the switch is off, or without a connection.
+    let mut off = vm_hooks(HostHooksForward::Off);
+    off.switched_on = false;
+    assert!(host_state_text(&off)
+        .1
+        .contains("switch of the profile is off"));
+    off.switched_on = true;
+    off.connected = false;
+    assert!(host_state_text(&off).1.contains("no connection"));
+    assert_eq!(sender_text(Some(HookSenderKind::Perl)), "perl");
+    assert_eq!(host_tag_text(true), "Hooks on");
+    assert_eq!(host_tag_text(false), "Hooks off");
+
+    // The hosts stand above the files of this machine.
+    let host = bounds_if_any(cx, "hooks-host-0-section").unwrap();
+    let here = bounds_if_any(cx, "hooks-this-machine").unwrap();
+    let mimir = bounds_if_any(cx, "hooks-mimir-section").unwrap();
+    assert!(host.bottom() <= here.top() && here.bottom() <= mimir.top());
+    // Showing writes nothing and asks nothing.
+    assert!(events.borrow().is_empty());
+    assert!(home.logged().is_empty());
+}
+
+#[gpui::test]
+fn a_host_without_a_connection_offers_nothing_to_write(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    let mut view = HostView::new("agent-vm".into(), vm_hooks(HostHooksForward::Off));
+    view.hooks.connected = false;
+    with_hosts(&page, cx, vec![view]);
+
+    assert!(shown(cx, "hooks-host-0-file-unread"));
+    assert!(shown(cx, "hooks-host-0-connect-first"));
+    for part in ["set-up", "remove", "read"] {
+        assert!(!shown(cx, &format!("hooks-host-0-{part}")), "{part}");
+    }
+}
+
+#[gpui::test]
+fn the_plan_is_shown_as_it_is_and_only_the_yes_asks_for_it_to_be_written(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, events) = open(cx, home.setup());
+    with_hosts(&page, cx, vec![vm(HostHooksForward::Up)]);
+
+    // Set up asks for a plan, nothing else.
+    click(cx, "hooks-host-0-set-up");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::HostPlanRequested {
+            profile: "p-vm".into(),
+            change: HostHooksChange::SetUp,
+        }]
+    );
+    events.borrow_mut().clear();
+
+    // The plan: where, the socket, what becomes of the file, the member
+    // hooks before and after. Its yes and its no.
+    let mut planned = vm(HostHooksForward::Up);
+    planned.plan = Some(vm_plan(HostHooksChange::SetUp));
+    with_hosts(&page, cx, vec![planned.clone()]);
+    for part in [
+        "plan",
+        "plan-path",
+        "plan-socket",
+        "plan-after",
+        "plan-before",
+        "plan-hooks-after",
+        "confirm",
+        "cancel",
+    ] {
+        assert!(shown(cx, &format!("hooks-host-0-{part}")), "{part}");
+    }
+    // While a plan stands, no second one is asked for.
+    assert!(!shown(cx, "hooks-host-0-set-up"));
+    assert_eq!(
+        file_after_text(HostFileAfter::Restored),
+        "The file comes back byte for byte as it was before the setup."
+    );
+    assert!(
+        events.borrow().is_empty(),
+        "showing the plan writes nothing"
+    );
+
+    // No: the plan is dropped, nothing is written.
+    click(cx, "hooks-host-0-cancel");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::HostPlanDropped {
+            profile: "p-vm".into()
+        }]
+    );
+    events.borrow_mut().clear();
+
+    // Yes: exactly the plan that was shown, by its token.
+    click(cx, "hooks-host-0-confirm");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::HostApplyRequested {
+            profile: "p-vm".into(),
+            plan: "plan-1".into(),
+        }]
+    );
+    events.borrow_mut().clear();
+
+    // While the core is asked, a second yes sends nothing.
+    planned.busy = true;
+    with_hosts(&page, cx, vec![planned]);
+    click(cx, "hooks-host-0-confirm");
+    assert!(events.borrow().is_empty());
+    assert!(shown(cx, "hooks-host-0-busy"));
+
+    // What came of it is said under the host.
+    let mut done = vm(HostHooksForward::Up);
+    done.outcome = Some(HostOutcome::Applied(HostHooksChange::SetUp));
+    with_hosts(&page, cx, vec![done]);
+    assert!(shown(cx, "hooks-host-0-note"));
+    assert!(home.logged().is_empty(), "the page itself writes nothing");
+}
+
+#[gpui::test]
+fn tab_reaches_every_control_of_a_host_with_the_frame_and_enter_presses_it(
+    cx: &mut TestAppContext,
+) {
+    let home = Home::new();
+    let (page, cx, events) = open(cx, home.setup());
+    let mut planned = vm(HostHooksForward::Up);
+    planned.plan = Some(vm_plan(HostHooksChange::Remove));
+    with_hosts(&page, cx, vec![vm(HostHooksForward::Up), planned]);
+    cx.focus(&page);
+
+    // The band, then the first host's actions, then the second host's
+    // Read again and the answers to its plan, then this machine.
+    let order: Vec<String> = [
+        "hooks-again",
+        "hooks-back",
+        "hooks-host-0-set-up",
+        "hooks-host-0-remove",
+        "hooks-host-0-read",
+        "hooks-host-1-read",
+        "hooks-host-1-confirm",
+        "hooks-host-1-cancel",
+        "hooks-mimir-copy",
+    ]
+    .map(String::from)
+    .to_vec();
+    for control in &order {
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            ringed(cx, &order),
+            std::slice::from_ref(control),
+            "Tab to {control}"
+        );
+    }
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+    // Back to Read again of the first host, and Enter reads it.
+    for _ in 0..4 {
+        cx.simulate_keystrokes("shift-tab");
+    }
+    assert_eq!(ringed(cx, &order), ["hooks-host-0-read"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::HostReadRequested {
+            profile: "p-vm".into()
+        }]
+    );
+    // Read again in the band asks for all hosts as well.
+    events.borrow_mut().clear();
+    click(cx, "hooks-again");
+    assert_eq!(*events.borrow(), [HooksPageEvent::HostsReadRequested]);
 }

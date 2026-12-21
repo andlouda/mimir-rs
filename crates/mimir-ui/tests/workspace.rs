@@ -25,9 +25,11 @@ use mimir_proto::control::{
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
-    Event, Exit, GitAt, GitHead, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus,
-    PaneAgent, PaneBranch, PaneForeground, PaneId, ReadScope, Request, Response, Said, SecretSlot,
-    SecretText, UploadSource, VaultProof, VaultStatus, VaultWay, VaultWayKind,
+    Event, Exit, GitAt, GitHead, HookSenderKind, HostFileAfter, HostHookEntry, HostHooks,
+    HostHooksChange, HostHooksForward, HostHooksPlan, HostSession, HostSettingsFile, KeptSecret,
+    KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneAgent, PaneBranch, PaneForeground, PaneId,
+    ReadScope, Request, Response, Said, SecretSlot, SecretText, UploadSource, VaultProof,
+    VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
@@ -137,6 +139,15 @@ struct FakeCore {
     branches_asked: Cell<usize>,
     /// What the core says runs in the foreground of the panes.
     foregrounds: RefCell<Vec<PaneForeground>>,
+    /// What the core says about the hooks of the SSH hosts.
+    host_hooks: RefCell<Vec<HostHooks>>,
+    /// The settings file the core reads on a host; without one the core
+    /// cannot read it.
+    host_file: RefCell<Option<HostSettingsFile>>,
+    /// How often the core was asked to read the settings file on a host.
+    host_files_asked: Cell<usize>,
+    /// The plan the core makes for the hooks of a host.
+    host_plan: RefCell<Option<HostHooksPlan>>,
 }
 
 impl FakeCore {
@@ -201,6 +212,12 @@ impl FakeCore {
                         // such pane: it changes nothing (counted in
                         // `tmux_offers_asked`).
                         | Request::TmuxOffer { .. }
+                        // Nor the questions how the hooks of the hosts
+                        // stand, which come with every connect and every
+                        // round of the agents, and the settings file on a
+                        // host (counted in `host_files_asked`).
+                        | Request::ListHostHooks {}
+                        | Request::HostHooksFile { .. }
                 )
             })
             .collect()
@@ -496,6 +513,30 @@ impl CoreClient for FakeCore {
                     message,
                 },
                 None => Response::Done,
+            },
+            Request::ListHostHooks {} => Response::HostHooksList {
+                hosts: self.host_hooks.borrow().clone(),
+            },
+            Request::HostHooksFile { .. } => {
+                self.host_files_asked.set(self.host_files_asked.get() + 1);
+                match self.host_file.borrow().clone() {
+                    Some(file) => Response::HostHooksFile {
+                        file: Box::new(file),
+                    },
+                    None => Response::Error {
+                        code: ErrorCode::Unavailable,
+                        message: "no connection to the host".into(),
+                    },
+                }
+            }
+            Request::PlanHostHooks { .. } => match self.host_plan.borrow().clone() {
+                Some(plan) => Response::HostHooksPlan {
+                    plan: Box::new(plan),
+                },
+                None => Response::Error {
+                    code: ErrorCode::Unavailable,
+                    message: "no connection to the host".into(),
+                },
             },
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
                 Some(message) => Response::Error {
@@ -12577,4 +12618,326 @@ fn an_isolated_pane_is_listed_in_the_overview_and_marked(cx: &mut TestAppContext
             (2, vec![mimir_ui::overview_page::PaneMark::Isolated])
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// The hooks of Claude Code on SSH hosts: asked of the core, offered once
+// in a pane, written only after the user's yes to the core's plan.
+
+/// How the core lists the hooks of the build box.
+fn build_box_hooks(switched_on: bool, active: bool) -> HostHooks {
+    HostHooks {
+        profile: build_box().id,
+        switched_on,
+        declined: false,
+        connected: true,
+        active,
+        forward: if active {
+            HostHooksForward::Up
+        } else {
+            HostHooksForward::Off
+        },
+        sender: Some(HookSenderKind::Perl),
+        dropped: 0,
+    }
+}
+
+/// The settings file on the build box: Claude Code is there, Mimir's
+/// hooks are not.
+fn build_box_file(claude_found: bool) -> HostSettingsFile {
+    HostSettingsFile {
+        profile: build_box().id,
+        path: "/home/dev/.claude/settings.json".to_owned(),
+        exists: false,
+        problem: None,
+        read_only: None,
+        hooks: None,
+        entries: vec![HostHookEntry {
+            event: "Stop".to_owned(),
+            matcher: None,
+            on: false,
+        }],
+        claude_found,
+    }
+}
+
+fn build_box_plan() -> HostHooksPlan {
+    HostHooksPlan {
+        profile: build_box().id,
+        token: "plan-of-the-core".to_owned(),
+        change: HostHooksChange::SetUp,
+        path: "/home/dev/.claude/settings.json".to_owned(),
+        socket_directory: "/home/dev/.mimir-rs".to_owned(),
+        hooks_before: None,
+        hooks_after: Some(r#"{"Stop":[]}"#.to_owned()),
+        file_after: HostFileAfter::Written,
+    }
+}
+
+/// Connects to a profile from the page "SSH"; the pane is pane 3.
+fn connect_to(setup: &mut Setup, profile: SshProfile) {
+    setup.core.profiles.borrow_mut().push(profile);
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-connect-0");
+    setup.announce(3);
+}
+
+fn hooks_offer_of(setup: &mut Setup) -> Option<(String, PaneId)> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.hooks_offer())
+}
+
+fn asked_to_apply(requests: &[Request]) -> Vec<String> {
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::ApplyHostHooks { plan, .. } => Some(plan.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn claude_code_on_a_host_without_mimirs_hooks_is_offered_them_once_in_its_pane(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(false, false)];
+    *setup.core.host_file.borrow_mut() = Some(build_box_file(true));
+    *setup.core.host_plan.borrow_mut() = Some(build_box_plan());
+    connect_to(&mut setup, build_box());
+
+    // The core read the file on the host once, and found Claude Code.
+    assert_eq!(setup.core.host_files_asked.get(), 1);
+    assert_eq!(
+        hooks_offer_of(&mut setup),
+        Some((build_box().id, PaneId(3)))
+    );
+    // A line in the pane: under its header, above its terminal.
+    assert!(painted(&mut setup, "hooks-offer-3"));
+    let line = setup.cx.debug_bounds("hooks-offer-3").unwrap();
+    let header = setup.header_bounds(3);
+    let grid = setup.grid(3);
+    assert!(
+        line.top() >= header.bottom() - px(1.),
+        "{line:?} {header:?}"
+    );
+    assert!(line.bottom() <= grid.top() + px(1.), "{line:?} {grid:?}");
+    // Nothing is planned or written by the offer itself.
+    let asked = setup.core.take();
+    assert!(
+        !asked
+            .iter()
+            .any(|request| matches!(request, Request::PlanHostHooks { .. })),
+        "{asked:?}"
+    );
+
+    // "Set up" leads to the page Hooks with the core's plan.
+    press(&mut setup, "hooks-offer-set-up");
+    assert!(hooks_offer_of(&mut setup).is_none());
+    let asked = setup.core.take();
+    assert!(
+        asked.contains(&Request::PlanHostHooks {
+            profile: build_box().id,
+            change: HostHooksChange::SetUp,
+        }),
+        "{asked:?}"
+    );
+    assert_eq!(asked_to_apply(&asked), Vec::<String>::new());
+
+    // A second pane on the same host in the same run: no second offer.
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-connect-0");
+    setup.announce(4);
+    assert!(hooks_offer_of(&mut setup).is_none());
+}
+
+#[gpui::test]
+fn the_setup_shows_the_plan_and_writes_nothing_before_the_yes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(false, false)];
+    *setup.core.host_file.borrow_mut() = Some(build_box_file(true));
+    *setup.core.host_plan.borrow_mut() = Some(build_box_plan());
+    connect_to(&mut setup, build_box());
+    press(&mut setup, "hooks-offer-set-up");
+
+    // The page shows the host with exactly the plan of the core.
+    let views = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.host_hooks_views());
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].label, "Build box");
+    assert_eq!(views[0].plan, Some(build_box_plan()));
+    let shown = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .hooks_page()
+            .map(|page| page.read(cx).hosts().to_vec())
+    });
+    assert_eq!(shown, Some(views));
+    assert!(painted(&mut setup, "hooks-host-0-plan"));
+    assert!(painted(&mut setup, "hooks-host-0-plan-path"));
+    assert!(painted(&mut setup, "hooks-host-0-plan-socket"));
+    assert_eq!(asked_to_apply(&setup.core.take()), Vec::<String>::new());
+
+    // Cancel: the plan goes, and nothing is written.
+    press(&mut setup, "hooks-host-0-cancel");
+    assert!(!painted(&mut setup, "hooks-host-0-plan"));
+    assert_eq!(asked_to_apply(&setup.core.take()), Vec::<String>::new());
+
+    // Set up again, and the yes: exactly that plan, once.
+    press(&mut setup, "hooks-host-0-set-up");
+    assert!(painted(&mut setup, "hooks-host-0-confirm"));
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(true, true)];
+    press(&mut setup, "hooks-host-0-confirm");
+    let asked = setup.core.take();
+    assert_eq!(asked_to_apply(&asked), ["plan-of-the-core"]);
+    // The switch and the file are read again, never assumed.
+    assert!(asked.contains(&Request::ListProfiles {}), "{asked:?}");
+    assert!(painted(&mut setup, "hooks-host-0-note"));
+    assert!(!painted(&mut setup, "hooks-host-0-confirm"));
+}
+
+#[gpui::test]
+fn a_host_whose_user_declined_or_whose_hooks_are_on_is_not_offered_them(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(false, false)];
+    *setup.core.host_file.borrow_mut() = Some(build_box_file(true));
+    let declined = SshProfile {
+        hooks_declined: true,
+        ..build_box()
+    };
+    connect_to(&mut setup, declined);
+    // Not even asked whether Claude Code is there.
+    assert_eq!(setup.core.host_files_asked.get(), 0);
+    assert!(hooks_offer_of(&mut setup).is_none());
+    // Claude Code in the pane does not bring it either.
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(3, AgentKind::ClaudeCode, AgentState::Working)];
+    a_round(&mut setup);
+    assert!(hooks_offer_of(&mut setup).is_none());
+    assert!(!painted(&mut setup, "hooks-offer-3"));
+}
+
+#[gpui::test]
+fn a_host_with_its_hooks_switched_on_is_not_offered_them(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(true, true)];
+    *setup.core.host_file.borrow_mut() = Some(build_box_file(true));
+    let on = SshProfile {
+        hooks: true,
+        ..build_box()
+    };
+    connect_to(&mut setup, on);
+    assert_eq!(setup.core.host_files_asked.get(), 0);
+    assert!(hooks_offer_of(&mut setup).is_none());
+}
+
+#[gpui::test]
+fn claude_code_found_in_a_pane_brings_the_offer_and_not_for_this_host_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(false, false)];
+    // The core cannot read the file: the agent in the pane tells.
+    connect_to(&mut setup, build_box());
+    assert!(hooks_offer_of(&mut setup).is_none());
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(3, AgentKind::ClaudeCode, AgentState::Working)];
+    a_round(&mut setup);
+    assert_eq!(
+        hooks_offer_of(&mut setup),
+        Some((build_box().id, PaneId(3)))
+    );
+    setup.core.take();
+
+    // "Not for this host": kept in the profile by the core.
+    press(&mut setup, "hooks-offer-decline");
+    assert!(hooks_offer_of(&mut setup).is_none());
+    let saved: Vec<SshProfile> = setup
+        .core
+        .take()
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::SaveProfile { profile } => Some(*profile),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        saved,
+        [SshProfile {
+            hooks_declined: true,
+            ..build_box()
+        }]
+    );
+    // Not again in this run, whatever the agents do.
+    a_round(&mut setup);
+    assert!(hooks_offer_of(&mut setup).is_none());
+}
+
+/// What the heading of a host in the sidebar says about its hooks.
+fn sidebar_host_hooks(setup: &mut Setup, host: &str) -> Option<bool> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).host_hooks(host)
+    })
+}
+
+/// What the overview says about the hooks of the hosts, while it is shown.
+fn overview_host_hooks(setup: &mut Setup) -> Option<Vec<(String, bool)>> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .overview_page()
+            .map(|page| page.read(cx).host_hooks().to_vec())
+    })
+}
+
+#[gpui::test]
+fn the_sidebar_and_the_overview_say_at_each_host_whether_its_hooks_are_on(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(true, true)];
+    connect_to(
+        &mut setup,
+        SshProfile {
+            hooks: true,
+            ..build_box()
+        },
+    );
+    let host = build_box().label();
+    assert_eq!(sidebar_host_hooks(&mut setup, &host), Some(true));
+    // This machine is no SSH host: its heading says nothing about hooks.
+    assert_eq!(sidebar_host_hooks(&mut setup, "pi5"), None);
+    let tagged = (0..8).any(|line| {
+        let name: &'static str = Box::leak(format!("sidebar-host-hooks-{line}").into_boxed_str());
+        painted(&mut setup, name)
+    });
+    assert!(tagged, "the heading of the host wears the tag");
+
+    choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
+    assert_eq!(
+        overview_host_hooks(&mut setup),
+        Some(vec![(host.clone(), true)])
+    );
+    assert!(painted(&mut setup, "overview-host-hooks-0"));
+
+    // The forwarding fails: the next answer of the core says so, and both
+    // say it, never what was true before.
+    *setup.core.host_hooks.borrow_mut() = vec![HostHooks {
+        active: false,
+        forward: HostHooksForward::Failed {
+            problem: mimir_proto::HostHooksProblem::ForwardRefused,
+        },
+        ..build_box_hooks(true, true)
+    }];
+    a_round(&mut setup);
+    assert_eq!(sidebar_host_hooks(&mut setup, &host), Some(false));
+    assert_eq!(
+        overview_host_hooks(&mut setup),
+        Some(vec![(host.clone(), false)])
+    );
+
+    // The core cannot say: nothing is left standing.
+    setup.core.host_hooks.borrow_mut().clear();
+    a_round(&mut setup);
+    assert_eq!(sidebar_host_hooks(&mut setup, &host), None);
+    assert_eq!(overview_host_hooks(&mut setup), Some(Vec::new()));
 }

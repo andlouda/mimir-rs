@@ -193,7 +193,7 @@
 //!   on the way. Which page is open is the owner's to say
 //!   ([`Sidebar::set_open_page`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -1359,6 +1359,10 @@ pub struct Sidebar {
     naming: Option<FolderNaming>,
     /// How wide the sidebar is, in pixels.
     width: f32,
+    /// Whether the hooks of an SSH host reach Mimir, by the name the host
+    /// has in the list, as the core said last. A host that is not in it
+    /// says nothing about its hooks.
+    host_hooks: BTreeMap<String, bool>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -1382,9 +1386,26 @@ impl Sidebar {
             removing: None,
             naming: None,
             width: SIDEBAR_WIDTH,
+            host_hooks: BTreeMap::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// Tells the sidebar for every SSH host whether its hooks reach Mimir,
+    /// by the name the host has in the list. Its heading says "Hooks on"
+    /// or "Hooks off", quietly; a host the owner names not says nothing.
+    pub fn set_host_hooks(&mut self, hooks: BTreeMap<String, bool>, cx: &mut Context<Self>) {
+        if self.host_hooks != hooks {
+            self.host_hooks = hooks;
+            cx.notify();
+        }
+    }
+
+    /// Whether the heading of a host says that its hooks are on, off, or
+    /// nothing about them.
+    pub fn host_hooks(&self, host: &str) -> Option<bool> {
+        self.host_hooks.get(host).copied()
     }
 
     /// Replaces everything that is shown. What is folded stays folded.
@@ -2490,10 +2511,23 @@ impl Sidebar {
                 } else {
                     0
                 };
+                // Whether the hooks of an SSH host reach Mimir: a quiet tag
+                // after its name. It stays whole; a long name is cut first.
+                let hooks = match line {
+                    Line::Host { host, .. } => self.host_hooks(host).map(|active| {
+                        let tag = Tag {
+                            text: crate::hooks_page::host_tag_text(active),
+                            look: tags::TagLook::Quiet,
+                        };
+                        tags::chip(&tag, format!("sidebar-host-hooks-{index}")).ml(m(tags::TAG_GAP))
+                    }),
+                    _ => None,
+                };
                 let target = line.target();
                 row.pl(m(left))
                     .text_color(rgb(TEXT_MUTED))
                     .child(name)
+                    .children(hooks)
                     .children(group_marks(index, sessions, *folded, *tally))
                     .on_mouse_down(
                         MouseButton::Left,
