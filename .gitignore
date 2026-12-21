@@ -3,3 +3,5 @@ target/
 loop-logs/
 STOP
 dev/testhost/state/
+recovered/
+.claude/
