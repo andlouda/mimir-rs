@@ -335,10 +335,16 @@ fn reader(file: &Path, count: usize, marks: bool) -> String {
 
 /// Waits until a `reader` has all the bytes it waits for and gives back
 /// what it got. If they do not come, what did come is in the message.
+///
+/// The word `end.` is looked for anywhere in what arrived, not at its end:
+/// tmux pauses a pane whose consumer is a second behind (under load, any
+/// pane), and the client then rebuilds the consumer's picture, which ends
+/// with the cursor and the modes and not with the last word of the program.
+/// The events are read all along, so that a paused pane is continued.
 async fn read_by_program(events: &mut Receiver<PtyEvent>, file: &Path) -> Vec<u8> {
     let deadline = Instant::now() + PASTE_PATIENCE;
     let mut output = Vec::new();
-    while !output.ends_with(b"end.") {
+    while !contains(&output, b"end.") {
         match timeout_at(deadline, events.recv()).await {
             Ok(Some(PtyEvent::Output(bytes))) => output.extend_from_slice(&bytes),
             other => panic!(
@@ -400,8 +406,10 @@ async fn input_sent_before_the_session_is_there_is_not_lost() {
     tmux.try_write(b"early\n".to_vec()).unwrap();
 
     let output = output_until(&mut events, "|end").await;
+    // What the program answered, wherever it stands: a picture rebuilt
+    // after a pause ends with the cursor, not with the answer.
     assert!(
-        text(&output).ends_with("got:early|end"),
+        text(&output).contains("got:early|end"),
         "output: {:?}",
         text(&output)
     );
