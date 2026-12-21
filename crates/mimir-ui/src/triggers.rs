@@ -35,6 +35,7 @@ use crate::hooks_page::HooksPageEvent;
 use crate::inbox::InboxEvent;
 use crate::markdown::MarkdownEvent;
 use crate::overview_page::{OverviewPageEvent, OverviewView};
+use crate::record_page::RecordPageEvent;
 use crate::settings_page::SettingsPageEvent;
 use crate::sidebar::{Choice, SidebarEvent};
 use crate::ssh_page::SshPageEvent;
@@ -79,6 +80,9 @@ pub enum Reason {
     Vault,
     /// Hooks of Claude Code, here and on hosts.
     Hooks,
+    /// Switching the record of the agents, its level, deleting it, and
+    /// reading it for a whole host.
+    Record,
     /// Isolating a pane and ending its isolation.
     Isolation,
     /// Answering the question of an AI client.
@@ -117,9 +121,10 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 16] = [
+    pub const ALL: [Reason; 17] = [
         Reason::Vault,
         Reason::Hooks,
+        Reason::Record,
         Reason::Isolation,
         Reason::ClientQuestion,
         Reason::ClientRights,
@@ -140,12 +145,21 @@ impl Reason {
     pub const fn text(self) -> &'static str {
         match self {
             Reason::Vault => {
-                "Everything at the vault carries a secret or leads to one. A client can \
-                 neither read nor open the vault, and its page is the user's alone."
+                "Everything at the vault carries a secret or leads to one. No tool opens \
+                 or locks the vault, reads, lists, changes, deletes or exports it or \
+                 anything in it, not even the names of the kept secrets; its page, \
+                 keeping and forgetting a secret at a profile and everything at the \
+                 hardware key are the user's alone."
             }
             Reason::Hooks => {
                 "A hook runs commands with the user's rights; a client that could read \
                  or set hooks could widen its own rights."
+            }
+            Reason::Record => {
+                "A client reads the record of the agents only with read_record, for a \
+                 pane it may see. No tool switches the record or its level, reads its \
+                 settings or deletes it, and none reads the record of a whole host: it \
+                 holds the panes the user isolated."
             }
             Reason::Isolation => {
                 "Only the user isolates a pane or ends its isolation, in the window; no \
@@ -216,13 +230,18 @@ impl Reason {
     pub const fn source(self) -> &'static str {
         match self {
             Reason::Vault => {
-                "docs/BLOCKED.md, \"Entschieden am 20. Dezember 2026\" (Bekommt der Tresor \
-                 Werkzeuge der Steuerschnittstelle?); docs/SPEC.md, \"Werkzeuge für SSH\" \
-                 (alles am Tresor)"
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (decision of the owner of \
+                 21 December 2026: the whole vault); docs/BLOCKED.md, \"Entschieden am 20. \
+                 Dezember 2026\" (Bekommt der Tresor Werkzeuge der Steuerschnittstelle?); \
+                 docs/SPEC.md, \"Werkzeuge für SSH\" (alles am Tresor)"
             }
             Reason::Hooks => {
                 "docs/SPEC.md, \"Keine Werkzeuge für Hooks\"; docs/BLOCKED.md, \"Hooks, \
                  Manager, Seite Hooks, Ordner: Entscheidungen beim Planen\", 8."
+            }
+            Reason::Record => {
+                "docs/SPEC.md, \"Aufzeichnung der Agenten\" (\"Werkzeug für KI-Clients\", \
+                 \"Isolierte Panes\") and \"Keine Werkzeuge für Hooks\""
             }
             Reason::Isolation => "docs/SPEC.md, \"Isolierte Panes\"",
             Reason::ClientQuestion => {
@@ -332,6 +351,8 @@ const fn tools(names: &'static [&'static str]) -> Parity {
 }
 const VAULT: Parity = Parity::Exception(Reason::Vault);
 const HOOKS: Parity = Parity::Exception(Reason::Hooks);
+const RECORD: Parity = Parity::Exception(Reason::Record);
+const READ_RECORD: Parity = tools(&["read_record"]);
 const RIGHTS: Parity = Parity::Exception(Reason::ClientRights);
 const PROFILES: Parity = Parity::Exception(Reason::Profiles);
 const AGENT_WORDS: Parity = Parity::Exception(Reason::AgentWords);
@@ -590,6 +611,9 @@ const ALL: &[Trigger] = &[
     ),
     entry("event:AgentPanelEvent.Closed", tools(&["hide_agent_panel"])),
     entry("event:AgentPanelEvent.LinkChosen", OPEN_ADDRESS),
+    // "Verlauf" in the head of the agent panel: the record of the active
+    // pane, which a client reads with read_record.
+    entry("event:AgentPanelEvent.RecordRequested", READ_RECORD),
     entry("markdown::Copy", CLIPBOARD),
     entry("event:MarkdownEvent.LinkChosen", OPEN_ADDRESS),
     entry("event:MarkdownEvent.LinkPointed", HAND),
@@ -695,6 +719,33 @@ const ALL: &[Trigger] = &[
     entry("event:HooksPageEvent.HostPlanRequested", HOOKS),
     entry("event:HooksPageEvent.HostApplyRequested", HOOKS),
     entry("event:HooksPageEvent.HostPlanDropped", HOOKS),
+    // The level of the record of a host or of this machine (the three
+    // buttons, the warning before prompts and its answers), and "Verlauf"
+    // for a whole host or this machine.
+    entry("event:HooksPageEvent.RecordLevelChosen", RECORD),
+    entry("event:HooksPageEvent.RecordRequested", RECORD),
+    // The page Verlauf ("Aufzeichnung der Agenten").
+    entry("record_page::Close", LEAVE_PAGE),
+    entry("record_page::FocusNext", HAND),
+    entry("record_page::FocusPrevious", HAND),
+    entry("record_page::Press", HAND),
+    entry("record_page::Previous", HAND),
+    entry("record_page::Next", HAND),
+    entry("record_page::ScrollUp", HAND),
+    entry("record_page::ScrollDown", HAND),
+    entry("record_page::PageUp", HAND),
+    entry("record_page::PageDown", HAND),
+    // The filter, the search, "Clear" and "Show older": a client reads the
+    // entries with read_record and picks what it wants itself.
+    entry("click:record-page.filter", READ_RECORD),
+    entry("click:record-page.copy", CLIPBOARD),
+    // "Delete …", "No, keep" and "Yes, delete for good".
+    entry("click:record-page.delete", RECORD),
+    entry("event:RecordPageEvent.Closed", LEAVE_PAGE),
+    // Reading again; for a whole host or this machine the page is only
+    // reached by event:HooksPageEvent.RecordRequested, an exception.
+    entry("event:RecordPageEvent.RefreshRequested", READ_RECORD),
+    entry("event:RecordPageEvent.DeleteRequested", RECORD),
     // The page Log.
     entry("audit_page::Close", LEAVE_PAGE),
     entry("audit_page::FocusNext", HAND),
@@ -890,6 +941,7 @@ pub fn agent_panel_event(event: &AgentPanelEvent) -> &'static str {
     match event {
         AgentPanelEvent::Closed => on_list!("event:AgentPanelEvent.Closed"),
         AgentPanelEvent::LinkChosen(_) => on_list!("event:AgentPanelEvent.LinkChosen"),
+        AgentPanelEvent::RecordRequested => on_list!("event:AgentPanelEvent.RecordRequested"),
     }
 }
 
@@ -1007,6 +1059,19 @@ pub fn hooks_page_event(event: &HooksPageEvent) -> &'static str {
             on_list!("event:HooksPageEvent.HostApplyRequested")
         }
         HooksPageEvent::HostPlanDropped { .. } => on_list!("event:HooksPageEvent.HostPlanDropped"),
+        HooksPageEvent::RecordLevelChosen { .. } => {
+            on_list!("event:HooksPageEvent.RecordLevelChosen")
+        }
+        HooksPageEvent::RecordRequested { .. } => on_list!("event:HooksPageEvent.RecordRequested"),
+    }
+}
+
+/// The entry of what the page Verlauf asks of the window.
+pub fn record_page_event(event: &RecordPageEvent) -> &'static str {
+    match event {
+        RecordPageEvent::Closed => on_list!("event:RecordPageEvent.Closed"),
+        RecordPageEvent::RefreshRequested => on_list!("event:RecordPageEvent.RefreshRequested"),
+        RecordPageEvent::DeleteRequested(_) => on_list!("event:RecordPageEvent.DeleteRequested"),
     }
 }
 

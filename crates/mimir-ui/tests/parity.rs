@@ -22,6 +22,7 @@ use mimir_ui::hooks_page::HooksPageEvent;
 use mimir_ui::inbox::InboxEvent;
 use mimir_ui::markdown::MarkdownEvent;
 use mimir_ui::overview_page::{OverviewPageEvent, OverviewView};
+use mimir_ui::record_page::{RecordFor, RecordPageEvent};
 use mimir_ui::settings_page::SettingsPageEvent;
 use mimir_ui::shortcuts;
 use mimir_ui::sidebar::{Choice, SidebarEvent};
@@ -325,6 +326,11 @@ fn the_gaps_are_known_and_counted() {
         .map(|trigger| trigger.id)
         .collect();
     let known: BTreeSet<&str> = KNOWN_GAPS.iter().copied().collect();
+    assert_eq!(
+        known.len(),
+        KNOWN_GAPS.len(),
+        "a gap stands twice in KNOWN_GAPS: the count would say more than there is"
+    );
     let new: Vec<&&str> = gaps.difference(&known).collect();
     let closed: Vec<&&str> = known.difference(&gaps).collect();
     assert!(
@@ -489,6 +495,124 @@ fn nothing_at_the_vault_reaches_a_tool() {
         parity("workspace::OpenVault"),
         Parity::Exception(Reason::Vault)
     ));
+    // Forgetting the secret kept at a profile is the vault as well
+    // (docs/SPEC.md, "Ausnahmen von der Werkzeugregel").
+    for jump in [false, true] {
+        assert!(matches!(
+            parity(triggers::ssh_page_event(&SshPageEvent::ForgetSecretRequested {
+                id: "p".into(),
+                jump
+            })),
+            Parity::Exception(Reason::Vault)
+        ));
+    }
+}
+
+#[test]
+fn a_client_reads_the_record_of_a_pane_and_does_nothing_else_with_it() {
+    // docs/SPEC.md, "Aufzeichnung der Agenten": read_record for a pane the
+    // client may see; no tool switches the record or its level, deletes it
+    // or reads it for a whole host.
+    let id = triggers::agent_panel_event(&AgentPanelEvent::RecordRequested);
+    assert!(names(id).contains(&"read_record"), "{id} should name read_record");
+    let id = triggers::record_page_event(&RecordPageEvent::RefreshRequested);
+    assert!(names(id).contains(&"read_record"), "{id} should name read_record");
+    assert!(matches!(
+        parity(triggers::record_page_event(&RecordPageEvent::Closed)),
+        Parity::Exception(Reason::PageStaysWithUser)
+    ));
+    let pane = RecordFor::Pane {
+        pane: PaneId(1),
+        number: 1,
+    };
+    let host = RecordFor::Host {
+        profile: Some("p".into()),
+        label: "p".into(),
+    };
+    let record_only = [
+        triggers::record_page_event(&RecordPageEvent::DeleteRequested(pane)),
+        triggers::record_page_event(&RecordPageEvent::DeleteRequested(host)),
+        triggers::hooks_page_event(&HooksPageEvent::RecordLevelChosen {
+            profile: None,
+            level: mimir_proto::RecordLevel::Prompts,
+        }),
+        triggers::hooks_page_event(&HooksPageEvent::RecordLevelChosen {
+            profile: Some("p".into()),
+            level: mimir_proto::RecordLevel::Off,
+        }),
+        triggers::hooks_page_event(&HooksPageEvent::RecordRequested { profile: None }),
+        triggers::hooks_page_event(&HooksPageEvent::RecordRequested {
+            profile: Some("p".into()),
+        }),
+        "click:record-page.delete",
+    ];
+    for id in record_only {
+        assert!(
+            matches!(parity(id), Parity::Exception(Reason::Record)),
+            "{id} must never be given a tool"
+        );
+    }
+}
+
+/// The ids in the list of "Ausnahmen von der Werkzeugregel" in
+/// docs/SPEC.md: one `Reason::…` in each point, in the order there.
+fn exceptions_in_the_spec() -> Vec<String> {
+    const HEAD: &str = "**Ausnahmen von der Werkzeugregel**";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/SPEC.md");
+    let spec = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let mut lines = spec.lines().skip_while(|line| !line.starts_with(HEAD));
+    assert!(lines.next().is_some(), "docs/SPEC.md has no paragraph {HEAD}");
+    // The list follows the paragraph after an empty line; it ends at the
+    // first line that is no point of it.
+    let points: Vec<&str> = lines
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| line.starts_with("- "))
+        .collect();
+    assert!(
+        !points.is_empty(),
+        "the paragraph {HEAD} in docs/SPEC.md is not followed by its list"
+    );
+    points
+        .iter()
+        .map(|point| {
+            let ids: Vec<&str> = point
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter(|code| code.starts_with("Reason::"))
+                .collect();
+            assert_eq!(
+                ids.len(),
+                1,
+                "each point of {HEAD} in docs/SPEC.md names exactly one Reason::…: {point}"
+            );
+            ids[0].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_exceptions_in_the_spec_are_those_in_the_code() {
+    let spec = exceptions_in_the_spec();
+    let in_spec: BTreeSet<&str> = spec.iter().map(String::as_str).collect();
+    assert_eq!(
+        in_spec.len(),
+        spec.len(),
+        "a reason stands twice in the list of docs/SPEC.md: {spec:?}"
+    );
+    let code: Vec<String> = Reason::ALL
+        .iter()
+        .map(|reason| format!("Reason::{reason:?}"))
+        .collect();
+    let in_code: BTreeSet<&str> = code.iter().map(String::as_str).collect();
+    let only_spec: Vec<&&str> = in_spec.difference(&in_code).collect();
+    let only_code: Vec<&&str> = in_code.difference(&in_spec).collect();
+    assert!(
+        only_spec.is_empty() && only_code.is_empty(),
+        "docs/SPEC.md (\"Ausnahmen von der Werkzeugregel\") and Reason in \
+         crates/mimir-ui/src/triggers.rs disagree: only in SPEC {only_spec:?}, only in \
+         the code {only_code:?}"
+    );
 }
 
 #[test]
