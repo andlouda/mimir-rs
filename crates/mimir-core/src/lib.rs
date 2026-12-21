@@ -6,6 +6,7 @@ mod agent;
 pub mod audit;
 pub mod claude_hooks;
 pub mod command;
+pub mod connect_failure;
 pub mod control;
 mod core;
 pub mod forge;

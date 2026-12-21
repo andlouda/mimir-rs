@@ -22,7 +22,10 @@ use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat,
     RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
 };
-use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
+use mimir_proto::ssh::{
+    AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshField, SshFieldProblem, SshKey,
+    SshProblem, SshProfile,
+};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
     Event, Exit, GitAt, GitHead, HookSenderKind, HostFileAfter, HostHookEntry, HostHooks,
@@ -4999,6 +5002,168 @@ fn a_pane_on_a_host_whose_connection_failed_stays_and_says_how_it_ended(cx: &mut
     // Closing it is the user's, with the key for it.
     setup.cx.dispatch_action(ClosePane);
     assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+}
+
+/// What the window shows in a pane about a connection that was not made.
+fn unreached_words(setup: &mut Setup, pane: u64) -> Option<Vec<String>> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.unreached_words(PaneId(pane))
+    })
+}
+
+/// Connects to the build box, and the connection is not made, for this
+/// reason and with these words of ssh.
+fn not_reached(setup: &mut Setup, ssh_said: &[u8], failure: ConnectFailure) {
+    connect_to_build_box(setup);
+    setup.event(Event::Output {
+        pane: PaneId(3),
+        bytes: ssh_said.to_vec(),
+    });
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(3),
+        failure,
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(255),
+    });
+}
+
+#[gpui::test]
+fn a_pane_whose_connection_was_not_made_says_in_mimirs_words_what_happened_and_what_to_do(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let failure = ConnectFailure::LoginRefused {
+        methods: vec![AuthMethod::PublicKey],
+        way: SshAuth::Key,
+    };
+    not_reached(
+        &mut setup,
+        b"dev@10.0.0.5: Permission denied (publickey).\r\n",
+        failure.clone(),
+    );
+
+    // Mimir's own words, as the texts in the language of the window have
+    // them: what happened, what the host allows, what to do, and that
+    // ssh's words stand below.
+    let shown = unreached_words(&mut setup, 3).expect("Mimir's words are shown");
+    let expected = mimir_ui::connect_failure::words(&failure, "en").lines();
+    assert_eq!(shown, expected);
+    assert_eq!(
+        shown[0],
+        mimir_ui::text("connect_failure.login_refused", "en")
+    );
+    assert!(
+        shown.iter().all(|line| !line.starts_with("ssh:")),
+        "{shown:?}"
+    );
+    // In the pane, between its header and its terminal.
+    let line = setup
+        .cx
+        .debug_bounds("pane-unreached-3")
+        .expect("the line is painted");
+    let header = setup.header_bounds(3);
+    let pane = setup.pane_bounds(3);
+    assert!(
+        line.top() >= header.bottom() - px(1.),
+        "{line:?} {header:?}"
+    );
+    assert!(line.bottom() <= pane.bottom(), "{line:?} {pane:?}");
+    // ssh's own words are still in the pane as they were.
+    assert!(setup.row(3, 0).contains("Permission denied"));
+    // The pane stands and nothing goes to the core.
+    assert_eq!(setup.core.take(), []);
+    // The other panes say nothing of the kind.
+    assert_eq!(unreached_words(&mut setup, 1), None);
+    assert!(setup.cx.debug_bounds("pane-unreached-1").is_none());
+
+    // The words go with the pane.
+    setup.cx.dispatch_action(ClosePane);
+    assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    assert_eq!(unreached_words(&mut setup, 3), None);
+}
+
+#[gpui::test]
+fn a_host_key_that_changed_is_said_with_the_fingerprint_and_nothing_to_accept_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let fingerprint = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
+    let failure = ConnectFailure::HostKeyChanged {
+        fingerprint: HostKeyFingerprint::parse(fingerprint),
+    };
+    not_reached(
+        &mut setup,
+        b"@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n\
+          Host key verification failed.\r\n",
+        failure.clone(),
+    );
+
+    let shown = unreached_words(&mut setup, 3).expect("Mimir's words are shown");
+    assert_eq!(
+        shown,
+        mimir_ui::connect_failure::words(&failure, "en").lines()
+    );
+    assert!(
+        shown.iter().any(|line| line.contains(fingerprint)),
+        "{shown:?}"
+    );
+    assert!(setup
+        .cx
+        .debug_bounds("pane-unreached-fingerprint-3")
+        .is_some());
+    // Refusing is all there is: no button in the line, nothing sent, and
+    // nothing put into the clipboard.
+    assert!(setup.cx.debug_bounds("pane-unreached-button-3").is_none());
+    assert_eq!(setup.core.take(), []);
+    assert_eq!(setup.cx.read_from_clipboard(), None);
+}
+
+/// In a small pane the words take at most half of it, so that what ssh
+/// said stays in view below them.
+#[gpui::test]
+fn the_words_about_a_failed_connection_take_at_most_half_of_a_small_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let failure = ConnectFailure::HostKeyChanged {
+        fingerprint: HostKeyFingerprint::parse(
+            "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s",
+        ),
+    };
+    not_reached(&mut setup, b"Host key verification failed.\r\n", failure);
+    setup.cx.simulate_resize(gpui::size(px(500.), px(320.)));
+    setup.cx.run_until_parked();
+    let pane = setup.pane_bounds(3);
+    let words = setup
+        .cx
+        .debug_bounds("pane-unreached-3")
+        .expect("Mimir's words are shown");
+    assert!(
+        f32::from(words.size.height) <= f32::from(pane.size.height) / 2. + 1.,
+        "{words:?} in {pane:?}"
+    );
+}
+
+#[gpui::test]
+fn a_program_on_the_host_that_ended_badly_gets_no_words_about_the_connection(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    setup.event(Event::Output {
+        pane: PaneId(3),
+        bytes: b"dev@10.0.0.5: Permission denied (publickey).\r\n".to_vec(),
+    });
+
+    // The core says nothing about the connection: it stood.
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(255),
+    });
+
+    assert_eq!(unreached_words(&mut setup, 3), None);
+    assert!(setup.cx.debug_bounds("pane-unreached-3").is_none());
 }
 
 #[gpui::test]

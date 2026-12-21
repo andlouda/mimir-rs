@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use mimir_proto::ssh::ConnectFailure;
 use mimir_proto::{ClipboardText, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
 use mimir_term::{clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent};
 use tokio::sync::{mpsc, oneshot};
@@ -427,6 +428,7 @@ impl Pane {
                         Some(PtyEvent::Output(bytes)) => self.output(bytes, &mut pty_events),
                         Some(PtyEvent::Exited(exit)) => self.exited(exit),
                         Some(PtyEvent::Kept(kept)) => self.kept(kept),
+                        Some(PtyEvent::Unreached(failure)) => self.unreached(failure),
                         None => self.exited(Exit::Unknown),
                     }
                 }
@@ -443,6 +445,7 @@ impl Pane {
     fn output(&mut self, mut bytes: Vec<u8>, pty_events: &mut mpsc::Receiver<PtyEvent>) {
         let mut exit = None;
         let mut kept = None;
+        let mut unreached = None;
         while bytes.len() < COALESCE_LIMIT {
             match pty_events.try_recv() {
                 Ok(PtyEvent::Output(more)) => bytes.extend_from_slice(&more),
@@ -453,6 +456,11 @@ impl Pane {
                 // Said after the output before it, and before any after.
                 Ok(PtyEvent::Kept(is_kept)) => {
                     kept = Some(is_kept);
+                    break;
+                }
+                // Said after the output before it, and right before the end.
+                Ok(PtyEvent::Unreached(failure)) => {
+                    unreached = Some(failure);
                     break;
                 }
                 Err(_) => break,
@@ -466,6 +474,9 @@ impl Pane {
         self.apply(requests);
         if let Some(kept) = kept {
             self.kept(kept);
+        }
+        if let Some(failure) = unreached {
+            self.unreached(failure);
         }
         if let Some(exit) = exit {
             self.exited(exit);
@@ -484,6 +495,16 @@ impl Pane {
             pane: self.id,
             session,
             resumed,
+        });
+    }
+
+    /// Tells the client why the connection of a pane on a host was not
+    /// made. Nothing of it goes into the terminal: what a client reads of
+    /// the pane stays what `ssh` said.
+    fn unreached(&mut self, failure: ConnectFailure) {
+        self.outbox.push_back(Event::PaneUnreached {
+            pane: self.id,
+            failure,
         });
     }
 
@@ -681,7 +702,7 @@ impl Pane {
             let exit = loop {
                 match pty_events.recv().await {
                     Some(PtyEvent::Exited(exit)) => break exit,
-                    Some(PtyEvent::Output(_) | PtyEvent::Kept(_)) => {}
+                    Some(PtyEvent::Output(_) | PtyEvent::Kept(_) | PtyEvent::Unreached(_)) => {}
                     None => break Exit::Unknown,
                 }
             };

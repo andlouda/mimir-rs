@@ -5,6 +5,7 @@ pub mod agent_panel;
 pub mod ai_page;
 pub mod audit_page;
 pub mod client;
+pub mod connect_failure;
 pub mod desktop_notice;
 pub mod distinct;
 pub mod hooks_page;

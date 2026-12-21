@@ -33,6 +33,9 @@ pub enum PtyEvent {
     /// in a session there that outlives its pane and its connection: the
     /// session, or `None` if there is none.
     Kept(Option<Kept>),
+    /// Said once by a pane on a host whose connection was not made, right
+    /// before its `Exited`: why, in Mimir's own words.
+    Unreached(mimir_proto::ssh::ConnectFailure),
 }
 
 /// The session a program on a host is kept in.

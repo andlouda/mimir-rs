@@ -20,7 +20,9 @@ use mimir_core::host::{
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::ssh::{SshAuth, SshJump, SshProfile};
+use mimir_proto::ssh::{
+    AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshJump, SshProfile,
+};
 use mimir_proto::{
     ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, UploadSource,
 };
@@ -4360,4 +4362,235 @@ async fn a_write_with_an_escape_sequence_is_dropped_even_where_it_is_allowed() {
     };
 
     assert_eq!(writes, []);
+}
+
+/// Reads the events of the core until this pane has ended: what it
+/// printed, Mimir's words for a connection that was not made if the core
+/// said any, and how it ended. Mimir's words come before the end, once.
+async fn to_the_end_of(
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    pane: PaneId,
+) -> (String, Option<ConnectFailure>, Exit) {
+    let mut output = Vec::new();
+    let mut said = None;
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: of, bytes })) if of == pane => {
+                output.extend_from_slice(&bytes);
+            }
+            Ok(Some(Event::PaneUnreached { pane: of, failure })) if of == pane => {
+                assert_eq!(said, None, "said twice");
+                said = Some(failure);
+            }
+            Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
+                return (String::from_utf8_lossy(&output).into_owned(), said, exit);
+            }
+            Ok(Some(_)) => {}
+            other => panic!(
+                "the pane never ended: {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+/// Opens a pane on the host of this profile and reads it to its end.
+async fn connecting_ends(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    profile: &SshProfile,
+) -> (String, Option<ConnectFailure>, Exit) {
+    let Response::PaneOpened { pane } = open_on_host(core, &profile.id).await else {
+        panic!("no pane");
+    };
+    to_the_end_of(events, pane).await
+}
+
+#[tokio::test]
+async fn a_refused_login_is_said_in_mimirs_words_and_ssh_s_own_stay_in_the_pane() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    // A key the server has never heard of.
+    let profile = stored_as(&core, &server, |profile| {
+        profile.key_path = server.path("host_key").to_string_lossy().into_owned();
+    })
+    .await;
+
+    let (output, said, exit) = connecting_ends(&core, &mut events, &profile).await;
+
+    assert!(output.contains("Permission denied"), "{output}");
+    assert_eq!(
+        said,
+        Some(ConnectFailure::LoginRefused {
+            methods: vec![AuthMethod::PublicKey],
+            way: SshAuth::Key,
+        })
+    );
+    assert_eq!(exit, Exit::Code(255));
+    assert_eq!(server.logins(), 0);
+}
+
+#[tokio::test]
+async fn a_port_where_nothing_listens_is_said_to_be_closed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_as(&core, &server, |profile| profile.port = closed).await;
+
+    let (output, said, exit) = connecting_ends(&core, &mut events, &profile).await;
+
+    assert!(output.contains("Connection refused"), "{output}");
+    assert_eq!(said, Some(ConnectFailure::PortClosed));
+    assert_eq!(exit, Exit::Code(255));
+}
+
+/// The SHA256 fingerprint of a public key file, as `ssh-keygen` gives it.
+fn fingerprint_of(public: &Path) -> String {
+    let listed = Command::new("ssh-keygen")
+        .args(["-E", "sha256", "-lf"])
+        .arg(public)
+        .output()
+        .expect("ssh-keygen runs");
+    String::from_utf8(listed.stdout)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .expect("a fingerprint")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_host_key_that_changed_is_said_in_mimirs_words_with_the_fingerprint_it_sent() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // Somebody else's key is the one known for this host and port.
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "someone-else", "-f"])
+        .arg(server.path("other_key"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let public = std::fs::read_to_string(server.path("other_key.pub")).unwrap();
+    let mut key = public.split_whitespace();
+    std::fs::write(
+        server.path("known_hosts"),
+        format!(
+            "[127.0.0.1]:{} {} {}\n",
+            server.port,
+            key.next().unwrap(),
+            key.next().unwrap()
+        ),
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+
+    let (output, said, exit) = connecting_ends(&core, &mut events, &profile).await;
+
+    assert!(
+        output.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"),
+        "{output}"
+    );
+    // The fingerprint of the key the host really sent, not of the known one.
+    let sent = fingerprint_of(&server.path("host_key.pub"));
+    assert_eq!(
+        said,
+        Some(ConnectFailure::HostKeyChanged {
+            fingerprint: Some(HostKeyFingerprint::parse(&sent).expect("its form")),
+        })
+    );
+    assert_ne!(exit, Exit::Code(0));
+    assert_eq!(server.logins(), 0);
+    // Refusing is all that happened: the known key is still the other one.
+    let known = std::fs::read_to_string(server.path("known_hosts")).unwrap();
+    assert!(known.contains(public.split_whitespace().nth(1).unwrap()));
+}
+
+#[tokio::test]
+async fn a_greeting_of_the_host_that_plays_ssh_s_words_does_not_decide() {
+    // The host greets before the login with what looks like a changed host
+    // key, a fingerprint and the end of a refused connection.
+    let greeting = tempfile::tempdir().unwrap();
+    let banner = greeting.path().join("banner");
+    std::fs::write(
+        &banner,
+        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
+         The fingerprint for the ED25519 key sent by the remote host is\n\
+         SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.\n\
+         ssh: connect to host 127.0.0.1 port 22: Connection refused\n\
+         Host key verification failed.\n",
+    )
+    .unwrap();
+    let Some(server) = Server::start_configured(
+        "/usr/local/bin:/usr/bin:/bin",
+        &format!("Banner {}\n", banner.display()),
+    ) else {
+        return;
+    };
+    server.know_host_key();
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_as(&core, &server, |profile| {
+        profile.key_path = server.path("host_key").to_string_lossy().into_owned();
+    })
+    .await;
+
+    let (output, said, _) = connecting_ends(&core, &mut events, &profile).await;
+
+    // The greeting is in the pane as the host sent it; it decided nothing.
+    assert!(output.contains("SHA256:AAAA"), "{output}");
+    assert_eq!(
+        said,
+        Some(ConnectFailure::LoginRefused {
+            methods: vec![AuthMethod::PublicKey],
+            way: SshAuth::Key,
+        })
+    );
+}
+
+#[tokio::test]
+async fn what_a_shell_prints_after_the_login_is_never_taken_for_a_failed_connection() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+
+    // The shell on the host prints ssh's words for a refused login and a
+    // changed host key, and ends the way ssh does when it fails.
+    let typed = Request::Input {
+        pane,
+        bytes: b"printf '%s\\n' '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @' \
+                 'The fingerprint for the ED25519 key sent by the remote host is' \
+                 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.' \
+                 'Host key verification failed.' 'dev@host: Permission denied (publickey).'; \
+                 exit 255\n"
+            .to_vec(),
+    };
+    assert_eq!(core.request(typed).await, Response::Done);
+    let (output, said, exit) = to_the_end_of(&mut events, pane).await;
+
+    assert!(
+        output.contains("Permission denied (publickey)."),
+        "{output}"
+    );
+    assert_eq!(said, None, "nothing is said about a connection that stood");
+    assert_eq!(exit, Exit::Code(255));
+    assert_eq!(server.logins(), 1);
 }

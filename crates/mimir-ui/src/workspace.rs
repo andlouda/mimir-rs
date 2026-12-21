@@ -70,6 +70,7 @@ mod host_hooks;
 mod overview;
 mod shown;
 mod tmux_offer;
+mod unreached;
 
 pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
@@ -670,6 +671,9 @@ pub struct Workspace {
     /// profile of a pane asks for one, the oldest first. Nothing of it is
     /// kept beyond the run.
     tmux_offers: Vec<tmux_offer::ShownOffer>,
+    /// Why the connection of a pane on a host was not made, as the core
+    /// said it: shown in the pane in Mimir's own words until it goes.
+    unreached: HashMap<PaneId, mimir_proto::ssh::ConnectFailure>,
     /// The names the user gave panes. The user's text, never an
     /// instruction. AI clients are told them by `list_panes`, as data; no
     /// tool sets one.
@@ -830,6 +834,7 @@ impl Workspace {
             question_clock: None,
             question_words: None,
             tmux_offers: Vec::new(),
+            unreached: HashMap::new(),
             names: HashMap::new(),
             pane_names: None,
             new_sessions: HashSet::new(),
@@ -1987,6 +1992,14 @@ impl Workspace {
                     self.not_kept.insert(pane);
                 }
             }
+            // Mimir's own words for a connection that was not made; the
+            // end of the pane comes right after.
+            Event::PaneUnreached { pane, failure } => {
+                if self.panes.contains_key(&pane) {
+                    self.unreached.insert(pane, failure);
+                    cx.notify();
+                }
+            }
             Event::PaneExited { pane, exit } => {
                 if !self.panes.contains_key(&pane) {
                     return;
@@ -2317,6 +2330,7 @@ impl Workspace {
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane.
         self.tmux_offers.retain(|shown| shown.pane != id);
+        self.unreached.remove(&id);
         self.branches.remove(&id);
         if self.panes.remove(&id).is_none() {
             return;
@@ -5317,6 +5331,9 @@ impl Workspace {
             // The offer to set up the hooks of its host: a line in the
             // pane, never over it.
             .children(self.hooks_offer_line(id))
+            // Why the connection was not made, in Mimir's words: a line in
+            // the pane above what ssh said, never over it.
+            .children(self.unreached_line(id))
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
     }

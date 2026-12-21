@@ -1304,6 +1304,14 @@ pub enum Event {
         /// the pane entered it. A session that was just made is not.
         resumed: bool,
     },
+    /// A pane on a host did not get its connection: why, in Mimir's own
+    /// words. Said once, right before `PaneExited`, and only when the
+    /// step in which `ssh` makes the connection ended without it; never
+    /// for anything printed after the login. Goes to the window only.
+    PaneUnreached {
+        pane: PaneId,
+        failure: ssh::ConnectFailure,
+    },
     /// The program has ended. The pane stays until it is closed.
     PaneExited {
         pane: PaneId,

@@ -473,3 +473,68 @@ fn the_label_of_a_profile_without_a_user_is_the_host() {
     assert_eq!(unfinished.label(), "10.0.0.5");
     assert_eq!(SshProfile::default().label(), "");
 }
+
+#[test]
+fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerprint() {
+    use mimir_proto::ssh::{AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem};
+    use mimir_proto::{Event, PaneId};
+
+    let refused = Event::PaneUnreached {
+        pane: PaneId(3),
+        failure: ConnectFailure::LoginRefused {
+            methods: vec![AuthMethod::PublicKey, AuthMethod::KeyboardInteractive],
+            way: SshAuth::Agent,
+        },
+    };
+    assert_eq!(
+        as_json(&refused),
+        json!({
+            "type": "pane_unreached",
+            "pane": 3,
+            "failure": {
+                "kind": "login_refused",
+                "methods": ["public_key", "keyboard_interactive"],
+                "way": "agent"
+            }
+        })
+    );
+    assert_eq!(
+        as_json(&ConnectFailure::KeyFile {
+            problem: KeyFileProblem::TooOpen
+        }),
+        json!({"kind": "key_file", "problem": "too_open"})
+    );
+    assert_eq!(
+        as_json(&ConnectFailure::PortClosed),
+        json!({"kind": "port_closed"})
+    );
+
+    let print = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
+    let changed = ConnectFailure::HostKeyChanged {
+        fingerprint: HostKeyFingerprint::parse(print),
+    };
+    let wire = json!({"kind": "host_key_changed", "fingerprint": print});
+    assert_eq!(as_json(&changed), wire);
+    assert_eq!(
+        serde_json::from_value::<ConnectFailure>(wire).unwrap(),
+        changed
+    );
+    // A fingerprint of another form is refused on the way in.
+    for bad in [
+        "SHA256:short",
+        "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s.",
+        "rm -rf ~",
+    ] {
+        let read = serde_json::from_value::<ConnectFailure>(
+            json!({"kind": "host_key_changed", "fingerprint": bad}),
+        );
+        assert!(read.is_err(), "{bad}");
+    }
+    assert_eq!(
+        serde_json::from_value::<ConnectFailure>(
+            json!({"kind": "host_key_changed", "fingerprint": null})
+        )
+        .unwrap(),
+        ConnectFailure::HostKeyChanged { fingerprint: None }
+    );
+}

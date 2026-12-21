@@ -2423,20 +2423,37 @@ const STAGE_QUEUE: usize = 64;
 /// about where on the screen everything is.
 const SESSION_STARTS: &[u8] = b"\x1b[0m\x1b[2J\x1b[H";
 
-/// Hands what a step reports to the pane until the step has ended. Gives
-/// back how it ended, without having told the pane; `None` if nobody
-/// listens any more.
-async fn relay(
+/// Hands what a step reports to the pane until the step has ended, and
+/// keeps the end of what it printed in `said`: at most
+/// [`crate::connect_failure::MAX_READ`] bytes. Gives back how it ended,
+/// without having told the pane; `None` if nobody listens any more.
+async fn relay_noting(
     events: &mut mpsc::Receiver<PtyEvent>,
     pane: &mpsc::Sender<PtyEvent>,
+    said: &mut Vec<u8>,
 ) -> Option<Exit> {
-    relay_after(events, pane, None).await
+    const MOST: usize = crate::connect_failure::MAX_READ;
+    loop {
+        match events.recv().await {
+            Some(PtyEvent::Exited(exit)) => return Some(exit),
+            Some(PtyEvent::Output(bytes)) => {
+                said.extend_from_slice(&bytes);
+                if said.len() > MOST {
+                    said.drain(..said.len() - MOST);
+                }
+                pane.send(PtyEvent::Output(bytes)).await.ok()?;
+            }
+            Some(event) => pane.send(event).await.ok()?,
+            None => return Some(Exit::Unknown),
+        }
+    }
 }
 
 /// How long the next pane of a host waits for a session that says nothing.
 const SESSION_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The same for a session that was just opened. `turn` is the turn of its
+/// Hands what a session that was just opened reports to the pane until it
+/// has ended, the same way, without keeping anything. `turn` is the turn of its
 /// pane on the way to the host: it ends when the session shows that it is
 /// there, by its first sign or by its end, and after [`SESSION_SETTLE`] for
 /// one that says nothing. Only then is the session's own way to the host
@@ -3090,11 +3107,18 @@ async fn run_stages(host: Arc<SshHost>, stages: Stages, pane: mpsc::Sender<PtyEv
         if !stages.go_on(backend) {
             return;
         }
-        match relay(&mut events, &pane).await {
+        // What `ssh` prints while it makes the connection, kept to say
+        // why if it is not made. Only this step is read: it runs nothing
+        // on the host, and what the session prints later never comes here.
+        let mut said = Vec::new();
+        match relay_noting(&mut events, &pane, &mut said).await {
             Some(Exit::Code(0)) => stages.pause(),
             // No connection: the pane ends the way `ssh` did, with its
-            // words in it.
+            // words in it, and with Mimir's own words for the window.
             Some(exit) => {
+                if let Some(failure) = host.connect_failure(&said, exit) {
+                    let _ = pane.send(PtyEvent::Unreached(failure)).await;
+                }
                 let _ = pane.send(PtyEvent::Exited(exit)).await;
                 return;
             }

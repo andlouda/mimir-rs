@@ -204,3 +204,124 @@ pub struct SshKey {
     /// `ed25519`, `ecdsa`, `rsa`, `dsa`, `ed25519-sk`, `ecdsa-sk` or `openssh`.
     pub kind: String,
 }
+
+/// Why a pane did not get its connection to the host, in Mimir's own words
+/// (`docs/SPEC.md`, "SSH und Persistenz", "Wenn die Verbindung nicht
+/// zustande kommt").
+///
+/// The core finds it by matching what `ssh` printed before the login
+/// against fixed patterns. Nothing of that text travels in here but the
+/// fingerprint, and that only in its exact form ([`HostKeyFingerprint`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectFailure {
+    /// The host refused the login. `methods` are the ways the host says it
+    /// allows, as far as Mimir knows them; `way` is how the profile logs in.
+    LoginRefused {
+        methods: Vec<AuthMethod>,
+        way: SshAuth,
+    },
+    /// The name of the host could not be resolved.
+    NameUnknown,
+    /// The host answered, but nothing takes connections on the port.
+    PortClosed,
+    /// The host did not answer in time.
+    NoAnswer,
+    /// This machine finds no way to the host.
+    NoRoute,
+    /// The key file of the profile could not be used.
+    KeyFile { problem: KeyFileProblem },
+    /// A hardware key did not sign; `not_found`: it was not found at all.
+    HardwareKey { not_found: bool },
+    /// The profile logs in through the agent, and there is none.
+    NoAgent,
+    /// The host sent another key than the one known for this host and
+    /// port; `ssh` refused to go on. The fingerprint of the key it sent,
+    /// where `ssh` named it in its exact form.
+    HostKeyChanged {
+        fingerprint: Option<HostKeyFingerprint>,
+    },
+    /// Something else: `ssh`'s own words in the pane are all there is.
+    Other,
+}
+
+/// A way to log in that a host names when it refuses a login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    /// `publickey`
+    PublicKey,
+    /// `password`
+    Password,
+    /// `keyboard-interactive`
+    KeyboardInteractive,
+    /// `hostbased`
+    HostBased,
+    /// `gssapi-with-mic` (Kerberos)
+    Gssapi,
+}
+
+impl AuthMethod {
+    /// The method of this name, as SSH names them; `None` for any other.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "publickey" => Some(Self::PublicKey),
+            "password" => Some(Self::Password),
+            "keyboard-interactive" => Some(Self::KeyboardInteractive),
+            "hostbased" => Some(Self::HostBased),
+            "gssapi-with-mic" => Some(Self::Gssapi),
+            _ => None,
+        }
+    }
+}
+
+/// What is wrong with the key file of a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyFileProblem {
+    /// It is not there.
+    Missing,
+    /// The user may not read it.
+    NotReadable,
+    /// Others may read it, so `ssh` does not take it.
+    TooOpen,
+    /// It holds no key `ssh` can read.
+    NotAKey,
+}
+
+/// The SHA256 fingerprint of a host key in the form `ssh` prints it:
+/// `SHA256:` and exactly 43 characters of Base64 without padding. Nothing
+/// else is ever one, also not when it is read from JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HostKeyFingerprint(String);
+
+impl HostKeyFingerprint {
+    /// The number of Base64 characters after `SHA256:`.
+    pub const DIGITS: usize = 43;
+
+    /// The fingerprint if `text` is exactly one, else `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix("SHA256:")?;
+        let base64 = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/';
+        (digits.len() == Self::DIGITS && digits.bytes().all(base64)).then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for HostKeyFingerprint {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text).ok_or_else(|| "not a SHA256 fingerprint".to_owned())
+    }
+}
+
+impl From<HostKeyFingerprint> for String {
+    fn from(fingerprint: HostKeyFingerprint) -> Self {
+        fingerprint.0
+    }
+}

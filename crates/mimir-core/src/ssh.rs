@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use mimir_proto::ssh::{SshAuth, SshJump, SshProfile, SshShell};
-use mimir_proto::{HostHooksForward, HostHooksProblem};
+use mimir_proto::ssh::{ConnectFailure, SshAuth, SshJump, SshProfile, SshShell};
+use mimir_proto::{Exit, HostHooksForward, HostHooksProblem};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
@@ -1451,6 +1451,23 @@ impl SshHost {
     /// for the first to end.
     pub async fn connect(&self, size: PtySize) -> Result<Session, HostError> {
         self.connect_on(0, size).await
+    }
+
+    /// Why a connection was not made, in Mimir's words: from what the
+    /// `ssh` of [`SshHost::connect_for`] printed and how it ended, and
+    /// nothing else (`crate::connect_failure`). `None` if it was made.
+    ///
+    /// For a profile that logs in through the agent, a refused login where
+    /// `SSH_AUTH_SOCK` names no socket says that there is no agent. That is
+    /// only looked at: nothing connects to the agent for it.
+    pub fn connect_failure(&self, output: &[u8], exit: Exit) -> Option<ConnectFailure> {
+        let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
+        if !self.client.agent || self.profile.auth != SshAuth::Agent {
+            return Some(failure);
+        }
+        let socket = std::env::var_os("SSH_AUTH_SOCK");
+        let missing = crate::connect_failure::agent_missing(socket.as_deref());
+        Some(crate::connect_failure::without_agent(failure, missing))
     }
 
     /// Makes the shared connection of a place, the same way.

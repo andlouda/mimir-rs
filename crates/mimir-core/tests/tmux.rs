@@ -181,6 +181,10 @@ async fn run_to_end(events: &mut Receiver<PtyEvent>) -> (String, Exit) {
             Ok(Some(PtyEvent::Kept(kept))) => {
                 panic!("a session said by itself that it is kept: {kept:?}")
             }
+            // Only the core says that, for a pane on a host.
+            Ok(Some(PtyEvent::Unreached(failure))) => {
+                panic!("a session said by itself that its connection was not made: {failure:?}")
+            }
             Ok(None) => panic!("the events ended without an exit"),
             Err(_) => panic!(
                 "no exit within {PATIENCE:?}, output so far: {:?}",
