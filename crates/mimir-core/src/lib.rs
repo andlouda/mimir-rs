@@ -32,6 +32,8 @@ pub mod remote_hooks;
 pub mod secrets;
 mod sessions_on_host;
 pub mod ssh;
+pub mod ssh_agent;
+pub mod ssh_keys;
 pub mod ssh_profile;
 pub mod store;
 pub mod tmux;

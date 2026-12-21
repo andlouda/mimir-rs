@@ -20,6 +20,9 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | `serde` mit `derive`. |
 | Tests | `tempfile` | 3.27.0 | Nur als Dev-Abhängigkeit. |
 | Übersetzungen | `rust-i18n` | 4.2.4 | YAML-Dateien je Sprache in `crates/mimir-ui/locales/`, beim Bauen eingebunden. |
+| SSH-Schlüssel im Tresor | `ed25519-dalek` | 3.0.0 | Seit 21. Dezember 2026 (`docs/SPEC.md`, "SSH-Schlüssel"). Ohne Standard-Features, mit `fast` (vorberechnete Tabellen) und `zeroize` (der geheime Schlüssel wird beim Freigeben überschrieben). Weder `std` noch `alloc` nötig: Mimir nutzt nur `SigningKey::from_bytes`, `sign` und `VerifyingKey`. Kein `rand_core`: Die 32 Bytes kommen wie beim Tresor aus `/dev/urandom`. Grund: die geprüfte, verbreitete Ed25519-Umsetzung in reinem Rust, ohne `unsafe` im Workspace; löst offline auf (`curve25519-dalek` 5, `sha2` 0.11 sind schon im Baum). |
+| Fingerabdruck der SSH-Schlüssel | `sha2` | 0.11.3 | Seit 21. Dezember 2026, ohne Standard-Features. SHA-256 über den Schlüssel-Blob, wie `ssh-keygen -l` ihn zeigt. Dieselbe Version wie für das Selbst-Update vorgesehen und wie `ed25519-dalek` sie mitbringt. |
+| Base64 der SSH-Schlüssel | `base64` | 0.22.1 | Seit 21. Dezember 2026, nur `alloc`. Strenges Lesen (kanonisches Auffüllen) der Zeile eines öffentlichen Schlüssels und der Fingerabdruck ohne `=`. War schon im `Cargo.lock`. |
 
 ## Festgelegt, noch nicht eingetragen
 
@@ -40,7 +43,7 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Prozess- und Netzbeobachtung | `procfs` | 0.18.0 | M4 | Ohne Standard-Features. |
 | Rahmen auf dem Unix-Socket | `tokio-util` | 0.7.20 | M5 | Feature `codec`. |
 | API-Aufrufe der KI, Selbst-Update | `reqwest` | 0.13.5 | M5 | Mit `rustls`, ohne OpenSSL. |
-| SHA256 für das Selbst-Update | `sha2` | 0.11.3 | M6 |  |
+| SHA256 für das Selbst-Update | `sha2` | 0.11.3 | M6 | Seit 21. Dezember 2026 schon in `[workspace.dependencies]` (Fingerabdruck der SSH-Schlüssel); das Selbst-Update nimmt denselben Eintrag. |
 
 Die Einträge mit ihren Feature-Listen, so wie sie geprüft wurden. Sie wandern beim ersten Gebrauch nach `[workspace.dependencies]`:
 

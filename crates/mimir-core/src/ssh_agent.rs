@@ -1,0 +1,428 @@
+//! Mimir's own SSH agent for a key in the vault (`docs/SPEC.md`,
+//! "SSH-Schlüssel: auf dem Hardware-Schlüssel und im Tresor").
+//!
+//! One agent for one login: a socket (0600) in a fresh private directory
+//! (0700) below the runtime directory, given only to the `ssh` Mimir
+//! starts, through `-o IdentityAgent=`. It speaks the agent protocol of
+//! OpenSSH (draft-miller-ssh-agent) and answers exactly two requests:
+//!
+//! - `REQUEST_IDENTITIES`: exactly the one key of this login;
+//! - `SIGN_REQUEST`: for exactly that key, with flags 0, and only data
+//!   that is the public key authentication of an SSH login with that key
+//!   (`SSH_MSG_USERAUTH_REQUEST`, service `ssh-connection`, method
+//!   `publickey`). The agent is no signing service for anything else.
+//!
+//! Everything else (adding, removing, locking, extensions, anything
+//! unknown) gets `SSH_AGENT_FAILURE`. At most [`MAX_SIGNATURES`] signatures
+//! per login. Only a process of this user that passes the check of the
+//! login (it descends from the `ssh` of the login, [`SshProcess`]) gets an
+//! answer at all; any other connection is closed without one.
+//!
+//! The key is in memory only here, and wiped when the agent is dropped;
+//! the socket, the public key file and their directory go with it.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use ed25519_dalek::{Signer, SigningKey};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
+use zeroize::Zeroizing;
+
+use crate::hook_server::ACCEPT_PAUSE;
+use crate::secrets::SecretSource;
+use crate::ssh_keys::{
+    put_string, read_string, seed_secret_id, KeyEntry, KeyError, KeyKind, KeyType, PrivateDir,
+    PublicKey, RuntimeDir, ED25519, SEED_LENGTH,
+};
+
+/// The most signatures one login gets.
+pub const MAX_SIGNATURES: usize = 8;
+/// The longest message the agent reads; a longer one ends the connection.
+pub const MAX_MESSAGE: usize = 256 * 1024;
+/// The socket in the directory of the agent.
+pub const SOCKET_FILE: &str = "agent.sock";
+/// The public key in the directory of the agent, for `ssh -i`.
+pub const PUBLIC_FILE: &str = "id_ed25519.pub";
+/// Connections served at once; a further one is closed.
+const MAX_CONNECTIONS: usize = 4;
+/// How long a client may take for one message.
+const READ_PATIENCE: Duration = Duration::from_secs(30);
+/// How long a client may take to take an answer.
+const WRITE_PATIENCE: Duration = Duration::from_secs(5);
+/// The longest session identifier in the data of a signature: the output
+/// of the largest hash of a key exchange.
+const MAX_SESSION_ID: usize = 64;
+
+// Message numbers of the agent protocol.
+const AGENT_FAILURE: u8 = 5;
+const REQUEST_IDENTITIES: u8 = 11;
+const IDENTITIES_ANSWER: u8 = 12;
+const SIGN_REQUEST: u8 = 13;
+const SIGN_RESPONSE: u8 = 14;
+/// `SSH_MSG_USERAUTH_REQUEST` of the SSH protocol.
+const USERAUTH_REQUEST: u8 = 50;
+
+/// Whether a process (by its number) may talk to the agent. Asked once
+/// per connection, away from the runtime.
+pub type PeerCheck = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+
+/// The `ssh` of a login, once it runs. Its [`SshProcess::check`] lets
+/// through only what descends from it, by the parent chain in `/proc`, the
+/// same check the password helper makes; before [`SshProcess::bind`],
+/// nothing.
+#[derive(Debug, Clone, Default)]
+pub struct SshProcess(Arc<OnceLock<u32>>);
+
+impl SshProcess {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Names the `ssh` the socket was given to. Only the first call counts.
+    pub fn bind(&self, ssh: u32) {
+        let _ = self.0.set(ssh);
+    }
+
+    pub fn check(&self) -> PeerCheck {
+        let ssh = Arc::clone(&self.0);
+        Arc::new(move |peer: u32| {
+            ssh.get().copied().is_some_and(|ssh| {
+                crate::hooks::ancestry(peer, crate::hooks::parent_in_proc)
+                    .is_some_and(|chain| chain.contains(&ssh))
+            })
+        })
+    }
+}
+
+// The key.
+
+/// A key of the vault, ready to sign. Its secret is wiped when it is
+/// dropped; printing it shows the fingerprint only.
+pub struct VaultSigningKey {
+    signing: SigningKey,
+    public: PublicKey,
+}
+
+impl fmt::Debug for VaultSigningKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VaultSigningKey")
+            .field("fingerprint", &self.public.fingerprint())
+            .finish_non_exhaustive()
+    }
+}
+
+impl VaultSigningKey {
+    /// The key of the entry `id`, with its seed out of `vault`. The seed
+    /// must make exactly the public key of the entry.
+    pub fn load(id: &str, entry: &KeyEntry, vault: &dyn SecretSource) -> Result<Self, KeyError> {
+        if entry.kind != KeyKind::VaultKey {
+            return Err(KeyError::NoSuchKey);
+        }
+        let public = entry.public()?;
+        let secret_id = seed_secret_id(id).ok_or(KeyError::NoSuchKey)?;
+        let secret = vault.get(&secret_id)?.ok_or(KeyError::NoSuchKey)?;
+        let seed: Zeroizing<[u8; SEED_LENGTH]> = Zeroizing::new(
+            <[u8; SEED_LENGTH]>::try_from(secret.expose()).map_err(|_| KeyError::Damaged)?,
+        );
+        drop(secret);
+        let mut key = Self::from_seed(&seed, public.comment().unwrap_or("mimir"))?;
+        if key.public.blob() != public.blob() {
+            return Err(KeyError::Damaged);
+        }
+        key.public = public;
+        Ok(key)
+    }
+
+    /// The key of these 32 bytes, with this comment.
+    pub fn from_seed(seed: &[u8; SEED_LENGTH], comment: &str) -> Result<Self, KeyError> {
+        let signing = SigningKey::from_bytes(seed);
+        let public = PublicKey::ed25519(&signing.verifying_key().to_bytes(), comment)?;
+        Ok(Self { signing, public })
+    }
+
+    pub fn public(&self) -> &PublicKey {
+        &self.public
+    }
+}
+
+// The agent of one login.
+
+/// What the connections share.
+struct Shared {
+    key: VaultSigningKey,
+    check: PeerCheck,
+    signed: Arc<AtomicUsize>,
+}
+
+/// The agent of one login: served on the current runtime from
+/// [`AgentForLogin::start`] until it is stopped or dropped. Then the
+/// socket, the public key file and their directory are gone and the key is
+/// wiped.
+pub struct AgentForLogin {
+    socket: PathBuf,
+    public_file: PathBuf,
+    signed: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+    /// Last, so that it goes after the task is told to end.
+    directory: PrivateDir,
+}
+
+impl fmt::Debug for AgentForLogin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AgentForLogin")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentForLogin {
+    /// Makes a fresh private directory below `runtime`, writes the public
+    /// key there (0600), binds the socket (0600) and serves it. Must be
+    /// called on a tokio runtime.
+    pub fn start(
+        runtime: &RuntimeDir,
+        key: VaultSigningKey,
+        check: PeerCheck,
+    ) -> Result<Self, KeyError> {
+        let directory = runtime.fresh()?;
+        let public_line = format!("{}\n", key.public().line());
+        let public_file = directory.write_private(PUBLIC_FILE, public_line.as_bytes())?;
+        let socket = directory.path().join(SOCKET_FILE);
+        let listener = UnixListener::bind(&socket)?;
+        std::fs::set_permissions(
+            &socket,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+        )?;
+        let signed = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::new(Shared {
+            key,
+            check,
+            signed: Arc::clone(&signed),
+        });
+        let task = tokio::spawn(serve(listener, shared));
+        Ok(Self {
+            socket,
+            public_file,
+            signed,
+            task,
+            directory,
+        })
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn public_key_file(&self) -> &Path {
+        &self.public_file
+    }
+
+    /// The directory of socket and public key.
+    pub fn directory(&self) -> &Path {
+        self.directory.path()
+    }
+
+    /// How many signatures were given.
+    pub fn signatures(&self) -> usize {
+        self.signed.load(Ordering::SeqCst).min(MAX_SIGNATURES)
+    }
+
+    /// What `ssh` gets for this login: this agent and this key only, and
+    /// no forwarding of any agent.
+    pub fn ssh_arguments(&self) -> Vec<OsString> {
+        let mut agent = OsString::from("IdentityAgent=");
+        agent.push(self.socket.as_os_str());
+        vec![
+            "-o".into(),
+            agent,
+            "-o".into(),
+            "IdentitiesOnly=yes".into(),
+            "-i".into(),
+            self.public_file.clone().into_os_string(),
+            "-o".into(),
+            "ForwardAgent=no".into(),
+        ]
+    }
+
+    /// Ends the agent now: once the master is up or `ssh` has ended.
+    pub fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for AgentForLogin {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve(listener: UnixListener, shared: Arc<Shared>) {
+    let me = rustix::process::getuid().as_raw();
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else {
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
+                if connections.len() >= MAX_CONNECTIONS {
+                    continue;
+                }
+                // Only this user, and only a process the system names.
+                let peer = stream
+                    .peer_cred()
+                    .ok()
+                    .filter(|peer| peer.uid() == me)
+                    .and_then(|peer| peer.pid())
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0);
+                let Some(peer) = peer else {
+                    continue;
+                };
+                connections.spawn(connection(stream, peer, Arc::clone(&shared)));
+            }
+        }
+    }
+}
+
+/// One client: checked once, then message by message until it goes.
+async fn connection(mut stream: UnixStream, peer: u32, shared: Arc<Shared>) {
+    let check = Arc::clone(&shared.check);
+    let allowed = tokio::task::spawn_blocking(move || (*check)(peer))
+        .await
+        .unwrap_or(false);
+    if !allowed {
+        return;
+    }
+    loop {
+        let Ok(Some(message)) = timeout(READ_PATIENCE, read_message(&mut stream)).await else {
+            return;
+        };
+        let answer = answer(&message, &shared);
+        let mut framed = Vec::with_capacity(4 + answer.len());
+        put_string(&mut framed, &answer);
+        if !matches!(
+            timeout(WRITE_PATIENCE, stream.write_all(&framed)).await,
+            Ok(Ok(()))
+        ) {
+            return;
+        }
+    }
+}
+
+/// One message: its length (4 bytes, big endian) and that many bytes.
+/// `None` at the end of the connection or for a length of 0 or over
+/// [`MAX_MESSAGE`].
+async fn read_message(stream: &mut UnixStream) -> Option<Vec<u8>> {
+    let mut length = [0_u8; 4];
+    stream.read_exact(&mut length).await.ok()?;
+    let length = usize::try_from(u32::from_be_bytes(length)).ok()?;
+    if length == 0 || length > MAX_MESSAGE {
+        return None;
+    }
+    let mut message = vec![0_u8; length];
+    stream.read_exact(&mut message).await.ok()?;
+    Some(message)
+}
+
+/// The answer to one message, without its length.
+fn answer(message: &[u8], shared: &Shared) -> Vec<u8> {
+    let Some((&kind, rest)) = message.split_first() else {
+        return vec![AGENT_FAILURE];
+    };
+    let answered = match kind {
+        REQUEST_IDENTITIES if rest.is_empty() => Some(identities(&shared.key)),
+        SIGN_REQUEST => sign(rest, shared),
+        _ => None,
+    };
+    answered.unwrap_or_else(|| vec![AGENT_FAILURE])
+}
+
+fn identities(key: &VaultSigningKey) -> Vec<u8> {
+    let mut answer = vec![IDENTITIES_ANSWER];
+    answer.extend_from_slice(&1_u32.to_be_bytes());
+    put_string(&mut answer, key.public().blob());
+    put_string(&mut answer, key.public().comment().unwrap_or("").as_bytes());
+    answer
+}
+
+/// A signature for a sign request of this key with flags 0 over the data
+/// of a public key login with it, while the login has signatures left.
+fn sign(request: &[u8], shared: &Shared) -> Option<Vec<u8>> {
+    let mut rest = request;
+    let blob = read_string(&mut rest)?;
+    let data = read_string(&mut rest)?;
+    let (flags, rest) = rest.split_first_chunk::<4>()?;
+    if !rest.is_empty() || u32::from_be_bytes(*flags) != 0 {
+        return None;
+    }
+    let public = shared.key.public();
+    if blob != public.blob() || !is_login_data(data, public) {
+        return None;
+    }
+    // A signature is counted before it is made; the ninth is never made.
+    shared
+        .signed
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |given| {
+            (given < MAX_SIGNATURES).then_some(given + 1)
+        })
+        .ok()?;
+    let signature = shared.key.signing.sign(data).to_bytes();
+    let mut blob = Vec::with_capacity(4 + ED25519.len() + 4 + signature.len());
+    put_string(&mut blob, ED25519.as_bytes());
+    put_string(&mut blob, &signature);
+    let mut answer = vec![SIGN_RESPONSE];
+    put_string(&mut answer, &blob);
+    Some(answer)
+}
+
+/// Whether `data` is what a client signs to log in with this key (RFC
+/// 4252, section 7): the session identifier, `SSH_MSG_USERAUTH_REQUEST`,
+/// a user, the service `ssh-connection`, the method `publickey`, TRUE,
+/// the algorithm `ssh-ed25519` and exactly this key, nothing after.
+pub fn is_login_data(data: &[u8], public: &PublicKey) -> bool {
+    if public.key_type() != KeyType::Ed25519 {
+        return false;
+    }
+    let mut rest = data;
+    let Some(session) = read_string(&mut rest) else {
+        return false;
+    };
+    if session.is_empty() || session.len() > MAX_SESSION_ID {
+        return false;
+    }
+    let Some((&USERAUTH_REQUEST, after)) = rest.split_first() else {
+        return false;
+    };
+    rest = after;
+    let Some(user) = read_string(&mut rest) else {
+        return false;
+    };
+    if user.is_empty() {
+        return false;
+    }
+    let fixed: [&[u8]; 2] = [b"ssh-connection", b"publickey"];
+    for expected in fixed {
+        if read_string(&mut rest) != Some(expected) {
+            return false;
+        }
+    }
+    let Some((&1, after)) = rest.split_first() else {
+        return false;
+    };
+    rest = after;
+    read_string(&mut rest) == Some(ED25519.as_bytes())
+        && read_string(&mut rest) == Some(public.blob())
+        && rest.is_empty()
+}

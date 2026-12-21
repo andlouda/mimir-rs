@@ -7,8 +7,10 @@ rust-version.workspace = true
 
 [dependencies]
 argon2.workspace = true
+base64.workspace = true
 chacha20poly1305.workspace = true
 ctap-hid-fido2.workspace = true
+ed25519-dalek.workspace = true
 mimir-agents.workspace = true
 mimir-proto.workspace = true
 mimir-term.workspace = true
@@ -16,6 +18,7 @@ pty-process.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
