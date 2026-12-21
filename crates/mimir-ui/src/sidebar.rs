@@ -3361,9 +3361,16 @@ impl Sidebar {
             }
             Line::Agent(agent) | Line::Pane(agent) | Line::InFolder(agent) => {
                 let pane = agent.pane;
-                // The tags, and in a folder the host, in the room the label
-                // leaves: they give way before it, whole or not at all.
-                let mut wanted = agent.tags.clone();
+                // The mark that the user lets simple AI commands run
+                // unasked here stands right after the label and never gives
+                // way. The other tags, and in a folder the host, take the
+                // room the label leaves: they give way before it, whole or
+                // not at all.
+                let (unasked, mut wanted): (Vec<Tag>, Vec<Tag>) = agent
+                    .tags
+                    .iter()
+                    .cloned()
+                    .partition(|tag| tag.look == tags::TagLook::Unasked);
                 if let Some(host) = &agent.host {
                     wanted.push(Tag {
                         text: host.clone(),
@@ -3377,8 +3384,15 @@ impl Sidebar {
                     - 2. * PAD_SMALL
                     - CELL
                     - CELL * agent.label.chars().count().min(LABEL_KEPT) as f32
-                    - running_width(agent);
+                    - running_width(agent)
+                    - unasked
+                        .iter()
+                        .map(|tag| tags::TAG_GAP + tags::tag_width(tag))
+                        .sum::<f32>();
                 let shown = tags::fitting(&wanted, room);
+                let unasked = unasked
+                    .first()
+                    .map(|tag| tags::chip(tag, format!("sidebar-simple-{}", pane.0)));
                 let tag_row = (!shown.is_empty()).then(|| {
                     div()
                         .flex_1()
@@ -3420,6 +3434,7 @@ impl Sidebar {
                             .items_center()
                             .gap(m(tags::TAG_GAP))
                             .child(state_tile(agent))
+                            .children(unasked)
                             .children(tag_row),
                     )
                     .children(right_end(agent))

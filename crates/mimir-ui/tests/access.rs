@@ -40,6 +40,7 @@ fn pane(number: u64) -> PaneInfo {
         agent: None,
         tmux: false,
         folder: None,
+        simple_commands_unasked: false,
     }
 }
 
@@ -513,6 +514,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         developer: _,
         own_patterns: _,
         patterns_place: _,
+        // Pane numbers only, no entry of the log.
+        simple_commands_unasked: _,
     } = state;
 }
 

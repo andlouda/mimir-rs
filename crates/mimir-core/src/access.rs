@@ -71,6 +71,23 @@
 //! cursor as the screen shows it ([`Executor::cursor_line`]), and that
 //! line is judged the same way. No rule ever covers Enter.
 //!
+//! # Simple commands without a question, per pane
+//!
+//! The user may let simple commands (judged so: not refused, no danger,
+//! not compound) run without a question in a pane
+//! ([`Gate::set_simple_commands`]; `docs/SPEC.md`, "Einfache Befehle ohne
+//! Frage, je Pane"). Only the window sets it, as the user; no tool and no
+//! answer to a question does. Nothing of it is stored: every pane asks
+//! after every start. A pane on an SSH host takes it only while the
+//! developer mode with its switch SSH is on, and loses it when either goes
+//! off; every pane loses it when it is isolated or closed. It changes
+//! nothing else: dangers ask, compound commands ask, SSH files are refused,
+//! a command that reaches another machine follows the developer mode, and
+//! Enter, keys and names ask every time. A call let through by it carries
+//! [`PANE_SIMPLE`] in its entries, after a rule or a permission for the
+//! pane that covers it as well; switching it is logged as the user's
+//! ([`SIMPLE_ON`], [`SIMPLE_OFF`]).
+//!
 //! # Tools that open an address
 //!
 //! `Tool::OpenReference` and `Tool::OpenLink` (level 2) hand an address to
@@ -148,8 +165,9 @@
 //! `current_access` (level 1) tells the levels switched on now and, for
 //! each tool in its plain form ([`Tool::plain`]), its level, whether it is
 //! allowed now and whether Mimir may ask the user first
-//! ([`Tool::may_ask`]). It names no pane, and neither permissions, rules
-//! nor the developer mode: no tool reads those.
+//! ([`Tool::may_ask`]). It names no pane but those that let simple
+//! commands run unasked, and neither permissions, rules nor the developer
+//! mode: no tool reads those.
 //!
 //! # What is kept out of logs
 //!
@@ -281,6 +299,13 @@ pub const DEVELOPER_KIND: &str = "developer_mode";
 /// What the audit entry says of a call that the developer mode with its
 /// switch SSH let through.
 pub const DEVELOPER_SSH: &str = "developer_ssh";
+/// What the audit entry says of a simple command that ran without a
+/// question because the user lets simple commands run unasked in its pane.
+pub const PANE_SIMPLE: &str = "pane_simple";
+/// What the audit log calls the user switching that on and off in a pane
+/// (`crate::audit::PANE_ACTIONS`).
+pub const SIMPLE_ON: &str = "simple_commands_on";
+pub const SIMPLE_OFF: &str = "simple_commands_off";
 /// The role of the entries the window writes when the user switches the
 /// developer mode, and the name it writes for itself.
 pub const USER_ROLE: &str = "user";
@@ -559,6 +584,17 @@ impl DeveloperMode {
     pub fn ssh_free(self) -> bool {
         self.on && self.ssh
     }
+}
+
+/// Where a pane runs, as the window says when the user switches simple
+/// commands in it ([`Gate::set_simple_commands`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSite {
+    /// On this machine: no SSH host and no profile.
+    Local,
+    /// On an SSH host. Simple commands run unasked there only while the
+    /// developer mode with its switch SSH is on.
+    Ssh,
 }
 
 /// What an entry of kind [`DANGER_KIND`] holds. No secret.
@@ -917,6 +953,9 @@ struct State {
     pane_commands: BTreeSet<(u64, Vec<String>)>,
     /// The developer mode as the user left it.
     developer: DeveloperMode,
+    /// The panes in which the user lets simple commands run unasked, and
+    /// where each runs. In memory only.
+    simple: BTreeMap<u64, PaneSite>,
     /// When each client had an address opened, within the last minute.
     opened: HashMap<(&'static str, String), VecDeque<u64>>,
     opened_all: VecDeque<u64>,
@@ -981,6 +1020,7 @@ impl Gate {
                 pane_allowed: BTreeSet::new(),
                 pane_commands: BTreeSet::new(),
                 developer: DeveloperMode::default(),
+                simple: BTreeMap::new(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
                 waits: HashMap::new(),
@@ -1027,15 +1067,20 @@ impl Gate {
     /// ordinary pane.
     pub fn set_isolated(&self, pane: u64, isolated: bool) {
         let mut state = self.state();
+        let mut dropped = false;
         if isolated {
             // Nothing that was allowed for it stays.
             state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
             state.pane_commands.retain(|(allowed, _)| *allowed != pane);
+            dropped = state.simple.remove(&pane).is_some();
             state.isolated.insert(pane);
         } else {
             state.isolated.remove(&pane);
         }
         drop(state);
+        if dropped {
+            self.note_simple(pane, false);
+        }
         self.ring();
     }
 
@@ -1049,13 +1094,115 @@ impl Gate {
         state.isolated.remove(&pane);
         state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
         state.pane_commands.retain(|(allowed, _)| *allowed != pane);
+        let dropped = state.simple.remove(&pane).is_some();
         // A wait on it ends; one that begins just now does not start.
         state.closed.insert(pane);
         while state.closed.len() > CLOSED_KEPT {
             state.closed.pop_first();
         }
         drop(state);
+        if dropped {
+            self.note_simple(pane, false);
+        }
         self.ring();
+    }
+
+    /// Lets simple commands of `run_command` run without a question in a
+    /// pane, or has them asked again, as the user switched it in the
+    /// window. `site` says where the pane runs. Returns whether they run
+    /// unasked in the pane afterwards.
+    ///
+    /// Switched on only for a pane that is not isolated and not closed,
+    /// and for a pane on an SSH host only while the developer mode with its
+    /// switch SSH is on; and only if the audit log takes the entry for it.
+    /// Switching off always holds. Every change is in the audit log, as the
+    /// user's in the window. Nothing is kept beyond this run. Only the
+    /// window calls this: there is no tool for it, and there must never be
+    /// one.
+    pub fn set_simple_commands(&self, pane: u64, site: PaneSite, on: bool) -> bool {
+        // Checked, logged and set under one look at the state, so that an
+        // isolation or a change of the developer mode cannot slip in
+        // between.
+        let mut state = self.state();
+        let was = state.simple.contains_key(&pane);
+        if on {
+            let may = !state.isolated.contains(&pane)
+                && !state.closed.contains(&pane)
+                && (site == PaneSite::Local || state.developer.ssh_free());
+            if !may {
+                return was && Self::unasked_in(&state, pane);
+            }
+            if !was {
+                // No switch without its entry.
+                if self.audit.record(&self.simple_entry(pane, true)).is_err() {
+                    return false;
+                }
+            }
+            state.simple.insert(pane, site);
+            true
+        } else {
+            state.simple.remove(&pane);
+            drop(state);
+            if was {
+                self.note_simple(pane, false);
+            }
+            false
+        }
+    }
+
+    /// Whether simple commands run unasked in this pane right now.
+    pub fn simple_commands_unasked(&self, pane: u64) -> bool {
+        let state = self.state();
+        Self::unasked_in(&state, pane)
+    }
+
+    /// The panes in which simple commands run unasked right now; never an
+    /// isolated one.
+    pub fn simple_commands_panes(&self) -> BTreeSet<u64> {
+        let state = self.state();
+        state
+            .simple
+            .keys()
+            .copied()
+            .filter(|pane| Self::unasked_in(&state, *pane))
+            .collect()
+    }
+
+    /// Whether the switch of a pane counts in this state: it is on, the
+    /// pane is not isolated, and a pane on an SSH host has the developer
+    /// mode with its switch SSH. Looked at again on every call, although
+    /// isolating and the developer mode drop it already.
+    fn unasked_in(state: &State, pane: u64) -> bool {
+        let site = match state.simple.get(&pane) {
+            Some(site) => *site,
+            None => return false,
+        };
+        !state.isolated.contains(&pane) && (site == PaneSite::Local || state.developer.ssh_free())
+    }
+
+    /// The entry for the user switching simple commands in a pane.
+    fn simple_entry(&self, pane: u64, on: bool) -> AuditEntry {
+        AuditEntry {
+            time: (self.clock)(),
+            role: USER_ROLE,
+            client: WINDOW.to_owned(),
+            tool: if on { SIMPLE_ON } else { SIMPLE_OFF },
+            level: None,
+            pane: Some(pane),
+            profile: None,
+            key: None,
+            size: None,
+            address: None,
+            allowed_by: None,
+            named: false,
+            outcome: AuditOutcome::Done,
+        }
+    }
+
+    /// Writes that simple commands in a pane are asked again. It holds
+    /// whether the entry can be written or not.
+    fn note_simple(&self, pane: u64, on: bool) {
+        let _ = self.audit.record(&self.simple_entry(pane, on));
     }
 
     /// How long the user gets to answer a question; `CONFIRM_PATIENCE`
@@ -1099,12 +1246,31 @@ impl Gate {
     /// for this run all the same. Only the window calls this: there is no
     /// tool for it, and there must never be one.
     pub fn set_developer(&self, mode: DeveloperMode) -> bool {
-        let (before, store) = {
+        let (before, store, dropped) = {
             let mut state = self.state();
             let before = state.developer;
             state.developer = mode;
-            (before, state.hosts.as_ref().map(|(store, _)| store.clone()))
+            // Panes on an SSH host ask again, and stay so when the mode
+            // comes back: the user switches them on once more.
+            let mut dropped = Vec::new();
+            if !mode.ssh_free() {
+                state.simple.retain(|pane, site| {
+                    let keep = *site == PaneSite::Local;
+                    if !keep {
+                        dropped.push(*pane);
+                    }
+                    keep
+                });
+            }
+            (
+                before,
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+                dropped,
+            )
         };
+        for pane in dropped {
+            self.note_simple(pane, false);
+        }
         let mut kept = true;
         let switches = [
             (
@@ -1794,7 +1960,7 @@ impl Gate {
             if in_pane {
                 return Some(PANE_PERMISSION.to_owned());
             }
-            return self
+            let ruled = self
                 .rules()
                 .into_iter()
                 .find(|rule| {
@@ -1802,6 +1968,13 @@ impl Gate {
                         if command::covers(beginning, &judged.words))
                 })
                 .map(|rule| rule.id);
+            if ruled.is_some() {
+                return ruled;
+            }
+            // The user lets simple commands run unasked in this pane.
+            return self
+                .simple_commands_unasked(*pane)
+                .then(|| PANE_SIMPLE.to_owned());
         }
         if tool.level() != Level::Run || asks_every_time(tool) {
             return None;
@@ -2107,10 +2280,11 @@ impl Gate {
         Ok(WaitPlace { gate: self, key })
     }
 
-    /// `Tool::CurrentAccess`: the levels as they are now, and each tool in
-    /// its plain form with its level, whether that level is on and whether
-    /// Mimir may ask the user first. Nothing of a pane, a rule, a
-    /// permission or the developer mode.
+    /// `Tool::CurrentAccess`: the levels as they are now, each tool in its
+    /// plain form with its level, whether that level is on and whether
+    /// Mimir may ask the user first, and the panes that let simple commands
+    /// run unasked (never an isolated one). Nothing of a rule, a permission
+    /// or the developer mode.
     fn current_access(&self, id: u64) -> ServerMessage {
         let settings = self.settings();
         let tools = Tool::NAMES
@@ -2131,6 +2305,7 @@ impl Gate {
             id,
             levels: settings.levels,
             tools,
+            simple_commands_unasked: self.simple_commands_panes().into_iter().collect(),
         }
     }
 
@@ -2143,11 +2318,14 @@ impl Gate {
         // Looked up after the executor has answered: a pane the user
         // isolated in the meantime is left out as well.
         let isolated = self.isolated();
+        // Said by the core from its own switch, whatever the window said.
+        let unasked = self.simple_commands_panes();
         let total = all.len();
         let panes: Vec<PaneInfo> = all
             .into_iter()
             .filter(|info| !isolated.contains(&info.pane))
             .map(|mut info| {
+                info.simple_commands_unasked = unasked.contains(&info.pane);
                 if info
                     .folder
                     .as_deref()

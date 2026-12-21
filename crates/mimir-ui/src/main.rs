@@ -986,6 +986,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             access.gate.set_isolated(pane.0, *isolated);
                         }
                     }
+                    // The user switched simple AI commands of a pane: the
+                    // gate decides and logs it; the refresh below shows
+                    // what it decided.
+                    WorkspaceEvent::SimpleCommands { pane, on, site } => {
+                        if let Some(access) = &access {
+                            access.gate.set_simple_commands(pane.0, *site, *on);
+                        }
+                    }
                     // The log is read from the disk for its page.
                     WorkspaceEvent::AuditRequested => {
                         let _ = audit_refresh.try_send(());

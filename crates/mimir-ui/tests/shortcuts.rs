@@ -59,6 +59,9 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             "ctrl-shift-b",
             "ctrl-shift-p",
             "ctrl-shift-i",
+            // Simple AI commands unasked in the active pane, or asked again
+            // (21 December 2026).
+            "ctrl-shift-x",
             "ctrl-shift-y",
             "ctrl-shift-n",
             "ctrl-shift-s",

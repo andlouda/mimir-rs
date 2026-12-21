@@ -77,6 +77,7 @@ impl Executor for Window {
                 agent: None,
                 tmux: false,
                 folder: None,
+                simple_commands_unasked: false,
             })
             .collect();
         Box::pin(async move { Ok(panes) })

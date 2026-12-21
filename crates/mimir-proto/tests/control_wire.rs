@@ -888,6 +888,7 @@ fn what_mimir_answers() {
                     agent: None,
                     tmux: false,
                     folder: None,
+                    simple_commands_unasked: false,
                 },
                 PaneInfo {
                     pane: 4,
@@ -900,6 +901,7 @@ fn what_mimir_answers() {
                     agent: None,
                     tmux: false,
                     folder: None,
+                    simple_commands_unasked: false,
                 },
             ],
             isolated: 2,
@@ -1036,6 +1038,7 @@ fn a_pane_as_a_client_is_told_about_it() {
             agent: None,
             tmux: false,
             folder: None,
+            simple_commands_unasked: false,
         },
         concat!(
             r#"{"pane":12,"title":"claude — mimir-rs","host":"build.example","#,
@@ -1065,6 +1068,7 @@ fn a_pane_says_its_agent_its_tmux_and_its_folder_in_fixed_words() {
             }),
             tmux: true,
             folder: Some(FOLDER.into()),
+            simple_commands_unasked: false,
         },
         concat!(
             r#"{"pane":3,"title":"claude","host":"pi","#,
@@ -1678,6 +1682,7 @@ fn a_pane_the_user_named_carries_its_name_beside_the_title() {
             agent: None,
             tmux: false,
             folder: None,
+            simple_commands_unasked: false,
         },
         concat!(
             r#"{"pane":2,"title":"vim notes.txt","host":"pi","#,
@@ -2047,8 +2052,20 @@ fn the_answer_of_current_access_has_its_form() {
                 allowed: true,
                 asks: false,
             }],
+            simple_commands_unasked: Vec::new(),
         },
         r#"{"type":"access","id":4,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[{"tool":"list_panes","level":1,"allowed":true,"asks":false}]}"#,
+    );
+    // The panes where the user lets simple commands run unasked, only
+    // where there are some (21 December 2026).
+    pinned(
+        &ServerMessage::Access {
+            id: 5,
+            levels: Levels::default(),
+            tools: Vec::new(),
+            simple_commands_unasked: vec![2, 7],
+        },
+        r#"{"type":"access","id":5,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[],"simple_commands_unasked":[2,7]}"#,
     );
     refused::<Tool>(r#"{"type":"current_access","pane":1}"#);
     refused::<Tool>(r#"{"type":"current_access","rules":true}"#);
@@ -2078,4 +2095,40 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
     ] {
         assert_eq!(Tool::plain(name).unwrap().may_ask(), asks, "{name}");
     }
+}
+
+#[test]
+fn a_pane_says_when_simple_commands_run_unasked_in_it() {
+    // Set by the core from the switch the user set in the window
+    // (21 December 2026); missing where it is off, so that the old form
+    // stays as it was.
+    pinned(
+        &PaneInfo {
+            pane: 2,
+            title: "bash".into(),
+            host: "pi".into(),
+            active: true,
+            minimized: false,
+            zoomed: false,
+            name: None,
+            agent: None,
+            tmux: false,
+            folder: None,
+            simple_commands_unasked: true,
+        },
+        concat!(
+            r#"{"pane":2,"title":"bash","host":"pi","#,
+            r#""active":true,"minimized":false,"zoomed":false,"#,
+            r#""simple_commands_unasked":true}"#
+        ),
+    );
+    // A false is never written; one that is written is read.
+    let off: PaneInfo = serde_json::from_str(
+        r#"{"pane":2,"title":"bash","host":"pi","active":true,"minimized":false,"zoomed":false,"simple_commands_unasked":false}"#,
+    )
+    .unwrap();
+    assert!(!off.simple_commands_unasked);
+    refused::<PaneInfo>(
+        r#"{"pane":2,"title":"bash","host":"pi","active":true,"minimized":false,"zoomed":false,"simple_commands_unasked":"yes"}"#,
+    );
 }

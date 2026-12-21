@@ -133,6 +133,10 @@ pub enum TerminalViewEvent {
     /// question from `ask_to_close` or from the context menu. Offered only
     /// where the owner said the pane can be detached.
     DetachRequested,
+    /// The user chose the entry about simple AI commands in the context
+    /// menu: the owner asks the core to switch them the other way round
+    /// from what it told the pane ([`TerminalView::set_simple_commands_unasked`]).
+    SimpleCommandsRequested,
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -389,6 +393,9 @@ pub struct TerminalView {
     /// owner said: only then are "Detach" and the entry of the context
     /// menu offered.
     detachable: bool,
+    /// Whether simple AI commands run unasked in this pane, as its owner
+    /// said; only for the words of the context menu.
+    simple_commands_unasked: bool,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
     /// The address on the web the context menu was opened over, as it
@@ -444,6 +451,7 @@ impl TerminalView {
             held_back_paste: None,
             close_question: None,
             detachable: false,
+            simple_commands_unasked: false,
             menu: None,
             menu_address: None,
             menu_reference: None,
@@ -588,6 +596,31 @@ impl TerminalView {
     /// Whether the pane offers to be detached.
     pub fn detachable(&self) -> bool {
         self.detachable
+    }
+
+    /// Says whether simple AI commands run unasked in this pane, as the
+    /// core said. The pane decides nothing by it: its context menu offers
+    /// the other way.
+    pub fn set_simple_commands_unasked(&mut self, unasked: bool, cx: &mut Context<Self>) {
+        if self.simple_commands_unasked != unasked {
+            self.simple_commands_unasked = unasked;
+            cx.notify();
+        }
+    }
+
+    /// Whether the pane was told that simple AI commands run unasked in it.
+    pub fn simple_commands_unasked(&self) -> bool {
+        self.simple_commands_unasked
+    }
+
+    /// The words of the entry of the context menu about simple AI
+    /// commands: the way it would switch them.
+    pub fn simple_commands_words(&self) -> String {
+        if self.simple_commands_unasked {
+            t!("menu.simple_commands_ask").into_owned()
+        } else {
+            t!("menu.simple_commands_unasked").into_owned()
+        }
     }
 
     /// Carries out an answer to the question before closing.
@@ -1770,7 +1803,7 @@ impl TerminalView {
         let position = self.menu?;
         let pane = self.geometry?.bounds;
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
-        let mut entries = Vec::with_capacity(7);
+        let mut entries = Vec::with_capacity(8);
         // Only where the menu was opened over an address: the first entry
         // is about what is under the pointer.
         if self.menu_target().is_some() {
@@ -1813,6 +1846,13 @@ impl TerminalView {
                 action: |_, cx| cx.emit(TerminalViewEvent::RenameRequested),
             },
         ]);
+        // What an AI may run here unasked: switched by the user alone.
+        entries.push(MenuEntry {
+            selector: "menu-simple-commands",
+            label: self.simple_commands_words(),
+            enabled: true,
+            action: |_, cx| cx.emit(TerminalViewEvent::SimpleCommandsRequested),
+        });
         // Only where the pane is held in a session that outlives it.
         if self.detachable {
             entries.push(MenuEntry {

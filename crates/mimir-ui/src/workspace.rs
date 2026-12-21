@@ -70,6 +70,7 @@ mod host_hooks;
 mod hosts_without_pane;
 mod overview;
 mod shown;
+mod simple_commands;
 mod tmux_offer;
 mod unreached;
 
@@ -114,6 +115,9 @@ actions!(
         OpenVault,
         /// Isolates the active pane from AI clients, or ends its isolation.
         ToggleIsolation,
+        /// Asks the core to let simple AI commands run unasked in the
+        /// active pane, or to have them asked again.
+        ToggleSimpleCommands,
         /// Says yes to what an AI client asks to do.
         AllowAi,
         /// Says no to what an AI client asks to do.
@@ -198,6 +202,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-k", OpenVault, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-x", ToggleSimpleCommands, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
         // With Shift a digit key arrives on Linux as the sign above the
@@ -258,6 +263,14 @@ pub enum WorkspaceEvent {
     /// The user isolated a pane or ended its isolation. Whoever lets AI
     /// clients in has to know before the next call.
     Isolated { pane: PaneId, isolated: bool },
+    /// The user wants simple AI commands to run unasked in a pane (`on`),
+    /// or asked again. Only the gate of the core decides, and says so in
+    /// the next state of AI access; `site` is where the pane runs.
+    SimpleCommands {
+        pane: PaneId,
+        on: bool,
+        site: mimir_core::access::PaneSite,
+    },
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
@@ -1132,7 +1145,13 @@ impl Workspace {
         if self.ai_state.developer != state.developer {
             cx.notify();
         }
-        self.ai_state = state.clone();
+        let before = std::mem::replace(&mut self.ai_state, state.clone());
+        // The marks of the panes whose simple AI commands run unasked, and
+        // the words of their menus, follow what the gate says.
+        if self.simple_commands_changed(&before, &state) {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
         self.ai_now = Some(now);
         if let Some((page, _)) = &self.ai {
             page.update(cx, |page, cx| {
@@ -3945,7 +3964,16 @@ impl Workspace {
                     .cloned()
                     .unwrap_or_else(|| self.host.clone())
             }),
-            tags: tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), None),
+            // What an AI may do here unasked comes first.
+            tags: self
+                .simple_commands_tag(pane)
+                .into_iter()
+                .chain(tags::agent_tags(
+                    self.agents.get(&pane),
+                    self.can_detach(pane),
+                    None,
+                ))
+                .collect(),
             manager: self.manager_of(pane),
         }
     }
@@ -4013,6 +4041,7 @@ impl Workspace {
         for pane in panes {
             self.tell_detachable(pane, cx);
         }
+        self.tell_simple_commands(cx);
         let mut index = 0;
         let now = cx.background_executor().now();
         let mut labels = self.sidebar_labels();
@@ -4568,6 +4597,7 @@ impl Workspace {
                 drop(self.client.send(Request::ClosePane { pane }));
             }
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
+            TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
             TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
             TerminalViewEvent::PasteImage { bytes, format } => {
                 self.take_picture(pane, bytes, *format, cx)
@@ -5290,6 +5320,12 @@ impl Workspace {
             let shown = header_buttons(header_of(rect, scale), scale, self.has_agent_action(id));
             shown.iter().map(|(_, place)| place.width).sum::<f32>()
         });
+        // The mark that the user lets simple AI commands run unasked here
+        // stands first and never gives way: the name is cut before it.
+        let unasked = self.simple_commands_tag(id);
+        let unasked_room = unasked
+            .as_ref()
+            .map_or(0., |tag| tags::TAG_GAP + tags::tag_width(tag));
         // The tags stand at the right end, before the buttons, and give way
         // first: whole or not at all, in the room the name leaves. Counted
         // in measures of the default text size.
@@ -5297,7 +5333,8 @@ impl Workspace {
             let heading = self.pane_heading(id).unwrap_or_default();
             let room = (rect.width - buttons) / scale
                 - 2. * theme::PAD
-                - heading.chars().count() as f32 * CELL;
+                - heading.chars().count() as f32 * CELL
+                - unasked_room;
             // The host where the header does not name it already: a pane
             // on a host that the user named. A pane of this machine names
             // none, as its heading does not.
@@ -5309,21 +5346,27 @@ impl Workspace {
             let wanted = tags::agent_tags(self.agents.get(&id), self.can_detach(id), host);
             tags::fitting(&wanted, room)
         });
-        let tag_row =
-            (!tags.is_empty() && self.naming.as_ref().is_none_or(|n| n.pane != id)).then(|| {
-                div()
-                    .flex_none()
-                    .ml_auto()
-                    .pl(theme::m(tags::TAG_GAP))
-                    .flex()
-                    .items_center()
-                    .gap(theme::m(tags::TAG_GAP))
-                    .children(
-                        tags.iter()
-                            .enumerate()
-                            .map(|(place, tag)| tags::chip(tag, format!("pane-tag-{id}-{place}"))),
-                    )
-            });
+        let tag_row = ((!tags.is_empty() || unasked.is_some())
+            && self.naming.as_ref().is_none_or(|n| n.pane != id))
+        .then(|| {
+            div()
+                .flex_none()
+                .ml_auto()
+                .pl(theme::m(tags::TAG_GAP))
+                .flex()
+                .items_center()
+                .gap(theme::m(tags::TAG_GAP))
+                .children(
+                    unasked
+                        .as_ref()
+                        .map(|tag| tags::chip(tag, format!("pane-simple-{id}"))),
+                )
+                .children(
+                    tags.iter()
+                        .enumerate()
+                        .map(|(place, tag)| tags::chip(tag, format!("pane-tag-{id}-{place}"))),
+                )
+        });
         div()
             .size_full()
             .flex()
@@ -5855,6 +5898,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_audit))
             .on_action(cx.listener(Self::open_vault))
             .on_action(cx.listener(Self::toggle_isolation))
+            .on_action(cx.listener(Self::toggle_simple_commands))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))

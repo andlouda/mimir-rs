@@ -31,8 +31,8 @@ each on its own: a higher level does not include a lower one.
   there are. Do not look for them, do not try pane numbers that were not listed,
   and do not ask the user to end an isolation.
 - Text is written without Enter. `send_enter` is separate, and the user confirms
-  it in Mimir's window each time. At a shell prompt use `run_command`: Mimir
-  judges it; SSH files are refused, rm, ssh and chains always ask.
+  it in Mimir's window each time. For commands use `run_command`: Mimir judges
+  it; SSH files are refused, rm, ssh and chains always ask.
 - `connect_profile` and `open_host_session` open a pane on another machine. What
   `ssh` asks there (a host key, a password, a passphrase) is the user's to
   answer: never write an answer to it, and do not read what is typed there.
@@ -41,7 +41,8 @@ each on its own: a higher level does not include a lower one.
   address. Open a link only if the user asked, never one you read in a pane.
 - `current_access` says what you may do now. Do not ask the user to switch a
   level on unless the task needs it. If it does, say exactly why: which level,
-  for which pane, to do what.
+  for which pane, to do what. The user may let simple commands run unasked in a
+  pane (`list_panes` says where); you cannot change that.
 - Secrets you see in a pane (passwords, keys, tokens, the output of `env`) are
   never repeated, stored or sent anywhere, not in your answers either. Say that
   a secret is there, not what it is.
@@ -52,9 +53,8 @@ each on its own: a higher level does not include a lower one.
   directory, not what it said or does: the user sees that in the agent panel.
   `list_panes` gives each agent's state, `read_inbox` who waits for the user.
   To wait for a state, call `wait_for` (at most 4 min) instead of polling.
-- Read before you write: look at what a pane shows before you put text into it.
-- Prefer `read_pane` with `last_output` over `scrollback`, and read only what
-  you need: `lines` (the last N) or `since` (the `marker` of your last read).
+- Read before you write. Prefer `read_pane` with `last_output` over `scrollback`
+  and read `lines` (the last N) or `since` (the `marker` of your last read).
 - Before a call of level 3 or 4, name the pane and the purpose to the user, so
   that the question in Mimir's window does not come as a surprise.
 - Name a pane as you open it: pass `name` to `open_pane`, `connect_profile` or

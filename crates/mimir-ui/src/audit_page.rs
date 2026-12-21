@@ -472,7 +472,8 @@ fn none_text(filter: AuditFilter, with_text: bool) -> String {
 
 /// What the column of the tool says for an entry: the name of the tool as
 /// data, or for what the user had Mimir write into a settings file of
-/// Claude Code (the page "Hooks") what that was, in words.
+/// Claude Code (the page "Hooks") or switched about simple AI commands in a
+/// pane what that was, in words.
 pub fn tool_text(entry: &LogRow) -> String {
     if entry.role != mimir_core::audit::USER {
         return as_data(&entry.tool);
@@ -486,6 +487,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hooks_mimir_recommended_off" => "audit.tool_hooks_mimir_recommended_off",
         "hooks_host_recommended_on" => "audit.tool_hooks_host_recommended_on",
         "hooks_host_recommended_off" => "audit.tool_hooks_host_recommended_off",
+        "simple_commands_on" => "audit.tool_simple_commands_on",
+        "simple_commands_off" => "audit.tool_simple_commands_off",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()
@@ -552,6 +555,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 "{} {}",
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_developer_ssh")
+            ),
+            Some("pane_simple") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_pane_simple")
             ),
             Some(rule) => format!(
                 "{} {}",

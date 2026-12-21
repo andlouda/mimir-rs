@@ -392,3 +392,39 @@ fn the_menu_offers_to_detach_only_a_pane_held_in_a_session(cx: &mut TestAppConte
     // The pane closes nothing itself: its owner asks the core.
     assert_eq!(*events.borrow(), [TerminalViewEvent::DetachRequested]);
 }
+
+#[gpui::test]
+fn the_menu_asks_the_owner_to_switch_simple_ai_commands_and_says_which_way(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx, events, geometry) = open(cx);
+    // Every pane asks until its owner says otherwise.
+    assert!(!view.read_with(cx, |view, _| view.simple_commands_unasked()));
+    right_click(cx, geometry.cell_center(5, 10));
+    assert!(cx.debug_bounds("menu-simple-commands").is_some());
+    let words = view.read_with(cx, |view, _| view.simple_commands_words());
+    assert_eq!(words, "AI commands: run simple ones unasked");
+
+    click_entry(cx, "menu-simple-commands");
+    assert!(cx.debug_bounds("context-menu").is_none());
+    // The pane switches nothing itself: its owner asks the core.
+    assert_eq!(
+        *events.borrow(),
+        [TerminalViewEvent::SimpleCommandsRequested]
+    );
+
+    // Told by its owner that they run unasked, the entry offers the way
+    // back.
+    view.update(cx, |view, cx| view.set_simple_commands_unasked(true, cx));
+    let words = view.read_with(cx, |view, _| view.simple_commands_words());
+    assert_eq!(words, "AI commands: ask again");
+    right_click(cx, geometry.cell_center(5, 10));
+    click_entry(cx, "menu-simple-commands");
+    assert_eq!(
+        *events.borrow(),
+        [
+            TerminalViewEvent::SimpleCommandsRequested,
+            TerminalViewEvent::SimpleCommandsRequested
+        ]
+    );
+}

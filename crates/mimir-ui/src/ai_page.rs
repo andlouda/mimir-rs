@@ -222,6 +222,10 @@ pub struct AiState {
     pub own_patterns: Vec<OwnPattern>,
     /// Where the own patterns are kept on disk, if they are kept.
     pub patterns_place: Option<PathBuf>,
+    /// The panes in which simple commands of `run_command` run without a
+    /// question, as the gate says (`Gate::simple_commands_panes`). The
+    /// window marks them; it does not decide it.
+    pub simple_commands_unasked: std::collections::BTreeSet<u64>,
 }
 
 /// A client that is connected.

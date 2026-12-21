@@ -381,6 +381,7 @@ fn pane(number: u64) -> PaneInfo {
         agent: None,
         tmux: false,
         folder: None,
+        simple_commands_unasked: false,
     }
 }
 
@@ -4346,12 +4347,15 @@ async fn current_access_tells_the_levels_and_each_tool_and_nothing_of_a_pane() {
         id,
         levels: told,
         tools,
+        simple_commands_unasked,
     } = answer.clone()
     else {
         panic!("not the access: {answer:?}");
     };
     assert_eq!(id, ID);
     assert_eq!(told, levels);
+    // No pane lets simple commands run unasked: no pane is named.
+    assert!(simple_commands_unasked.is_empty());
     let names: Vec<&str> = tools.iter().map(|each| each.tool.as_str()).collect();
     assert_eq!(names, Tool::NAMES);
     for each in &tools {

@@ -59,7 +59,9 @@
 //! The page has the keyboard when the user opened it. Up and down move the
 //! row cursor, whose frame is in the colour of text; Enter goes to its pane;
 //! Tab takes the keyboard to the two views, where left and right or Enter
-//! switch them, and back; Escape leaves the page.
+//! switch them, and back; Ctrl+Shift+X asks to switch simple AI commands in
+//! the pane of the row (as it does for the active pane elsewhere); Escape
+//! leaves the page.
 
 use gpui::{
     actions, div, prelude::*, rgb, transparent_black, App, Context, Div, EventEmitter, FocusHandle,
@@ -95,6 +97,9 @@ actions!(
         Choose,
         /// Shows the other view, while the views have the keyboard.
         SwitchView,
+        /// Asks to let simple AI commands run unasked in the pane of the
+        /// row with the cursor, or to have them asked again.
+        ToggleSimpleCommands,
     ]
 );
 
@@ -241,6 +246,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", Next, Some(KEY_CONTEXT)),
         KeyBinding::new("up", Previous, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Choose, Some(KEY_CONTEXT)),
+        // The key the window has for the active pane, for the row here.
+        KeyBinding::new("ctrl-shift-x", ToggleSimpleCommands, Some(KEY_CONTEXT)),
         KeyBinding::new("left", SwitchView, Some(SWITCH_CONTEXT)),
         KeyBinding::new("right", SwitchView, Some(SWITCH_CONTEXT)),
         KeyBinding::new("enter", SwitchView, Some(SWITCH_CONTEXT)),
@@ -326,6 +333,9 @@ pub struct PaneFacts {
     pub folder: Option<String>,
     pub minimized: bool,
     pub isolated: bool,
+    /// The user lets simple AI commands run unasked in it, as the core
+    /// said.
+    pub simple_commands_unasked: bool,
     pub ending: Option<Ending>,
     pub agent: Option<AgentFacts>,
 }
@@ -335,6 +345,8 @@ pub struct PaneFacts {
 pub enum PaneMark {
     Minimized,
     Isolated,
+    /// Simple AI commands run unasked in it.
+    SimpleCommandsUnasked,
     Ended,
     Unreachable,
 }
@@ -344,6 +356,7 @@ impl PaneMark {
         match self {
             PaneMark::Minimized => t!("overview.state_minimized").into_owned(),
             PaneMark::Isolated => t!("overview.state_isolated").into_owned(),
+            PaneMark::SimpleCommandsUnasked => t!("overview.state_simple_unasked").into_owned(),
             PaneMark::Ended => t!("overview.state_ended").into_owned(),
             PaneMark::Unreachable => t!("overview.state_unreachable").into_owned(),
         }
@@ -432,6 +445,9 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
         }
         if pane.isolated {
             marks.push(PaneMark::Isolated);
+        }
+        if pane.simple_commands_unasked {
+            marks.push(PaneMark::SimpleCommandsUnasked);
         }
         match pane.ending {
             Some(Ending::Ended) => marks.push(PaneMark::Ended),
@@ -548,6 +564,9 @@ pub enum OverviewPageEvent {
     Chosen(PaneId),
     /// The user switched to this view.
     ViewChosen(OverviewView),
+    /// The user wants simple AI commands in this pane switched the other
+    /// way round (Ctrl+Shift+X on its row). The owner asks the core.
+    SimpleCommandsRequested(PaneId),
 }
 
 pub struct OverviewPage {
@@ -737,6 +756,17 @@ impl OverviewPage {
     fn choose(&mut self, _: &Choose, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.cursor.filter(|pane| self.panes().contains(pane)) {
             cx.emit(OverviewPageEvent::Chosen(pane));
+        }
+    }
+
+    fn toggle_simple_commands(
+        &mut self,
+        _: &ToggleSimpleCommands,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.cursor.filter(|pane| self.panes().contains(pane)) {
+            cx.emit(OverviewPageEvent::SimpleCommandsRequested(pane));
         }
     }
 
@@ -1237,6 +1267,7 @@ impl Render for OverviewPage {
             .on_action(cx.listener(Self::next))
             .on_action(cx.listener(Self::previous))
             .on_action(cx.listener(Self::choose))
+            .on_action(cx.listener(Self::toggle_simple_commands))
             .font_family(MONO_FONT)
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))
@@ -1269,6 +1300,7 @@ mod tests {
             folder: None,
             minimized: false,
             isolated: false,
+            simple_commands_unasked: false,
             ending: None,
             agent: None,
         }
@@ -1283,6 +1315,19 @@ mod tests {
             tool: None,
             from_hooks,
         }
+    }
+
+    #[test]
+    fn a_pane_whose_simple_ai_commands_run_unasked_is_marked_after_its_isolation_and_ends() {
+        let mut pane = shell(2, "bash", None);
+        pane.simple_commands_unasked = true;
+        pane.minimized = true;
+        let rows = overview_rows(&[pane, shell(3, "zsh", None)]);
+        assert_eq!(
+            rows.terminals[0].marks,
+            [PaneMark::Minimized, PaneMark::SimpleCommandsUnasked]
+        );
+        assert!(rows.terminals[1].marks.is_empty());
     }
 
     #[test]

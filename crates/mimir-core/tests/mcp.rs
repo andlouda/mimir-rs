@@ -198,6 +198,9 @@ fn panes() -> Vec<PaneInfo> {
             }),
             tmux: true,
             folder: Some(FOLDER.into()),
+            // The user let simple commands run unasked in it (only the core
+            // says so).
+            simple_commands_unasked: true,
         },
         PaneInfo {
             pane: 4,
@@ -210,6 +213,7 @@ fn panes() -> Vec<PaneInfo> {
             agent: None,
             tmux: false,
             folder: None,
+            simple_commands_unasked: false,
         },
     ]
 }
@@ -308,8 +312,9 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
     })
 }
 
-/// What the obliging Mimir says a client may do: the default levels, and
-/// every tool in its plain form.
+/// What the obliging Mimir says a client may do: the default levels,
+/// every tool in its plain form, and the pane where simple commands run
+/// unasked.
 fn access(id: u64) -> ServerMessage {
     let levels = Levels::default();
     let tools = Tool::NAMES
@@ -324,7 +329,13 @@ fn access(id: u64) -> ServerMessage {
             }
         })
         .collect();
-    ServerMessage::Access { id, levels, tools }
+    ServerMessage::Access {
+        id,
+        levels,
+        tools,
+        // Pane 1 lets simple commands run unasked, as `panes` says.
+        simple_commands_unasked: vec![1],
+    }
 }
 
 /// The id of the folder the obliging Mimir knows.
@@ -3557,6 +3568,7 @@ fn every_answer_is_one_line_whatever_a_pane_shows() {
                     agent: None,
                     tmux: false,
                     folder: None,
+                    simple_commands_unasked: false,
                 }],
                 isolated: 0,
             }),
@@ -4596,4 +4608,32 @@ fn current_access_is_described_and_its_answer_fits_its_schema() {
         text.contains("current_access needs level 1 (read)"),
         "{text}"
     );
+}
+
+#[test]
+fn where_simple_commands_run_unasked_is_told_and_no_tool_takes_it() {
+    let tools = listed_tools();
+    // list_panes and current_access say it, with a description.
+    let pane = &tools["list_panes"]["outputSchema"]["properties"]["panes"]["items"];
+    let field = &pane["properties"]["simple_commands_unasked"];
+    assert_eq!(field["type"], "boolean");
+    let words = field["description"].as_str().expect("a description");
+    assert!(words.contains("only the user"), "{words}");
+    let access = &tools["current_access"]["outputSchema"]["properties"]["simple_commands_unasked"];
+    assert_eq!(access["type"], "array");
+    let words = access["description"].as_str().expect("a description");
+    assert!(words.contains("never an isolated one"), "{words}");
+
+    let served = run(&[tool_call(1, "current_access", json!({}))]);
+    let structured = &result_of(served.only())["structuredContent"];
+    assert_eq!(structured["simple_commands_unasked"], json!([1]));
+    fits(&tools["current_access"]["outputSchema"], structured)
+        .unwrap_or_else(|why| panic!("{why}"));
+
+    // No tool takes anything that would set it.
+    for (name, tool) in &tools {
+        assert!(!name.contains("simple"), "{name}");
+        let input = tool["inputSchema"].to_string();
+        assert!(!input.contains("simple"), "{name}: {input}");
+    }
 }

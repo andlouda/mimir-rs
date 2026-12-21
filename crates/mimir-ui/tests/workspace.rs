@@ -6515,6 +6515,7 @@ fn the_gate_is_told_every_pane_and_what_a_client_may_know_of_it(cx: &mut TestApp
             agent: None,
             tmux: false,
             folder: None,
+            simple_commands_unasked: false,
         }
     );
     assert!(panes[1].active, "pane 2 got the keyboard when 3 went");
@@ -14337,4 +14338,287 @@ fn a_session_whose_pane_was_isolated_stays_hidden_from_clients_after_the_pane_go
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.isolated_panes());
     assert!(isolated.contains(&PaneId(4)), "{isolated:?}");
+}
+
+// Simple AI commands without a question, set per pane by the user
+// (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
+
+/// The bounds of something painted under this name, if it was.
+fn painted_at(setup: &mut Setup, name: &str) -> Option<Bounds<Pixels>> {
+    // `debug_bounds` wants a name that lives as long as the program.
+    let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    setup.cx.debug_bounds(name)
+}
+
+/// The owner tells the workspace what the gate says now: simple commands
+/// run unasked in these panes, with this developer mode.
+fn gate_says(setup: &mut Setup, unasked: &[u64], developer: mimir_core::access::DeveloperMode) {
+    let state = mimir_ui::ai_page::AiState {
+        simple_commands_unasked: unasked.iter().copied().collect(),
+        developer,
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(state, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+}
+
+fn simple_commands_asked(
+    pane: u64,
+    on: bool,
+    site: mimir_core::access::PaneSite,
+) -> WorkspaceEvent {
+    WorkspaceEvent::SimpleCommands {
+        pane: PaneId(pane),
+        on,
+        site,
+    }
+}
+
+#[gpui::test]
+fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pane(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::{DeveloperMode, PaneSite};
+    use mimir_ui::workspace::ToggleSimpleCommands;
+    let mut setup = open_two(cx);
+    let events = told(&mut setup);
+
+    setup.cx.dispatch_action(ToggleSimpleCommands);
+
+    // The window only asks; the core decides. No mark before it has.
+    assert_eq!(
+        *events.borrow(),
+        [simple_commands_asked(2, true, PaneSite::Local)]
+    );
+    assert!(painted_at(&mut setup, "pane-simple-2").is_none());
+
+    // The core says it is on: header, sidebar and the line at the bottom
+    // say so, for pane 2 only.
+    gate_says(&mut setup, &[2], DeveloperMode::default());
+    assert!(painted_at(&mut setup, "pane-simple-2").is_some());
+    assert!(painted_at(&mut setup, "sidebar-simple-2").is_some());
+    assert!(painted_at(&mut setup, "pane-simple-1").is_none());
+    assert!(painted_at(&mut setup, "sidebar-simple-1").is_none());
+    let unasked = setup.workspace.read_with(setup.cx, |workspace, _| {
+        (
+            workspace.simple_commands_unasked(PaneId(1)),
+            workspace.simple_commands_unasked(PaneId(2)),
+        )
+    });
+    assert_eq!(unasked, (false, true));
+    let said = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .expect("the window says it");
+    assert!(said.contains('2'), "{said}");
+
+    // The same key asks to switch it off again.
+    setup.cx.dispatch_action(ToggleSimpleCommands);
+    assert_eq!(
+        events.borrow().last(),
+        Some(&simple_commands_asked(2, false, PaneSite::Local))
+    );
+    gate_says(&mut setup, &[], DeveloperMode::default());
+    assert!(painted_at(&mut setup, "pane-simple-2").is_none());
+    assert!(painted_at(&mut setup, "sidebar-simple-2").is_none());
+    // None of this is anything for a program.
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on(cx: &mut TestAppContext) {
+    use mimir_core::access::{DeveloperMode, PaneSite};
+    use mimir_ui::workspace::ToggleSimpleCommands;
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    let events = told(&mut setup);
+
+    // Without the developer mode and its switch SSH the window does not
+    // even ask, and says why.
+    for developer in [
+        DeveloperMode::default(),
+        DeveloperMode {
+            on: true,
+            ssh: false,
+            off_at_start: false,
+        },
+    ] {
+        gate_says(&mut setup, &[], developer);
+        setup.cx.dispatch_action(ToggleSimpleCommands);
+        assert_eq!(*events.borrow(), [], "{developer:?}");
+        let said = setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| {
+                workspace.notice().map(str::to_owned)
+            })
+            .expect("the window says why");
+        assert!(said.contains("SSH"), "{said}");
+    }
+
+    let with_ssh = DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    };
+    gate_says(&mut setup, &[], with_ssh);
+    setup.cx.dispatch_action(ToggleSimpleCommands);
+    assert_eq!(
+        *events.borrow(),
+        [simple_commands_asked(3, true, PaneSite::Ssh)]
+    );
+    gate_says(&mut setup, &[3], with_ssh);
+    assert!(painted_at(&mut setup, "pane-simple-3").is_some());
+
+    // The core drops it when the mode goes off; the mark goes with it and
+    // the window says so.
+    gate_says(&mut setup, &[], DeveloperMode::default());
+    assert!(painted_at(&mut setup, "pane-simple-3").is_none());
+    let said = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+        .expect("the window says it");
+    assert!(said.contains('3'), "{said}");
+}
+
+#[gpui::test]
+fn an_isolated_pane_is_not_switched(cx: &mut TestAppContext) {
+    use mimir_ui::workspace::ToggleSimpleCommands;
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    let events = told(&mut setup);
+
+    setup.cx.dispatch_action(ToggleSimpleCommands);
+
+    assert_eq!(*events.borrow(), []);
+    assert!(setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.notice().is_some()));
+}
+
+#[gpui::test]
+fn the_context_menu_of_a_pane_switches_simple_ai_commands(cx: &mut TestAppContext) {
+    use mimir_core::access::{DeveloperMode, PaneSite};
+    let mut setup = open_two(cx);
+    let events = told(&mut setup);
+    let at = setup.grid(1).center();
+    setup
+        .cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    setup
+        .cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    let entry = painted_at(&mut setup, "menu-simple-commands").expect("the entry");
+    setup.cx.simulate_click(entry.center(), Modifiers::none());
+
+    assert_eq!(
+        *events.borrow(),
+        [simple_commands_asked(1, true, PaneSite::Local)]
+    );
+    // The pane's view knows what the core said, for the words of its menu.
+    gate_says(&mut setup, &[1], DeveloperMode::default());
+    let told_view = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .pane_view(PaneId(1))
+            .expect("the pane")
+            .read(cx)
+            .simple_commands_unasked()
+    });
+    assert!(told_view);
+}
+
+#[gpui::test]
+fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::{DeveloperMode, PaneSite};
+    use mimir_ui::overview_page::PaneMark;
+    let mut setup = open_two(cx);
+    gate_says(&mut setup, &[2], DeveloperMode::default());
+    let events = told(&mut setup);
+    choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
+    assert!(overview_has_keyboard(&mut setup));
+
+    let marks = |setup: &mut Setup, pane: u64| {
+        overview_page(setup)
+            .expect("shown")
+            .read_with(setup.cx, |page, _| {
+                page.rows()
+                    .terminals
+                    .iter()
+                    .find(|row| row.pane == PaneId(pane))
+                    .map(|row| row.marks.clone())
+            })
+    };
+    assert_eq!(marks(&mut setup, 1), Some(vec![]));
+    assert_eq!(
+        marks(&mut setup, 2),
+        Some(vec![PaneMark::SimpleCommandsUnasked])
+    );
+
+    // The cursor stands on the first row: the key asks for pane 1.
+    setup.cx.simulate_keystrokes("ctrl-shift-x");
+    assert_eq!(
+        *events.borrow(),
+        [simple_commands_asked(1, true, PaneSite::Local)]
+    );
+    // The page stays, with the keyboard.
+    assert!(overview_has_keyboard(&mut setup));
+    // On the row of pane 2 it asks to switch it off.
+    setup.cx.simulate_keystrokes("down ctrl-shift-x");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&simple_commands_asked(2, false, PaneSite::Local))
+    );
+}
+
+#[gpui::test]
+fn the_mark_stands_in_the_header_and_the_sidebar_at_text_size_14_and_20(cx: &mut TestAppContext) {
+    use mimir_core::access::DeveloperMode;
+    use mimir_ui::theme::TextSize;
+    let mut setup = open_two(cx);
+    // A long title, so that the header has to give way somewhere.
+    setup.event(Event::Title {
+        pane: PaneId(2),
+        title: Some("a very long title ".repeat(4).trim().to_owned()),
+    });
+    gate_says(&mut setup, &[2], DeveloperMode::default());
+    for pixels in [14, 20] {
+        let size = TextSize::from_pixels(pixels).expect("a step");
+        setup
+            .workspace
+            .update_in(setup.cx, |workspace, window, cx| {
+                workspace.set_text_size(size, window, cx)
+            });
+        setup.cx.run_until_parked();
+
+        let header = setup.header_bounds(2);
+        let mark = painted_at(&mut setup, "pane-simple-2")
+            .unwrap_or_else(|| panic!("no mark in the header at {pixels}"));
+        let slack = px(0.5);
+        assert!(
+            mark.left() >= header.left() - slack
+                && mark.right() <= header.right() + slack
+                && mark.top() >= header.top() - slack
+                && mark.bottom() <= header.bottom() + slack,
+            "at {pixels}: {mark:?} not in {header:?}"
+        );
+        // It stands before the buttons, which are not covered.
+        let close = button(&mut setup, 2, HeaderButton::Close).expect("the close button");
+        assert!(mark.right() <= close.left() + slack, "at {pixels}");
+
+        let sidebar = painted_at(&mut setup, "sidebar").expect("the sidebar");
+        let row = painted_at(&mut setup, "sidebar-simple-2")
+            .unwrap_or_else(|| panic!("no mark in the sidebar at {pixels}"));
+        assert!(
+            row.left() >= sidebar.left() - slack && row.right() <= sidebar.right() + slack,
+            "at {pixels}: {row:?} not in {sidebar:?}"
+        );
+    }
 }

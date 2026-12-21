@@ -962,6 +962,8 @@ impl Workspace {
                     agent: told.get(&pane.0).filter(|_| open).cloned(),
                     tmux: open && self.can_detach(pane),
                     folder: self.told_folder(pane).filter(|_| open),
+                    // The core says it, from its own switch.
+                    simple_commands_unasked: false,
                 }
             })
             .collect()

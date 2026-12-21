@@ -74,6 +74,7 @@ fn pane(number: u64) -> PaneInfo {
         agent: None,
         tmux: false,
         folder: None,
+        simple_commands_unasked: false,
     }
 }
 

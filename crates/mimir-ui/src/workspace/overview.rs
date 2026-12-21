@@ -61,6 +61,7 @@ impl Workspace {
                         .map(|folder| folder.name.clone()),
                     minimized: self.is_minimized(pane),
                     isolated: self.isolated.contains(&pane),
+                    simple_commands_unasked: self.simple_commands_unasked(pane),
                     ending: self.ended.get(&pane).map(|exit| match exit {
                         Exit::Lost => Ending::Unreachable,
                         _ => Ending::Ended,
@@ -185,6 +186,10 @@ impl Workspace {
             OverviewPageEvent::Chosen(pane) => self.go_to_pane(*pane, window, cx),
             // The page keeps its view itself.
             OverviewPageEvent::ViewChosen(_) => cx.notify(),
+            // The page stays; its row says what the core decides.
+            OverviewPageEvent::SimpleCommandsRequested(pane) => {
+                self.toggle_simple_commands_of(*pane, cx)
+            }
         }
     }
 

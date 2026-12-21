@@ -493,9 +493,10 @@ pub enum Tool {
     },
     /// Returns which levels are switched on now and, for each tool, the
     /// level it needs, whether a call of it is allowed now and whether
-    /// Mimir may put a call of it to the user first. It names no pane, and
-    /// it does not tell which permissions or rules the user gave: no tool
-    /// reads those. The answer is `ServerMessage::Access`.
+    /// Mimir may put a call of it to the user first. It names no pane but
+    /// those where the user lets simple commands run unasked, and it does
+    /// not tell which permissions or rules the user gave: no tool reads
+    /// those. The answer is `ServerMessage::Access`.
     CurrentAccess {},
 }
 
@@ -890,6 +891,13 @@ pub struct PaneInfo {
     /// once. Missing for a pane in no folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Simple commands of `Tool::RunCommand` run in this pane without a
+    /// question: the user switched it so in Mimir's window, and only the
+    /// user can (`docs/SPEC.md`, "Einfache Befehle ohne Frage, je Pane").
+    /// The core sets it from its own switch, whatever the window said.
+    /// Left out when it is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simple_commands_unasked: bool,
 }
 
 /// The agent of a pane and what it does, as `Tool::ListPanes` tells it:
@@ -1361,6 +1369,11 @@ pub enum ServerMessage {
         id: u64,
         levels: Levels,
         tools: Vec<ToolAccess>,
+        /// The panes in which simple commands of `Tool::RunCommand` run
+        /// without a question, as the user switched them; never an
+        /// isolated one. Left out where there is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        simple_commands_unasked: Vec<u64>,
     },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.

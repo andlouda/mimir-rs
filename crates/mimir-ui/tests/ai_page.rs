@@ -788,6 +788,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         developer: mimir_core::access::DeveloperMode::default(),
         own_patterns: Vec::new(),
         patterns_place: None,
+        simple_commands_unasked: Default::default(),
     };
     assert_eq!(state, busy());
 }

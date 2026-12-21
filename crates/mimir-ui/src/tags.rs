@@ -24,7 +24,8 @@ use mimir_proto::{AgentKind, AgentState, PaneAgent, WaitsFor};
 use rust_i18n::t;
 
 use crate::theme::{
-    m, INDENT, LINE, ON_LAMP, PAD_SMALL, RADIUS, TEXT_FAINT, TEXT_SIZE, TEXT_SMALL, WAITING,
+    m, INDENT, LINE, ON_LAMP, PAD_SMALL, RADIUS, TEXT_FAINT, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL,
+    WAITING,
 };
 
 /// How a tag looks.
@@ -34,6 +35,11 @@ pub enum TagLook {
     Quiet,
     /// A lit amber tile: the agent waits for the user.
     Waits,
+    /// The user lets simple AI commands run unasked in the pane
+    /// (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane"): a hairline
+    /// and words a step stronger than the quiet tags, no fill. It never
+    /// gives way where the others do.
+    Unasked,
 }
 
 /// One tag.
@@ -151,6 +157,10 @@ pub fn chip(tag: &Tag, selector: String) -> Div {
         .child(tag.text.clone());
     match tag.look {
         TagLook::Quiet => chip.border_color(rgb(LINE)).text_color(rgb(TEXT_FAINT)),
+        // Quiet, but not to be overlooked: what an AI may do here unasked.
+        TagLook::Unasked => chip
+            .border_color(rgb(TEXT_FAINT))
+            .text_color(rgb(TEXT_MUTED)),
         // The lamp: the one tag with a fill.
         TagLook::Waits => chip
             .border_color(rgb(WAITING))

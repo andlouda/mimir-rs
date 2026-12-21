@@ -355,6 +355,7 @@ pub fn ai_state(
         developer: access.gate.developer(),
         own_patterns: access.gate.own_patterns(),
         patterns_place: access.gate.patterns_place(),
+        simple_commands_unasked: access.gate.simple_commands_panes(),
     }
 }
 

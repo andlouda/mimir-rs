@@ -22,13 +22,15 @@
 //! `set_text_size` call chose, one of `TEXT_SIZES`. `named` is `true` when
 //! the call gives the pane it opens a name, and stands only beside one of
 //! [`NAMING_TOOLS`]; the name itself is never written. `allowed_by` is
-//! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH) or
-//! the id of the rule that let a call of level 4 through without a
-//! question. Entries with the role `user` and the client
-//! `window` say what the user switched about the developer mode, or which
+//! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH),
+//! `"pane_simple"` (the pane lets simple commands run unasked) or the id of
+//! the rule that let a call of level 4 through without a question. Entries
+//! with the role `user` and the client `window` say what the user switched
+//! about the developer mode or about simple commands in a pane, or which
 //! settings file of Claude Code the user had Mimir write hooks into; their
-//! tool is one of `USER_ACTIONS` or `HOOK_ACTIONS`, or `HOST_HOOK_ACTIONS`
-//! with the profile of the SSH host whose file it was. Entries with the role
+//! tool is one of `USER_ACTIONS`, `PANE_ACTIONS` (with the pane) or
+//! `HOOK_ACTIONS`, or `HOST_HOOK_ACTIONS` with the profile of the SSH host
+//! whose file it was. Entries with the role
 //! `hook` and the client `claude-code` say that a hook of Claude Code told
 //! Mimir about an agent (`crate::hook_server`, `crate::remote_hooks`): their
 //! tool is one of `HOOK_EVENTS`, they name at most the pane the event was
@@ -100,6 +102,11 @@ pub const USER_ACTIONS: [&str; 6] = [
     "developer_off_at_start_on",
     "developer_off_at_start_off",
 ];
+/// The words of the entries the gate writes when the user lets simple
+/// commands run unasked in a pane, or has them asked again
+/// (`crate::access::Gate::set_simple_commands`). They belong to the role
+/// [`USER`] alone, and the entry names the pane.
+pub const PANE_ACTIONS: [&str; 2] = ["simple_commands_on", "simple_commands_off"];
 /// The role of an entry the core writes for a message of a hook of a coding
 /// agent, the only client such an entry may name, and the only words it may
 /// have as its tool: one for every event Mimir takes, and one for a message
@@ -202,8 +209,10 @@ pub struct AuditEntry {
     /// the entry is not written. Nothing else has a place here.
     pub address: Option<String>,
     /// What let a call of level 4 through without a question: `"pane"` (the
-    /// user allowed the tool for that pane) or the id of the rule, in the
-    /// form of an id. Anything else and the entry is not written.
+    /// user allowed the tool for that pane), `"developer_ssh"`,
+    /// `"pane_simple"` (the pane lets simple commands run unasked) or the id
+    /// of the rule, in the form of an id. Anything else and the entry is
+    /// not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
     /// `connect_profile` or `open_host_session` with a name that is left
@@ -668,6 +677,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let role_is_known = (ROLES.contains(&role) || by_user || by_hook) && is_word(role);
     let tool_is_known = if by_user {
         USER_ACTIONS.contains(&tool)
+            || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
     } else if by_hook {
@@ -879,9 +889,10 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
 }
 
 /// What `allowed_by` may be: the word for a permission for a pane, the word
-/// for the developer mode with its switch SSH, or the id of a rule.
+/// for the developer mode with its switch SSH, the word for a pane that
+/// lets simple commands run unasked, or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
-    by == "pane" || by == "developer_ssh" || is_profile_id(by)
+    by == "pane" || by == "developer_ssh" || by == "pane_simple" || is_profile_id(by)
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

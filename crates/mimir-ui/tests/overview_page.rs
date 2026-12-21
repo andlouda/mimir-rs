@@ -667,3 +667,56 @@ fn the_name_of_the_page_stands_whole_beside_the_sidebar_in_a_narrow_window(
         assert!(head.top() >= band.bottom() - px(1.));
     }
 }
+
+#[gpui::test]
+fn ctrl_shift_x_asks_to_switch_simple_ai_commands_for_the_row_with_the_cursor(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, OverviewView::Terminals, rows());
+    give_keyboard(&page, cx);
+
+    cx.simulate_keystrokes("down ctrl-shift-x");
+    assert_eq!(
+        *events.borrow(),
+        [OverviewPageEvent::SimpleCommandsRequested(PaneId(2))]
+    );
+    // The page stays, with the keyboard and its cursor.
+    assert!(has_keyboard(&page, cx));
+    assert_eq!(page.read_with(cx, |page, _| page.cursor()), Some(PaneId(2)));
+
+    // In the view of the agents the same key works on its rows.
+    page.update(cx, |page, cx| page.set_view(OverviewView::Agents, cx));
+    cx.run_until_parked();
+    give_keyboard(&page, cx);
+    let first = page.read_with(cx, |page, _| page.cursor()).expect("a row");
+    cx.simulate_keystrokes("ctrl-shift-x");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&OverviewPageEvent::SimpleCommandsRequested(first))
+    );
+}
+
+#[gpui::test]
+fn a_pane_whose_simple_commands_run_unasked_says_so_in_its_state(cx: &mut TestAppContext) {
+    assert_eq!(
+        overview_page::marks_text(&[PaneMark::SimpleCommandsUnasked]),
+        "AI unasked"
+    );
+    assert_eq!(
+        overview_page::marks_text(&[PaneMark::Minimized, PaneMark::SimpleCommandsUnasked]),
+        "minimised, AI unasked"
+    );
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("overview.state_simple_unasked", locale);
+        assert!(
+            text != "overview.state_simple_unasked" && !text.is_empty(),
+            "{locale}"
+        );
+    }
+    let rows = OverviewRows {
+        terminals: vec![terminal(1, "bash", vec![PaneMark::SimpleCommandsUnasked])],
+        agents: Vec::new(),
+    };
+    let (_page, cx, _events) = open(cx, OverviewView::Terminals, rows);
+    assert!(bounds(cx, "overview-state-1").is_some());
+}
