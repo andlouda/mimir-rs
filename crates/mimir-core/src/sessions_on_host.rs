@@ -13,8 +13,10 @@
 //! Nothing of this goes to a client of the control interface: the tool
 //! `list_host_sessions` hands on names, from another request.
 
+use std::collections::HashSet;
+
 use mimir_agents::{foreground, parse_ps, program_name};
-use mimir_proto::SessionOnHost;
+use mimir_proto::{pane_session_number, SessionOnHost};
 
 use crate::host::{Host, SessionDetail, SessionDetails};
 use crate::host_sessions;
@@ -85,6 +87,30 @@ fn age(now: Option<u64>, created: Option<u64>) -> Option<u64> {
 /// that cannot say more is listed by the names of its sessions; one that
 /// cannot be reached has none.
 pub(crate) async fn describe(host: &dyn Host, profile: &str) -> Vec<SessionOnHost> {
+    describe_those(host, &|name: &str| host_sessions::belongs(profile, name)).await
+}
+
+/// The sessions on Mimir's own tmux server of this machine that are of
+/// Mimir's making and that no pane shows (`shown` names those a pane
+/// shows), described as those of a host are: the same strict reading, the
+/// same program, the same age, by the clock of this machine. For the
+/// sidebar alone ([`mimir_proto::Request::DescribeSessionsWithoutPane`]).
+pub(crate) async fn describe_here(
+    host: &dyn Host,
+    shown: &HashSet<String>,
+) -> Vec<SessionOnHost> {
+    describe_those(host, &|name: &str| {
+        pane_session_number(name).is_some() && !shown.contains(name)
+    })
+    .await
+}
+
+/// The sessions on the host that `takes` takes, sorted by their names,
+/// with what runs in each and since when, as far as the host can say.
+async fn describe_those(
+    host: &dyn Host,
+    takes: &(dyn Fn(&str) -> bool + Sync),
+) -> Vec<SessionOnHost> {
     let details = match host.session_details().await {
         Ok(details) => details,
         Err(_) => {
@@ -92,7 +118,7 @@ pub(crate) async fn describe(host: &dyn Host, profile: &str) -> Vec<SessionOnHos
                 .sessions()
                 .await
                 .into_iter()
-                .filter(|name| host_sessions::belongs(profile, name))
+                .filter(|name| takes(name))
                 .collect();
             names.sort();
             names.dedup();
@@ -109,7 +135,7 @@ pub(crate) async fn describe(host: &dyn Host, profile: &str) -> Vec<SessionOnHos
     let ours: Vec<SessionDetail> = details
         .sessions
         .into_iter()
-        .filter(|detail| host_sessions::belongs(profile, &detail.name))
+        .filter(|detail| takes(&detail.name))
         .collect();
     // The processes only where there is a first process to look under.
     let processes = if ours.iter().any(|detail| detail.first.is_some()) {
@@ -382,6 +408,85 @@ mod tests {
                 session: MINE.to_owned(),
                 program: None,
                 age_seconds: Some(6_000),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_of_this_machine_without_a_pane_is_described_as_one_on_a_host() {
+        let host = Told {
+            details: Ok(SessionDetails {
+                now: Some(10_000),
+                sessions: vec![
+                    detail("pane-3", Some(9_000), Some(50)),
+                    detail("pane-1", Some(1_000), Some(40)),
+                    // A pane shows it.
+                    detail("pane-2", Some(1_000), Some(40)),
+                    // Not of Mimir's making, whatever runs there.
+                    detail("pane-04", Some(1_000), Some(40)),
+                    detail("work", Some(1_000), Some(40)),
+                    detail(MINE, Some(1_000), Some(40)),
+                    // Made in the future of this machine.
+                    detail("pane-5", Some(20_000), Some(60)),
+                ],
+            }),
+            names: Vec::new(),
+            processes: Some(
+                "40 1 -bash\n41 40 /usr/bin/node /home/u/.local/bin/claude\n\
+                 50 1 sh\n51 50 we;ird\n60 1 zsh\n"
+                    .to_owned(),
+            ),
+        };
+        let shown = HashSet::from(["pane-2".to_owned()]);
+
+        let described = describe_here(&host, &shown).await;
+
+        assert_eq!(
+            described,
+            [
+                SessionOnHost {
+                    session: "pane-1".to_owned(),
+                    program: Some("node".to_owned()),
+                    age_seconds: Some(9_000),
+                },
+                // A name that is not plain is no program.
+                SessionOnHost {
+                    session: "pane-3".to_owned(),
+                    program: None,
+                    age_seconds: Some(1_000),
+                },
+                // An age that cannot be is none.
+                SessionOnHost {
+                    session: "pane-5".to_owned(),
+                    program: Some("zsh".to_owned()),
+                    age_seconds: None,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn this_machine_without_details_lists_its_sessions_by_name_and_only_its_own() {
+        let host = Told {
+            details: Err(()),
+            names: vec![
+                "pane-2".to_owned(),
+                "work".to_owned(),
+                "pane-1".to_owned(),
+                "pane-007".to_owned(),
+            ],
+            processes: None,
+        };
+        let shown = HashSet::from(["pane-2".to_owned()]);
+
+        let described = describe_here(&host, &shown).await;
+
+        assert_eq!(
+            described,
+            [SessionOnHost {
+                session: "pane-1".to_owned(),
+                program: None,
+                age_seconds: None,
             }]
         );
     }

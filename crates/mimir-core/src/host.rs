@@ -328,6 +328,13 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say where a process works")) })
     }
 
+    /// Whether `path` is a directory on the host that a program could start
+    /// in right now. `None` if the host cannot tell; then the path is used
+    /// as it is.
+    fn is_directory<'a>(&'a self, _path: &'a str) -> Answer<'a, Option<bool>> {
+        Box::pin(async { None })
+    }
+
     /// The Git remote `origin` of a directory on the host, as
     /// `git -C <directory> remote get-url origin` prints it, without the
     /// line break. `None` if the host has no Git, the directory is no
@@ -891,6 +898,48 @@ impl Host for LocalHost {
             Ok(link
                 .ok()
                 .and_then(|directory| directory_text(directory.as_os_str().as_bytes())))
+        })
+    }
+
+    /// Asked of the system: a directory that cannot be looked at is none a
+    /// program could start in either.
+    fn is_directory<'a>(&'a self, path: &'a str) -> Answer<'a, Option<bool>> {
+        Box::pin(async move {
+            let found = tokio::fs::metadata(path).await;
+            Some(found.is_ok_and(|found| found.is_dir()))
+        })
+    }
+
+    /// Asked of Mimir's own tmux server with a fixed command, and read as
+    /// strictly as the answer of a host (`parse_session_details`), with
+    /// the clock of this machine in front. Without a server there is no
+    /// session; without tmux nothing can be said.
+    fn session_details(&self) -> Answer<'_, Result<SessionDetails, HostError>> {
+        Box::pin(async move {
+            let mut tmux = self.tmux(&[
+                "list-panes",
+                "-a",
+                "-F",
+                "#{session_name}|#{session_created}|#{pane_pid}",
+            ]);
+            let output = match timeout(TMUX_PATIENCE, tmux.output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(_)) => return Err(HostError::NotSupported("say more about its sessions")),
+                Err(_) => return Err(HostError::Spawn("tmux did not answer in time".to_owned())),
+            };
+            // tmux says no when its server is not there: no session.
+            if !output.status.success() {
+                return Ok(SessionDetails::default());
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| HostError::Invalid("the clock of this machine is before 1970".into()))?
+                .as_secs();
+            let mut answer = format!("{now}\n").into_bytes();
+            answer.extend_from_slice(&output.stdout);
+            crate::sessions_on_host::parse_session_details(&answer).ok_or_else(|| {
+                HostError::Invalid("tmux told of its sessions in no form Mimir reads".to_owned())
+            })
         })
     }
 

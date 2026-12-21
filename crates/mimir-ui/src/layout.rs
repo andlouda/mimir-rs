@@ -24,6 +24,7 @@
 //! takeover failed, so that nothing is lost until the next start tries
 //! again.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -77,6 +78,12 @@ pub struct Layout {
     pub isolated: Vec<String>,
     pub sidebar_width: f32,
     pub sidebar_shown: bool,
+    /// Where the shell of each session of this machine works, as far as
+    /// it is known: session name to path. Kept in the list of open
+    /// sessions (`crate::session_list`), never in the `layout.json` of
+    /// before, which has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub directories: BTreeMap<String, String>,
 }
 
 /// Why the arrangement in a layout file was not used.

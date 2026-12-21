@@ -34,6 +34,7 @@ fn layout() -> Layout {
         isolated: vec!["pane-2".to_owned()],
         sidebar_width: 150.,
         sidebar_shown: false,
+        directories: Default::default(),
     }
 }
 

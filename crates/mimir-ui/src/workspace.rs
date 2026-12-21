@@ -6,7 +6,7 @@
 //! keyboard between them, the pointer drags their borders and the panes
 //! themselves, and the core hears of none of it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -75,6 +75,7 @@ mod host_hooks;
 mod hosts_without_pane;
 mod overview;
 mod record;
+mod restarted;
 mod shown;
 mod simple_commands;
 mod ssh_keys;
@@ -306,6 +307,65 @@ pub enum FirstPanes {
     /// that asked by itself would wait for its answer behind the first
     /// frame, and that takes seconds with software rendering.
     Sessions(Vec<String>),
+    /// As `Sessions`, and besides those the sessions of this machine that
+    /// the last run kept and that are gone (the machine was started anew):
+    /// each gets a new pane in a new session of the same name, in its old
+    /// place, said to be new (docs/SPEC.md, "Lokale Panes nach einem
+    /// Neustart des Rechners").
+    Restarted {
+        sessions: Vec<String>,
+        anew: Vec<Anew>,
+    },
+}
+
+/// A session of this machine that the last run kept and that is gone, to
+/// be opened anew.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anew {
+    /// Its name, one of Mimir's making.
+    pub session: String,
+    /// Where its shell worked, as far as the last run knew.
+    pub directory: Option<String>,
+}
+
+/// The panes of this machine in the layout of the last run whose sessions
+/// do not run (`running` is what Mimir's tmux server has): each with the
+/// directory its shell worked in, as far as it is known, in the order of
+/// their numbers. Only names of Mimir's making on this machine: a session
+/// on a host has another, and a session whose pane had gone before the
+/// last run ended is no pane to bring back.
+pub fn gone_after_restart(layout: &Layout, running: &[String]) -> Vec<Anew> {
+    let mut named: Vec<String> = Vec::new();
+    if let Some(tree) = &layout.tree {
+        let _ = tree.filter_map(&mut |name: &String| {
+            named.push(name.clone());
+            Some(())
+        });
+    }
+    named.extend(layout.minimized.iter().cloned());
+    let mut gone: Vec<(u64, String)> = named
+        .into_iter()
+        .filter(|name| !running.contains(name))
+        .filter_map(|name| Some((session_number(&name)?, name)))
+        .collect();
+    gone.sort();
+    gone.dedup();
+    gone.into_iter()
+        .map(|(_, session)| Anew {
+            directory: layout.directories.get(&session).cloned(),
+            session,
+        })
+        .collect()
+}
+
+/// What the window knows of a pane that was opened anew after a restart
+/// of the machine, for the line it shows until the pane is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reopened {
+    /// The directory the shell was to start in.
+    pub(crate) directory: Option<String>,
+    /// Whether that directory was gone and the shell started at home.
+    pub(crate) at_home: bool,
 }
 
 /// What the workspace tells its window.
@@ -731,6 +791,17 @@ pub struct Workspace {
     /// The panes that came back to a session that was gone: their program
     /// is a new one. Said until the pane is used.
     restarted: HashSet<PaneId>,
+    /// The panes of this machine opened anew after a restart of the
+    /// machine, with where they were to start: for the line in the pane,
+    /// shown while the pane is in `restarted`.
+    reopened: HashMap<PaneId, Reopened>,
+    /// Where the shell of each session of this machine works, as the core
+    /// said last (session name to path): kept in the list of open
+    /// sessions for a restart of the machine.
+    directories: BTreeMap<String, String>,
+    /// Where the window heard last what runs in the sessions of this
+    /// machine without a pane and since when.
+    local_details: Option<hosts_without_pane::Described>,
     /// The panes whose host said that it keeps no session, before the
     /// window knew what their profile asks for.
     not_kept: HashSet<PaneId>,
@@ -863,7 +934,7 @@ impl Workspace {
     ) -> Self {
         let persistence = match &first {
             FirstPanes::Plain => Persistence::None,
-            FirstPanes::Sessions(_) => Persistence::Tmux,
+            FirstPanes::Sessions(_) | FirstPanes::Restarted { .. } => Persistence::Tmux,
         };
         let sidebar = cx.new(Sidebar::new);
         let sidebar_events = cx.subscribe_in(&sidebar, window, Self::handle_sidebar_event);
@@ -953,6 +1024,9 @@ impl Workspace {
             no_session: HashSet::new(),
             taken_up: HashSet::new(),
             restarted: HashSet::new(),
+            reopened: HashMap::new(),
+            directories: BTreeMap::new(),
+            local_details: None,
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
@@ -997,7 +1071,12 @@ impl Workspace {
         };
         match first {
             FirstPanes::Plain => workspace.open_pane(None, window, cx),
-            FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, window, cx),
+            FirstPanes::Sessions(sessions) => {
+                workspace.reopen_sessions(&sessions, Vec::new(), window, cx)
+            }
+            FirstPanes::Restarted { sessions, anew } => {
+                workspace.reopen_sessions(&sessions, anew, window, cx)
+            }
         }
         // After the first panes were asked for: their sessions are on their
         // way to a pane and are not listed as without one.
@@ -1009,11 +1088,13 @@ impl Workspace {
         workspace
     }
 
-    /// Shows the sessions that are left from the last run, oldest first, or
-    /// opens a first pane if there are none of Mimir's making.
+    /// Shows the sessions that are left from the last run, oldest first,
+    /// and opens anew those of the last run that are gone; opens a first
+    /// pane if there are none of Mimir's making either way.
     fn reopen_sessions(
         &mut self,
         sessions: &[String],
+        anew: Vec<Anew>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1022,13 +1103,33 @@ impl Workspace {
             .filter_map(|name| session_number(name))
             .collect();
         numbers.sort_unstable();
-        match numbers.last() {
+        numbers.dedup();
+        // Only names of Mimir's making that do not run, each once, oldest
+        // first.
+        let mut anew: Vec<(u64, Anew)> = anew
+            .into_iter()
+            .filter_map(|gone| Some((session_number(&gone.session)?, gone)))
+            .filter(|(number, _)| numbers.binary_search(number).is_err())
+            .collect();
+        anew.sort_by_key(|(number, _)| *number);
+        anew.dedup_by_key(|(number, _)| *number);
+        let last = numbers
+            .last()
+            .copied()
+            .into_iter()
+            .chain(anew.last().map(|(number, _)| *number))
+            .max();
+        match last {
             Some(last) => {
                 // A name is never used twice, so that a session that is
-                // still ending cannot be mistaken for a new one.
+                // still ending cannot be mistaken for a new one; a gone
+                // one comes back under its own name, which no other has.
                 self.next_session = last.saturating_add(1);
                 for number in numbers {
                     self.request_pane(None, Some(session_name(number)), None, window, cx);
+                }
+                for (_, gone) in anew {
+                    self.request_anew(gone, window, cx);
                 }
             }
             None => self.open_pane(None, window, cx),
@@ -2441,22 +2542,7 @@ impl Workspace {
                 match response {
                     Response::PaneOpened { pane } => {
                         if let Some(name) = name {
-                            // A pane that was isolated in the last run, or
-                            // whose session's pane was isolated when it
-                            // went, is isolated from the moment it is
-                            // known, before anybody can ask for it.
-                            let isolated_here = this.isolated_without_pane.remove(&name);
-                            let was_isolated = isolated_here
-                                || this
-                                    .saved
-                                    .as_ref()
-                                    .is_some_and(|saved| saved.isolated.contains(&name));
-                            this.sessions.insert(pane, name);
-                            if was_isolated {
-                                this.set_isolated(pane, true, cx);
-                            }
-                            this.session_known(pane, cx);
-                            this.tell_detachable(pane, cx);
+                            this.in_session_here(pane, name, cx);
                         }
                         this.place(pane, placement, cx);
                         if let Some(opened) = opened {
@@ -2484,6 +2570,88 @@ impl Workspace {
                                 message: "The pane could not be opened.".to_owned(),
                             }));
                         }
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                this.arrange_as_saved(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Notes that a pane of this machine shows a session. A pane that was
+    /// isolated in the last run, or whose session's pane was isolated when
+    /// it went, is isolated from the moment it is known, before anybody
+    /// can ask for it.
+    fn in_session_here(&mut self, pane: PaneId, name: String, cx: &mut Context<Self>) {
+        let isolated_here = self.isolated_without_pane.remove(&name);
+        let was_isolated = isolated_here
+            || self
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.isolated.contains(&name));
+        self.sessions.insert(pane, name);
+        if was_isolated {
+            self.set_isolated(pane, true, cx);
+        }
+        self.session_known(pane, cx);
+        self.tell_detachable(pane, cx);
+    }
+
+    /// Asks the core for a new pane in a new session for a session of this
+    /// machine that the last run kept and that is gone, in the directory
+    /// its shell worked in (docs/SPEC.md, "Lokale Panes nach einem Neustart
+    /// des Rechners"). The pane takes the place of the session in the
+    /// layout of the last run by the name, and says that it is new until
+    /// it is used.
+    fn request_anew(&mut self, gone: Anew, window: &mut Window, cx: &mut Context<Self>) {
+        let name = gone.session.clone();
+        self.opening.insert(name.clone());
+        let response = self.client.send(Request::ReopenPane {
+            session: gone.session,
+            directory: gone.directory.clone(),
+            columns: FIRST_COLUMNS,
+            rows: FIRST_ROWS,
+        });
+        self.awaited += 1;
+        let directory = gone.directory;
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.awaited = this.awaited.saturating_sub(1);
+                this.opening.remove(&name);
+                match response {
+                    Response::PaneReopened {
+                        pane,
+                        anew,
+                        at_home,
+                    } => {
+                        // A pane of this machine is no server's.
+                        this.pane_answered(pane, false, cx);
+                        this.in_session_here(pane, name, cx);
+                        // A session that was there after all is shown as
+                        // it is, like any other.
+                        if anew {
+                            this.restarted.insert(pane);
+                            this.reopened.insert(pane, Reopened { directory, at_home });
+                        }
+                        this.update_sidebar(cx);
+                        cx.notify();
+                    }
+                    Response::Error {
+                        code: ErrorCode::Spawn,
+                        message,
+                    } if this.persistence == Persistence::Tmux => {
+                        // No tmux: as at any start without it.
+                        this.persistence = Persistence::None;
+                        this.notice =
+                            Some(t!("notice.tmux_missing", reason = message).into_owned());
+                        this.request_pane(None, None, None, window, cx);
+                        cx.notify();
+                    }
+                    Response::Error { message, .. } => {
+                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                         cx.notify();
                     }
                     _ => {}
@@ -2693,6 +2861,7 @@ impl Workspace {
         self.no_session.remove(&id);
         self.taken_up.remove(&id);
         self.restarted.remove(&id);
+        self.reopened.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
         self.uploads.remove(&id);
@@ -4129,6 +4298,18 @@ impl Workspace {
             },
             sidebar_width: self.sidebar.read(cx).width(),
             sidebar_shown: self.sidebar_shown,
+            // Where the shells of the sessions of this machine that panes
+            // show work, as far as the core told it.
+            directories: self
+                .directories
+                .iter()
+                .filter(|(session, _)| {
+                    self.sessions.iter().any(|(pane, shown)| {
+                        shown == *session && !self.pane_profiles.contains_key(pane)
+                    })
+                })
+                .map(|(session, directory)| (session.clone(), directory.clone()))
+                .collect(),
         }
     }
 
@@ -4137,6 +4318,9 @@ impl Workspace {
     /// has its pane.
     pub fn restore_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.sidebar_shown = layout.sidebar_shown;
+        // Until the core says where the shells work, they work where they
+        // did.
+        self.directories = layout.directories.clone();
         let width = layout.sidebar_width.max(theme::SIDEBAR_MIN_WIDTH);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_width(width, cx));
@@ -4658,15 +4842,24 @@ impl Workspace {
     /// session of this machine may have lost or got its pane, never in a
     /// rhythm. An answer that is none lists nothing.
     fn look_at_this_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let response = self.client.send(Request::ListSessionsWithoutPane {});
+        // Described for the sidebar: what runs in each session and since
+        // when. Clients are told names only, from `ListSessionsWithoutPane`.
+        let response = self.client.send(Request::DescribeSessionsWithoutPane {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
-                let sessions = match response {
-                    Response::Sessions { sessions } => sessions,
+                let described = match response {
+                    Response::SessionsOnHostDescribed { sessions, .. } => sessions,
                     _ => Vec::new(),
                 };
+                let sessions = described.iter().map(|one| one.session.clone()).collect();
+                let seen = cx.background_executor().now();
+                this.local_details = Some(hosts_without_pane::Described {
+                    sessions: described,
+                    seen,
+                });
                 this.local_sessions_heard(sessions, cx);
+                this.watch_hosts_without_pane(cx);
             });
         })
         .detach();
@@ -5315,6 +5508,7 @@ impl Workspace {
                 }));
                 // Whoever types into a pane has seen what it says about
                 // itself.
+                self.reopened.remove(&pane);
                 if self.restarted.remove(&pane) {
                     self.update_sidebar(cx);
                     cx.notify();
@@ -6229,6 +6423,10 @@ impl Workspace {
             // Why the connection was not made, in Mimir's words: a line in
             // the pane above what ssh said, never over it.
             .children(self.unreached_line(id))
+            // That the pane is new after a restart of the machine, where it
+            // starts and that nothing of before was kept: a line in the
+            // pane until it is used, never over it.
+            .children(self.restarted_line(id))
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
     }

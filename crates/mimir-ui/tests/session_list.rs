@@ -51,6 +51,7 @@ fn kept_before() -> Kept {
             isolated: vec![ON_HOST.to_owned()],
             sidebar_width: 150.,
             sidebar_shown: false,
+            directories: Default::default(),
         }),
         window: WindowPlace {
             width: Some(1280.),
@@ -139,6 +140,7 @@ fn the_layout_file_of_before_is_taken_over_into_entries_and_geometry_with_every_
             profile: Some(PROFILE.to_owned()),
             session: ON_HOST.to_owned(),
             isolated: true,
+            directory: None,
         }
     );
     for name in [LOCAL, MINIMISED] {
@@ -148,6 +150,7 @@ fn the_layout_file_of_before_is_taken_over_into_entries_and_geometry_with_every_
                 profile: None,
                 session: name.to_owned(),
                 isolated: false,
+                directory: None,
             }
         );
     }
@@ -337,6 +340,7 @@ fn an_entry_of_another_device_is_neither_used_nor_touched() {
                 profile: None,
                 session: "mimir-9".to_owned(),
                 isolated: true,
+                directory: None,
             },
         )
         .unwrap();
@@ -392,4 +396,143 @@ fn an_earlier_taken_over_file_is_not_overwritten() {
         session_list::taken_over_files(&places.old),
         vec![taken_over(&places.old), PathBuf::from(second)]
     );
+}
+
+// Where the shell of a session of this machine works, for a restart of the
+// machine (docs/SPEC.md, "Lokale Panes nach einem Neustart des Rechners").
+
+/// What a run keeps whose shells work in these directories, by session.
+fn kept_with_directories(directories: &[(&str, &str)]) -> Kept {
+    let mut kept = kept_before();
+    if let Some(layout) = &mut kept.layout {
+        layout.directories = directories
+            .iter()
+            .map(|(session, directory)| (session.to_string(), directory.to_string()))
+            .collect();
+    }
+    kept
+}
+
+#[test]
+fn the_directory_of_a_session_of_this_machine_is_in_its_entry_and_comes_back() {
+    let places = places();
+    let store = store(&places);
+    // The window never knows a directory for a session on a host; if it
+    // did, it would not be kept.
+    let kept = kept_with_directories(&[(LOCAL, "/home/dev/work"), (ON_HOST, "/srv/elsewhere")]);
+
+    save(&kept, &places.geometry, &store, &hosts()).expect("written");
+
+    let entries = live(&store);
+    let directory = |name: &str| entries[name].value.clone().expect("a value").directory;
+    assert_eq!(directory(LOCAL).as_deref(), Some("/home/dev/work"));
+    assert_eq!(directory(MINIMISED), None);
+    assert_eq!(directory(ON_HOST), None);
+    let (after, refused) = load(&places.geometry, Some(&store));
+    assert_eq!(refused, None);
+    let layout = after.layout.expect("an arrangement");
+    assert_eq!(
+        layout.directories,
+        std::collections::BTreeMap::from([(LOCAL.to_owned(), "/home/dev/work".to_owned())])
+    );
+}
+
+#[test]
+fn a_directory_the_window_does_not_know_now_stays_as_its_entry_has_it() {
+    let places = places();
+    let store = store(&places);
+    save(
+        &kept_with_directories(&[(LOCAL, "/home/dev/work")]),
+        &places.geometry,
+        &store,
+        &hosts(),
+    )
+    .expect("written");
+
+    // The next run has not heard from the core yet.
+    save(
+        &kept_with_directories(&[]),
+        &places.geometry,
+        &store,
+        &hosts(),
+    )
+    .expect("written");
+
+    let entries = live(&store);
+    assert_eq!(
+        entries[LOCAL].value.clone().expect("a value").directory.as_deref(),
+        Some("/home/dev/work")
+    );
+    // A directory that changes is written.
+    save(
+        &kept_with_directories(&[(LOCAL, "/home/dev/other")]),
+        &places.geometry,
+        &store,
+        &hosts(),
+    )
+    .expect("written");
+    let entries = live(&store);
+    assert_eq!(
+        entries[LOCAL].value.clone().expect("a value").directory.as_deref(),
+        Some("/home/dev/other")
+    );
+    // A directory that is no absolute path is never kept.
+    save(
+        &kept_with_directories(&[(LOCAL, "not/absolute")]),
+        &places.geometry,
+        &store,
+        &hosts(),
+    )
+    .expect("written");
+    let entries = live(&store);
+    assert_eq!(
+        entries[LOCAL].value.clone().expect("a value").directory.as_deref(),
+        Some("/home/dev/other")
+    );
+}
+
+#[test]
+fn an_entry_whose_directory_cannot_be_one_is_not_used() {
+    let places = places();
+    let store = store(&places);
+    for (session, profile, directory) in [
+        ("mimir-5", None, "not/absolute"),
+        ("mimir-6", None, "/home/dev/a\nline"),
+        // A session on a host has no directory here.
+        (ON_HOST, Some(PROFILE.to_owned()), "/srv/x"),
+    ] {
+        let id = Store::new_id().unwrap();
+        store
+            .put(
+                KIND,
+                &id,
+                &OpenSession {
+                    profile,
+                    session: session.to_owned(),
+                    isolated: true,
+                    directory: Some(directory.to_owned()),
+                },
+            )
+            .unwrap();
+    }
+
+    // Isolated entries would be isolated even without a geometry: these
+    // are no entries of Mimir's.
+    let (kept, refused) = load(&places.geometry, Some(&store));
+
+    assert_eq!(refused, None);
+    assert_eq!(kept.layout, None);
+}
+
+#[test]
+fn the_file_of_before_is_written_without_directories() {
+    let places = places();
+    let at = session_list::KeepAt::OldFile(places.old.clone());
+
+    at.save(&kept_with_directories(&[(LOCAL, "/home/dev/work")]))
+        .expect("written");
+
+    let written = std::fs::read_to_string(&places.old).unwrap();
+    assert!(!written.contains("/home/dev/work"), "{written}");
+    assert_eq!(Kept::load(&places.old), (kept_before(), None));
 }

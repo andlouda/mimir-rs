@@ -4,7 +4,10 @@
 //!
 //! Every session the window keeps (on this machine and on hosts) is one
 //! entry of kind [`KIND`] in Mimir's store: the profile of its host, the
-//! name of its session and whether its pane is isolated. The geometry (the
+//! name of its session, whether its pane is isolated and, for a session of
+//! this machine, the directory its shell works in (for a restart of the
+//! machine, docs/SPEC.md, "Lokale Panes nach einem Neustart des
+//! Rechners"). The geometry (the
 //! tree of splits, the minimised panes, the sidebar, the window and the
 //! agent panel) may differ per device, so it is no entry: it is the file
 //! `geometry.json` in the state directory, and its tree names the panes by
@@ -24,7 +27,7 @@
 //! yet. No entry holds a secret, a title or anything a pane showed.
 
 use std::collections::hash_map::Entry as MapEntry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -64,17 +67,41 @@ pub struct OpenSession {
     pub session: String,
     /// Whether its pane is isolated, or was when it went.
     pub isolated: bool,
+    /// Where the shell of a session on this machine works, as far as it
+    /// is known: the path, never anything in it. A session on a host has
+    /// none, and an entry written before 22 December 2026 has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+}
+
+/// The most bytes of a directory that is kept, as the core tells one.
+pub const MAX_DIRECTORY_BYTES: usize = 4096;
+
+/// Whether a directory can be one the core told: an absolute path of at
+/// most [`MAX_DIRECTORY_BYTES`] without control characters. What is read
+/// from the disk is data; any other is not used.
+pub fn is_sound_directory(directory: &str) -> bool {
+    directory.starts_with('/')
+        && directory.len() <= MAX_DIRECTORY_BYTES
+        && !directory.chars().any(char::is_control)
 }
 
 impl OpenSession {
     /// Whether the entry can be one of Mimir's: the same rules as the key
-    /// of a pane's name.
+    /// of a pane's name, and a directory only on this machine and only one
+    /// the core could have told.
     fn is_sound(&self) -> bool {
-        SessionKey {
-            profile: self.profile.clone(),
-            session: self.session.clone(),
-        }
-        .is_sound()
+        let directory = match (&self.profile, &self.directory) {
+            (_, None) => true,
+            (None, Some(directory)) => is_sound_directory(directory),
+            (Some(_), Some(_)) => false,
+        };
+        directory
+            && SessionKey {
+                profile: self.profile.clone(),
+                session: self.session.clone(),
+            }
+            .is_sound()
     }
 }
 
@@ -209,11 +236,23 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
         .collect();
     isolated.sort();
     isolated.dedup();
-    let name = |id: &String| {
-        by_id
-            .get(id.as_str())
-            .map(|session| session.session.clone())
-    };
+    // Where the shells of the sessions of this machine worked: of two
+    // entries for one session the one changed last counts, as when they
+    // are written.
+    let mut by_age: Vec<&(String, u64, OpenSession)> = sessions.iter().collect();
+    by_age.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+    let mut directories = BTreeMap::new();
+    for (_, _, session) in by_age {
+        match (&session.profile, &session.directory) {
+            (None, Some(directory)) => {
+                directories.insert(session.session.clone(), directory.clone());
+            }
+            _ => {
+                directories.remove(&session.session);
+            }
+        }
+    }
+    let name = |id: &String| by_id.get(id.as_str()).map(|session| session.session.clone());
     kept.layout = match arrangement {
         Some(arrangement) => Some(Layout {
             version: layout::VERSION,
@@ -225,6 +264,7 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
             isolated,
             sidebar_width: arrangement.sidebar_width,
             sidebar_shown: arrangement.sidebar_shown,
+            directories,
         }),
         // An isolated session stays isolated without the geometry: what a
         // client may not see does not hang on the file of one device.
@@ -235,6 +275,7 @@ pub fn load(geometry: &Path, store: Option<&Store>) -> (Kept, Option<LayoutError
             isolated,
             sidebar_width: theme::SIDEBAR_WIDTH,
             sidebar_shown: true,
+            directories,
         }),
         None => None,
     };
@@ -301,10 +342,23 @@ pub fn save(
                 .get(name)
                 .cloned()
                 .or_else(|| before.as_ref().and_then(|(_, old)| old.profile.clone()));
+            // Only a session of this machine has a directory: the one the
+            // window knows now, else the one its entry has, as with the
+            // profile. A directory that is no sound one is not kept.
+            let directory = match &profile {
+                Some(_) => None,
+                None => layout
+                    .directories
+                    .get(name)
+                    .cloned()
+                    .or_else(|| before.as_ref().and_then(|(_, old)| old.directory.clone()))
+                    .filter(|directory| is_sound_directory(directory)),
+            };
             let value = OpenSession {
                 profile,
                 session: name.clone(),
                 isolated: layout.isolated.contains(name),
+                directory,
             };
             // A name no session key can have is not kept; its pane is not
             // in the geometry either.
@@ -423,7 +477,14 @@ impl KeepAt {
                 store,
                 hosts,
             } => save(kept, geometry, store, &hosts()),
-            Self::OldFile(path) => kept.save(path),
+            // The file of before is written as before: without directories.
+            Self::OldFile(path) => {
+                let mut as_before = kept.clone();
+                if let Some(layout) = &mut as_before.layout {
+                    layout.directories.clear();
+                }
+                as_before.save(path)
+            }
         }
     }
 }

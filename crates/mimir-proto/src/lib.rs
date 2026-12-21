@@ -91,6 +91,9 @@ impl Request {
             | Request::RecordStatus {}
             | Request::SetLocalRecordLevel { .. } => None,
             Request::OpenPane { .. }
+            | Request::ReopenPane { .. }
+            | Request::SessionDirectories {}
+            | Request::DescribeSessionsWithoutPane {}
             | Request::Agents {}
             | Request::PaneBranches {}
             | Request::PaneForegrounds {}
@@ -687,6 +690,21 @@ pub struct SessionOnHost {
     pub age_seconds: Option<u64>,
 }
 
+/// Where the shell of a pane in a session on this machine works
+/// ([`Request::SessionDirectories`]): a path as the system tells it, held
+/// by the core to an absolute path in UTF-8 without control characters of
+/// at most 4096 bytes. It is a place, never what is in it; no tool of the
+/// control interface is told it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDirectory {
+    /// The pane that shows the session.
+    pub pane: PaneId,
+    /// The name of the session on Mimir's tmux server of this machine.
+    pub session: String,
+    pub directory: String,
+}
+
 /// What a host can do. Asked, not assumed: the interface hides what a host
 /// cannot do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1233,6 +1251,29 @@ pub enum Request {
         columns: u16,
         rows: u16,
     },
+    /// Opens a pane for a session on Mimir's own tmux server of this
+    /// machine that the last run kept and that is gone (the machine was
+    /// started anew): a new session of the same name with the user's
+    /// shell, in `directory` if that is still a directory, else at home.
+    /// Only a name of Mimir's making ([`pane_session_number`]) that no pane
+    /// shows; any other is refused, and nothing is opened. If the session
+    /// is there after all, the pane shows it as `OpenPane` would. The
+    /// answer is `Response::PaneReopened`. For the window as it starts: no
+    /// tool of the control interface leads here.
+    ReopenPane {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+        columns: u16,
+        rows: u16,
+    },
+    /// Where the shell of each pane in a session on this machine works:
+    /// the working directory of the first process of its session, as the
+    /// system says it. For the list of open sessions, which remembers it
+    /// for a restart of the machine; the answer is
+    /// `Response::SessionDirectories`. No tool of the control interface
+    /// leads here.
+    SessionDirectories {},
     /// Ends the program of the pane and forgets the pane.
     ClosePane { pane: PaneId },
     /// Lets the pane go while its session runs on: the pane is closed, its
@@ -1325,6 +1366,12 @@ pub enum Request {
     /// made, and sessions of other tmux servers are never in the answer,
     /// which is `Response::Sessions`.
     ListSessionsWithoutPane {},
+    /// The same sessions, each with what runs in it and since when, for
+    /// the sidebar of the window; the answer is
+    /// `Response::SessionsOnHostDescribed` (always `connected`), read as
+    /// strictly as the answer of a host. No tool of the control interface
+    /// leads here.
+    DescribeSessionsWithoutPane {},
     /// Ends a session on Mimir's own tmux server of this machine, and the
     /// program in it. Only a session of Mimir's making that no pane shows:
     /// any other is refused, and nothing is ended.
@@ -1619,6 +1666,21 @@ pub enum ErrorCode {
 pub enum Response {
     PaneOpened {
         pane: PaneId,
+    },
+    /// The answer to `Request::ReopenPane`: the pane, whether its program
+    /// is a new one (the session was gone and was made anew), and whether
+    /// it starts at home because the directory it was to start in is not
+    /// there any more.
+    PaneReopened {
+        pane: PaneId,
+        anew: bool,
+        at_home: bool,
+    },
+    /// The answer to `Request::SessionDirectories`: the sessions on this
+    /// machine whose shell's directory the system told, in the order of
+    /// their names. A session it did not tell is not in the list.
+    SessionDirectories {
+        directories: Vec<SessionDirectory>,
     },
     Done,
     /// Nothing was sent: the text has line breaks and the program cannot

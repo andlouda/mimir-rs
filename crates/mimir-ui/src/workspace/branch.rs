@@ -115,6 +115,24 @@ impl Workspace {
             {
                 break;
             }
+            // Where the shells of the sessions of this machine work, in
+            // the same while, for the list of open sessions: only while
+            // sessions are kept, and only if a pane shows one.
+            let Ok(asked) = this.update(cx, |this, _| {
+                this.asks_for_directories()
+                    .then(|| this.client.send(Request::SessionDirectories {}))
+            }) else {
+                break;
+            };
+            if let Some(response) = asked {
+                let response = response.await;
+                if this
+                    .update(cx, |this, cx| this.directories_answered(response, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
             // The next question waits for the answer and then a while.
             cx.background_executor().timer(BRANCHES_EVERY).await;
         }));

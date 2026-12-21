@@ -150,6 +150,12 @@ struct FakeCore {
     here: RefCell<Vec<String>>,
     /// How often the core was asked for them.
     here_questions: Cell<usize>,
+    /// Where the core says the shells of the sessions of this machine work.
+    directories: RefCell<Vec<mimir_proto::SessionDirectory>>,
+    /// Whether a session to be opened anew is there after all.
+    reopen_found: Cell<bool>,
+    /// Whether the directory of a session to be opened anew is gone.
+    reopen_at_home: Cell<bool>,
     /// Where in Git the core says the panes work.
     branches: RefCell<Vec<PaneBranch>>,
     /// How often the core was asked where in Git the panes work.
@@ -230,6 +236,10 @@ impl FakeCore {
                         // without a pane, for the same reason (counted in
                         // `here_questions`).
                         | Request::ListSessionsWithoutPane {}
+                        | Request::DescribeSessionsWithoutPane {}
+                        // Nor where the shells of the sessions of this
+                        // machine work, asked in the round of the branches.
+                        | Request::SessionDirectories {}
                         | Request::Vault {}
                         | Request::VaultWays {}
                         // Asked with them: whether a keyring is there.
@@ -535,6 +545,45 @@ impl CoreClient for FakeCore {
                 self.here_questions.set(self.here_questions.get() + 1);
                 Response::Sessions {
                     sessions: self.here.borrow().clone(),
+                }
+            }
+            Request::DescribeSessionsWithoutPane {} => {
+                self.here_questions.set(self.here_questions.get() + 1);
+                let about = self.about.borrow();
+                let sessions = self
+                    .here
+                    .borrow()
+                    .iter()
+                    .map(|name| {
+                        about
+                            .iter()
+                            .find(|known| known.session == *name)
+                            .cloned()
+                            .unwrap_or(SessionOnHost {
+                                session: name.clone(),
+                                program: None,
+                                age_seconds: None,
+                            })
+                    })
+                    .collect();
+                Response::SessionsOnHostDescribed {
+                    connected: true,
+                    sessions,
+                }
+            }
+            Request::SessionDirectories {} => Response::SessionDirectories {
+                directories: self.directories.borrow().clone(),
+            },
+            Request::ReopenPane { .. } if self.tmux_missing.get() => Response::Error {
+                code: ErrorCode::Spawn,
+                message: "tmux is not installed: tmux was not found".into(),
+            },
+            Request::ReopenPane { .. } => {
+                self.panes_opened.set(self.panes_opened.get() + 1);
+                Response::PaneReopened {
+                    pane: PaneId(self.panes_opened.get()),
+                    anew: !self.reopen_found.get(),
+                    at_home: self.reopen_at_home.get(),
                 }
             }
             Request::EndSession { .. } => match self.ending_fails.borrow().clone() {
@@ -3193,6 +3242,7 @@ fn saved_layout() -> mimir_ui::layout::Layout {
         isolated: Vec::new(),
         sidebar_width: 140.,
         sidebar_shown: false,
+        directories: Default::default(),
     }
 }
 
@@ -5735,6 +5785,7 @@ fn layout_with_host() -> mimir_ui::layout::Layout {
         isolated: Vec::new(),
         sidebar_width: 186.,
         sidebar_shown: true,
+        directories: Default::default(),
     }
 }
 
@@ -6706,6 +6757,7 @@ fn a_restored_pane_is_isolated_before_anybody_can_ask_for_it(cx: &mut TestAppCon
         isolated: vec!["pane-2".to_owned()],
         sidebar_width: 186.,
         sidebar_shown: true,
+        directories: Default::default(),
     };
     let mut setup = open_with_layout(cx, &["pane-1", "pane-2"], layout);
 
@@ -16670,6 +16722,106 @@ fn the_pane_menu_writes_the_command_of_a_key_into_the_pane_without_enter(cx: &mu
             text: command,
             confirmed: false,
         }]
+// Panes of this machine after a restart of the machine (docs/SPEC.md,
+// "Lokale Panes nach einem Neustart des Rechners").
+
+/// What the last run left: pane-1 at the left of pane-2; the shell of
+/// pane-1 worked in /home/dev/work.
+fn layout_before_the_restart() -> mimir_ui::layout::Layout {
+    let pane = |name: &str| Node::Pane(name.to_owned());
+    mimir_ui::layout::Layout {
+        version: mimir_ui::layout::VERSION,
+        tree: Some(Node::Split {
+            axis: Axis::Row,
+            children: vec![pane("pane-1"), pane("pane-2")],
+            shares: vec![0.5, 0.5],
+        }),
+        minimized: Vec::new(),
+        isolated: Vec::new(),
+        sidebar_width: 186.,
+        sidebar_shown: true,
+        directories: [("pane-1".to_owned(), "/home/dev/work".to_owned())].into(),
+    }
+}
+
+/// A workspace started as the program starts it after a restart of the
+/// machine: on the sessions that run, with the layout of the last run, and
+/// the gone sessions of that layout to be opened anew. `prepare` sets up
+/// the core first.
+fn open_after_restart<'a>(
+    cx: &'a mut TestAppContext,
+    running: &[&str],
+    layout: mimir_ui::layout::Layout,
+    prepare: impl FnOnce(&FakeCore),
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    prepare(&core);
+    let client: Rc<dyn CoreClient> = core.clone();
+    let running: Vec<String> = running.iter().map(|name| name.to_string()).collect();
+    let anew = workspace::gone_after_restart(&layout, &running);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(
+            client,
+            FirstPanes::Restarted {
+                sessions: running,
+                anew,
+            },
+            window,
+            cx,
+        );
+        workspace.restore_layout(layout, cx);
+        workspace
+    });
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+fn restarted_words_of(setup: &mut Setup, pane: u64) -> Option<Vec<String>> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.restarted_words(PaneId(pane)))
+}
+
+#[test]
+fn the_gone_panes_of_a_layout_are_those_of_this_machine_that_do_not_run() {
+    let mut layout = layout_before_the_restart();
+    layout.tree = Some(Node::Split {
+        axis: Axis::Row,
+        children: vec![
+            Node::Pane("pane-3".to_owned()),
+            Node::Pane("mimir-0123abcd-5f0c2a9e7b3d".to_owned()),
+            Node::Pane("pane-1".to_owned()),
+            Node::Pane("pane-2".to_owned()),
+        ],
+        shares: vec![0.25, 0.25, 0.25, 0.25],
+    });
+    layout.minimized = vec!["pane-7".to_owned()];
+    // A session whose pane went while it was isolated is no pane.
+    layout.isolated = vec!["pane-9".to_owned()];
+
+    let gone = workspace::gone_after_restart(&layout, &["pane-2".to_owned()]);
+
+    assert_eq!(
+        gone,
+        [
+            workspace::Anew {
+                session: "pane-1".to_owned(),
+                directory: Some("/home/dev/work".to_owned()),
+            },
+            workspace::Anew {
+                session: "pane-3".to_owned(),
+                directory: None,
+            },
+            workspace::Anew {
+                session: "pane-7".to_owned(),
+                directory: None,
+            },
+        ]
     );
 }
 
@@ -16918,4 +17070,244 @@ fn server_never_gives_way_in_the_row_of_the_sidebar_the_label_is_cut_at_text_siz
             );
         }
     }
+fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be_new(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_after_restart(cx, &["pane-2"], layout_before_the_restart(), |_| {});
+
+    // The session that runs is shown as always; the gone one is asked for
+    // anew, in the directory of before.
+    let asked = setup.core.take();
+    assert_eq!(
+        sessions_asked_for(&asked),
+        [Some("pane-2".to_owned())],
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&Request::ReopenPane {
+            session: "pane-1".to_owned(),
+            directory: Some("/home/dev/work".to_owned()),
+            columns: 80,
+            rows: 24,
+        }),
+        "{asked:?}"
+    );
+    setup.announce(1);
+    setup.announce(2);
+
+    // Pane 2 shows pane-1 again and stands at the left, where it stood.
+    assert_eq!(setup.shape(), "[2 1]");
+    assert_eq!(
+        sessions_shape(&layout_of(&mut setup).tree),
+        "[pane-1 pane-2]"
+    );
+    // It says that it is new, in its header, in the sidebar and in a line
+    // that names where it starts; the other pane says nothing of the kind.
+    let heading = heading_of(&mut setup, 2).expect("a heading");
+    assert!(heading.contains("started anew"), "{heading}");
+    assert!(label_of(&mut setup, 2).contains("started anew"));
+    assert!(!heading_of(&mut setup, 1)
+        .expect("a heading")
+        .contains("started anew"));
+    let words = restarted_words_of(&mut setup, 2).expect("the line is there");
+    assert!(words.iter().any(|line| line == "/home/dev/work"), "{words:?}");
+    assert!(
+        words.iter().any(|line| line.contains("no history")),
+        "{words:?}"
+    );
+    assert_eq!(restarted_words_of(&mut setup, 1), None);
+    // The directory stays remembered for it.
+    assert_eq!(
+        layout_of(&mut setup)
+            .directories
+            .get("pane-1")
+            .map(String::as_str),
+        Some("/home/dev/work")
+    );
+    // Nothing went wrong.
+    assert_eq!(notice_of(&mut setup), None);
+
+    // Used, it says nothing more about it. It stands at the left: the
+    // keyboard goes there.
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("l");
+    assert!(setup.core.take().contains(&input(2, b"l")));
+    assert_eq!(restarted_words_of(&mut setup, 2), None);
+    assert!(!heading_of(&mut setup, 2)
+        .expect("a heading")
+        .contains("started anew"));
+}
+
+#[gpui::test]
+fn a_directory_that_is_gone_is_said_and_the_pane_starts_at_home(cx: &mut TestAppContext) {
+    let mut setup = open_after_restart(cx, &["pane-2"], layout_before_the_restart(), |core| {
+        core.reopen_at_home.set(true)
+    });
+    setup.announce(1);
+    setup.announce(2);
+
+    let words = restarted_words_of(&mut setup, 2).expect("the line is there");
+    assert!(
+        words.iter().any(|line| line.contains("home directory")),
+        "{words:?}"
+    );
+    // The directory that is gone is named, so that the user knows which.
+    assert!(words.iter().any(|line| line == "/home/dev/work"), "{words:?}");
+    assert!(!words
+        .iter()
+        .any(|line| line.contains("starts in the directory of before")));
+}
+
+#[gpui::test]
+fn a_pane_that_was_isolated_comes_back_anew_isolated_before_anybody_can_ask(
+    cx: &mut TestAppContext,
+) {
+    let layout = mimir_ui::layout::Layout {
+        isolated: vec!["pane-2".to_owned()],
+        ..layout_before_the_restart()
+    };
+
+    // Nothing runs any more.
+    let mut setup = open_after_restart(cx, &[], layout, |_| {});
+
+    // Both are asked for anew, and no pane in a session of its own besides.
+    let asked = setup.core.take();
+    assert_eq!(sessions_asked_for(&asked), Vec::<Option<String>>::new());
+    let anew: Vec<&str> = asked
+        .iter()
+        .filter_map(|request| match request {
+            Request::ReopenPane { session, .. } => Some(session.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(anew, ["pane-1", "pane-2"]);
+    // Known from the answer of the core, before the pane is even shown.
+    assert_eq!(isolated(&mut setup), [2]);
+    setup.announce(1);
+    setup.announce(2);
+    assert_eq!(isolated(&mut setup), [2]);
+    assert_eq!(setup.shape(), "[1 2]");
+    // A new pane after them gets a name no session had.
+    setup.split_right(3);
+    assert!(sessions_asked_for(&setup.core.take()).contains(&Some("pane-3".to_owned())));
+}
+
+#[gpui::test]
+fn a_session_that_was_there_after_all_is_not_said_to_be_new(cx: &mut TestAppContext) {
+    let mut setup = open_after_restart(cx, &["pane-2"], layout_before_the_restart(), |core| {
+        core.reopen_found.set(true)
+    });
+    setup.announce(1);
+    setup.announce(2);
+
+    assert_eq!(restarted_words_of(&mut setup, 2), None);
+    assert!(!heading_of(&mut setup, 2)
+        .expect("a heading")
+        .contains("started anew"));
+    assert_eq!(setup.shape(), "[2 1]");
+}
+
+#[gpui::test]
+fn where_the_shell_of_a_session_of_this_machine_works_is_kept_and_told_to_no_client(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    *setup.core.directories.borrow_mut() = vec![
+        mimir_proto::SessionDirectory {
+            pane: PaneId(1),
+            session: "pane-1".to_owned(),
+            directory: "/srv/work".to_owned(),
+        },
+        // Not the session pane 1 shows.
+        mimir_proto::SessionDirectory {
+            pane: PaneId(1),
+            session: "pane-9".to_owned(),
+            directory: "/srv/other".to_owned(),
+        },
+    ];
+
+    wait(&mut setup, std::time::Duration::from_secs(11));
+
+    let known = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.session_directory("pane-1").map(str::to_owned)
+    });
+    assert_eq!(known.as_deref(), Some("/srv/work"));
+    assert_eq!(
+        layout_of(&mut setup).directories,
+        std::collections::BTreeMap::from([("pane-1".to_owned(), "/srv/work".to_owned())])
+    );
+    // A directory that is no absolute path is not taken; the one known
+    // stays.
+    *setup.core.directories.borrow_mut() = vec![mimir_proto::SessionDirectory {
+        pane: PaneId(1),
+        session: "pane-1".to_owned(),
+        directory: "relative".to_owned(),
+    }];
+    wait(&mut setup, std::time::Duration::from_secs(11));
+    assert_eq!(
+        layout_of(&mut setup)
+            .directories
+            .get("pane-1")
+            .map(String::as_str),
+        Some("/srv/work")
+    );
+    // No client is told where it works.
+    let listed = carry(&mut setup, Tool::ListPanes {});
+    assert!(!format!("{listed:?}").contains("/srv/work"), "{listed:?}");
+}
+
+#[gpui::test]
+fn a_session_of_this_machine_without_a_pane_says_what_runs_in_it_and_since_when(
+    cx: &mut TestAppContext,
+) {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    *core.here.borrow_mut() = vec!["pane-1".to_owned(), "pane-2".to_owned()];
+    *core.about.borrow_mut() = vec![SessionOnHost {
+        session: "pane-2".to_owned(),
+        program: Some("claude".to_owned()),
+        // Five minutes short of four hours.
+        age_seconds: Some(4 * 3_600 - 300),
+    }];
+    let client: Rc<dyn CoreClient> = core.clone();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        Workspace::new(
+            client,
+            FirstPanes::Sessions(vec!["pane-1".to_owned()]),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let mut setup = Setup {
+        core,
+        workspace,
+        cx,
+    };
+    setup.announce(1);
+
+    assert_eq!(here_without_pane(&mut setup), ["pane-2"]);
+    let said = session_text_of(&mut setup, "", "pane-2");
+    assert!(said.contains("claude"), "{said}");
+    assert!(said.contains("3 h"), "{said}");
+
+    // The age counts on with the clock of the window; this machine is not
+    // asked again for it.
+    let asked = setup.core.here_questions.get();
+    wait(&mut setup, std::time::Duration::from_secs(600));
+    let said = session_text_of(&mut setup, "", "pane-2");
+    assert!(said.contains("4 h"), "{said}");
+    assert_eq!(setup.core.here_questions.get(), asked);
+
+    // A client is told the names, nothing of what runs there.
+    let carried = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: mimir_proto::control::THIS_MACHINE.to_owned(),
+        },
+    );
+    assert!(!format!("{carried:?}").contains("claude"), "{carried:?}");
 }

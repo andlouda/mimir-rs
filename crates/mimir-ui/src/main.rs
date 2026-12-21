@@ -722,6 +722,12 @@ fn control_handler(
                     {
                         branches.retain(|branch| !access.gate.is_isolated(branch.pane.0));
                     }
+                    // Nor where the shell of an isolated pane works.
+                    if let (Response::SessionDirectories { directories }, Some(access)) =
+                        (&mut response, &access)
+                    {
+                        directories.retain(|place| !access.gate.is_isolated(place.pane.0));
+                    }
                     return ControlResponse::Core(response);
                 }
                 // What the user does with the switches of the page about
@@ -884,6 +890,26 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             }
             _ => (FirstPanes::Sessions(Vec::new()), None),
         },
+    };
+    // The panes of this machine that the last run kept and whose sessions
+    // are gone (the machine was started anew) are opened anew, in their
+    // places and their directories ("Lokale Panes nach einem Neustart des
+    // Rechners"). Their names and folders are kept for them.
+    let (first, local_sessions) = match (first, &kept.layout) {
+        (FirstPanes::Sessions(sessions), Some(layout)) => {
+            let anew = workspace::gone_after_restart(layout, &sessions);
+            let known = local_sessions.map(|mut known| {
+                known.extend(anew.iter().map(|gone| gone.session.clone()));
+                known
+            });
+            let first = if anew.is_empty() {
+                FirstPanes::Sessions(sessions)
+            } else {
+                FirstPanes::Restarted { sessions, anew }
+            };
+            (first, known)
+        }
+        (first, _) => (first, local_sessions),
     };
     // What the machine is called is the core's to say, like everything
     // about a host.

@@ -133,9 +133,17 @@ impl Workspace {
     /// in each and how old each is at `now`, counted on from the answer of
     /// its host with the clock of the window.
     pub(super) fn session_about(&self, now: Instant) -> Vec<SessionAbout> {
+        // The sessions of this machine stand under the empty profile, as
+        // their lines in the sidebar do.
+        let here = self
+            .local_details
+            .as_ref()
+            .map(|described| (String::new(), described));
         let mut about: Vec<SessionAbout> = self
             .host_details
             .iter()
+            .map(|(profile, described)| (profile.clone(), described))
+            .chain(here)
             .flat_map(|(profile, described)| {
                 let since = now.saturating_duration_since(described.seen);
                 described
@@ -167,12 +175,16 @@ impl Workspace {
     /// Whether the round is needed: a host without a pane is listed, or
     /// the age of a session is to be counted on.
     fn hosts_need_watching(&self) -> bool {
-        let ages = self.host_details.values().any(|described| {
-            described
-                .sessions
-                .iter()
-                .any(|one| one.age_seconds.is_some())
-        });
+        let ages = self
+            .host_details
+            .values()
+            .chain(self.local_details.as_ref())
+            .any(|described| {
+                described
+                    .sessions
+                    .iter()
+                    .any(|one| one.age_seconds.is_some())
+            });
         ages || !self.hosts_without_pane().is_empty()
     }
 

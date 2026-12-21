@@ -254,6 +254,21 @@ enum Envelope {
         size: PtySize,
         reply: oneshot::Sender<Response>,
     },
+    /// The host has said whether a session of this machine that is to be
+    /// opened anew is gone and whether its directory is there; the core
+    /// goes on with it where it left the request.
+    Reopen {
+        session: String,
+        /// The directory to start in; `None` for home.
+        directory: Option<String>,
+        /// Whether the session was gone.
+        anew: bool,
+        /// Whether the directory that was asked for is not there.
+        at_home: bool,
+        columns: u16,
+        rows: u16,
+        reply: oneshot::Sender<Response>,
+    },
     /// A round over the agents of all panes is done, and this is what it
     /// found; `None` if it did not come to an end. The core answers who
     /// waits for it and keeps what is to be remembered.
@@ -842,6 +857,26 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
             }) => {
                 let _ = reply.send(state.open_on_host(*profile, session, size));
             }
+            Some(Envelope::Reopen {
+                session,
+                directory,
+                anew,
+                at_home,
+                columns,
+                rows,
+                reply,
+            }) => {
+                let opened = state.open_pane(None, directory, Some(session), columns, rows);
+                let response = match opened {
+                    Response::PaneOpened { pane } => Response::PaneReopened {
+                        pane,
+                        anew,
+                        at_home,
+                    },
+                    other => other,
+                };
+                let _ = reply.send(response);
+            }
             Some(Envelope::AgentsFound(found)) => state.agents_found(found),
             Some(Envelope::HookCandidates { mark, reply }) => {
                 let _ = reply.send(state.hook_candidates(&mark));
@@ -952,6 +987,15 @@ impl State {
                 rows,
             } => {
                 let _ = reply.send(self.open_pane(command, directory, session, columns, rows));
+                return;
+            }
+            Request::ReopenPane {
+                session,
+                directory,
+                columns,
+                rows,
+            } => {
+                self.reopen_pane(session, directory, columns, rows, reply);
                 return;
             }
             Request::UploadToPane { pane, source } => {
@@ -1071,6 +1115,37 @@ impl State {
                         .filter(|name| pane_session_number(name).is_some() && !shown.contains(name))
                         .collect();
                     let _ = reply.send(Response::Sessions { sessions });
+                });
+                return;
+            }
+            Request::DescribeSessionsWithoutPane {} => {
+                // The same sessions, described as those of a host are; for
+                // the sidebar alone.
+                let shown: HashSet<String> = self.sessions.values().cloned().collect();
+                let host = Arc::clone(&self.host);
+                tokio::spawn(async move {
+                    let sessions = sessions_on_host::describe_here(host.as_ref(), &shown).await;
+                    let _ = reply.send(Response::SessionsOnHostDescribed {
+                        connected: true,
+                        sessions,
+                    });
+                });
+                return;
+            }
+            Request::SessionDirectories {} => {
+                // The panes of this machine in a session: their sessions
+                // are known now, the host is asked away from the core.
+                let mut asked: Vec<(PaneId, String)> = self
+                    .sessions
+                    .iter()
+                    .filter(|(pane, _)| !self.pane_hosts.contains_key(*pane))
+                    .map(|(pane, session)| (*pane, session.clone()))
+                    .collect();
+                asked.sort_by(|a, b| a.1.cmp(&b.1));
+                let host = Arc::clone(&self.host);
+                tokio::spawn(async move {
+                    let directories = session_directories(host.as_ref(), asked).await;
+                    let _ = reply.send(Response::SessionDirectories { directories });
                 });
                 return;
             }
@@ -2283,6 +2358,84 @@ impl State {
                 agents: agents.clone(),
             });
         }
+    }
+
+    /// Opens a pane for a session of this machine that the last run kept
+    /// and that may be gone (`docs/SPEC.md`, "Lokale Panes nach einem
+    /// Neustart des Rechners"). What is checked here is checked before the
+    /// host is asked: only a name of Mimir's making, no pane shows it, a
+    /// directory only as a plain absolute path. The host says away from
+    /// the core whether the session is there and whether the directory is;
+    /// the core then opens the pane as `OpenPane` would, at home if the
+    /// directory is gone.
+    fn reopen_pane(
+        &mut self,
+        session: String,
+        directory: Option<String>,
+        columns: u16,
+        rows: u16,
+        reply: oneshot::Sender<Response>,
+    ) {
+        if let Err(response) = check_size(columns, rows) {
+            let _ = reply.send(response);
+            return;
+        }
+        if pane_session_number(&session).is_none() {
+            let _ = reply.send(error(
+                ErrorCode::Invalid,
+                "this is no session of Mimir's making on this machine; nothing was opened",
+            ));
+            return;
+        }
+        if self.sessions.values().any(|shown| *shown == session) {
+            let _ = reply.send(error(
+                ErrorCode::Invalid,
+                "a pane shows this session already; nothing was opened",
+            ));
+            return;
+        }
+        // What the last run kept is data from the disk.
+        if directory
+            .as_deref()
+            .is_some_and(|directory| crate::host::directory_text(directory.as_bytes()).is_none())
+        {
+            let _ = reply.send(error(
+                ErrorCode::Invalid,
+                "the directory is no absolute path Mimir takes; nothing was opened",
+            ));
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            // tmux says "none" also when it does not answer: a session that
+            // is there after all is shown as it is, and is not new.
+            let anew = !host.sessions().await.contains(&session);
+            let (directory, at_home) = match directory {
+                Some(directory) => match host.is_directory(&directory).await {
+                    Some(false) => (None, true),
+                    // Where the host cannot tell, the directory is tried
+                    // as it is.
+                    Some(true) | None => (Some(directory), false),
+                },
+                None => (None, false),
+            };
+            // A core that has stopped answers nothing: the reply goes with
+            // the message, and the client hears that.
+            if let Some(back) = back.upgrade() {
+                let _ = back
+                    .send(Envelope::Reopen {
+                        session,
+                        directory,
+                        anew,
+                        at_home,
+                        columns,
+                        rows,
+                        reply,
+                    })
+                    .await;
+            }
+        });
     }
 
     fn open_pane(
@@ -4709,6 +4862,38 @@ async fn read_upload(path: &str) -> Result<Vec<u8>, Response> {
         return Err(error(ErrorCode::Invalid, "the file is too large"));
     }
     tokio::fs::read(path).await.map_err(unreadable)
+}
+
+/// Where the shell of each of these panes on this machine works: the
+/// working directory of the first process of its session, as the system
+/// tells it, held to a directory Mimir takes ([`crate::host::directory_text`]).
+/// A pane whose session or directory cannot be told right now is left out;
+/// the whole round takes at most [`BRANCH_PATIENCE`].
+async fn session_directories(
+    host: &dyn Host,
+    asked: Vec<(PaneId, String)>,
+) -> Vec<mimir_proto::SessionDirectory> {
+    let mut found = Vec::new();
+    let round = async {
+        for (pane, session) in asked {
+            let Ok(Some(first)) = host.first_process(&session).await else {
+                continue;
+            };
+            let Ok(Some(directory)) = host.working_directory(first).await else {
+                continue;
+            };
+            let Some(directory) = crate::host::directory_text(directory.as_bytes()) else {
+                continue;
+            };
+            found.push(mimir_proto::SessionDirectory {
+                pane,
+                session,
+                directory,
+            });
+        }
+    };
+    let _ = tokio::time::timeout(BRANCH_PATIENCE, round).await;
+    found
 }
 
 /// Answers a request with work that reads or writes files, off the core's

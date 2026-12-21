@@ -616,3 +616,293 @@ async fn a_session_without_a_pane_is_ended_but_never_one_of_the_user_or_one_a_pa
     assert_eq!(without_pane(&core).await, Vec::<String>::new());
     assert_eq!(sessions(&core).await, ["pane-1", "work"]);
 }
+
+// A restart of the machine (docs/SPEC.md, "Lokale Panes nach einem Neustart
+// des Rechners"): the tmux server is gone with its sessions, and what the
+// last run kept is opened anew.
+
+/// A shell for the panes of a core that ends itself and everything it
+/// started after ten minutes, like the scripts of the other tests: the
+/// panes of these tests are opened without a command.
+fn guarded_shell(server: &Server) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = server.directory.path().join("guarded-shell");
+    std::fs::write(&path, format!("#!/bin/sh\n{WATCHDOG}\nexec /bin/sh \"$@\"\n"))
+        .expect("the shell is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the shell can be started");
+    path
+}
+
+/// A core on the server of the test whose panes start the guarded shell.
+fn core_with_shell(server: &Server, shell: &std::path::Path) -> (Core, Receiver<Event>) {
+    Core::start(CoreOptions {
+        shell: shell.to_owned(),
+        tmux: TmuxServer {
+            socket: TmuxSocket::Path(server.socket()),
+            ..TmuxServer::default()
+        },
+        ..CoreOptions::default()
+    })
+}
+
+/// Ends the tmux server of the test with all its sessions, as a restart of
+/// the machine does.
+fn restart_the_machine(server: &Server) {
+    let _ = std::process::Command::new("tmux")
+        .arg("-S")
+        .arg(server.socket())
+        .args(["-f", "/dev/null", "kill-server"])
+        .env_remove("TMUX")
+        .output();
+}
+
+/// A directory of the test, as the system names it (without links).
+fn test_directory(server: &Server, name: &str) -> String {
+    let path = server.directory.path().join(name);
+    std::fs::create_dir_all(&path).expect("the directory is made");
+    std::fs::canonicalize(&path)
+        .expect("the directory has a name")
+        .to_str()
+        .expect("the name is text")
+        .to_owned()
+}
+
+/// Asks where the shells of the sessions work until `session` is told,
+/// and says where.
+async fn directory_of(core: &Core, session: &str) -> String {
+    let mut told = Vec::new();
+    for _ in 0..200 {
+        match core.request(Request::SessionDirectories {}).await {
+            Response::SessionDirectories { directories } => told = directories,
+            other => panic!("no directories: {other:?}"),
+        }
+        if let Some(place) = told.iter().find(|place| place.session == session) {
+            return place.directory.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the directory of {session} was never told, but {told:?}");
+}
+
+fn reopen_request(session: &str, directory: Option<&str>) -> Request {
+    Request::ReopenPane {
+        session: session.into(),
+        directory: directory.map(str::to_owned),
+        columns: 80,
+        rows: 24,
+    }
+}
+
+#[tokio::test]
+async fn a_session_lost_with_the_machine_is_made_anew_in_its_directory_and_said_to_be_new() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let shell = guarded_shell(&server);
+    let work = test_directory(&server, "work");
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+    let opened = core
+        .request(Request::OpenPane {
+            command: None,
+            directory: Some(work.clone()),
+            session: Some("pane-4".into()),
+            columns: 80,
+            rows: 24,
+        })
+        .await;
+    let pane = match opened {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("the pane did not open: {other:?}"),
+    };
+    // The shell's directory is told for its session and pane.
+    assert_eq!(directory_of(&core, "pane-4").await, work);
+    let told = match core.request(Request::SessionDirectories {}).await {
+        Response::SessionDirectories { directories } => directories,
+        other => panic!("no directories: {other:?}"),
+    };
+    assert_eq!(
+        told,
+        [mimir_proto::SessionDirectory {
+            pane,
+            session: "pane-4".into(),
+            directory: work.clone(),
+        }]
+    );
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    restart_the_machine(&server);
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+    assert_eq!(sessions(&core).await, Vec::<String>::new());
+
+    let reopened = timeout(PATIENCE, core.request(reopen_request("pane-4", Some(&work))))
+        .await
+        .expect("answers in time");
+
+    // A new program in a new session of the same name, in the directory it
+    // was left in.
+    assert!(
+        matches!(
+            reopened,
+            Response::PaneReopened {
+                anew: true,
+                at_home: false,
+                ..
+            }
+        ),
+        "{reopened:?}"
+    );
+    assert_eq!(sessions(&core).await, ["pane-4"]);
+    assert_eq!(directory_of(&core, "pane-4").await, work);
+}
+
+#[tokio::test]
+async fn a_directory_that_is_gone_starts_the_new_session_at_home_and_says_so() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let shell = guarded_shell(&server);
+    let gone = format!("{}/gone", test_directory(&server, "was-here"));
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+
+    let reopened = timeout(PATIENCE, core.request(reopen_request("pane-2", Some(&gone))))
+        .await
+        .expect("answers in time");
+
+    assert!(
+        matches!(
+            reopened,
+            Response::PaneReopened {
+                anew: true,
+                at_home: true,
+                ..
+            }
+        ),
+        "{reopened:?}"
+    );
+    assert_eq!(sessions(&core).await, ["pane-2"]);
+    // Not where it cannot be.
+    assert_ne!(directory_of(&core, "pane-2").await, gone);
+}
+
+#[tokio::test]
+async fn a_session_that_is_there_after_all_is_shown_as_it_is_and_not_said_to_be_new() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let shell = guarded_shell(&server);
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+    let pane = open(&core, "pane-6", "printf 'still the old one'; sleep 600").await;
+    screen_shows(&core, pane, "still the old one").await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+    let reopened = timeout(PATIENCE, core.request(reopen_request("pane-6", None)))
+        .await
+        .expect("answers in time");
+
+    let pane = match reopened {
+        Response::PaneReopened {
+            pane,
+            anew: false,
+            at_home: false,
+        } => pane,
+        other => panic!("not shown as it is: {other:?}"),
+    };
+    screen_shows(&core, pane, "still the old one").await;
+}
+
+#[tokio::test]
+async fn only_a_session_of_mimirs_making_that_no_pane_shows_is_opened_anew() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let shell = guarded_shell(&server);
+    let (core, events) = core_with_shell(&server, &shell);
+    drain(events);
+    let shown = open(&core, "pane-1", "printf shown; sleep 600").await;
+    screen_shows(&core, shown, "shown").await;
+
+    for refused in [
+        reopen_request("work", None),
+        reopen_request("pane-07", None),
+        reopen_request("pane-1", None),
+        // What the last run kept is data: only a plain absolute path.
+        reopen_request("pane-3", Some("relative/path")),
+        reopen_request("pane-3", Some("/tmp/a\nline")),
+    ] {
+        let response = core.request(refused.clone()).await;
+        assert!(
+            is_error(&response, ErrorCode::Invalid),
+            "{refused:?}: {response:?}"
+        );
+    }
+    // Nothing was opened.
+    assert_eq!(panes(&core).await, [shown]);
+    assert_eq!(sessions(&core).await, ["pane-1"]);
+}
+
+// What runs in a session of this machine without a pane, and since when.
+
+async fn described_without_pane(core: &Core) -> Vec<mimir_proto::SessionOnHost> {
+    match core.request(Request::DescribeSessionsWithoutPane {}).await {
+        Response::SessionsOnHostDescribed {
+            connected: true,
+            sessions,
+        } => sessions,
+        other => panic!("no description: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_session_of_this_machine_without_a_pane_says_what_runs_in_it_and_since_when() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // The user's own session on Mimir's server is never described.
+    make_session(&server.socket(), "work");
+    let (core, events) = server.core();
+    drain(events);
+    let shown = open(&core, "pane-1", "printf shown; sleep 600").await;
+    let detached = open(&core, "pane-2", "printf detached; sleep 600").await;
+    screen_shows(&core, shown, "shown").await;
+    screen_shows(&core, detached, "detached").await;
+    let response = timeout(
+        PATIENCE,
+        core.request(Request::DetachPane { pane: detached }),
+    )
+    .await
+    .expect("detaches in time");
+    assert_eq!(response, Response::Done);
+
+    let described = described_without_pane(&core).await;
+
+    // The session a pane shows is not without one.
+    assert_eq!(described.len(), 1, "{described:?}");
+    let one = &described[0];
+    assert_eq!(one.session, "pane-2");
+    assert_eq!(one.program.as_deref(), Some("sleep"));
+    let age = one.age_seconds.expect("the age is told");
+    assert!(age < 600, "{age}");
+    // The names are the same as without a description.
+    assert_eq!(without_pane(&core).await, ["pane-2"]);
+}
+
+#[tokio::test]
+async fn a_server_that_is_not_there_describes_no_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, events) = server.core();
+    drain(events);
+
+    assert_eq!(
+        described_without_pane(&core).await,
+        Vec::<mimir_proto::SessionOnHost>::new()
+    );
+}
