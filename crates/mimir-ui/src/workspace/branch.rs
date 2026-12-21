@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::Context;
-use mimir_proto::{GitAt, GitHead, PaneId, Request, Response};
+use mimir_proto::{GitAt, GitHead, PaneForeground, PaneId, Request, Response};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -58,6 +58,19 @@ impl Workspace {
             {
                 break;
             }
+            // What runs in the foreground of the panes, in the same while.
+            let Ok(response) =
+                this.update(cx, |this, _| this.client.send(Request::PaneForegrounds {}))
+            else {
+                break;
+            };
+            let response = response.await;
+            if this
+                .update(cx, |this, cx| this.foregrounds_answered(response, cx))
+                .is_err()
+            {
+                break;
+            }
             // The next question waits for the answer and then a while.
             cx.background_executor().timer(BRANCHES_EVERY).await;
         }));
@@ -80,6 +93,23 @@ impl Workspace {
         }
     }
 
+    fn foregrounds_answered(&mut self, response: Response, cx: &mut Context<Self>) {
+        let heard: HashMap<PaneId, PaneForeground> = match response {
+            Response::PaneForegrounds { foregrounds } => foregrounds
+                .into_iter()
+                .filter(|front| self.panes.contains_key(&front.pane))
+                .map(|front| (front.pane, front))
+                .collect(),
+            // The core could not say: nothing stands as if it were known.
+            _ => HashMap::new(),
+        };
+        if heard != self.foregrounds {
+            self.foregrounds = heard;
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+    }
+
     /// Where in Git a pane works, in the words of its row in the sidebar;
     /// `None` where the core did not say.
     pub fn pane_branch(&self, pane: PaneId) -> Option<String> {
@@ -87,15 +117,15 @@ impl Workspace {
     }
 
     /// What the row of a pane in the sidebar says: the name the user gave
-    /// it, else where in Git it works, else its title; each with what is to
+    /// it, else where in Git it works, else what the header says without
+    /// the host, under which the row stands anyway; each with what is to
     /// be said about the state of the pane.
     pub(super) fn sidebar_label(&self, pane: PaneId) -> Option<String> {
-        if self.names.contains_key(&pane) {
-            return self.pane_heading(pane);
-        }
-        match self.pane_branch(pane) {
-            Some(branch) if self.panes.contains_key(&pane) => Some(self.described(pane, branch)),
-            _ => self.pane_heading(pane),
-        }
+        let caption = self.pane_caption(pane)?;
+        let label = match self.pane_branch(pane) {
+            Some(branch) if !self.names.contains_key(&pane) => branch,
+            _ => caption,
+        };
+        Some(self.described(pane, label))
     }
 }

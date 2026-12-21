@@ -510,6 +510,12 @@ fn control_handler(
                     if let (Response::Agents { agents }, Some(access)) = (&mut response, &access) {
                         agents.retain(|agent| !access.gate.is_isolated(agent.pane.0));
                     }
+                    // Nor what runs in an isolated pane and where.
+                    if let (Response::PaneForegrounds { foregrounds }, Some(access)) =
+                        (&mut response, &access)
+                    {
+                        foregrounds.retain(|front| !access.gate.is_isolated(front.pane.0));
+                    }
                     // Nor where in Git an isolated pane works.
                     if let (Response::PaneBranches { branches }, Some(access)) =
                         (&mut response, &access)

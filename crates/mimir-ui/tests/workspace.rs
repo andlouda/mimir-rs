@@ -26,8 +26,8 @@ use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, S
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
     Event, Exit, GitAt, GitHead, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus,
-    PaneAgent, PaneBranch, PaneId, ReadScope, Request, Response, Said, SecretSlot, SecretText,
-    UploadSource, VaultProof, VaultStatus, VaultWay, VaultWayKind,
+    PaneAgent, PaneBranch, PaneForeground, PaneId, ReadScope, Request, Response, Said, SecretSlot,
+    SecretText, UploadSource, VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
@@ -135,6 +135,8 @@ struct FakeCore {
     branches: RefCell<Vec<PaneBranch>>,
     /// How often the core was asked where in Git the panes work.
     branches_asked: Cell<usize>,
+    /// What the core says runs in the foreground of the panes.
+    foregrounds: RefCell<Vec<PaneForeground>>,
 }
 
 impl FakeCore {
@@ -192,6 +194,8 @@ impl FakeCore {
                         // Nor the question where in Git the panes work,
                         // which is asked again and again as well.
                         | Request::PaneBranches {}
+                        // Nor what runs in their foreground, asked with it.
+                        | Request::PaneForegrounds {}
                         // Nor the question what can be offered for a host
                         // that keeps no session, which comes with every
                         // such pane: it changes nothing (counted in
@@ -445,6 +449,9 @@ impl CoreClient for FakeCore {
                     }
                 }
             }
+            Request::PaneForegrounds {} => Response::PaneForegrounds {
+                foregrounds: self.foregrounds.borrow().clone(),
+            },
             Request::PaneBranches {} => {
                 self.branches_asked.set(self.branches_asked.get() + 1);
                 Response::PaneBranches {
@@ -1866,6 +1873,152 @@ fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_i
     *setup.core.branches.borrow_mut() = Vec::new();
     a_branch_round(&mut setup);
     assert_eq!(sidebar_of(&mut setup).0, titles);
+}
+
+/// What the core says runs in the foreground of a pane.
+fn in_front(pane: u64, program: Option<&str>, directory: Option<&str>) -> PaneForeground {
+    PaneForeground {
+        pane: PaneId(pane),
+        program: program.map(str::to_owned),
+        directory: directory.map(str::to_owned),
+    }
+}
+
+#[gpui::test]
+fn the_header_and_the_row_say_name_agent_title_foreground_or_shell_in_this_order(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let both = |setup: &mut Setup| {
+        (
+            heading_of(setup, 2).unwrap_or_default(),
+            sidebar_of(setup).0[1].1.clone(),
+        )
+    };
+    // Nothing known: the word for a shell.
+    assert_eq!(both(&mut setup), ("Shell".to_owned(), "Shell".to_owned()));
+
+    // The program in the foreground and the last part of where it works.
+    *setup.core.foregrounds.borrow_mut() = vec![
+        in_front(2, Some("vim"), Some("mimir-rs")),
+        // A pane the window does not have is not shown.
+        in_front(9, Some("top"), None),
+    ];
+    a_branch_round(&mut setup);
+    let front = "vim · mimir-rs".to_owned();
+    assert_eq!(both(&mut setup), (front.clone(), front));
+    // Only one of the two is said alone.
+    *setup.core.foregrounds.borrow_mut() = vec![in_front(2, None, Some("srv"))];
+    a_branch_round(&mut setup);
+    assert_eq!(both(&mut setup).0, "srv");
+
+    // A title the program set comes before that.
+    setup.event(Event::Title {
+        pane: PaneId(2),
+        title: Some("make test".into()),
+    });
+    assert_eq!(
+        both(&mut setup),
+        ("make test".to_owned(), "make test".to_owned())
+    );
+
+    // An agent Mimir found comes before the title, by its product name.
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(2, AgentKind::ClaudeCode, AgentState::Working)];
+    a_round(&mut setup);
+    let (header, _) = both(&mut setup);
+    assert_eq!(header, "Claude Code");
+    *setup.core.states.borrow_mut() = vec![pane_agent(2, AgentKind::OpenCode, AgentState::Working)];
+    a_round(&mut setup);
+    assert_eq!(both(&mut setup).0, "OpenCode");
+
+    // The name the user gave it comes first.
+    name_active_pane(&mut setup, "build");
+    assert_eq!(both(&mut setup), ("build".to_owned(), "build".to_owned()));
+
+    // And each falls back when it goes: the agent ends, the name goes.
+    *setup.core.states.borrow_mut() = Vec::new();
+    a_round(&mut setup);
+    setup.cx.simulate_keystrokes("ctrl-shift-r backspace enter");
+    assert_eq!(both(&mut setup).0, "make test");
+    // The gate is told the title as before, nothing of the rest.
+    assert_eq!(panes_for_the_gate(&mut setup)[1].title, "make test");
+}
+
+#[gpui::test]
+fn a_title_that_changes_while_the_pane_is_open_changes_the_header_and_the_row(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    for title in ["vim a.txt", "vim b.txt", "htop"] {
+        setup.event(Event::Title {
+            pane: PaneId(1),
+            title: Some(title.into()),
+        });
+        assert_eq!(heading_of(&mut setup, 1).as_deref(), Some(title));
+        assert_eq!(sidebar_of(&mut setup).0[0].1, title);
+    }
+    // A program that takes its title back leaves the next in line.
+    *setup.core.foregrounds.borrow_mut() = vec![in_front(1, Some("bash"), Some("u"))];
+    a_branch_round(&mut setup);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: None,
+    });
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("bash · u"));
+}
+
+#[gpui::test]
+fn a_hostile_title_is_shown_as_cleaned_data_and_cut(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("  ok\u{202e}gnp.exe\u{200b}\u{1b}[2J\u{7}  ".into()),
+    });
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("okgnp.exe[2J"));
+    let long = "w".repeat(200);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some(long),
+    });
+    let shown = heading_of(&mut setup, 1).unwrap();
+    assert_eq!(shown.chars().count(), workspace::MAX_SHOWN_TITLE);
+    assert!(shown.ends_with('…'), "{shown}");
+    // A title of nothing but such characters is none.
+    *setup.core.foregrounds.borrow_mut() = vec![in_front(1, Some("bash"), None)];
+    a_branch_round(&mut setup);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("\u{200b}\u{202e} \u{1b}".into()),
+    });
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("bash"));
+    assert_eq!(
+        workspace::shown_title("a\u{2066}b\u{e0041}c").as_deref(),
+        Some("abc")
+    );
+}
+
+#[gpui::test]
+fn a_pane_on_a_host_names_its_host_in_the_header_and_not_in_the_row(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    let host = build_box().label();
+    // Over SSH with tmux the program in the pane sets no title (its TERM
+    // is tmux's): the core says what runs there instead.
+    *setup.core.foregrounds.borrow_mut() = vec![in_front(3, Some("cargo"), Some("api"))];
+    a_branch_round(&mut setup);
+
+    let header = heading_of(&mut setup, 3).unwrap();
+    assert_eq!(header, format!("cargo · api · {host}"));
+    let row = sidebar_of(&mut setup)
+        .0
+        .into_iter()
+        .find(|(pane, _)| *pane == 3)
+        .expect("a row")
+        .1;
+    assert_eq!(row, "cargo · api");
+    // A pane of this machine names no host.
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("Shell"));
 }
 
 #[gpui::test]

@@ -41,6 +41,65 @@ const PACKAGES: [(&str, AgentKind); 3] = [
     ("opencode-ai", AgentKind::OpenCode),
 ];
 
+/// The most characters of the name of a program in the foreground.
+pub const MAX_PROGRAM_CHARS: usize = 32;
+/// How deep below the first process the foreground is looked for.
+const MAX_DEPTH: usize = 64;
+
+/// The process in the foreground of a pane, as far as a listing can tell:
+/// below the first process the youngest child (the highest number), and
+/// below that again, down to a process without children. The first
+/// process itself where it has none. `None` if the first process is not
+/// in the listing. A listing that runs in circles ends the search where
+/// it turns.
+pub fn foreground(processes: &[Process], root: u32) -> Option<&Process> {
+    let mut children: HashMap<u32, Vec<&Process>> = HashMap::new();
+    let mut current = None;
+    for process in processes {
+        if process.pid == root {
+            current = Some(process);
+        }
+        children.entry(process.parent).or_default().push(process);
+    }
+    let mut current = current?;
+    let mut seen = HashSet::from([root]);
+    for _ in 0..MAX_DEPTH {
+        let youngest = children
+            .get(&current.pid)
+            .and_then(|below| {
+                below
+                    .iter()
+                    .filter(|process| !seen.contains(&process.pid))
+                    .max_by_key(|process| process.pid)
+            })
+            .copied();
+        match youngest {
+            Some(next) => {
+                seen.insert(next.pid);
+                current = next;
+            }
+            None => break,
+        }
+    }
+    Some(current)
+}
+
+/// The name of the program of a command line, as a header may show it:
+/// the last part of its first word, without the "-" of a login shell. At
+/// most [`MAX_PROGRAM_CHARS`] characters of ASCII letters, digits, `.`,
+/// `_`, `+` and `-`; anything else is no name. The listing is data from a host.
+pub fn program_name(command: &str) -> Option<String> {
+    let first = command.split_whitespace().next()?;
+    let last = first.rsplit('/').next()?;
+    let name = last.strip_prefix('-').unwrap_or(last);
+    let plain = !name.is_empty()
+        && name.chars().count() <= MAX_PROGRAM_CHARS
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'));
+    plain.then(|| name.to_owned())
+}
+
 /// A row of a process listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
@@ -190,4 +249,60 @@ pub fn find_agent(processes: &[Process], root: u32) -> Option<FoundAgent> {
         layer = below.iter().map(|process| process.pid).collect();
     }
     None
+}
+
+#[cfg(test)]
+mod foreground_tests {
+    use super::*;
+
+    fn process(pid: u32, parent: u32, command: &str) -> Process {
+        Process {
+            pid,
+            parent,
+            command: command.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_foreground_is_the_youngest_process_below_the_first() {
+        let listing = vec![
+            process(1, 0, "init"),
+            process(10, 1, "-bash"),
+            process(11, 10, "sleep 600"),
+            process(14, 10, "vim notes.txt"),
+            process(15, 14, "/usr/bin/python3 -m pyls"),
+            process(20, 1, "other"),
+        ];
+        assert_eq!(foreground(&listing, 10).map(|p| p.pid), Some(15));
+        assert_eq!(foreground(&listing, 20).map(|p| p.pid), Some(20));
+        assert_eq!(foreground(&listing, 99), None);
+        // A listing that runs in circles ends.
+        let circle = vec![process(5, 6, "a"), process(6, 5, "b")];
+        assert_eq!(foreground(&circle, 5).map(|p| p.pid), Some(6));
+    }
+
+    #[test]
+    fn a_program_is_named_by_the_last_part_of_its_first_word_and_only_if_plain() {
+        assert_eq!(program_name("-bash").as_deref(), Some("bash"));
+        assert_eq!(
+            program_name("/usr/bin/vim notes.txt").as_deref(),
+            Some("vim")
+        );
+        assert_eq!(
+            program_name("cargo-clippy x").as_deref(),
+            Some("cargo-clippy")
+        );
+        assert_eq!(program_name("g++ a.c").as_deref(), Some("g++"));
+        for none in [
+            "",
+            "   ",
+            "/",
+            "a\u{1b}[31m",
+            "x\u{202e}y",
+            "rm;ls",
+            &"y".repeat(33),
+        ] {
+            assert_eq!(program_name(none), None, "{none:?}");
+        }
+    }
 }

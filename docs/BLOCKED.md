@@ -474,3 +474,22 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 5. **`open_pane` mit Namen** braucht nichts über Stufe 2 hinaus: Ein neues Pane kennt der Nutzer noch unter keinem anderen Namen. Der Name wird gesetzt, nachdem das Pane steht; ein leerer Name heißt kein Name.
 
 **Offen:** Die Kopfzeile sagt nicht, dass ein Name von einer KI stammt (die Meldungszeile sagt es einmal). Ein Vorschlag für später ist ein Zeichen am Namen, bis der Nutzer ihn einmal selbst bestätigt.
+
+## Kopfzeile statt "Shell": Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Panes", Kopfzeile, und "Übersicht" (Zeile eines Panes); `crates/mimir-agents/src/process.rs`, `crates/mimir-core/src/agent.rs`, `core.rs`; `crates/mimir-proto/src/lib.rs`; `crates/mimir-ui/src/workspace.rs`, `workspace/branch.rs`, `main.rs`.
+
+Meldung des Eigentümers aus dem gebauten Programm: "oben im 'Tab' steht bei allen Shell .. also ueberall steht noch shell".
+
+**Ursache:** Der Weg des Titels vom Programm (OSC 0/2) über den Kern (`Event::Title`) in Kopfzeile und Sidebar ist heil; tmux im Steuermodus reicht die Folge in `%output` unverändert weiter (geprüft mit tmux 3.3a). Es setzt nur kaum ein Programm einen Titel: In Mimirs tmux (lokal und auf Hosts) ist `TERM` `tmux-256color`, und die übliche `~/.bashrc` von Debian setzt den Titel nur für `xterm*` und `rxvt*`. Die Kopfzeile hatte danach keinen anderen Rückfall als "Shell".
+
+Entschieden nach "Sicherheit und Stabilität zuerst":
+
+1. **Reihenfolge** Name, Agent (Produktname), Titel, Programm im Vordergrund mit letztem Teil des Verzeichnisses, "Shell". In der Sidebar steht der Branch weiter zwischen Name und dem Rest (wie festgelegt).
+2. **Programm und Verzeichnis** kommen vom Kern über eine eigene Anfrage `PaneForegrounds`, gestellt mit den Branches alle zehn Sekunden, über dieselben Wege wie die Agenten (eine Prozessliste je Host, nie eine neue Verbindung; auf einem SSH-Host nur, wenn das Profil Agenten suchen lässt). "Vordergrund" ist der jüngste Nachkomme des ersten Prozesses: ein Hintergrundjob, der jünger ist als das Programm vorne, wird stattdessen genannt. Die Prozessgruppe des Terminals wäre genauer, ist aber über SSH nicht mit dem festen `ps`-Befehl zu haben.
+3. **Strenge** Programmnamen (höchstens 32 ASCII-Zeichen aus Buchstaben, Ziffern, `.`, `_`, `+`, `-`) und Verzeichnisteile (höchstens 64 Zeichen, keine Steuer- oder unsichtbaren Zeichen): Was nicht passt, wird nicht gekürzt, sondern weggelassen. Titel werden gesäubert und bei 80 Zeichen mit "…" gekürzt, weil ein Titel Text ist, den der Nutzer lesen will.
+4. **Host in der Kopfzeile** nur hinter einer Beschriftung, die Mimir bildet; einen Namen des Nutzers lässt Mimir unverändert.
+5. **Kein Werkzeug** bekommt Agent, Programm oder Verzeichnis über diesen Weg; `list_panes` nennt weiter Titel oder "Shell". Die Testschnittstelle lässt isolierte Panes aus der Antwort weg wie bei den Branches.
+
+**Offen:** Eine Shell ohne Kind nennt sich selbst ("bash · src"); ob das Fenster dann lieber "Shell · src" sagen soll, ist Geschmack und bleibt so, bis der Eigentümer etwas sagt.

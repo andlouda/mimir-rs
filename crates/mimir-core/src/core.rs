@@ -1032,6 +1032,15 @@ impl State {
                 });
                 return;
             }
+            Request::PaneForegrounds {} => {
+                // The same panes on the same hosts as the branches.
+                let hosts = self.agent_questions();
+                tokio::spawn(async move {
+                    let foregrounds = agent::foregrounds(hosts, BRANCH_PATIENCE).await;
+                    let _ = reply.send(Response::PaneForegrounds { foregrounds });
+                });
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.

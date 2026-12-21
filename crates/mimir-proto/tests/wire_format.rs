@@ -710,6 +710,7 @@ fn a_request_says_which_pane_it_touches() {
         // It asks about every pane and names none.
         Request::Agents {},
         Request::PaneBranches {},
+        Request::PaneForegrounds {},
     ] {
         assert_eq!(request.pane(), None, "{request:?}");
     }
@@ -773,6 +774,47 @@ fn the_question_about_the_branches_of_all_panes_and_its_answer() {
     let odd = json!({
         "type": "pane_branches",
         "branches": [{"pane": 1, "head": {"at": {"kind": "branch", "name": "x", "commit": "y"}}}],
+    });
+    assert!(serde_json::from_value::<Response>(odd).is_err());
+}
+
+#[test]
+fn the_question_about_the_foregrounds_of_all_panes_and_its_answer() {
+    use mimir_proto::PaneForeground;
+
+    let asked = Request::PaneForegrounds {};
+    assert_eq!(as_json(&asked), json!({"type": "pane_foregrounds"}));
+    assert_eq!(request(json!({"type": "pane_foregrounds"})), asked);
+    let mut with_more = json!({"type": "pane_foregrounds"});
+    with_more["pane"] = json!(1);
+    assert!(serde_json::from_value::<Request>(with_more).is_err());
+
+    let answer = Response::PaneForegrounds {
+        foregrounds: vec![
+            PaneForeground {
+                pane: PaneId(1),
+                program: Some("vim".to_owned()),
+                directory: Some("mimir-rs".to_owned()),
+            },
+            PaneForeground {
+                pane: PaneId(2),
+                program: None,
+                directory: None,
+            },
+        ],
+    };
+    let sent = json!({
+        "type": "pane_foregrounds",
+        "foregrounds": [
+            {"pane": 1, "program": "vim", "directory": "mimir-rs"},
+            {"pane": 2},
+        ],
+    });
+    assert_eq!(as_json(&answer), sent);
+    assert_eq!(serde_json::from_value::<Response>(sent).unwrap(), answer);
+    let odd = json!({
+        "type": "pane_foregrounds",
+        "foregrounds": [{"pane": 1, "program": "vim", "title": "x"}],
     });
     assert!(serde_json::from_value::<Response>(odd).is_err());
 }

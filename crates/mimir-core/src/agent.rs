@@ -27,13 +27,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_agents::{
-    current_session, find_agent, parse_ps, project_directory_name, read_bytes, running_call, state,
-    AgentKind, AgentState, Ending, FoundAgent, Part, Role, RunningCall, SessionFile, Transcript,
-    PROJECTS_DIRECTORY,
+    current_session, find_agent, foreground, parse_ps, program_name, project_directory_name,
+    read_bytes, running_call, state, AgentKind, AgentState, Ending, FoundAgent, Part, Role,
+    RunningCall, SessionFile, Transcript, PROJECTS_DIRECTORY,
 };
 use mimir_proto::{
     AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, GitHead, PaneAgent,
-    PaneBranch, PaneId, Response, RunningTool, Said,
+    PaneBranch, PaneForeground, PaneId, Response, RunningTool, Said,
 };
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -242,6 +242,84 @@ async fn branches_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneBranch>
         }
     }
     found
+}
+
+/// The most characters of the last part of a directory a header shows.
+pub(crate) const MAX_DIRECTORY_PART_CHARS: usize = 64;
+
+/// Finds what [`mimir_proto::Request::PaneForegrounds`] asks for: what runs
+/// in the foreground of each pane and the last part of where it works. The
+/// hosts are asked side by side, each within `patience` for all of its
+/// panes, as for the branches; one that does not get through in time is
+/// left out with all of its panes. The answer comes in the order of the
+/// panes.
+pub(crate) async fn foregrounds(hosts: Vec<OnHost>, patience: Duration) -> Vec<PaneForeground> {
+    let mut asking = JoinSet::new();
+    for OnHost { host, panes } in hosts {
+        asking.spawn(
+            async move { timeout(patience, foregrounds_on_host(host.as_ref(), panes)).await },
+        );
+    }
+    let mut found = Vec::new();
+    while let Some(answered) = asking.join_next().await {
+        if let Ok(Ok(foregrounds)) = answered {
+            found.extend(foregrounds);
+        }
+    }
+    found.sort_by_key(|foreground| foreground.pane);
+    found
+}
+
+/// What runs in the foreground of the panes of one host. A pane whose
+/// first process the host does not tell is left out; one whose program or
+/// directory it cannot say is in the answer without it.
+async fn foregrounds_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneForeground> {
+    let mut firsts = Vec::with_capacity(panes.len());
+    for Asked { pane, root, .. } in panes {
+        if let Ok(Some(first)) = first_of(host, root).await {
+            firsts.push((pane, first));
+        }
+    }
+    if firsts.is_empty() {
+        return Vec::new();
+    }
+    let Ok(listing) = host.processes().await else {
+        return Vec::new();
+    };
+    let processes = parse_ps(&listing);
+    let mut found = Vec::new();
+    for (pane, first) in firsts {
+        let Some(front) = foreground(&processes, first) else {
+            continue;
+        };
+        let directory = host
+            .working_directory(front.pid)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|directory| last_part(&directory));
+        found.push(PaneForeground {
+            pane,
+            program: program_name(&front.command),
+            directory,
+        });
+    }
+    found
+}
+
+/// The last part of a directory as a header may show it: one line without
+/// control or invisible characters, of at most
+/// [`MAX_DIRECTORY_PART_CHARS`] characters; "/" for the root. Anything
+/// else is none: it comes from a host.
+pub(crate) fn last_part(directory: &str) -> Option<String> {
+    let part = match directory.rsplit('/').find(|part| !part.is_empty()) {
+        Some(part) => part,
+        None if directory.starts_with('/') => "/",
+        None => return None,
+    };
+    let plain = part.chars().count() <= MAX_DIRECTORY_PART_CHARS
+        && !part.chars().any(crate::pane_name::is_refused);
+    plain.then(|| part.to_owned())
 }
 
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
@@ -993,6 +1071,61 @@ mod tests {
         let mut asked = host.asked_git.lock().unwrap().clone();
         asked.sort();
         assert_eq!(asked, ["/srv/plain", "/srv/work"]);
+    }
+
+    #[tokio::test]
+    async fn the_foreground_of_a_pane_is_its_youngest_process_with_the_last_part_of_its_directory()
+    {
+        let host = Arc::new(InGit {
+            asked_git: Mutex::new(Vec::new()),
+        });
+        let pane = |pane: u64, first: u32| Asked {
+            pane: PaneId(pane),
+            root: Root::Process(first),
+            known: None,
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![pane(3, 50), pane(1, 40), pane(2, 77)],
+        }];
+
+        let found = foregrounds(hosts, Duration::from_secs(60)).await;
+
+        // Pane 1 runs Claude Code in `/srv/work`; pane 3 only its shell, a
+        // login shell without its "-"; pane 2 has no process the listing
+        // knows and is left out.
+        assert_eq!(
+            found,
+            [
+                PaneForeground {
+                    pane: PaneId(1),
+                    program: Some("claude".to_owned()),
+                    directory: Some("work".to_owned()),
+                },
+                PaneForeground {
+                    pane: PaneId(3),
+                    program: Some("bash".to_owned()),
+                    directory: Some("plain".to_owned()),
+                },
+            ]
+        );
+        // Git is not asked for this.
+        assert!(host.asked_git.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_last_part_of_a_directory_is_plain_or_none() {
+        assert_eq!(last_part("/srv/nvme/mimir-rs").as_deref(), Some("mimir-rs"));
+        assert_eq!(last_part("/home/u/").as_deref(), Some("u"));
+        assert_eq!(last_part("/").as_deref(), Some("/"));
+        assert_eq!(last_part(""), None);
+        assert_eq!(last_part("/srv/a\u{202e}b"), None);
+        assert_eq!(last_part("/srv/a\u{1b}[2Jb"), None);
+        assert_eq!(last_part(&format!("/srv/{}", "x".repeat(65))), None);
+        assert_eq!(
+            last_part(&format!("/srv/{}", "ä".repeat(64))),
+            Some("ä".repeat(64))
+        );
     }
 
     #[tokio::test]

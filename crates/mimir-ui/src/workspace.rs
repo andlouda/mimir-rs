@@ -652,6 +652,9 @@ pub struct Workspace {
     /// Where in Git each pane works, as the core said last: what its row
     /// in the sidebar shows unless the user named the pane.
     branches: HashMap<PaneId, GitHead>,
+    /// What runs in the foreground of each pane and where, as the core
+    /// said last: what the header says where nothing better is known.
+    foregrounds: HashMap<PaneId, mimir_proto::PaneForeground>,
     /// Asks the core where in Git the panes work, for as long as the
     /// window is there.
     _branches_watch: Option<Task<()>>,
@@ -769,6 +772,7 @@ impl Workspace {
             asking_to_close: HashSet::new(),
             detaching: HashSet::new(),
             branches: HashMap::new(),
+            foregrounds: HashMap::new(),
             _branches_watch: None,
             ai: None,
             ai_state: AiState::default(),
@@ -1061,15 +1065,49 @@ impl Workspace {
         Some(self.described(pane, label))
     }
 
-    /// What the header of a pane and its row in the sidebar say: the name
-    /// the user gave it, or else what [`Workspace::pane_label`] says.
+    /// What the header of a pane says (`docs/SPEC.md`, "Panes",
+    /// Kopfzeile): the name the user gave it, else the agent Mimir found
+    /// in it, else the title its program set, else the program in its
+    /// foreground and where that works, else "Shell"; for a pane on an SSH
+    /// host without a name with the host behind it; with what is to be
+    /// said about the state of the pane.
     pub fn pane_heading(&self, pane: PaneId) -> Option<String> {
-        match self.names.get(&pane) {
-            Some(name) if self.panes.contains_key(&pane) => {
-                Some(self.described(pane, name.clone()))
-            }
-            _ => self.pane_label(pane),
+        let label = self.pane_caption(pane)?;
+        // The user's own name stands as they wrote it.
+        let host = self
+            .pane_hosts
+            .get(&pane)
+            .filter(|_| !self.names.contains_key(&pane));
+        let label = match host {
+            Some(host) => t!("pane.on_host", label = label, host = host).into_owned(),
+            None => label,
+        };
+        Some(self.described(pane, label))
+    }
+
+    /// What tells a pane apart, without its host and its state: the name,
+    /// the agent, the title, the program in the foreground, "Shell".
+    pub(crate) fn pane_caption(&self, pane: PaneId) -> Option<String> {
+        let held = self.panes.get(&pane)?;
+        if let Some(name) = self.names.get(&pane) {
+            return Some(name.clone());
         }
+        if let Some(agent) = self.agents.get(&pane) {
+            return Some(agent_product(agent.kind));
+        }
+        if let Some(title) = held.title.as_deref().and_then(shown_title) {
+            return Some(title);
+        }
+        let front = self.foregrounds.get(&pane);
+        let program = front.and_then(|front| front.program.clone());
+        let directory = front.and_then(|front| front.directory.clone());
+        Some(match (program, directory) {
+            (Some(program), Some(directory)) => {
+                t!("pane.program_in", program = program, directory = directory).into_owned()
+            }
+            (Some(only), None) | (None, Some(only)) => only,
+            (None, None) => t!("pane.shell").into_owned(),
+        })
     }
 
     /// The name the user gave a pane, if they gave it one.
@@ -4630,6 +4668,40 @@ impl Workspace {
             );
         }
         shown
+    }
+}
+
+/// The most characters of a title a header shows.
+pub const MAX_SHOWN_TITLE: usize = 80;
+
+/// A title as a header shows it: it comes from a program and is data.
+/// Control characters, characters without width and characters that turn
+/// the direction of writing fall away, space at the edges too, and what
+/// is longer than [`MAX_SHOWN_TITLE`] characters is cut with "…". `None`
+/// if nothing is left.
+pub fn shown_title(title: &str) -> Option<String> {
+    let kept: String = title
+        .chars()
+        .filter(|character| !mimir_core::pane_name::is_refused(*character))
+        .collect();
+    let kept = kept.trim();
+    if kept.is_empty() {
+        return None;
+    }
+    if kept.chars().count() <= MAX_SHOWN_TITLE {
+        return Some(kept.to_owned());
+    }
+    let mut cut: String = kept.chars().take(MAX_SHOWN_TITLE - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    Some(cut)
+}
+
+/// The name of the product of an agent, as the header shows it.
+fn agent_product(kind: mimir_proto::AgentKind) -> String {
+    match kind {
+        mimir_proto::AgentKind::ClaudeCode => t!("agent_panel.kind_claude_code").into_owned(),
+        mimir_proto::AgentKind::OpenCode => t!("agent_panel.kind_open_code").into_owned(),
     }
 }
 

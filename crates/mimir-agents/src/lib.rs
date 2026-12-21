@@ -72,8 +72,8 @@ pub use claude::{
 };
 pub use files::{read_current_session, CurrentSession, FilesError};
 pub use process::{
-    agent_for_command, find_agent, parse_ps, FoundAgent, Process, MAX_PROCESSES, MAX_PS_BYTES,
-    PS_COMMAND,
+    agent_for_command, find_agent, foreground, parse_ps, program_name, FoundAgent, Process,
+    MAX_PROCESSES, MAX_PROGRAM_CHARS, MAX_PS_BYTES, PS_COMMAND,
 };
 pub use registry::{agent_for_program, AgentKind};
 pub use state::{running_call, state, AgentState, Ending, RunningCall, TOOLS_THAT_ASK};

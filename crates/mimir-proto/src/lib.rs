@@ -81,6 +81,7 @@ impl Request {
             Request::OpenPane { .. }
             | Request::Agents {}
             | Request::PaneBranches {}
+            | Request::PaneForegrounds {}
             | Request::ListSessions {}
             | Request::ListSessionsWithoutPane {}
             | Request::EndSession { .. }
@@ -496,6 +497,20 @@ pub struct RunningTool {
     pub since_ms: Option<u64>,
 }
 
+/// What runs in the foreground of a pane, and where. Both from a host:
+/// data. The program is a plain name of at most
+/// `mimir_agents::MAX_PROGRAM_CHARS` characters, the directory the last
+/// part of a path, one line without control or invisible characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneForeground {
+    pub pane: PaneId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+}
+
 /// Where in Git a pane works.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -630,6 +645,11 @@ pub enum Request {
     /// profile lets agents be looked for. For the sidebar of the window:
     /// no tool of the control interface asks it.
     PaneBranches {},
+    /// What runs in the foreground of each pane and where: the program and
+    /// the last part of its working directory, for the header of a pane
+    /// whose program sets no title. The same panes on the same hosts as
+    /// `PaneBranches`, never over a new connection.
+    PaneForegrounds {},
     /// The Git remote `origin` of the directory a pane works in: the
     /// agent's directory if one runs there, else the first process's. It is
     /// asked of the pane's host with a fixed command; a host without Git,
@@ -849,6 +869,12 @@ pub enum Response {
     /// in time is not in the list. What is in it comes from a host: data.
     PaneBranches {
         branches: Vec<PaneBranch>,
+    },
+    /// The answer to `Request::PaneForegrounds`: the panes the host could
+    /// say something of, in the order of their numbers. What is in it
+    /// comes from a host: data.
+    PaneForegrounds {
+        foregrounds: Vec<PaneForeground>,
     },
     /// The names of the tmux sessions, sorted.
     Sessions {
