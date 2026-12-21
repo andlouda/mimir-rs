@@ -92,3 +92,30 @@ fn the_language_follows_the_environment() {
         "empty counts as unset"
     );
 }
+
+/// The strings are compiled into the program by `rust_i18n::i18n!`, which
+/// reads the folder of the locale files itself: cargo does not know of them
+/// and, without being told, builds nothing anew when only a `.yml` changes
+/// (a changed text stayed old in the built program). The build script tells
+/// cargo to watch the very folder the macro reads.
+#[test]
+fn a_changed_locale_file_makes_cargo_build_the_strings_again() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let library = std::fs::read_to_string(format!("{root}/src/lib.rs")).expect("src/lib.rs");
+    let folder = library
+        .split("rust_i18n::i18n!(\"")
+        .nth(1)
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(folder, _)| folder.to_owned())
+        .expect("the folder of the locale files in i18n!");
+    let script = std::fs::read_to_string(format!("{root}/build.rs"))
+        .expect("a build script beside Cargo.toml");
+    assert!(
+        script.contains(&format!("cargo:rerun-if-changed={folder}")),
+        "build.rs does not tell cargo to watch {folder}"
+    );
+    assert!(
+        std::path::Path::new(&format!("{root}/{folder}/de.yml")).is_file(),
+        "the folder the macro reads holds no de.yml"
+    );
+}
