@@ -385,8 +385,9 @@ fn button_width(button: HeaderButton, scale: f32) -> f32 {
 }
 
 /// The buttons a header shows and where, at its right end, at a text size
-/// of this scale.
-fn header_buttons(header: Rect, scale: f32) -> Vec<(HeaderButton, Rect)> {
+/// of this scale. The action for the agent panel only where `agent` says
+/// so; the others stand where they stand either way.
+fn header_buttons(header: Rect, scale: f32, agent: bool) -> Vec<(HeaderButton, Rect)> {
     let mut room = header.width - TITLE_ROOM * scale;
     let mut right = header.x + header.width;
     let mut shown = Vec::with_capacity(HEADER_BUTTONS.len());
@@ -394,6 +395,9 @@ fn header_buttons(header: Rect, scale: f32) -> Vec<(HeaderButton, Rect)> {
     // is left of it. The first that has no room ends the row: nothing
     // further left is shown in its place.
     for button in HEADER_BUTTONS.into_iter().rev() {
+        if button == HeaderButton::AgentPanel && !agent {
+            continue;
+        }
         let width = button_width(button, scale);
         if width > room {
             break;
@@ -1502,10 +1506,19 @@ impl Workspace {
         button: HeaderButton,
     ) -> Option<Bounds<Pixels>> {
         let header = header_of(self.pane_rect(pane)?, self.scale());
-        header_buttons(header, self.scale())
+        header_buttons(header, self.scale(), self.has_agent_action(pane))
             .into_iter()
             .find(|(other, _)| *other == button)
             .map(|(_, place)| to_bounds(place))
+    }
+
+    /// Whether the header of a pane has the action for the agent panel:
+    /// where the core found an agent in the pane, and while the panel is
+    /// out for it, so that it can be put away where it was brought out.
+    /// Ctrl+Shift+P brings the panel for every pane all the same.
+    pub fn has_agent_action(&self, pane: PaneId) -> bool {
+        let out_here = self.agent_shown && !self.inbox_shown && self.active == Some(pane);
+        self.agents.contains_key(&pane) || out_here
     }
 
     /// What the window says at its bottom edge: what went wrong last, or,
@@ -4577,7 +4590,7 @@ impl Workspace {
         // the title gets all the room.
         let scale = self.scale();
         let buttons = self.pane_rect(id).map_or(0., |rect| {
-            let shown = header_buttons(header_of(rect, scale), scale);
+            let shown = header_buttons(header_of(rect, scale), scale, self.has_agent_action(id));
             shown.iter().map(|(_, place)| place.width).sum::<f32>()
         });
         div()
@@ -5199,7 +5212,11 @@ impl Element for Arranger {
         let (headers, borders, sidebar, naming, scale) = self.view.update(cx, |workspace, _| {
             workspace.room = Some(bounds);
             (
-                workspace.headers(),
+                workspace
+                    .headers()
+                    .into_iter()
+                    .map(|(pane, header)| (pane, header, workspace.has_agent_action(pane)))
+                    .collect::<Vec<_>>(),
                 workspace.borders(),
                 workspace.sidebar_shown,
                 workspace.naming.as_ref().map(|naming| naming.pane),
@@ -5208,7 +5225,7 @@ impl Element for Arranger {
         });
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
         let mut buttons = Vec::new();
-        for (pane, header) in headers {
+        for (pane, header, agent) in headers {
             // The header in which a pane is being named is the field's:
             // a press there places the cursor and moves no pane.
             if naming != Some(pane) {
@@ -5216,7 +5233,7 @@ impl Element for Arranger {
                 grips.push((Grip::Pane(pane), hitbox));
             }
             // The buttons lie over the header and keep a press from it.
-            for (button, place) in header_buttons(to_rect(header), scale) {
+            for (button, place) in header_buttons(to_rect(header), scale, agent) {
                 let hitbox =
                     window.insert_hitbox(to_bounds(place), HitboxBehavior::BlockMouseExceptScroll);
                 grips.push((Grip::Button(pane, button), hitbox));

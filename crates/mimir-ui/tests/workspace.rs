@@ -2731,6 +2731,8 @@ fn a_press_on_a_button_does_not_take_hold_of_the_pane(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_narrow_pane_keeps_the_buttons_at_the_right_as_long_as_they_fit(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
+    // An agent in pane 1, so that its header would have the action.
+    with_agents(&mut setup, &[1]);
     // Pane 1 is squeezed by the border between the panes.
     let border = point(setup.pane_bounds(2).left(), setup.pane_bounds(2).center().y);
     let target = point(setup.pane_bounds(1).left() + px(130.), border.y);
@@ -8826,6 +8828,7 @@ fn the_header_of_a_pane_has_the_action_for_the_agent_panel_left_of_its_buttons(
     cx: &mut TestAppContext,
 ) {
     let mut setup = open_two(cx);
+    with_agents(&mut setup, &[1]);
     let header = setup.header_bounds(1);
     let action =
         button(&mut setup, 1, HeaderButton::AgentPanel).expect("a wide header shows the action");
@@ -8849,6 +8852,79 @@ fn the_header_of_a_pane_has_the_action_for_the_agent_panel_left_of_its_buttons(
     assert!(action.left() >= header.left() + px(60.), "{action:?}");
     // A pane that is not there has none.
     assert_eq!(button(&mut setup, 9, HeaderButton::AgentPanel), None);
+}
+
+/// The core finds an agent in each of these panes, and in no other, from
+/// the next round on.
+fn with_agents(setup: &mut Setup, panes: &[u64]) {
+    *setup.core.states.borrow_mut() = panes
+        .iter()
+        .map(|pane| pane_agent(*pane, AgentKind::ClaudeCode, AgentState::Working))
+        .collect();
+    a_round(setup);
+}
+
+#[gpui::test]
+fn the_action_for_the_agent_panel_stands_only_where_an_agent_is(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let places = |setup: &mut Setup, pane: u64| {
+        [
+            HeaderButton::SplitRight,
+            HeaderButton::SplitDown,
+            HeaderButton::Zoom,
+            HeaderButton::Minimize,
+            HeaderButton::Close,
+        ]
+        .map(|which| button(setup, pane, which))
+    };
+    let before = places(&mut setup, 1);
+    assert!(before.iter().all(Option::is_some));
+
+    // A shell without an agent: no action.
+    assert_eq!(button(&mut setup, 1, HeaderButton::AgentPanel), None);
+    assert_eq!(button(&mut setup, 2, HeaderButton::AgentPanel), None);
+
+    // An agent appears in pane 1: the action appears with the answer, at
+    // pane 1 only, and the other buttons keep their places.
+    with_agents(&mut setup, &[1]);
+    let action = button(&mut setup, 1, HeaderButton::AgentPanel).expect("the action");
+    let split = button(&mut setup, 1, HeaderButton::SplitRight).unwrap();
+    assert!(near(action.right(), split.left()));
+    assert_eq!(button(&mut setup, 2, HeaderButton::AgentPanel), None);
+    assert_eq!(places(&mut setup, 1), before);
+
+    // The agent goes: so does the action, with the next answer.
+    with_agents(&mut setup, &[]);
+    assert_eq!(button(&mut setup, 1, HeaderButton::AgentPanel), None);
+    assert_eq!(places(&mut setup, 1), before);
+}
+
+#[gpui::test]
+fn the_action_stays_where_the_panel_is_out_and_the_key_works_on_every_pane(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    // Pane 2 has the keyboard and no agent: the key brings the panel all
+    // the same.
+    bring_panel_out(&mut setup);
+    assert!(panel_shown(&mut setup));
+    // While it is out for pane 2, pane 2 has the action to put it away,
+    // and pane 1 none.
+    let action = button(&mut setup, 2, HeaderButton::AgentPanel).expect("the action stays");
+    assert!(shows_panel_out(&mut setup, 2));
+    assert_eq!(button(&mut setup, 1, HeaderButton::AgentPanel), None);
+    // A round of the core with no agent anywhere does not take it.
+    with_agents(&mut setup, &[]);
+    assert_eq!(
+        button(&mut setup, 2, HeaderButton::AgentPanel),
+        Some(action)
+    );
+
+    click_button(&mut setup, 2, HeaderButton::AgentPanel);
+    setup.cx.run_until_parked();
+    assert!(!panel_shown(&mut setup));
+    // Put away, it goes.
+    assert_eq!(button(&mut setup, 2, HeaderButton::AgentPanel), None);
 }
 
 /// Whether the action for the agent panel in the header of a pane shows
@@ -8884,6 +8960,9 @@ fn the_action_in_a_header_brings_the_agent_panel_out_for_its_pane_and_puts_it_aw
         .agents
         .borrow_mut()
         .insert(1, agent_report(100, "The fix is in."));
+    // Both headers have the action: the core found an agent in each (that
+    // of pane 2 has said nothing yet).
+    with_agents(&mut setup, &[1, 2]);
     assert!(!shows_panel_out(&mut setup, 1));
     assert!(!shows_panel_out(&mut setup, 2));
 
@@ -8941,6 +9020,7 @@ fn the_action_in_a_header_puts_the_panel_away_also_while_the_panel_has_the_keybo
     cx: &mut TestAppContext,
 ) {
     let mut setup = open(cx);
+    with_agents(&mut setup, &[1]);
     click_button(&mut setup, 1, HeaderButton::AgentPanel);
     setup.cx.run_until_parked();
     setup.cx.simulate_keystrokes("ctrl-shift-right");

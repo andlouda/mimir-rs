@@ -42,6 +42,19 @@ impl CoreClient for Core {
                     pane: PaneId(self.opened.get()),
                 }
             }
+            // An agent in every pane, so that every header has all its
+            // buttons, the action for the agent panel too.
+            Request::Agents {} => Response::Agents {
+                agents: (1..=self.opened.get())
+                    .map(|pane| mimir_proto::PaneAgent {
+                        pane: PaneId(pane),
+                        kind: mimir_proto::AgentKind::ClaudeCode,
+                        directory: None,
+                        state: mimir_proto::AgentState::Working,
+                        running: None,
+                    })
+                    .collect(),
+            },
             _ => Response::Done,
         };
         self.requests.borrow_mut().push(request);
@@ -188,6 +201,16 @@ fn open_two(cx: &mut TestAppContext) -> Setup<'_> {
     setup.announce(1);
     setup.cx.dispatch_action(SplitRight);
     setup.announce(2);
+    // The next round finds an agent in both panes.
+    setup
+        .cx
+        .executor()
+        .advance_clock(mimir_ui::workspace::AGENTS_EVERY + std::time::Duration::from_millis(50));
+    setup.cx.run_until_parked();
+    let has_action = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.has_agent_action(PaneId(1)) && workspace.has_agent_action(PaneId(2))
+    });
+    assert!(has_action, "every header has all its buttons");
     setup
 }
 
