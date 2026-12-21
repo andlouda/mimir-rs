@@ -8,6 +8,8 @@ Begriffe: **gebaut** heißt Code und mindestens ein Test (Pfad `crates/…`, Sch
 
 ## Nächste Hauptfunktionen ohne Entscheidung des Nutzers
 
+**Nachtrag am Abend des 21. Dezember 2026 (nach Commit `e70d5dc`):** Gebaut sind seitdem Nr. 2 (Rückfrage beim Schließen, "Pane trennen", lokale Sitzungen ohne Pane in der Sidebar), Nr. 5 (OSC 52 von Ende zu Ende), aus Nr. 7 der laufende Tool-Aufruf mit Dauer, Branch oder Worktree je Zeile und die MR- und Issue-Verweise im Pane und im Panel, Nr. 8 ohne den Paritätstest (`read_inbox`, `show_inbox`, `show_agent_panel`, `hide_agent_panel`, `set_text_size`, `detach_pane`, Namen in `list_panes`) und Nr. 10 (tmux-Installation tippt nach dem Ja). Die Tabellen unten sind noch auf dem Stand vom Morgen; Einzelheiten und Tests stehen in `PROGRESS.md`.
+
 Offen, ohne dass der Nutzer etwas entscheiden muss und ohne echtes Konto (alles lässt sich gegen den Testserver auf `127.0.0.1`, mit temporärem `HOME` und Beispieldaten bauen und prüfen):
 
 1. **Host-Schlüssel in Mimirs Worten** und Import von `known_hosts` der Go-Version (gehashte Einträge: entschieden am 19.12.2026, `BLOCKED.md`).
