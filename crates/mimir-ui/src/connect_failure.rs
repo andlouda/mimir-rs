@@ -5,7 +5,7 @@
 //! is not Mimir's is the fingerprint, and the type of that has checked its
 //! exact form. `ssh`'s own words stay in the terminal of the pane.
 
-use mimir_proto::ssh::{AuthMethod, ConnectFailure, KeyFileProblem, SshAuth};
+use mimir_proto::ssh::{AuthMethod, ConnectFailure, KeyFileProblem, KeyLoginProblem, SshAuth};
 use rust_i18n::t;
 
 /// What a pane says about a connection that was not made.
@@ -98,6 +98,36 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             t!("connect_failure.host_key_changed", locale = locale),
             t!("connect_failure.todo_host_key_changed", locale = locale),
         ),
+        ConnectFailure::KeyLogin { problem } => match problem {
+            KeyLoginProblem::AgentForwarded => (
+                t!("connect_failure.key_agent_forwarded", locale = locale),
+                t!("connect_failure.todo_key_agent_forwarded", locale = locale),
+            ),
+            KeyLoginProblem::VaultLocked => (
+                t!("connect_failure.key_vault_locked", locale = locale),
+                t!("connect_failure.todo_key_vault_locked", locale = locale),
+            ),
+            KeyLoginProblem::NoVault => (
+                t!("connect_failure.key_no_vault", locale = locale),
+                t!("connect_failure.todo_key_no_vault", locale = locale),
+            ),
+            KeyLoginProblem::KeyGone => (
+                t!("connect_failure.key_gone", locale = locale),
+                t!("connect_failure.todo_key_gone", locale = locale),
+            ),
+            KeyLoginProblem::NotRecorded => (
+                t!("connect_failure.key_not_recorded", locale = locale),
+                t!("connect_failure.todo_key_not_recorded", locale = locale),
+            ),
+            KeyLoginProblem::NoPlace => (
+                t!("connect_failure.key_no_place", locale = locale),
+                t!("connect_failure.todo_key_no_place", locale = locale),
+            ),
+            KeyLoginProblem::Refused => (
+                t!("connect_failure.key_refused", locale = locale),
+                t!("connect_failure.todo_key_refused", locale = locale),
+            ),
+        },
         ConnectFailure::Other => (
             t!("connect_failure.other", locale = locale),
             t!("connect_failure.todo_other", locale = locale),

@@ -445,6 +445,11 @@ pub struct AskpassServer {
     socket: PathBuf,
     program: PathBuf,
     task: JoinHandle<()>,
+    /// The log of the logins, which the SSH keys of Mimir write to as well
+    /// (`crate::key_login`).
+    log: Arc<AuditLog>,
+    /// How long a login waits for a locked vault.
+    patience: Duration,
 }
 
 impl std::fmt::Debug for AskpassServer {
@@ -484,6 +489,16 @@ impl AskpassServer {
             program: self.program.clone(),
         })
     }
+
+    /// The log of the logins ([`LOG_DIRECTORY`]).
+    pub(crate) fn log(&self) -> Arc<AuditLog> {
+        Arc::clone(&self.log)
+    }
+
+    /// How long a login waits for a locked vault to be opened.
+    pub(crate) fn patience(&self) -> Duration {
+        self.patience
+    }
 }
 
 /// What the connections share.
@@ -511,12 +526,15 @@ pub fn start(
         patience: listener.patience,
     });
     let (socket, program) = (listener.path.clone(), listener.program.clone());
+    let (log, patience) = (Arc::clone(&listener.log), listener.patience);
     let task = tokio::spawn(serve(listener, shared));
     AskpassServer {
         logins,
         socket,
         program,
         task,
+        log,
+        patience,
     }
 }
 
@@ -790,6 +808,7 @@ async fn record(log: &Arc<AuditLog>, login: Option<&Login>, refusal: Option<Refu
         },
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let log = Arc::clone(log);
     matches!(

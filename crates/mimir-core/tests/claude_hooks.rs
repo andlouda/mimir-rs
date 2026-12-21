@@ -769,6 +769,7 @@ fn the_audit_log_takes_and_returns_every_word_of_a_write_of_hooks() {
         outcome: AuditOutcome::Done,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     assert!(log.record(&by_client).is_err());
 }

@@ -75,6 +75,7 @@ mod overview;
 mod record;
 mod shown;
 mod simple_commands;
+mod ssh_keys;
 mod tmux_offer;
 mod unreached;
 
@@ -761,6 +762,13 @@ pub struct Workspace {
     /// profile of a pane asks for one, the oldest first. Nothing of it is
     /// kept beyond the run.
     tmux_offers: Vec<tmux_offer::ShownOffer>,
+    /// The bar of "Insert public key…" of the pane menu, while it is open.
+    key_picker: Option<ssh_keys::KeyPicker>,
+    /// The panes in which `ssh-keygen` makes a key on the hardware key.
+    keygens: HashMap<PaneId, ssh_keys::Keygen>,
+    /// The name of the key the hardware key refused `verify-required` for,
+    /// while the window offers to make it without.
+    keygen_retry: Option<String>,
     /// Why the connection of a pane on a host was not made, as the core
     /// said it: shown in the pane in Mimir's own words until it goes.
     unreached: HashMap<PaneId, mimir_proto::ssh::ConnectFailure>,
@@ -950,6 +958,9 @@ impl Workspace {
             question_clock: None,
             question_words: None,
             tmux_offers: Vec::new(),
+            key_picker: None,
+            keygens: HashMap::new(),
+            keygen_retry: None,
             unreached: HashMap::new(),
             names: HashMap::new(),
             pane_names: None,
@@ -2209,6 +2220,8 @@ impl Workspace {
                     // Nothing says that the program has ended, and what
                     // happened is written in the pane and nowhere else.
                     Exit::Lost => true,
+                    // `ssh-keygen` that made no key: its words are read.
+                    _ if self.keeps_keygen_pane(pane, exit) => true,
                     Exit::Code(0) => false,
                     // Of a session all that is ever known is that it is
                     // over.
@@ -2254,6 +2267,8 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            // `ssh-keygen` for a key on the hardware key has ended.
+            Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, cx),
         }
     }
 
@@ -2575,8 +2590,13 @@ impl Workspace {
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         let detached = self.detaching.remove(&id);
-        // An offer for the host of a pane goes with the pane.
+        // An offer for the host of a pane goes with the pane, and so do
+        // the bar of its keys and its run of `ssh-keygen`.
         self.tmux_offers.retain(|shown| shown.pane != id);
+        if self.key_picker.as_ref().is_some_and(|picker| picker.pane == id) {
+            self.key_picker = None;
+        }
+        self.keygens.remove(&id);
         self.unreached.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
@@ -3215,6 +3235,8 @@ impl Workspace {
             page.focus_handle(cx).focus(window, cx);
         }
         self.load_profiles(window, cx);
+        // The SSH keys of Mimir, for the way of a login with one.
+        self.load_ssh_keys(cx);
         cx.notify();
     }
 
@@ -3369,6 +3391,13 @@ impl Workspace {
                 })
                 .detach();
             }
+            // The SSH keys of Mimir: the user's own acts, no tool.
+            SshPageEvent::MakeVaultKeyRequested { name } => self.make_vault_key(name.clone(), cx),
+            SshPageEvent::MakeHardwareKeyRequested { name } => {
+                self.make_hardware_key(name.clone(), true, window, cx)
+            }
+            SshPageEvent::DeleteKeyRequested { id } => self.delete_ssh_key(id.clone(), cx),
+            SshPageEvent::KeyIntoPaneRequested { id } => self.key_into_pane_from_page(id, cx),
             // Nothing is kept yet, so there is nothing to forget.
             SshPageEvent::ForgetSecretRequested { id, jump } => {
                 let slot = if *jump {
@@ -5243,6 +5272,7 @@ impl Workspace {
             }
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
+            TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             TerminalViewEvent::FilesDropped(files) => self.take_files(pane, files, cx),
             TerminalViewEvent::PasteImage { bytes, format } => {
                 self.take_picture(pane, bytes, *format, cx)
@@ -6615,6 +6645,7 @@ impl Render for Workspace {
             .child(beside)
             .children(self.question_bar(window, cx))
             .children(self.tmux_offer_bar(cx))
+            .children(self.ssh_key_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {
                 // The colour of a failure is for failures. Anything else is
                 // said on chrome that is picked out.

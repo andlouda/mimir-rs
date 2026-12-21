@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
+use crate::key_login::{KeyLogin, KeyPlaces};
+use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
 use crate::guard::{Call, Decision, Verdict};
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
@@ -44,7 +46,7 @@ use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
-use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
+use mimir_proto::{KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 
 /// Requests waiting for the core.
@@ -120,6 +122,15 @@ pub struct CoreOptions {
     /// whose password or passphrase is in the vault logs in with it. Without
     /// it `ssh` asks in the pane, as for every other profile.
     pub askpass: Option<AskpassListener>,
+    /// The directory of the short-lived files of logins with an SSH key of
+    /// Mimir's (`crate::ssh_keys::RuntimeDir`, below
+    /// `$XDG_RUNTIME_DIR/mimir-rs/ssh-keys`). What a run that ended badly
+    /// left there is removed at the start. Without it no login uses such a
+    /// key and no key on a hardware key is made.
+    pub ssh_keys: Option<PathBuf>,
+    /// OpenSSH's `ssh-keygen`, which makes a key on a hardware key in a
+    /// pane.
+    pub ssh_keygen: PathBuf,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -144,6 +155,8 @@ impl fmt::Debug for CoreOptions {
             .field("hooks", &self.hooks.as_ref().map(HookListener::path))
             .field("record", &self.record)
             .field("askpass", &self.askpass.as_ref().map(AskpassListener::path))
+            .field("ssh_keys", &self.ssh_keys)
+            .field("ssh_keygen", &self.ssh_keygen)
             .finish()
     }
 }
@@ -192,6 +205,8 @@ impl Default for CoreOptions {
             hooks: None,
             record: None,
             askpass: None,
+            ssh_keys: None,
+            ssh_keygen: PathBuf::from("ssh-keygen"),
         }
     }
 }
@@ -210,6 +225,7 @@ impl CoreOptions {
             .filter(|runtime| runtime.is_absolute());
         Self {
             shell: shell.unwrap_or_else(|| PathBuf::from("/bin/sh")),
+            ssh_keys: crate::ssh_keys::runtime_path(|name| std::env::var(name).ok()),
             ssh: runtime.map(|runtime| SshClient::for_user(runtime.join("mimir-rs").join("ssh"))),
             ..Self::default()
         }
@@ -543,6 +559,16 @@ impl Core {
                 events.clone(),
             ))
         });
+        // The directory of the short-lived files of logins with a key of
+        // Mimir's: what a run that ended badly left there (a handle, an
+        // agent's socket) goes now, before any login.
+        let ssh_key_runtime = options
+            .ssh_keys
+            .as_deref()
+            .and_then(|path| RuntimeDir::open(path).ok());
+        if let Some(runtime) = &ssh_key_runtime {
+            let _ = runtime.clear_leftovers();
+        }
         let state = State {
             key,
             back: envelopes.downgrade(),
@@ -555,6 +581,7 @@ impl Core {
             go_profiles: options.go_profiles.clone(),
             vault,
             askpass,
+            ssh_key_runtime,
             options,
             host,
             events,
@@ -697,6 +724,9 @@ struct State {
     /// Mimir as the password helper of `ssh`, if the core serves its
     /// socket. It ends with the core.
     askpass: Option<Arc<AskpassServer>>,
+    /// The directory of the short-lived files of logins with an SSH key of
+    /// Mimir's, if this run has one.
+    ssh_key_runtime: Option<RuntimeDir>,
     /// The hardware key of this run behind its one guard, if the run can
     /// talk to one. Whoever holds the lock is at the key, for as long as
     /// the key takes: never the core's own task.
@@ -1567,6 +1597,90 @@ impl State {
                 });
                 return;
             }
+            // The SSH keys of Mimir (`docs/SPEC.md`, "SSH-Schlüssel"): for
+            // the window alone, no tool leads here.
+            Request::ListSshKeys {} => {
+                let store = self.data_store.clone();
+                answer_later(reply, move || {
+                    let Some(store) = store else {
+                        return no_data();
+                    };
+                    match KeyStore::new(&store).list() {
+                        Ok(keys) => Response::SshKeys {
+                            keys: keys.iter().filter_map(crate::key_login::info).collect(),
+                        },
+                        Err(failure) => ssh_key_refusal(failure),
+                    }
+                });
+                return;
+            }
+            Request::MakeVaultSshKey { name } => {
+                let (store, vault, log) = (self.data_store.clone(), self.vault.clone(), self.key_log());
+                answer_later(reply, move || {
+                    let Some(store) = store else {
+                        return no_data();
+                    };
+                    let Some(vault) = vault else {
+                        return no_vault();
+                    };
+                    let Some(log) = log else {
+                        return no_key_log();
+                    };
+                    let keys = KeyStore::new(&store);
+                    let made = match keys.create_vault_key(&name, &*vault) {
+                        Ok(made) => made,
+                        Err(failure) => return ssh_key_refusal(failure),
+                    };
+                    // Written down, or taken back.
+                    if !crate::key_login::record_key_event_now(&log, "ssh_key_made", &made.id) {
+                        let _ = keys.delete(&made.id, &*vault);
+                        return no_key_log();
+                    }
+                    match crate::key_login::info(&made) {
+                        Some(key) => Response::SshKeyMade { key },
+                        None => error(ErrorCode::Unavailable, "the key was made but cannot be read"),
+                    }
+                });
+                return;
+            }
+            Request::MakeHardwareSshKey {
+                name,
+                verify_required,
+                columns,
+                rows,
+            } => {
+                let _ = reply.send(self.make_hardware_key(&name, verify_required, columns, rows));
+                return;
+            }
+            Request::DeleteSshKey { id } => {
+                let (store, vault, log) = (self.data_store.clone(), self.vault.clone(), self.key_log());
+                answer_later(reply, move || {
+                    let Some(store) = store else {
+                        return no_data();
+                    };
+                    let Some(vault) = vault else {
+                        return no_vault();
+                    };
+                    let Some(log) = log else {
+                        return no_key_log();
+                    };
+                    let keys = KeyStore::new(&store);
+                    if keys.get(&id).is_err() {
+                        // Gone already, or never there: nothing to write
+                        // down and nothing to delete.
+                        return Response::Done;
+                    }
+                    // In the log before it goes.
+                    if !crate::key_login::record_key_event_now(&log, "ssh_key_deleted", &id) {
+                        return no_key_log();
+                    }
+                    match keys.delete(&id, &*vault) {
+                        Ok(_) => Response::Done,
+                        Err(failure) => ssh_key_refusal(failure),
+                    }
+                });
+                return;
+            }
             Request::Agent { pane, known } => {
                 if !self.panes.contains_key(&pane) {
                     let _ = reply.send(unknown(pane));
@@ -2326,6 +2440,7 @@ impl State {
                     outcome: AuditOutcome::Done,
                     local_port: None,
                     remote_port: None,
+                    ssh_key: None,
                 };
                 tokio::spawn(async move {
                     let deleted = tokio::task::spawn_blocking(move || {
@@ -2401,6 +2516,7 @@ impl State {
                     outcome: AuditOutcome::Done,
                     local_port: None,
                     remote_port: None,
+                    ssh_key: None,
                 };
                 if log.record(&entry).is_err() {
                     let _ = reply.send(error(
@@ -2847,6 +2963,150 @@ impl State {
         })
     }
 
+    /// What the login to the host of this profile needs if the profile
+    /// logs in with an SSH key of Mimir's (`crate::key_login`): the store
+    /// of the keys, the vault, the directory of the short-lived files and
+    /// the log of the logins. What is missing of them is said when the
+    /// login is made; nothing falls back to another way.
+    fn key_plan(&self, host: &SshHost, pane: PaneId) -> Option<KeyLogin> {
+        let (profile, _) = self.ssh_hosts.get(host.profile_id())?;
+        let places = KeyPlaces {
+            store: self.data_store.clone(),
+            vault: self.vault.clone(),
+            runtime: self.ssh_key_runtime.clone(),
+            log: self.askpass.as_ref().map(|server| server.log()),
+            events: self.events.clone(),
+            patience: self
+                .askpass
+                .as_ref()
+                .map_or(crate::askpass::UNLOCK_PATIENCE, |server| server.patience()),
+        };
+        KeyLogin::new(&profile.id, pane, &profile.login, places)
+    }
+
+    /// The log of the logins, where the SSH keys of Mimir are written
+    /// down; only where the core serves the password helper.
+    fn key_log(&self) -> Option<Arc<AuditLog>> {
+        self.askpass.as_ref().map(|server| server.log())
+    }
+
+    /// Makes a key on the hardware key: OpenSSH's `ssh-keygen` runs in a
+    /// new pane on this machine, where it asks for touch and PIN itself;
+    /// Mimir never sees the PIN. When it has ended, what it left is kept
+    /// (the handle in the vault, the public key as an entry) and the window
+    /// hears what came of it (`Event::SshKeyMade`). Whether the hardware
+    /// key refused `verify-required` is read from what `ssh-keygen` wrote
+    /// into the pane, only compared with fixed words
+    /// (`crate::ssh_keys::keygen_failure`), never passed on.
+    fn make_hardware_key(
+        &mut self,
+        name: &str,
+        verify_required: bool,
+        columns: u16,
+        rows: u16,
+    ) -> Response {
+        if let Err(response) = check_size(columns, rows) {
+            return response;
+        }
+        let Some(runtime) = self.ssh_key_runtime.clone() else {
+            return error(
+                ErrorCode::Unavailable,
+                "the core was started without a place for the files of SSH keys",
+            );
+        };
+        let Some(store) = self.data_store.clone() else {
+            return no_data();
+        };
+        let Some(vault) = self.vault.clone() else {
+            return no_vault();
+        };
+        let Some(log) = self.key_log() else {
+            return no_key_log();
+        };
+        // A key that is not resident takes no place on the stick, but its
+        // handle has to be kept: asked before the user touches anything.
+        if vault.state() != VaultState::Unlocked {
+            return vault_refusal(SecretError::Locked);
+        }
+        let keygen = match HardwareKeygen::prepare(&runtime, name, verify_required) {
+            Ok(keygen) => keygen,
+            Err(failure) => return ssh_key_refusal(failure),
+        };
+        // Every word is Mimir's own: the comment is cleaned, the path is
+        // one `ssh` takes as it is.
+        let program = self.options.ssh_keygen.to_str().map(str::to_owned);
+        let arguments: Option<Vec<String>> = keygen
+            .arguments()
+            .into_iter()
+            .map(|word| word.into_string().ok())
+            .collect();
+        let (Some(program), Some(arguments)) = (program, arguments) else {
+            return error(ErrorCode::Invalid, "the words for ssh-keygen are not text");
+        };
+        let spec = SessionSpec {
+            session: None,
+            command: Some(std::iter::once(program).chain(arguments).collect()),
+            directory: None,
+            size: PtySize { columns, rows },
+            scrollback: self.options.scrollback,
+        };
+        let opened = match self.host.open(spec) {
+            Ok(opened) => opened,
+            Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
+            Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
+        };
+        let (backend, mut from_keygen) = opened.into_parts();
+        let (to_pane, from_watch) = mpsc::channel(STAGE_QUEUE);
+        let pane = self.adopt(Session::new(backend, from_watch), columns, rows, false);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            // The end of what ssh-keygen wrote, to tell a refused
+            // `verify-required` from any other failure.
+            let mut said: Vec<u8> = Vec::new();
+            while let Some(event) = from_keygen.recv().await {
+                let exit = match &event {
+                    PtyEvent::Output(bytes) => {
+                        said.extend_from_slice(bytes);
+                        let most = crate::connect_failure::MAX_READ;
+                        if said.len() > most {
+                            said.drain(..said.len() - most);
+                        }
+                        None
+                    }
+                    PtyEvent::Exited(exit) => Some(*exit),
+                    _ => None,
+                };
+                let Some(exit) = exit else {
+                    if to_pane.send(event).await.is_err() {
+                        // The pane is gone; the run of ssh-keygen with it.
+                        return;
+                    }
+                    continue;
+                };
+                let outcome = if exit == Exit::Code(0) {
+                    let (store, vault, log) = (store.clone(), vault.clone(), log.clone());
+                    tokio::task::spawn_blocking(move || {
+                        keep_hardware_key(keygen, &store, &vault, &log)
+                    })
+                    .await
+                    .unwrap_or(SshKeygenOutcome::Failed)
+                } else {
+                    drop(keygen);
+                    match crate::ssh_keys::keygen_failure(verify_required, &said) {
+                        SshKeyError::VerifyRequiredUnsupported => {
+                            SshKeygenOutcome::VerifyRequiredUnsupported
+                        }
+                        _ => SshKeygenOutcome::Failed,
+                    }
+                };
+                let _ = events.send(Event::SshKeyMade { pane, outcome }).await;
+                let _ = to_pane.send(event).await;
+                return;
+            }
+        });
+        Response::PaneOpened { pane }
+    }
+
     /// Opens a pane with a shell on the host of a profile. The first pane
     /// of a host logs in in its own terminal; the later ones share its
     /// connection.
@@ -2975,6 +3235,7 @@ impl State {
                 back: self.back.clone(),
                 mark,
                 login: self.login_plan(&host),
+                key: self.key_plan(&host, pane),
                 own_settings: own_settings.clone(),
                 wants_session: true,
                 session,
@@ -3002,6 +3263,7 @@ impl State {
             back: self.back.clone(),
             mark,
             login: self.login_plan(&host),
+            key: self.key_plan(&host, pane),
             own_settings,
             wants_session: false,
             session: String::new(),
@@ -3139,6 +3401,7 @@ async fn carry_out(
         outcome: AuditOutcome::Done,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let writer = Arc::clone(log);
     let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;
@@ -3378,6 +3641,58 @@ fn no_vault() -> Response {
         ErrorCode::Unavailable,
         "the core was started without a place for a vault",
     )
+}
+
+/// Keeps what `ssh-keygen` left for a key on the hardware key, writes it
+/// down in the log of the logins (or takes it back) and says what came of
+/// it. Away from the runtime: it reads files and the vault.
+fn keep_hardware_key(
+    keygen: HardwareKeygen,
+    store: &crate::store::Store,
+    vault: &Vault,
+    log: &AuditLog,
+) -> SshKeygenOutcome {
+    let keys = KeyStore::new(store);
+    let Ok(made) = keygen.finish(&keys, vault) else {
+        return SshKeygenOutcome::Failed;
+    };
+    if !crate::key_login::record_key_event_now(log, "ssh_key_made", &made.id) {
+        let _ = keys.delete(&made.id, vault);
+        return SshKeygenOutcome::Failed;
+    }
+    match crate::key_login::info(&made) {
+        Some(key) => SshKeygenOutcome::Made { key },
+        None => SshKeygenOutcome::Failed,
+    }
+}
+
+/// The answer of a core that has no place for its data.
+fn no_data() -> Response {
+    error(
+        ErrorCode::Unavailable,
+        "the core was started without a place for its data",
+    )
+}
+
+/// The answer where the log of the logins cannot take the entry about an
+/// SSH key: then nothing is done with the key.
+fn no_key_log() -> Response {
+    error(
+        ErrorCode::Unavailable,
+        "the log of the logins cannot be written, so nothing was done with the key",
+    )
+}
+
+/// Why something with an SSH key of Mimir's was not done, as the client
+/// hears it: the words of the key's own failure, never anything of a key.
+fn ssh_key_refusal(failure: SshKeyError) -> Response {
+    match failure {
+        SshKeyError::Secret(secret) => vault_refusal(secret),
+        wrong @ (SshKeyError::InvalidName | SshKeyError::NoSuchKey) => {
+            error(ErrorCode::Invalid, wrong.to_string())
+        }
+        other => error(ErrorCode::Unavailable, other.to_string()),
+    }
 }
 
 /// Why the vault did not do what it was asked, as the client hears it:
@@ -3904,6 +4219,9 @@ struct Plan {
     /// What the login of the connection needs to get a stored secret of the
     /// profile through the password helper, if the core serves one.
     login: Option<LoginPlan>,
+    /// What the login needs if the profile logs in with an SSH key of
+    /// Mimir's.
+    key: Option<KeyLogin>,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
     own_settings: Option<PathBuf>,
@@ -3951,6 +4269,7 @@ async fn run_stages(
         Err(failure) => return fail(&pane, &failure).await,
     };
     let login = plan.login.take();
+    let key = plan.key.take();
     // A connection that stands is used as it is, without a word.
     if !host.stands(&place).await {
         // A token for the password helper, if the vault holds a secret of
@@ -3960,11 +4279,19 @@ async fn run_stages(
             None => None,
         };
         let connecting = match host
-            .connect_with_ticket(&place, stages.size(), ticket.as_ref())
+            .connect_with_ticket(&place, stages.size(), ticket.as_ref(), key.as_ref())
             .await
         {
             Ok(connecting) => connecting,
-            Err(failure) => return fail(&pane, &failure).await,
+            Err(failure) => {
+                // A login with a key of Mimir's that did not start says why
+                // in Mimir's words, as a connection that was not made.
+                if let Some(problem) = key.as_ref().and_then(KeyLogin::failure) {
+                    let failure = mimir_proto::ssh::ConnectFailure::KeyLogin { problem };
+                    let _ = pane.send(PtyEvent::Unreached(failure)).await;
+                }
+                return fail(&pane, &failure).await;
+            }
         };
         let (backend, mut events) = connecting.into_parts();
         if !stages.go_on(backend) {
@@ -3993,6 +4320,7 @@ async fn run_stages(
         back,
         mark,
         login: _,
+        key: _,
         own_settings,
         wants_session,
         session,

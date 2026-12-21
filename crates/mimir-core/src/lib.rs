@@ -19,6 +19,7 @@ pub mod hooks;
 pub mod host;
 pub mod host_load;
 mod host_sessions;
+mod key_login;
 pub mod mcp;
 mod pane;
 pub mod pane_mark;

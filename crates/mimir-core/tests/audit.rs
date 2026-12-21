@@ -67,6 +67,7 @@ fn done(time: u64) -> AuditEntry {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     }
 }
 
@@ -110,6 +111,7 @@ fn read_done(time: u64) -> ReadEntry {
         check: None,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     }
 }
 
@@ -270,6 +272,7 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
 
     setup.log.record(&hello).unwrap();
@@ -302,6 +305,7 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let without_both = AuditEntry {
         role: "test",
@@ -438,6 +442,7 @@ fn what_is_read_back_is_what_was_written() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let refused = AuditEntry {
         time: u64::MAX,
@@ -455,6 +460,7 @@ fn what_is_read_back_is_what_was_written() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let hello = AuditEntry {
         time: START,
@@ -472,6 +478,7 @@ fn what_is_read_back_is_what_was_written() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
 
     for entry in [&allowed, &refused, &hello] {
@@ -499,6 +506,7 @@ fn what_is_read_back_is_what_was_written() {
                     check: None,
                     local_port: None,
                     remote_port: None,
+                    ssh_key: None,
                 },
                 ReadEntry {
                     time: u64::MAX,
@@ -517,6 +525,7 @@ fn what_is_read_back_is_what_was_written() {
                     check: None,
                     local_port: None,
                     remote_port: None,
+                    ssh_key: None,
                 },
                 ReadEntry {
                     time: START,
@@ -535,6 +544,7 @@ fn what_is_read_back_is_what_was_written() {
                     check: None,
                     local_port: None,
                     remote_port: None,
+                    ssh_key: None,
                 },
             ],
             damaged: 0,
@@ -2255,6 +2265,7 @@ fn hooked(tool: &'static str) -> AuditEntry {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     }
 }
 
@@ -2539,7 +2550,110 @@ fn login_given(time: u64) -> AuditEntry {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     }
+}
+
+// The SSH keys of Mimir in the log of the logins (`docs/SPEC.md`,
+// "SSH-Schlüssel", "Audit-Log"): the id of the key, with the profile for a
+// login that used it, and nothing else.
+
+const SSH_KEY: &str = "fedcba9876543210fedcba9876543210"; // gitleaks:allow (test dummy, an id of no key)
+
+/// A login of the profile used the key.
+fn key_used(time: u64) -> AuditEntry {
+    AuditEntry {
+        tool: "login_key_used",
+        pane: None,
+        ssh_key: Some(SSH_KEY.to_owned()),
+        ..login_given(time)
+    }
+}
+
+#[test]
+fn a_key_used_made_or_deleted_is_a_line_with_its_id_and_read_back() {
+    let setup = setup();
+    setup.log.record(&key_used(START)).unwrap();
+    let made = AuditEntry {
+        tool: "ssh_key_made",
+        profile: None,
+        ..key_used(START + 1)
+    };
+    setup.log.record(&made).unwrap();
+    let deleted = AuditEntry {
+        tool: "ssh_key_deleted",
+        ..made.clone()
+    };
+    setup.log.record(&deleted).unwrap();
+
+    assert_eq!(
+        text(&setup.root.join(CURRENT)),
+        format!(
+            "{{\"time\":{START},\"role\":\"login\",\"client\":\"ssh\",\"tool\":\"login_key_used\",\"profile\":\"0123456789abcdef0123456789abcdef\",\"ssh_key\":\"{SSH_KEY}\",\"outcome\":\"done\"}}\n\
+             {{\"time\":{},\"role\":\"login\",\"client\":\"ssh\",\"tool\":\"ssh_key_made\",\"ssh_key\":\"{SSH_KEY}\",\"outcome\":\"done\"}}\n\
+             {{\"time\":{},\"role\":\"login\",\"client\":\"ssh\",\"tool\":\"ssh_key_deleted\",\"ssh_key\":\"{SSH_KEY}\",\"outcome\":\"done\"}}\n",
+            START + 1,
+            START + 1,
+        )
+    );
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(read.damaged, 0);
+    assert_eq!(read.entries[0].ssh_key.as_deref(), Some(SSH_KEY));
+    assert_eq!(read.entries[2].tool, "ssh_key_deleted");
+}
+
+#[test]
+fn the_id_of_a_key_stands_beside_its_events_alone_and_is_an_id() {
+    let setup = setup();
+    for wrong in [
+        // An event of a key without its key.
+        AuditEntry {
+            ssh_key: None,
+            ..key_used(START)
+        },
+        // A key that is no id.
+        AuditEntry {
+            ssh_key: Some("ssh-ed25519 AAAA".to_owned()),
+            ..key_used(START)
+        },
+        // The use of a key names the profile and no pane.
+        AuditEntry {
+            pane: Some(3),
+            ..key_used(START)
+        },
+        AuditEntry {
+            profile: None,
+            ..key_used(START)
+        },
+        // Making a key names no profile.
+        AuditEntry {
+            tool: "ssh_key_made",
+            ..key_used(START)
+        },
+        // A key beside another event of a login, or beside a tool.
+        AuditEntry {
+            ssh_key: Some(SSH_KEY.to_owned()),
+            ..login_given(START)
+        },
+        AuditEntry {
+            ssh_key: Some(SSH_KEY.to_owned()),
+            ..done(START)
+        },
+        // The words of a key under another role.
+        AuditEntry {
+            role: "mcp",
+            ..key_used(START)
+        },
+    ] {
+        assert!(setup.log.record(&wrong).is_err(), "{wrong:?}");
+    }
+    assert!(setup.log.recent(10).unwrap().entries.is_empty());
+
+    // A line on disk with a key where none may stand is no entry.
+    let file = setup.root.join(CURRENT);
+    let line = changed(|entry| entry["ssh_key"] = json!(SSH_KEY));
+    std::fs::write(&file, format!("{line}\n")).unwrap();
+    assert_eq!(setup.log.recent(10).unwrap().damaged, 1);
 }
 
 // The ports of a port forward (`docs/SPEC.md`, "Port-Weiterleitung").
@@ -2667,6 +2781,7 @@ fn a_forward_is_written_with_its_profile_and_ports_and_read_back() {
         tool: "remove_forward",
         level: Some(2),
         remote_port: None,
+        ssh_key: None,
         ..forwarded(START + 1)
     };
 

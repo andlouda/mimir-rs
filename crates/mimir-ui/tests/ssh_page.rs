@@ -104,6 +104,7 @@ fn lab() -> SshProfile {
         // Left as an old profile has it: the kinds have tests of their own.
         purpose: None,
         hooks_record: Default::default(),
+        login: Default::default(),
     }
 }
 
@@ -2055,8 +2056,9 @@ fn tab_moves_through_the_fields_in_the_order_of_the_page(cx: &mut TestAppContext
     cx.simulate_input("2200");
     cx.simulate_keystrokes("tab");
     cx.simulate_input("u");
-    // The choice of a login is one stop; an arrow key chooses.
-    cx.simulate_keystrokes("tab down tab");
+    // The way of the login ("Anmeldung") is one stop, the choice of a
+    // login the next; an arrow key chooses.
+    cx.simulate_keystrokes("tab tab down tab");
     cx.simulate_input("k");
     // Behind the path is the action that lists the keys, then the
     // passphrase.
@@ -2078,7 +2080,7 @@ fn tab_moves_through_the_fields_in_the_order_of_the_page(cx: &mut TestAppContext
     cx.simulate_keystrokes("shift-tab shift-tab");
     cx.simulate_input("z");
     assert_eq!(draft(&page, cx).key_path, "z");
-    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
     cx.simulate_input("host");
     assert_eq!(draft(&page, cx).host, "host");
 
@@ -2095,8 +2097,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     click(cx, "ssh-new");
 
-    // From the name: host, port, user, login, then the switches.
-    cx.simulate_keystrokes("tab tab tab tab tab space");
+    // From the name: host, port, user, the way of the login, the login,
+    // then the switches.
+    cx.simulate_keystrokes("tab tab tab tab tab tab space");
     assert_eq!(draft(&page, cx).jump, Some(SshJump::default()));
     cx.simulate_keystrokes("space tab space");
     assert_eq!(draft(&page, cx).jump, None);
@@ -2658,4 +2661,276 @@ fn the_record_of_a_host_is_on_by_default_and_prompts_need_the_record(cx: &mut Te
             assert!(!text.is_empty() && text != key, "{key} in {locale}");
         }
     }
+}
+
+// The way of the login and the SSH keys of Mimir (`docs/SPEC.md`,
+// "SSH-Schlüssel: auf dem Hardware-Schlüssel und im Tresor").
+
+use mimir_proto::ssh::{SshKeyInfo, SshKeyKind, SshLogin};
+use mimir_ui::ssh_page::LoginWay;
+
+const VAULT_KEY: &str = "0123456789abcdef0123456789abcdef"; // gitleaks:allow (test dummy, an id of no key)
+const HARDWARE_KEY: &str = "fedcba9876543210fedcba9876543210"; // gitleaks:allow (test dummy, an id of no key)
+
+/// A key in the vault and one on a hardware key, as the core lists them.
+/// The lines are made up and no keys of anyone.
+fn ssh_keys() -> Vec<SshKeyInfo> {
+    let key = |id: &str, name: &str, kind, line: &str| SshKeyInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind,
+        fingerprint: format!("SHA256:{}", "A".repeat(43)),
+        public_key: line.to_owned(),
+        install_command: format!(
+            "umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '{line}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '{line}' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
+        ),
+    };
+    vec![
+        key(
+            VAULT_KEY,
+            "Laptop",
+            SshKeyKind::VaultKey,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI mimir-Laptop", // gitleaks:allow (test dummy, not a key)
+        ),
+        key(
+            HARDWARE_KEY,
+            "Stick",
+            SshKeyKind::HardwareKey {
+                verify_required: true,
+            },
+            "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJAAAABHNzaDo= mimir-Stick", // gitleaks:allow (test dummy, not a key)
+        ),
+    ]
+}
+
+fn with_keys(page: &Entity<SshPage>, cx: &mut VisualTestContext) {
+    page.update(cx, |page, cx| page.set_ssh_keys(ssh_keys(), cx));
+}
+
+#[gpui::test]
+fn the_login_offers_four_ways_and_a_way_with_a_key_takes_one_of_its_kind(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    for way in [
+        "ssh-way-configured",
+        "ssh-way-stored",
+        "ssh-way-hardware-key",
+        "ssh-way-vault-key",
+    ] {
+        assert!(shown(cx, way), "{way}");
+    }
+    // A new profile logs in as OpenSSH is set up, as every profile did.
+    assert_eq!(
+        page.read_with(cx, |page, _| page.login_way()),
+        Some(LoginWay::Configured)
+    );
+    assert_eq!(draft(&page, cx).login, SshLogin::Configured);
+
+    click(cx, "ssh-way-vault-key");
+    // The key of the vault is taken, the fields of the user's own login go.
+    assert_eq!(
+        draft(&page, cx).login,
+        SshLogin::VaultKey {
+            key: VAULT_KEY.to_owned(),
+            ignore_forward_agent: false
+        }
+    );
+    assert!(shown(cx, "ssh-login-key-0") && !shown(cx, "ssh-login-key-1"));
+    for hidden in ["ssh-auth-agent", "ssh-field-key-path", "ssh-field-password"] {
+        assert!(!shown(cx, hidden), "{hidden}");
+    }
+    assert!(shown(cx, "ssh-switch-ignore-forward"));
+
+    click(cx, "ssh-way-hardware-key");
+    assert_eq!(
+        draft(&page, cx).login,
+        SshLogin::HardwareKey {
+            key: HARDWARE_KEY.to_owned()
+        }
+    );
+    // Only a key in the vault has an agent to forward.
+    assert!(!shown(cx, "ssh-switch-ignore-forward"));
+
+    click(cx, "ssh-way-configured");
+    assert_eq!(draft(&page, cx).login, SshLogin::Configured);
+    assert!(shown(cx, "ssh-auth-agent"));
+}
+
+#[gpui::test]
+fn a_profile_with_a_kept_secret_logs_in_the_stored_way(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    let kept = vec![KeptSecret {
+        id: "p-pw".into(),
+        jump: false,
+    }];
+    page.update(cx, |page, cx| {
+        page.set_profiles(vec![build_server(), with_password()], kept, cx)
+    });
+
+    click(cx, "ssh-edit-1");
+    assert_eq!(
+        page.read_with(cx, |page, _| page.login_way()),
+        Some(LoginWay::Stored)
+    );
+    // Nothing of the stored data changes: the way is the core's one way.
+    assert_eq!(draft(&page, cx), with_password());
+    click(cx, "ssh-cancel");
+
+    click(cx, "ssh-edit-0");
+    assert_eq!(
+        page.read_with(cx, |page, _| page.login_way()),
+        Some(LoginWay::Configured)
+    );
+    // The stored way asks for a password or passphrase, never the agent.
+    click(cx, "ssh-way-stored");
+    assert_eq!(draft(&page, cx).auth, SshAuth::Password);
+    assert!(shown(cx, "ssh-field-password"));
+}
+
+#[gpui::test]
+fn going_ahead_although_the_settings_forward_the_agent_is_set_only_after_the_warning(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    let ignores = |page: &Entity<SshPage>, cx: &mut VisualTestContext| {
+        matches!(
+            draft(page, cx).login,
+            SshLogin::VaultKey {
+                ignore_forward_agent: true,
+                ..
+            }
+        )
+    };
+
+    click(cx, "ssh-switch-ignore-forward");
+    assert!(!ignores(&page, cx), "not before the answer");
+    assert!(shown(cx, "ssh-ignore-forward-yes") && shown(cx, "ssh-ignore-forward-no"));
+    click(cx, "ssh-ignore-forward-no");
+    assert!(!ignores(&page, cx));
+
+    click(cx, "ssh-switch-ignore-forward");
+    click(cx, "ssh-ignore-forward-yes");
+    assert!(ignores(&page, cx));
+    // Off again at once: that is the safe way.
+    click(cx, "ssh-switch-ignore-forward");
+    assert!(!ignores(&page, cx));
+    assert!(!shown(cx, "ssh-ignore-forward-yes"));
+}
+
+#[gpui::test]
+fn the_copy_buttons_put_exactly_the_command_or_the_public_key_on_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    let key = ssh_keys().remove(0);
+
+    click(cx, "ssh-key-command-0");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(key.install_command.as_str()));
+    assert!(!key.install_command.contains('\n'));
+    click(cx, "ssh-key-public-0");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(key.public_key.as_str()));
+    // Copying asks nothing of the owner.
+    assert_eq!(*events.borrow(), []);
+}
+
+#[gpui::test]
+fn into_the_pane_is_offered_only_where_there_is_a_pane_and_is_the_owners_to_do(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    assert!(!shown(cx, "ssh-key-into-pane-0"), "no pane, no offer");
+
+    page.update(cx, |page, cx| page.set_paste_target(true, cx));
+    cx.run_until_parked();
+    click(cx, "ssh-key-into-pane-0");
+    assert_eq!(
+        *events.borrow(),
+        [SshPageEvent::KeyIntoPaneRequested {
+            id: VAULT_KEY.to_owned()
+        }]
+    );
+}
+
+#[gpui::test]
+fn deleting_a_key_asks_first_and_says_that_its_line_stays_on_the_hosts(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-hardware-key");
+
+    click(cx, "ssh-key-delete-0");
+    assert_eq!(*events.borrow(), [], "asked first");
+    assert!(shown(cx, "ssh-key-delete-yes-0") && shown(cx, "ssh-key-delete-no-0"));
+    click(cx, "ssh-key-delete-no-0");
+    assert_eq!(*events.borrow(), []);
+    click(cx, "ssh-key-delete-0");
+    click(cx, "ssh-key-delete-yes-0");
+    assert_eq!(
+        *events.borrow(),
+        [SshPageEvent::DeleteKeyRequested {
+            id: HARDWARE_KEY.to_owned()
+        }]
+    );
+    // The question says that the line stays on the hosts, in both languages.
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("ssh_keys.delete_question", locale);
+        assert!(text.contains("authorized_keys"), "{locale}: {text}");
+    }
+}
+
+#[gpui::test]
+fn a_key_is_made_with_the_name_in_its_field_and_never_without_one(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    // Without a key of this kind the page says how to get one.
+    assert!(shown(cx, "ssh-login-keys-none"));
+
+    click(cx, "ssh-make-vault-key");
+    assert_eq!(*events.borrow(), [], "no name, nothing made");
+    assert!(page.read_with(cx, |page, _| page.key_said().is_some()));
+
+    type_into(cx, "key-name", "Laptop");
+    click(cx, "ssh-make-vault-key");
+    click(cx, "ssh-way-hardware-key");
+    type_into(cx, "key-name", "Stick");
+    click(cx, "ssh-make-hardware-key");
+    assert_eq!(
+        *events.borrow(),
+        [
+            SshPageEvent::MakeVaultKeyRequested {
+                name: "Laptop".to_owned()
+            },
+            SshPageEvent::MakeHardwareKeyRequested {
+                name: "Stick".to_owned()
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_hardware_key_is_recommended_to_whoever_opens_the_vault_with_one(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    let plain = page.read_with(cx, |page, _| page.way_label(LoginWay::HardwareKey));
+    page.update(cx, |page, cx| page.set_hardware_key_recommended(true, cx));
+    let recommended = page.read_with(cx, |page, _| page.way_label(LoginWay::HardwareKey));
+    assert_ne!(plain, recommended);
+    assert!(recommended.contains(&plain));
+    // The key in the vault is not recommended over it.
+    assert_eq!(
+        page.read_with(cx, |page, _| page.way_label(LoginWay::VaultKey)),
+        ssh_page::way_text(LoginWay::VaultKey)
+    );
 }

@@ -71,6 +71,8 @@ struct FakeCore {
     profile_problems: RefCell<Vec<SshFieldProblem>>,
     /// The private keys the core finds on this machine.
     keys: RefCell<Vec<SshKey>>,
+    /// The SSH keys of Mimir the core lists.
+    ssh_keys: RefCell<Vec<mimir_proto::ssh::SshKeyInfo>>,
     /// What a pane shows when it is read.
     content: RefCell<String>,
     /// Why the host does not take a file, if it does not.
@@ -261,6 +263,9 @@ impl FakeCore {
                         // Nor the list of the port forwards, which the page
                         // "SSH" asks for whenever it is shown.
                         | Request::ListForwards {}
+                        // Nor the list of the SSH keys of Mimir, asked with
+                        // it and whenever a key changed.
+                        | Request::ListSshKeys {}
                 )
             })
             .collect()
@@ -313,7 +318,10 @@ impl CoreClient for FakeCore {
                 code: ErrorCode::Spawn,
                 message: "ssh was not found".into(),
             },
-            Request::OpenPane { .. } | Request::OpenSshPane { .. } => {
+            // A key on a hardware key is made in a pane of its own.
+            Request::OpenPane { .. }
+            | Request::OpenSshPane { .. }
+            | Request::MakeHardwareSshKey { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneOpened {
                     pane: PaneId(self.panes_opened.get()),
@@ -349,6 +357,9 @@ impl CoreClient for FakeCore {
             }
             Request::ListKeys {} => Response::Keys {
                 keys: self.keys.borrow().clone(),
+            },
+            Request::ListSshKeys {} => Response::SshKeys {
+                keys: self.ssh_keys.borrow().clone(),
             },
             Request::Vault {} => Response::Vault {
                 status: self.vault_status(),
@@ -16481,4 +16492,150 @@ fn a_session_of_this_machine_whose_pane_was_isolated_is_kept_from_clients(cx: &m
         request,
         Request::OpenPane { .. } | Request::EndSession { .. }
     )));
+// The SSH keys of Mimir from the pane menu (`docs/SPEC.md`,
+// "SSH-Schlüssel", "Öffentlicher Schlüssel auf Knopfdruck").
+
+/// A key in the vault as the core lists it; the line is made up.
+fn listed_key() -> mimir_proto::ssh::SshKeyInfo {
+    let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI mimir-Laptop"; // gitleaks:allow (test dummy, not a key)
+    mimir_proto::ssh::SshKeyInfo {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        name: "Laptop".to_owned(),
+        kind: mimir_proto::ssh::SshKeyKind::VaultKey,
+        fingerprint: format!("SHA256:{}", "A".repeat(43)),
+        public_key: line.to_owned(),
+        install_command: format!(
+            "umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '{line}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '{line}' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
+        ),
+    }
+}
+
+/// Opens the context menu of a pane and chooses "Insert public key…".
+fn insert_public_key(setup: &mut Setup, pane: u64) {
+    let at = setup.grid(pane).center();
+    setup
+        .cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    setup
+        .cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    let entry = painted_at(setup, "menu-public-key").expect("the entry");
+    setup.cx.simulate_click(entry.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_pane_menu_writes_the_command_of_a_key_into_the_pane_without_enter(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.core.ssh_keys.borrow_mut().push(listed_key());
+
+    insert_public_key(&mut setup, 1);
+    // What the menu asked on its way (the remote of the pane) is not what
+    // this test is about.
+    setup.core.take();
+    let picker = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.key_picker());
+    assert_eq!(
+        picker,
+        Some((PaneId(1), vec![listed_key().id])),
+        "the keys, for the pane the menu was opened in"
+    );
+    let into = painted_at(&mut setup, "key-picker-into-pane-0").expect("into the pane");
+    setup.cx.simulate_click(into.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+
+    // Exactly the command, as the user's own paste, and no Enter.
+    let command = listed_key().install_command;
+    assert!(!command.contains(['\n', '\r']));
+    assert_eq!(
+        setup.core.take(),
+        [Request::Paste {
+            pane: PaneId(1),
+            text: command,
+            confirmed: false,
+        }]
+    );
+}
+
+#[gpui::test]
+fn the_pane_menu_copies_the_command_and_the_public_key(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.ssh_keys.borrow_mut().push(listed_key());
+    insert_public_key(&mut setup, 2);
+    setup.core.take();
+
+    let command = painted_at(&mut setup, "key-picker-command-0").expect("copy the command");
+    setup.cx.simulate_click(command.center(), Modifiers::none());
+    let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(listed_key().install_command));
+    let public = painted_at(&mut setup, "key-picker-public-0").expect("copy the public key");
+    setup.cx.simulate_click(public.center(), Modifiers::none());
+    let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(listed_key().public_key));
+    // Copying sends nothing to any pane.
+    assert_eq!(setup.core.take(), []);
+
+    let close = painted_at(&mut setup, "key-picker-close").expect("close");
+    setup.cx.simulate_click(close.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    assert!(painted_at(&mut setup, "key-picker").is_none());
+}
+
+#[gpui::test]
+fn a_hardware_key_that_refuses_its_pin_is_said_and_made_without_it_only_when_asked(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-new");
+    press(&mut setup, "ssh-way-hardware-key");
+    type_into_ssh_field(&mut setup, "key-name", "Stick");
+    setup.core.take();
+    press(&mut setup, "ssh-make-hardware-key");
+    let asked = setup.core.take();
+    let Some(Request::MakeHardwareSshKey {
+        name,
+        verify_required: true,
+        ..
+    }) = asked.first()
+    else {
+        panic!("the PIN on every use first: {asked:?}");
+    };
+    assert_eq!(name, "Stick");
+    // The fake core opened a pane for ssh-keygen; it refused the PIN.
+    let pane = PaneId(setup.core.panes_opened.get());
+    setup.event(Event::SshKeyMade {
+        pane,
+        outcome: mimir_proto::SshKeygenOutcome::VerifyRequiredUnsupported,
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace
+                .keygen_retry()
+                .map(str::to_owned)),
+        Some("Stick".to_owned())
+    );
+    assert!(painted_at(&mut setup, "keygen-retry").is_some());
+    // Nothing more happens without the user.
+    assert_eq!(setup.core.take(), []);
+
+    let without = painted_at(&mut setup, "keygen-without-pin").expect("the offer");
+    setup.cx.simulate_click(without.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    let asked = setup.core.take();
+    assert!(
+        matches!(
+            asked.first(),
+            Some(Request::MakeHardwareSshKey {
+                verify_required: false,
+                ..
+            })
+        ),
+        "{asked:?}"
+    );
 }

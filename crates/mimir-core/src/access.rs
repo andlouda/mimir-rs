@@ -1296,6 +1296,7 @@ impl Gate {
             outcome: AuditOutcome::Done,
             local_port: None,
             remote_port: None,
+            ssh_key: None,
         }
     }
 
@@ -1410,6 +1411,7 @@ impl Gate {
                     outcome: AuditOutcome::Done,
                     local_port: None,
                     remote_port: None,
+                    ssh_key: None,
                 };
                 kept &= self.audit.record(&entry).is_ok();
             }
@@ -1603,6 +1605,9 @@ impl Gate {
             outcome,
             local_port: record.local_port,
             remote_port: record.remote_port,
+            // No tool names a key of Mimir's: they are on the list of
+            // exceptions.
+            ssh_key: None,
         }
     }
 
@@ -2573,6 +2578,7 @@ impl Service for Gate {
             outcome,
             local_port: None,
             remote_port: None,
+            ssh_key: None,
         };
         match admitted {
             Err(refusal) => {

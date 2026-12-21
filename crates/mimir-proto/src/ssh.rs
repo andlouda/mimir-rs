@@ -53,6 +53,82 @@ pub enum SshPurpose {
     Server,
 }
 
+/// The way the login to the host of a profile goes ("Anmeldung",
+/// `docs/SPEC.md`, "SSH-Schlüssel: auf dem Hardware-Schlüssel und im
+/// Tresor"). Of the four ways the window offers, two are this one value:
+/// "OpenSSH wie eingestellt" and "Gespeichertes Passwort oder Passphrase"
+/// are both [`SshLogin::Configured`], and the second is the case where the
+/// vault keeps a password or passphrase of the profile. So a profile saved
+/// before the field existed reads as it behaved.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "way", rename_all = "snake_case")]
+pub enum SshLogin {
+    /// OpenSSH as the profile's `auth` and the user's own SSH settings
+    /// say; a password or passphrase kept in the vault for the profile is
+    /// given through Mimir's helper.
+    #[default]
+    Configured,
+    /// A key Mimir made on a hardware key: its handle comes out of the
+    /// vault for the login alone.
+    HardwareKey {
+        /// The id of the key.
+        key: String,
+    },
+    /// A key Mimir keeps in the vault: Mimir's own agent signs the login.
+    VaultKey {
+        /// The id of the key.
+        key: String,
+        /// "Weiterleitung aus meinen SSH-Einstellungen übergehen": the user
+        /// said, after a warning, that the login may go ahead although
+        /// their own SSH settings forward the agent to this host. Nothing
+        /// is forwarded then either.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ignore_forward_agent: bool,
+    },
+}
+
+impl SshLogin {
+    /// Whether this is the way of a profile that names none.
+    pub fn is_default(&self) -> bool {
+        *self == Self::Configured
+    }
+
+    /// The id of the key of a way with a key of Mimir's.
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Configured => None,
+            Self::HardwareKey { key } | Self::VaultKey { key, .. } => Some(key),
+        }
+    }
+}
+
+/// What kind of SSH key Mimir made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshKeyKind {
+    /// On a hardware key; `verify_required`: the PIN on every use.
+    HardwareKey { verify_required: bool },
+    /// In the vault.
+    VaultKey,
+}
+
+/// An SSH key Mimir made, as the window shows it. Only public parts: never
+/// a handle, never a seed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshKeyInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: SshKeyKind,
+    /// `SHA256:` and Base64 without `=`, as `ssh-keygen -l` shows it.
+    pub fingerprint: String,
+    /// The public key line.
+    pub public_key: String,
+    /// The one line of `sh` that puts the key on a host, as the core made
+    /// it from the checked public key.
+    pub install_command: String,
+}
+
 /// The host a connection goes through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +209,12 @@ pub struct SshProfile {
     /// without it reads as before and records what was done.
     #[serde(default, skip_serializing_if = "RecordLevel::is_default")]
     pub hooks_record: RecordLevel,
+    /// The way of the login ("Anmeldung"). Left out of the message for
+    /// OpenSSH as configured, so that a profile without it reads as before.
+    /// With a key of Mimir's, `auth` is the agent and there is no key path:
+    /// the key comes from here.
+    #[serde(default, skip_serializing_if = "SshLogin::is_default")]
+    pub login: SshLogin,
 }
 
 impl Default for SshProfile {
@@ -160,6 +242,7 @@ impl Default for SshProfile {
             hooks_check: false,
             purpose: None,
             hooks_record: RecordLevel::default(),
+            login: SshLogin::Configured,
         }
     }
 }
@@ -244,6 +327,9 @@ pub enum SshField {
     JumpUser,
     JumpKeyPath,
     ShellSettings,
+    /// The key of a login with a key of Mimir's: missing (there is no such
+    /// key) or invalid (no id, or a key of the other kind).
+    LoginKey,
     /// What the profile is for.
     Purpose,
 }
@@ -319,8 +405,37 @@ pub enum ConnectFailure {
     HostKeyChanged {
         fingerprint: Option<HostKeyFingerprint>,
     },
+    /// The login with a key of Mimir's did not start, or the host refused
+    /// that key.
+    KeyLogin { problem: KeyLoginProblem },
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
+}
+
+/// Why a login with a key of Mimir's did not go
+/// ([`ConnectFailure::KeyLogin`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyLoginProblem {
+    /// The user's own SSH settings forward the agent to this host, or
+    /// could not be read: Mimir never forwards its key and did not start
+    /// the login.
+    AgentForwarded,
+    /// The vault stayed locked while the login waited for it.
+    VaultLocked,
+    /// There is no vault, or it was never set up.
+    NoVault,
+    /// The key is not there any more or does not hold together.
+    KeyGone,
+    /// The entry of the audit log could not be written, so the key was not
+    /// used.
+    NotRecorded,
+    /// The directory for the short-lived files of the login cannot be
+    /// used.
+    NoPlace,
+    /// The host refused the login with the key: its line is not in
+    /// `~/.ssh/authorized_keys` there, or the hardware key did not sign.
+    Refused,
 }
 
 /// A way to log in that a host names when it refuses a login.

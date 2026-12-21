@@ -12,7 +12,8 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell, SSH_PORT,
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshLogin, SshProblem, SshProfile,
+    SshShell, SSH_PORT,
 };
 use serde_json::{Map, Value};
 
@@ -208,7 +209,14 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
     let host = found.text(SshField::Host, &profile.host, HOST);
     found.port(SshField::Port, profile.port);
     let user = found.text(SshField::User, &profile.user, USER);
-    let key_path = found.key_path(SshField::KeyPath, profile.auth, &profile.key_path);
+    // With a key of Mimir's the key comes from the way of the login: `ssh`
+    // gets no other key of the profile, and the agent stands for "nothing
+    // of the profile's own" on its command line.
+    let auth = match profile.login {
+        SshLogin::Configured => profile.auth,
+        SshLogin::HardwareKey { .. } | SshLogin::VaultKey { .. } => SshAuth::Agent,
+    };
+    let key_path = found.key_path(SshField::KeyPath, auth, &profile.key_path);
     let jump = profile
         .jump
         .as_ref()
@@ -223,6 +231,8 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         .map(str::trim)
         .filter(|source| !source.is_empty())
         .map(str::to_owned);
+    // Named in the order of the fields: after the file with settings.
+    let login = login_of(&mut found, &profile.login);
 
     if !found.problems.is_empty() {
         return Err(found.problems);
@@ -233,7 +243,7 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         host,
         port: profile.port,
         user,
-        auth: profile.auth,
+        auth,
         key_path,
         jump,
         tmux: profile.tmux,
@@ -249,7 +259,34 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         hooks_check: profile.checks_tool_calls(),
         purpose: profile.purpose,
         hooks_record: profile.hooks_record,
+        login,
     })
+}
+
+/// The way of the login as it is saved. The key of a way with a key of
+/// Mimir's has to have the form of an id of the store (32 characters of
+/// 0-9 and a-f); whether there is such a key of that kind is for the store
+/// to say (`Profiles::save`), because this check sees no store. A way
+/// with a key that is no id comes back as OpenSSH as configured, beside
+/// the problem: nothing of this profile is saved then.
+fn login_of(found: &mut Found, login: &SshLogin) -> SshLogin {
+    match login {
+        SshLogin::Configured => SshLogin::Configured,
+        SshLogin::HardwareKey { key } | SshLogin::VaultKey { key, .. } if !is_key_id(key) => {
+            found.report(SshField::LoginKey, Some(SshProblem::Invalid));
+            SshLogin::Configured
+        }
+        other => other.clone(),
+    }
+}
+
+/// Whether this has the form of the id of a key: that of an entry of the
+/// store.
+pub fn is_key_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Whether a source of secrets may have this name: 1 to `MAX_SECRET_SOURCE`
@@ -451,6 +488,8 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         // server to AI clients or isolate the panes of an agent host.
         purpose: None,
         hooks_record: Default::default(),
+        // The Go version had no keys of Mimir's.
+        login: SshLogin::Configured,
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {

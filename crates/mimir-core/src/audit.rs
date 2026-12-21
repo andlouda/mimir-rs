@@ -18,7 +18,8 @@
 //! ```
 //!
 //! `level`, `pane`, `profile`, `key`, `size`, `local_port`, `remote_port`,
-//! `address`, `allowed_by` and `named` are left out when there is none.
+//! `ssh_key`, `address`, `allowed_by` and `named` are left out when there
+//! is none.
 //! `size` is the text size a `set_text_size` call chose, one of
 //! `TEXT_SIZES`. `local_port` and `remote_port` are the ports of a port
 //! forward, and stand only beside one of [`FORWARD_TOOLS`]: the port on
@@ -46,7 +47,11 @@
 //! login of a profile in a pane or withheld it (`crate::askpass`): their
 //! tool is one of `LOGIN_EVENTS`, they name the profile and the pane (or
 //! neither, for a token nobody knows) and nothing else; never the secret and
-//! never what `ssh` asked. `code` stands behind a refusal and nowhere else, as
+//! never what `ssh` asked. In the same log, with the same role and client,
+//! stand the SSH keys of Mimir (`crate::ssh_keys`): their tool is one of
+//! `KEY_EVENTS`, and they carry `ssh_key`, the id of the key, with the
+//! profile for a login that used it and nothing else beside it. `code`
+//! stands behind a refusal and nowhere else, as
 //! `RefusalCode` is written on the wire.
 //!
 //! `address` is the one place where the text of a call stands, because the
@@ -188,6 +193,12 @@ pub const RECORD_ACTIONS: [&str; 4] = [
 pub const LOGIN: &str = "login";
 pub const LOGIN_CLIENT: &str = "ssh";
 pub const LOGIN_EVENTS: [&str; 2] = ["login_secret_given", "login_secret_withheld"];
+/// The words of the entries about the SSH keys of Mimir (`crate::ssh_keys`),
+/// in the same log, with the same role and client as [`LOGIN_EVENTS`]: a
+/// login used a key (with the key and the profile), a key was made or
+/// deleted (with the key alone). Nothing else stands beside them; never
+/// anything of the key but its id.
+pub const KEY_EVENTS: [&str; 3] = ["login_key_used", "ssh_key_made", "ssh_key_deleted"];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
@@ -251,6 +262,11 @@ pub struct AuditEntry {
     /// from 1 to 65535, beside that tool alone, or the entry is not
     /// written. The host it leads to has no place in the log.
     pub remote_port: Option<u16>,
+    /// The id of an SSH key of Mimir's (`crate::ssh_keys`) that a login
+    /// used or that was made or deleted: only beside one of [`KEY_EVENTS`],
+    /// which must have it, and only in the form of an id, or the entry is
+    /// not written. Never anything of the key itself.
+    pub ssh_key: Option<String>,
     /// The address a call opened or was refused to open: of `open_link`
     /// the one the client named (cleaned and cut if the call was refused
     /// for it), of `open_reference` the one Mimir made. One line of at
@@ -344,6 +360,8 @@ pub struct ReadEntry {
     /// The ports of a port forward, as `AuditEntry` takes them.
     pub local_port: Option<u16>,
     pub remote_port: Option<u16>,
+    /// The id of an SSH key, beside one of [`KEY_EVENTS`] alone.
+    pub ssh_key: Option<String>,
     /// The address of a call that opens one, in the form `AuditEntry`
     /// takes.
     pub address: Option<String>,
@@ -802,7 +820,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let by_login = role == LOGIN;
     let role_is_known = (ROLES.contains(&role) || by_user || by_hook || by_login) && is_word(role);
     let tool_is_known = if by_login {
-        LOGIN_EVENTS.contains(&tool)
+        LOGIN_EVENTS.contains(&tool) || KEY_EVENTS.contains(&tool)
     } else if by_user {
         USER_ACTIONS.contains(&tool)
             || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
@@ -839,6 +857,13 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         || !login_is_plain
         || !named_fits(entry.named, role, tool)
         || !ports_fit(entry.local_port, entry.remote_port, role, tool)
+        || !ssh_key_fits(
+            entry.ssh_key.as_deref(),
+            entry.profile.is_some(),
+            entry.pane.is_some(),
+            role,
+            tool,
+        )
     {
         return None;
     }
@@ -884,6 +909,12 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         .remote_port
         .map(|port| format!(r#","remote_port":{port}"#))
         .unwrap_or_default();
+    // Checked above by `ssh_key_fits`: an id and nothing else.
+    let ssh_key = entry
+        .ssh_key
+        .as_ref()
+        .map(|id| format!(r#","ssh_key":"{id}""#))
+        .unwrap_or_default();
     // The second text of free form, again as a JSON string. It has the form
     // of one line, and a line that its escapes would make too long is not
     // written (checked below).
@@ -909,7 +940,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{local_port}{remote_port}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{local_port}{remote_port}{ssh_key}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -982,6 +1013,20 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     if !ports_fit(local_port, remote_port, &role, &tool) {
         return None;
     }
+    let ssh_key = match fields.remove("ssh_key") {
+        Some(Value::String(id)) => Some(id),
+        Some(_) => return None,
+        None => None,
+    };
+    if !ssh_key_fits(
+        ssh_key.as_deref(),
+        profile.is_some(),
+        pane.is_some(),
+        &role,
+        &tool,
+    ) {
+        return None;
+    }
 
     let address = match fields.remove("address") {
         Some(Value::String(address)) if is_address(&address) => Some(address),
@@ -1045,12 +1090,35 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         size,
         local_port,
         remote_port,
+        ssh_key,
         address,
         allowed_by,
         named,
         outcome,
         check,
     })
+}
+
+/// Whether the id of an SSH key may stand (or must stand) in an entry of
+/// this role and tool: one of [`KEY_EVENTS`] of the role [`LOGIN`] has one
+/// in the form of an id; `login_key_used` names the profile as well and no
+/// pane, the making and deleting of a key neither. Every other entry has
+/// none.
+fn ssh_key_fits(
+    ssh_key: Option<&str>,
+    has_profile: bool,
+    has_pane: bool,
+    role: &str,
+    tool: &str,
+) -> bool {
+    let key_event = role == LOGIN && KEY_EVENTS.contains(&tool);
+    match ssh_key {
+        None => !key_event,
+        Some(id) => {
+            let with_profile = tool == "login_key_used";
+            key_event && is_profile_id(id) && has_profile == with_profile && !has_pane
+        }
+    }
 }
 
 /// The tools whose entry may say that they gave the pane they open a name

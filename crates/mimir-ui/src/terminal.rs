@@ -137,6 +137,11 @@ pub enum TerminalViewEvent {
     /// menu: the owner asks the core to switch them the other way round
     /// from what it told the pane ([`TerminalView::set_simple_commands_unasked`]).
     SimpleCommandsRequested,
+    /// The user chose "Insert public key…" in the context menu: the owner
+    /// offers the SSH keys of Mimir to write the command that puts one on
+    /// the host into this pane, without Enter, or to copy it. The user's
+    /// own act alone: no tool leads here.
+    PublicKeyRequested,
     /// The pane has room for this many cells; the last two are the size of
     /// one cell in pixels.
     Resize {
@@ -1844,6 +1849,14 @@ impl TerminalView {
                 label: t!("menu.rename_pane").into_owned(),
                 enabled: true,
                 action: |_, cx| cx.emit(TerminalViewEvent::RenameRequested),
+            },
+            // The SSH keys of Mimir: their command into this pane, or
+            // copied (`docs/SPEC.md`, "SSH-Schlüssel").
+            MenuEntry {
+                selector: "menu-public-key",
+                label: t!("menu.public_key").into_owned(),
+                enabled: true,
+                action: |_, cx| cx.emit(TerminalViewEvent::PublicKeyRequested),
             },
         ]);
         // What an AI may run here unasked: switched by the user alone.

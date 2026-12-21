@@ -794,6 +794,7 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             named: false,
             local_port: None,
             remote_port: None,
+            ssh_key: None,
         }]
     );
 }
@@ -981,6 +982,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 named: false,
                 local_port: None,
                 remote_port: None,
+                ssh_key: None,
             },
             AuditEntry {
                 time: 2_000,
@@ -998,6 +1000,7 @@ fn every_hello_is_one_entry_in_the_log() {
                 named: false,
                 local_port: None,
                 remote_port: None,
+                ssh_key: None,
             },
         ]
     );
@@ -1625,6 +1628,7 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
 
     call(&setup, key_on(3, NamedKey::ShiftTab)).await;
@@ -1885,6 +1889,7 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
 
     // A call that is carried out: allowed, then done.
@@ -3198,6 +3203,7 @@ async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
         named: false,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let entries = setup.log.entries();
     assert_eq!(
@@ -3478,6 +3484,7 @@ async fn the_text_size_is_set_on_level_two_without_a_question_and_the_log_names_
         outcome,
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
 
     let navigating = setup(only(Level::Navigate));

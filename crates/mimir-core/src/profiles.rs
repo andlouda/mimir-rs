@@ -8,9 +8,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mimir_proto::ssh::{SshField, SshFieldProblem, SshProblem, SshProfile, SshPurpose};
+use mimir_proto::ssh::{SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, Response};
 
+use crate::ssh_keys::{KeyKind, KeyStore};
 use crate::ssh_profile::{check, valid_secret_source};
 use crate::store::{Store, StoreError};
 
@@ -40,7 +41,6 @@ impl Profiles {
             .as_deref()
             .map_err(|reason| unavailable(reason.clone()))
     }
-
     /// The profiles that can be used, in the order of what they are called.
     pub(crate) fn list(&self) -> Response {
         let store = match self.store() {
@@ -127,14 +127,25 @@ impl Profiles {
             );
         let kind_missing =
             profile.purpose.is_none() && ((needs_kind && profile.id.is_empty()) || had_a_kind);
-        let checked = match (check(profile), kind_missing) {
-            (Ok(checked), false) => checked,
-            (Ok(_), true) => {
-                return Response::ProfileRefused {
-                    problems: vec![kind_missing_problem()],
+        // A way with a key of Mimir's names a key that is there, of the
+        // kind of the way (`docs/SPEC.md`, "SSH-Schlüssel"). Asked only of
+        // a key whose id has the form: the check names any other.
+        let key_problem = profile
+            .login
+            .key()
+            .filter(|key| crate::ssh_profile::is_key_id(key))
+            .and_then(|_| login_key_problem(store, &profile.login));
+        let checked = match (check(profile), kind_missing, key_problem) {
+            (Ok(checked), false, None) => checked,
+            (Ok(_), missing, key) => {
+                let mut problems: Vec<SshFieldProblem> = key.into_iter().collect();
+                if missing {
+                    problems.push(kind_missing_problem());
                 }
+                return Response::ProfileRefused { problems };
             }
-            (Err(mut problems), missing) => {
+            (Err(mut problems), missing, key) => {
+                problems.extend(key);
                 if missing {
                     problems.push(kind_missing_problem());
                 }
@@ -183,6 +194,29 @@ impl Profiles {
             Err(failure) => unavailable(failure.to_string()),
         }
     }
+}
+
+/// What is wrong with the key of a way with a key of Mimir's, as the store
+/// has the keys: there is none of that id (missing), or it is one of the
+/// other kind (invalid). `None` for a way without a key and for a key that
+/// fits.
+fn login_key_problem(store: &Store, login: &SshLogin) -> Option<SshFieldProblem> {
+    let (key, hardware) = match login {
+        SshLogin::Configured => return None,
+        SshLogin::HardwareKey { key } => (key, true),
+        SshLogin::VaultKey { key, .. } => (key, false),
+    };
+    let problem = match KeyStore::new(store).get(key) {
+        Ok(entry) => match (entry.kind, hardware) {
+            (KeyKind::HardwareKey { .. }, true) | (KeyKind::VaultKey, false) => return None,
+            _ => SshProblem::Invalid,
+        },
+        Err(_) => SshProblem::Missing,
+    };
+    Some(SshFieldProblem {
+        field: SshField::LoginKey,
+        problem,
+    })
 }
 
 /// What a profile without a kind is refused for.

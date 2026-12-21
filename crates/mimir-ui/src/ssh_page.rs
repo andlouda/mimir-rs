@@ -127,13 +127,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use gpui::{
-    actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
-    Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
-    ScrollHandle, Stateful, Subscription, Window,
+    actions, div, point, prelude::*, px, rgb, transparent_black, AnyElement, App, ClipboardItem,
+    Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton,
+    MouseDownEvent, ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
-    SshShell, SSH_PORT,
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshKeyInfo, SshKeyKind, SshLogin,
+    SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
     ForwardProblem, PortForward, RecordLevel, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
@@ -263,6 +263,81 @@ pub enum SshPageEvent {
     ForwardRequested(PortForward),
     /// End the forward of this profile on this port here.
     EndForwardRequested { profile: String, local_port: u16 },
+    /// Make a key in the vault with this name (`docs/SPEC.md`,
+    /// "SSH-Schlüssel"). The owner hands the new list back with
+    /// [`SshPage::set_ssh_keys`].
+    MakeVaultKeyRequested { name: String },
+    /// Make a key on the hardware key with this name: `ssh-keygen` runs in
+    /// a new pane, where it asks for touch and PIN.
+    MakeHardwareKeyRequested { name: String },
+    /// Delete this key. The user was asked and said yes; the page said
+    /// that its line stays in `authorized_keys` on the hosts.
+    DeleteKeyRequested { id: String },
+    /// Write the command that puts this key on a host into the line of the
+    /// pane the user worked in last, without Enter.
+    KeyIntoPaneRequested { id: String },
+}
+
+/// The way of the login of a profile as the field "Anmeldung" offers it
+/// (`docs/SPEC.md`, "SSH-Schlüssel", "Profil"). "OpenSSH as configured"
+/// and "Stored password or passphrase" are one way for the core
+/// (`SshLogin::Configured`); they differ in whether a secret is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoginWay {
+    Configured,
+    Stored,
+    HardwareKey,
+    VaultKey,
+}
+
+impl LoginWay {
+    /// The way a saved profile has, with whether the vault keeps a secret
+    /// of its own login.
+    pub fn of(login: &SshLogin, kept: bool) -> Self {
+        match login {
+            SshLogin::HardwareKey { .. } => Self::HardwareKey,
+            SshLogin::VaultKey { .. } => Self::VaultKey,
+            SshLogin::Configured if kept => Self::Stored,
+            SshLogin::Configured => Self::Configured,
+        }
+    }
+
+    /// The kind of key the way takes, if it takes one.
+    fn takes(self, kind: SshKeyKind) -> bool {
+        match self {
+            Self::HardwareKey => matches!(kind, SshKeyKind::HardwareKey { .. }),
+            Self::VaultKey => kind == SshKeyKind::VaultKey,
+            Self::Configured | Self::Stored => false,
+        }
+    }
+
+    fn with_key(self) -> bool {
+        matches!(self, Self::HardwareKey | Self::VaultKey)
+    }
+}
+
+/// The words for a way of the login.
+pub fn way_text(way: LoginWay) -> String {
+    match way {
+        LoginWay::Configured => t!("ssh_keys.way_configured"),
+        LoginWay::Stored => t!("ssh_keys.way_stored"),
+        LoginWay::HardwareKey => t!("ssh_keys.way_hardware_key"),
+        LoginWay::VaultKey => t!("ssh_keys.way_vault_key"),
+    }
+    .into_owned()
+}
+
+/// The words for the kind of a key.
+pub fn key_kind_text(kind: SshKeyKind) -> String {
+    match kind {
+        SshKeyKind::HardwareKey {
+            verify_required: true,
+        } => t!("ssh_keys.kind_hardware_pin").into_owned(),
+        SshKeyKind::HardwareKey {
+            verify_required: false,
+        } => t!("ssh_keys.kind_hardware").into_owned(),
+        SshKeyKind::VaultKey => t!("ssh_keys.kind_vault").into_owned(),
+    }
 }
 
 /// A profile to save, and the secrets the user typed for it.
@@ -380,6 +455,7 @@ pub fn problem_text(problem: SshFieldProblem) -> String {
             SshField::KeyPath | SshField::JumpKeyPath => t!("ssh.problem_missing_key").into_owned(),
             SshField::ShellSettings => t!("ssh.problem_missing_settings").into_owned(),
             SshField::Purpose => t!("ssh.problem_missing_purpose").into_owned(),
+            SshField::LoginKey => t!("ssh.problem_missing_login_key").into_owned(),
         },
         SshProblem::Invalid => match problem.field {
             SshField::Name => t!("ssh.problem_invalid_name").into_owned(),
@@ -391,6 +467,7 @@ pub fn problem_text(problem: SshFieldProblem) -> String {
             }
             // Only the two kinds there are can be chosen.
             SshField::Purpose => t!("ssh.problem_missing_purpose").into_owned(),
+            SshField::LoginKey => t!("ssh.problem_invalid_login_key").into_owned(),
         },
     }
 }
@@ -433,12 +510,14 @@ enum Input {
     ForwardLocal,
     /// The port on the host of a new forward.
     ForwardRemote,
+    /// The name of a new SSH key of Mimir's, in the list.
+    KeyName,
 }
 
 impl Input {
     /// Every field, in the order of the page. A field's place here is its
     /// place in `SshPage::fields`.
-    const ALL: [Input; 16] = [
+    const ALL: [Input; 17] = [
         Input::Name,
         Input::Host,
         Input::Port,
@@ -455,6 +534,7 @@ impl Input {
         Input::ShellSettings,
         Input::ForwardLocal,
         Input::ForwardRemote,
+        Input::KeyName,
     ];
 
     /// The name of the field for tests.
@@ -476,6 +556,7 @@ impl Input {
             Input::ShellSettings => "shell-settings",
             Input::ForwardLocal => "forward-local",
             Input::ForwardRemote => "forward-remote",
+            Input::KeyName => "key-name",
         }
     }
 
@@ -514,7 +595,8 @@ impl Input {
             | Input::JumpPassphrase
             | Input::JumpPassword
             | Input::ForwardLocal
-            | Input::ForwardRemote => None,
+            | Input::ForwardRemote
+            | Input::KeyName => None,
         }
     }
 
@@ -532,7 +614,9 @@ impl Input {
             SshField::JumpUser => Input::JumpUser,
             SshField::JumpKeyPath => Input::JumpKeyPath,
             SshField::ShellSettings => Input::ShellSettings,
-            SshField::Purpose => return None,
+            // A choice and a list, no fields: they show their problems
+            // themselves.
+            SshField::Purpose | SshField::LoginKey => return None,
         })
     }
 
@@ -574,11 +658,15 @@ enum Switch {
     Record,
     /// Record their prompts and answers as well; only with `Record`.
     RecordPrompts,
+    /// "Weiterleitung aus meinen SSH-Einstellungen übergehen": only for a
+    /// key in the vault, and set only after a warning.
+    IgnoreForward,
 }
 
 impl Switch {
     fn selector(self) -> &'static str {
         match self {
+            Switch::IgnoreForward => "ssh-switch-ignore-forward",
             Switch::Jump => "ssh-switch-jump",
             Switch::Tmux => "ssh-switch-tmux",
             Switch::AgentHost => "ssh-switch-agents",
@@ -602,6 +690,7 @@ impl Switch {
             Switch::HooksCheck => t!("ssh.hooks_check").into_owned(),
             Switch::Record => t!("ssh.record").into_owned(),
             Switch::RecordPrompts => t!("ssh.record_prompts").into_owned(),
+            Switch::IgnoreForward => t!("ssh_keys.ignore_forward").into_owned(),
         }
     }
 }
@@ -612,6 +701,8 @@ impl Switch {
 enum Choice {
     /// What the profile is for.
     Purpose,
+    /// The way of the login of the target ("Anmeldung").
+    Way,
     /// How to log in, on the target or on the jump host.
     Auth {
         jump: bool,
@@ -623,6 +714,7 @@ enum Choice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Purpose(SshPurpose),
+    Way(LoginWay),
     Auth { jump: bool, auth: SshAuth },
     Shell(SshShell),
 }
@@ -650,6 +742,22 @@ fn options(choice: Choice) -> Vec<Shown> {
                 label: t!("ssh.purpose_server").into_owned(),
             },
         ],
+        // The way as it was, first; the keys of Mimir's last. Which of the
+        // two keys is recommended is said in the notes and at the option
+        // by the page (`SshPage::way_label`).
+        Choice::Way => [
+            (LoginWay::Configured, "ssh-way-configured"),
+            (LoginWay::Stored, "ssh-way-stored"),
+            (LoginWay::HardwareKey, "ssh-way-hardware-key"),
+            (LoginWay::VaultKey, "ssh-way-vault-key"),
+        ]
+        .into_iter()
+        .map(|(way, selector)| Shown {
+            pick: Pick::Way(way),
+            selector,
+            label: way_text(way),
+        })
+        .collect(),
         Choice::Auth { jump } => {
             let selectors = if jump {
                 [
@@ -725,6 +833,17 @@ enum Stop {
     AddForward,
     /// The action that ends a forward, by its place in the list of all.
     EndForward(usize),
+    /// One of the keys of Mimir's a way with a key can take, by its place
+    /// among those of the way's kind.
+    LoginKey(usize),
+    /// The two actions that make a key of Mimir's.
+    MakeVaultKey,
+    MakeHardwareKey,
+    /// The actions of a key of Mimir's in the list, by its place there.
+    KeyIntoPane(usize),
+    KeyCommand(usize),
+    KeyPublic(usize),
+    KeyDelete(usize),
     Save,
     Cancel,
     /// The answer to the open question that does what was asked for.
@@ -742,6 +861,11 @@ enum Question {
     Forget { id: String, jump: bool },
     /// Leave the editor with changes that were not saved?
     Discard,
+    /// Delete the key of Mimir's with this id? Its line stays on the hosts.
+    DeleteKey(String),
+    /// Go ahead with a key in the vault although the user's own SSH
+    /// settings forward the agent? The warning is the question.
+    IgnoreForward,
 }
 
 /// An open question, and where the keyboard was when it was asked.
@@ -782,6 +906,18 @@ enum Act {
         profile: String,
         local_port: u16,
     },
+    /// The way with a key takes the key of Mimir's with this id.
+    TakeLoginKey(String),
+    /// Make a key of Mimir's with the name in its field.
+    MakeKey {
+        hardware: bool,
+    },
+    /// The command that puts the key with this id on a host, into the
+    /// pane, or onto the clipboard; or its public key onto the clipboard.
+    KeyIntoPane(String),
+    CopyKeyCommand(String),
+    CopyPublicKey(String),
+    AskDeleteKey(String),
     Save,
     Cancel,
     Answer {
@@ -940,11 +1076,29 @@ struct Draft {
     purpose: Option<SshPurpose>,
     /// How much of what the agents on the host do is recorded.
     hooks_record: mimir_proto::RecordLevel,
+    /// The way of the login ("Anmeldung").
+    way: LoginWay,
+    /// The key of Mimir's of a way with a key, by its id.
+    login_key: Option<String>,
+    /// "Weiterleitung aus meinen SSH-Einstellungen übergehen", for a key
+    /// in the vault.
+    ignore_forward_agent: bool,
 }
 
 impl Draft {
-    fn of(profile: &SshProfile) -> Self {
+    /// The draft of a saved profile; `kept`: the vault keeps a secret of
+    /// its own login, which makes its way "stored".
+    fn of(profile: &SshProfile, kept: bool) -> Self {
         Self {
+            way: LoginWay::of(&profile.login, kept),
+            login_key: profile.login.key().map(str::to_owned),
+            ignore_forward_agent: matches!(
+                profile.login,
+                SshLogin::VaultKey {
+                    ignore_forward_agent: true,
+                    ..
+                }
+            ),
             id: profile.id.clone(),
             auth: profile.auth,
             jump: profile.jump.is_some(),
@@ -988,6 +1142,28 @@ impl Draft {
         } else {
             self.auth
         }
+    }
+
+    /// The way of the login as it is saved. A way with a key that has no
+    /// key chosen yet goes with an empty one: the core names what is
+    /// missing.
+    fn login(&self) -> SshLogin {
+        let key = self.login_key.clone().unwrap_or_default();
+        match self.way {
+            LoginWay::Configured | LoginWay::Stored => SshLogin::Configured,
+            LoginWay::HardwareKey => SshLogin::HardwareKey { key },
+            LoginWay::VaultKey => SshLogin::VaultKey {
+                key,
+                ignore_forward_agent: self.ignore_forward_agent,
+            },
+        }
+    }
+
+    /// Whether the target logs in in the way the user sets up here, with
+    /// a key file, a password or the agent of the user: not with a key of
+    /// Mimir's.
+    fn own_way(&self) -> bool {
+        !self.way.with_key()
     }
 }
 
@@ -1034,6 +1210,16 @@ pub struct SshPage {
     secrets_in_file: bool,
     /// The keys on this machine, once the owner has told them.
     keys: Option<Vec<SshKey>>,
+    /// The SSH keys of Mimir, as the owner listed them last.
+    ssh_keys: Vec<SshKeyInfo>,
+    /// The user has a hardware key as a way into the vault: the page
+    /// recommends the hardware key for a login.
+    hardware_key_way: bool,
+    /// There is a pane the command of a key can be written into.
+    paste_target: bool,
+    /// What the page did last with a key, said beside it: the key and the
+    /// words.
+    key_said: Option<(String, String)>,
     editor: Option<Editor>,
     asked: Option<Asked>,
     landing: Option<Landing>,
@@ -1094,6 +1280,10 @@ impl SshPage {
             connecting: BTreeSet::new(),
             secrets_in_file: false,
             keys: None,
+            ssh_keys: Vec::new(),
+            hardware_key_way: false,
+            paste_target: false,
+            key_said: None,
             editor: None,
             asked: None,
             landing: None,
@@ -1224,6 +1414,74 @@ impl SshPage {
         cx.notify();
     }
 
+    /// The SSH keys of Mimir, oldest first, as the core listed them. A
+    /// question about a key that is gone goes with it.
+    pub fn set_ssh_keys(&mut self, keys: Vec<SshKeyInfo>, cx: &mut Context<Self>) {
+        let gone = |id: &String| !keys.iter().any(|key| key.id == *id);
+        if matches!(&self.asked, Some(Asked { question: Question::DeleteKey(id), .. }) if gone(id))
+        {
+            self.asked = None;
+        }
+        if self.key_said.as_ref().is_some_and(|(id, _)| gone(id)) {
+            self.key_said = None;
+        }
+        self.ssh_keys = keys;
+        cx.notify();
+    }
+
+    /// The SSH keys of Mimir the page shows.
+    pub fn ssh_keys(&self) -> &[SshKeyInfo] {
+        &self.ssh_keys
+    }
+
+    /// Whether the user has a hardware key as a way into the vault: then
+    /// the page recommends the hardware key for a login.
+    pub fn set_hardware_key_recommended(&mut self, recommended: bool, cx: &mut Context<Self>) {
+        if self.hardware_key_way != recommended {
+            self.hardware_key_way = recommended;
+            cx.notify();
+        }
+    }
+
+    /// Whether there is a pane the command of a key can be written into:
+    /// only then does the list offer "Into the pane".
+    pub fn set_paste_target(&mut self, there: bool, cx: &mut Context<Self>) {
+        if self.paste_target != there {
+            self.paste_target = there;
+            cx.notify();
+        }
+    }
+
+    /// The words of a way of the login as the choice shows them: whoever
+    /// has a hardware key as a way into the vault has one for logins too,
+    /// so that way is the one recommended to them.
+    pub fn way_label(&self, way: LoginWay) -> String {
+        if way == LoginWay::HardwareKey && self.hardware_key_way {
+            t!("ssh_keys.recommended", way = way_text(way)).into_owned()
+        } else {
+            way_text(way)
+        }
+    }
+
+    /// The way of the login the editor has chosen; `None` while the list
+    /// is shown.
+    pub fn login_way(&self) -> Option<LoginWay> {
+        self.editor.as_ref().map(|editor| editor.draft.way)
+    }
+
+    /// What the page said last about what it did with a key.
+    pub fn key_said(&self) -> Option<&str> {
+        self.key_said.as_ref().map(|(_, said)| said.as_str())
+    }
+
+    /// Puts a name into the field for the name of a new key, as if typed.
+    pub fn set_key_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.to_owned();
+        self.field(Input::KeyName)
+            .update(cx, |field, cx| field.set_text(name, cx));
+        cx.notify();
+    }
+
     /// The core refused the profile that was sent with
     /// [`SshPageEvent::SaveRequested`]. The problems are shown at their
     /// fields, the editor stays open with what was typed, and the keyboard
@@ -1337,10 +1595,14 @@ impl SshPage {
                     let jump = address(user, &jump.host, jump.port);
                     t!("ssh.via", jump = jump).into_owned()
                 }),
-                login: match profile.auth {
-                    SshAuth::Agent => t!("ssh.login_agent").into_owned(),
-                    SshAuth::Key => t!("ssh.auth_key").into_owned(),
-                    SshAuth::Password => t!("ssh.auth_password").into_owned(),
+                login: match (&profile.login, profile.auth) {
+                    (SshLogin::HardwareKey { .. }, _) => way_text(LoginWay::HardwareKey),
+                    (SshLogin::VaultKey { .. }, _) => way_text(LoginWay::VaultKey),
+                    (SshLogin::Configured, SshAuth::Agent) => t!("ssh.login_agent").into_owned(),
+                    (SshLogin::Configured, SshAuth::Key) => t!("ssh.auth_key").into_owned(),
+                    (SshLogin::Configured, SshAuth::Password) => {
+                        t!("ssh.auth_password").into_owned()
+                    }
                 },
                 session: if profile.tmux {
                     t!("ssh.session_kept").into_owned()
@@ -1409,6 +1671,7 @@ impl SshPage {
             ),
             (Input::ForwardLocal, "3000".to_owned()),
             (Input::ForwardRemote, "3000".to_owned()),
+            (Input::KeyName, t!("ssh_keys.name_placeholder").into_owned()),
         ];
         for (input, text) in texts {
             self.set_placeholder(input, text, cx);
@@ -1470,8 +1733,11 @@ impl SshPage {
         let draft = &editor.draft;
         match input {
             Input::Name | Input::Host | Input::Port | Input::User => true,
-            Input::KeyPath | Input::Passphrase => draft.auth == SshAuth::Key,
-            Input::Password => draft.auth == SshAuth::Password,
+            // With a key of Mimir's the target has no key file and no
+            // secret of its own; the name of a new key stands there.
+            Input::KeyPath | Input::Passphrase => draft.own_way() && draft.auth == SshAuth::Key,
+            Input::Password => draft.own_way() && draft.auth == SshAuth::Password,
+            Input::KeyName => draft.way.with_key(),
             Input::JumpHost | Input::JumpPort | Input::JumpUser => draft.jump,
             Input::JumpKeyPath | Input::JumpPassphrase => {
                 draft.jump && draft.jump_auth == SshAuth::Key
@@ -1560,6 +1826,7 @@ impl SshPage {
             hooks_check: draft.hooks_check && draft.purpose != Some(SshPurpose::Server),
             purpose: draft.purpose,
             hooks_record: draft.hooks_record,
+            login: draft.login(),
         })
     }
 
@@ -1590,12 +1857,21 @@ impl SshPage {
             (Input::ShellSettings, profile.shell_settings.clone()),
             (Input::ForwardLocal, String::new()),
             (Input::ForwardRemote, String::new()),
+            (Input::KeyName, String::new()),
         ];
         for (input, text) in texts {
             self.field(input)
                 .update(cx, |field, cx| field.set_text(text, cx));
         }
-        let draft = Draft::of(&profile);
+        // A profile whose own login has a secret in the vault logs in the
+        // way "stored password or passphrase".
+        let kept = !profile.id.is_empty()
+            && self
+                .kept
+                .iter()
+                .any(|kept| kept.id == profile.id && !kept.jump);
+        let draft = Draft::of(&profile, kept);
+        self.key_said = None;
         let baseline = self.build(&draft, cx);
         self.editor = Some(Editor {
             draft,
@@ -1823,6 +2099,7 @@ impl SshPage {
         let draft = &self.editor.as_ref()?.draft;
         let chosen = match choice {
             Choice::Purpose => Pick::Purpose(draft.purpose?),
+            Choice::Way => Pick::Way(draft.way),
             Choice::Auth { jump } => Pick::Auth {
                 jump,
                 auth: draft.auth_of(jump),
@@ -1851,6 +2128,35 @@ impl SshPage {
                 }
             }
             Pick::Shell(shell) => editor.draft.shell = shell,
+            Pick::Way(way) => {
+                let draft = &mut editor.draft;
+                draft.way = way;
+                // A stored secret is a password or a passphrase: the agent
+                // has none.
+                if way == LoginWay::Stored && draft.auth == SshAuth::Agent {
+                    draft.auth = SshAuth::Password;
+                }
+                // A key of the other kind is no key of this way; the first
+                // of this way's kind, where there is one, is.
+                let fits = |id: &String| {
+                    self.ssh_keys
+                        .iter()
+                        .any(|key| key.id == *id && way.takes(key.kind))
+                };
+                if way.with_key() && !draft.login_key.as_ref().is_some_and(fits) {
+                    draft.login_key = self
+                        .ssh_keys
+                        .iter()
+                        .find(|key| way.takes(key.kind))
+                        .map(|key| key.id.clone());
+                }
+                if way != LoginWay::VaultKey {
+                    draft.ignore_forward_agent = false;
+                }
+                editor
+                    .problems
+                    .retain(|problem| problem.field != SshField::LoginKey);
+            }
             Pick::Purpose(purpose) => {
                 editor.draft.purpose = Some(purpose);
                 // Chosen: nothing is missing any more.
@@ -1885,6 +2191,9 @@ impl SshPage {
                 draft.hooks_record == RecordLevel::Prompts
                     && draft.purpose != Some(SshPurpose::Server)
             }
+            Switch::IgnoreForward => {
+                draft.way == LoginWay::VaultKey && draft.ignore_forward_agent
+            }
         }
     }
 
@@ -1905,6 +2214,11 @@ impl SshPage {
             Switch::HooksCheck => self.is_on(Switch::Hooks),
             // Prompts are recorded only where what was done is.
             Switch::RecordPrompts => self.is_on(Switch::Record),
+            // Only a key in the vault has an agent that could be forwarded.
+            Switch::IgnoreForward => self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.draft.way == LoginWay::VaultKey),
         }
     }
 
@@ -1965,6 +2279,9 @@ impl SshPage {
                     RecordLevel::Off => RecordLevel::Off,
                 };
             }
+            // Off at once; on only through the warning (`Act::Toggle` asks
+            // it, `Question::IgnoreForward` sets it).
+            Switch::IgnoreForward => draft.ignore_forward_agent = false,
         }
         editor.refused = false;
         cx.notify();
@@ -2020,7 +2337,13 @@ impl SshPage {
         }
         let draft = editor.draft.clone();
         let built = self.build(&draft, cx);
-        let secret = self.typed_secret(false, draft.auth, cx);
+        // A key of Mimir's needs no secret of the profile: what was typed
+        // for another way stays where it is.
+        let secret = if draft.own_way() {
+            self.typed_secret(false, draft.auth, cx)
+        } else {
+            None
+        };
         let jump_secret = if draft.jump {
             self.typed_secret(true, draft.jump_auth, cx)
         } else {
@@ -2112,7 +2435,75 @@ impl SshPage {
                 }
             }
             Question::Discard => self.close_editor(window, cx),
+            Question::DeleteKey(id) => {
+                cx.emit(SshPageEvent::DeleteKeyRequested { id });
+                self.back_to(asked.from, window, cx);
+            }
+            Question::IgnoreForward => {
+                if let Some(editor) = &mut self.editor {
+                    if editor.draft.way == LoginWay::VaultKey {
+                        editor.draft.ignore_forward_agent = true;
+                        editor.refused = false;
+                    }
+                }
+                self.focus_stop(Stop::Switch(Switch::IgnoreForward), window, cx);
+            }
         }
+    }
+
+    /// The key of Mimir's with this id, as the owner listed it.
+    fn ssh_key(&self, id: &str) -> Option<&SshKeyInfo> {
+        self.ssh_keys.iter().find(|key| key.id == id)
+    }
+
+    /// Makes a key of the way's kind with the name in its field. A name
+    /// that is empty is not sent: the line under the field says so.
+    fn make_key(&mut self, hardware: bool, cx: &mut Context<Self>) {
+        let name = self.text(Input::KeyName, cx).trim().to_owned();
+        if name.is_empty() {
+            self.key_said = Some((String::new(), t!("ssh_keys.name_missing").into_owned()));
+            cx.notify();
+            return;
+        }
+        self.field(Input::KeyName)
+            .update(cx, |field, cx| field.set_text("", cx));
+        self.key_said = Some((
+            String::new(),
+            if hardware {
+                t!("ssh_keys.hardware_started").into_owned()
+            } else {
+                t!("ssh_keys.vault_making").into_owned()
+            },
+        ));
+        cx.emit(if hardware {
+            SshPageEvent::MakeHardwareKeyRequested { name }
+        } else {
+            SshPageEvent::MakeVaultKeyRequested { name }
+        });
+        cx.notify();
+    }
+
+    /// Puts the command that installs a key, or its public key, onto the
+    /// clipboard: one line, Mimir's own, from the checked public key. The
+    /// way the window copies everything else.
+    fn copy_key(&mut self, id: &str, command: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.ssh_key(id) else {
+            return;
+        };
+        let (text, said) = if command {
+            (
+                key.install_command.clone(),
+                t!("ssh_keys.command_copied").into_owned(),
+            )
+        } else {
+            (
+                key.public_key.clone(),
+                t!("ssh_keys.public_copied").into_owned(),
+            )
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.key_said = Some((id.to_owned(), said));
+        cx.notify();
     }
 
     /// Escape: takes back what is open, innermost first. In the list it
@@ -2173,7 +2564,42 @@ impl SshPage {
             Act::New => self.new_profile(window, cx),
             Act::Import => cx.emit(SshPageEvent::ImportRequested),
             Act::Pick(pick) => self.pick(pick, cx),
+            // Going ahead although the user's settings forward the agent
+            // is set only after the warning, which is the question.
+            Act::Toggle(Switch::IgnoreForward)
+                if self.is_available(Switch::IgnoreForward)
+                    && !self.is_on(Switch::IgnoreForward) =>
+            {
+                self.ask(Question::IgnoreForward, window, cx);
+            }
             Act::Toggle(switch) => self.toggle(switch, cx),
+            Act::TakeLoginKey(id) => {
+                let fits = self.editor.as_ref().is_some_and(|editor| {
+                    self.ssh_key(&id)
+                        .is_some_and(|key| editor.draft.way.takes(key.kind))
+                });
+                if let (true, Some(editor)) = (fits, &mut self.editor) {
+                    editor.draft.login_key = Some(id);
+                    editor.refused = false;
+                    editor
+                        .problems
+                        .retain(|problem| problem.field != SshField::LoginKey);
+                }
+            }
+            Act::MakeKey { hardware } => self.make_key(hardware, cx),
+            Act::KeyIntoPane(id) => {
+                if self.paste_target && self.ssh_key(&id).is_some() {
+                    self.key_said = Some((id.clone(), t!("ssh_keys.typed").into_owned()));
+                    cx.emit(SshPageEvent::KeyIntoPaneRequested { id });
+                }
+            }
+            Act::CopyKeyCommand(id) => self.copy_key(&id, true, cx),
+            Act::CopyPublicKey(id) => self.copy_key(&id, false, cx),
+            Act::AskDeleteKey(id) => {
+                if self.ssh_key(&id).is_some() {
+                    self.ask(Question::DeleteKey(id), window, cx);
+                }
+            }
             Act::Choose { jump } => self.choose_key(jump, cx),
             Act::TakeKey { jump, path } => self.take_key(jump, path, window, cx),
             Act::AskForget { jump } => {
@@ -2881,7 +3307,10 @@ impl SshPage {
             // way the arrow keys go through them, and take another line
             // where the window is narrow.
             // So are the two kinds of a profile; what they mean is a note.
-            Choice::Auth { .. } | Choice::Purpose => group.flex_wrap().items_center().gap(m(PAD)),
+            // And the four ways of a login.
+            Choice::Auth { .. } | Choice::Purpose | Choice::Way => {
+                group.flex_wrap().items_center().gap(m(PAD))
+            }
             // The shells are sentences: one under the other.
             Choice::Shell => group.flex_col().items_start(),
         };
@@ -2895,6 +3324,10 @@ impl SshPage {
                 selector,
                 label,
             } = option;
+            let label = match pick {
+                Pick::Way(way) => self.way_label(way),
+                _ => label,
+            };
             group = group.child(
                 div()
                     .id(selector)
@@ -3065,6 +3498,28 @@ impl SshPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // The target first says which way its login goes ("Anmeldung"):
+        // the way the user set up, or a key of Mimir's. The jump host keeps
+        // the ways it had.
+        if !jump {
+            let way = self.choice(Choice::Way, window, cx);
+            self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(way));
+            let help = match draft.way {
+                LoginWay::Configured if self.keeps(false).is_some() => {
+                    t!("ssh_keys.way_configured_kept")
+                }
+                LoginWay::Configured => t!("ssh_keys.way_configured_help"),
+                LoginWay::Stored => t!("ssh_keys.way_stored_help"),
+                LoginWay::HardwareKey => t!("ssh_keys.way_hardware_key_help"),
+                LoginWay::VaultKey => t!("ssh_keys.way_vault_key_help"),
+            };
+            let help = prose(help.into_owned()).debug_selector(|| "ssh-way-help".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
+            if draft.way.with_key() {
+                self.login_key_blocks(blocks, draft, window, cx);
+                return;
+            }
+        }
         // A choice starts at the left edge, where its marks are read down
         // the page; what belongs to a field stands in the column of the
         // fields.
@@ -3131,6 +3586,275 @@ impl SshPage {
                 self.forget(blocks, jump, draft, window, cx);
             }
         }
+    }
+
+    /// What a way with a key of Mimir's has instead of the fields of a
+    /// login (`docs/SPEC.md`, "SSH-Schlüssel"): the keys of its kind to
+    /// choose from, with what can be done with the chosen one (its command
+    /// into the pane, copied, its public key copied, deleted), a field and
+    /// an action for a new key of that kind, and for a key in the vault the
+    /// switch that goes ahead although the user's SSH settings forward the
+    /// agent, set only after its warning.
+    fn login_key_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hardware = draft.way == LoginWay::HardwareKey;
+        let keys: Vec<SshKeyInfo> = self
+            .ssh_keys
+            .iter()
+            .filter(|key| draft.way.takes(key.kind))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            let none = prose(t!("ssh_keys.none_of_kind").into_owned())
+                .text_color(rgb(TEXT_FAINT))
+                .debug_selector(|| "ssh-login-keys-none".into());
+            self.push(blocks, beside_labels(none).mt(m(PAD_SMALL)));
+        }
+        for (index, key) in keys.iter().enumerate() {
+            let chosen = draft.login_key.as_deref() == Some(key.id.as_str());
+            let row = self.login_key_row(index, key, chosen, window, cx);
+            self.push(blocks, beside_labels(row).mt(m(PAD_SMALL)));
+            if chosen {
+                let actions = self.key_actions(index, key, window, cx);
+                self.push(blocks, beside_labels(actions).mt(m(PAD_SMALL)));
+            }
+        }
+        if let Some(problem) = self.editor.as_ref().and_then(|editor| {
+            editor
+                .problems
+                .iter()
+                .find(|problem| problem.field == SshField::LoginKey)
+                .copied()
+        }) {
+            let line = div()
+                .debug_selector(|| "ssh-problem-login-key".into())
+                .py(m(ROW_INSET))
+                .text_color(rgb(TEXT))
+                .child(problem_text(problem));
+            self.push(blocks, beside_labels(line));
+        }
+        // A new key of this way's kind.
+        let field = self.input(Input::KeyName);
+        let make = self.button(
+            Button {
+                stop: Some(if hardware {
+                    Stop::MakeHardwareKey
+                } else {
+                    Stop::MakeVaultKey
+                }),
+                act: Act::MakeKey { hardware },
+                selector: if hardware {
+                    "ssh-make-hardware-key".into()
+                } else {
+                    "ssh-make-vault-key".into()
+                },
+                label: if hardware {
+                    t!("ssh_keys.make_hardware").into_owned()
+                } else {
+                    t!("ssh_keys.make_vault").into_owned()
+                },
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let row = self.field_block(
+            Input::KeyName,
+            t!("ssh_keys.new_key").into_owned(),
+            field,
+            Some(make.into_any_element()),
+        );
+        self.push(blocks, row);
+        if let Some((_, said)) = self.key_said.clone().filter(|(id, _)| id.is_empty()) {
+            let line = prose(said).debug_selector(|| "ssh-key-said".into());
+            self.push(blocks, beside_labels(line));
+        }
+        if !hardware {
+            let asking = self
+                .asked
+                .as_ref()
+                .is_some_and(|asked| asked.question == Question::IgnoreForward);
+            let hint = t!("ssh_keys.ignore_forward_help").into_owned();
+            self.switch_block(blocks, Switch::IgnoreForward, Some(hint), window, cx);
+            if asking {
+                let question = self.question(
+                    Question::IgnoreForward,
+                    t!("ssh_keys.ignore_forward_warning").into_owned(),
+                    (
+                        "ssh-ignore-forward-yes".into(),
+                        t!("ssh_keys.ignore_forward_yes").into_owned(),
+                    ),
+                    (
+                        "ssh-ignore-forward-no".into(),
+                        t!("ssh_keys.ignore_forward_no").into_owned(),
+                    ),
+                    window,
+                    cx,
+                );
+                self.push(blocks, beside_labels(question).mt(m(PAD_SMALL)));
+            }
+        }
+    }
+
+    /// One key a way can take: its mark, its name, its kind and its
+    /// fingerprint. A click takes it.
+    fn login_key_row(
+        &mut self,
+        index: usize,
+        key: &SshKeyInfo,
+        chosen: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let stop = Stop::LoginKey(index);
+        let handle = self.stop_handle(stop, cx);
+        let act = Act::TakeLoginKey(key.id.clone());
+        let clicked = act.clone();
+        let selector = format!("ssh-login-key-{index}");
+        let name = selector.clone();
+        div()
+            .id(selector)
+            .debug_selector(move || name)
+            .track_focus(&handle)
+            .key_context(CONTROL_CONTEXT)
+            .on_action(cx.listener(move |this, _: &Press, window, cx| {
+                this.pressed(Some(stop), act.clone(), window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.pressed(Some(stop), clicked.clone(), window, cx);
+                }),
+            )
+            .max_w_full()
+            .min_h(m(ROW_HEIGHT))
+            .px(m(PAD - OUTLINE))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(m(PAD))
+            .border_1()
+            .border_color(page::outline(handle.is_focused(window)))
+            .rounded(m(RADIUS))
+            .cursor_pointer()
+            .text_color(rgb(if chosen { TEXT } else { TEXT_MUTED }))
+            .hover(|style| style.text_color(rgb(TEXT)))
+            .child(choice_mark(chosen))
+            .child(div().min_w_0().child(key.name.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(m(TEXT_SMALL))
+                    .child(key_kind_text(key.kind)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(m(TEXT_SMALL))
+                    .child(key.fingerprint.clone()),
+            )
+    }
+
+    /// What can be done with a key: its command into the pane (only where
+    /// there is a pane), the command and the public key onto the
+    /// clipboard, and delete, which asks first and says that the line
+    /// stays on the hosts.
+    fn key_actions(
+        &mut self,
+        index: usize,
+        key: &SshKeyInfo,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let question = Question::DeleteKey(key.id.clone());
+        let asking = self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.question == question);
+        if asking {
+            return self.question(
+                question,
+                t!("ssh_keys.delete_question").into_owned(),
+                (
+                    format!("ssh-key-delete-yes-{index}"),
+                    t!("ssh.delete").into_owned(),
+                ),
+                (
+                    format!("ssh-key-delete-no-{index}"),
+                    t!("ssh.keep").into_owned(),
+                ),
+                window,
+                cx,
+            );
+        }
+        let mut row = div().flex().flex_wrap().items_center().gap(m(PAD_SMALL));
+        if self.paste_target {
+            row = row.child(self.button(
+                Button {
+                    stop: Some(Stop::KeyIntoPane(index)),
+                    act: Act::KeyIntoPane(key.id.clone()),
+                    selector: format!("ssh-key-into-pane-{index}"),
+                    label: t!("ssh_keys.into_pane").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            ));
+        }
+        let command = self.button(
+            Button {
+                stop: Some(Stop::KeyCommand(index)),
+                act: Act::CopyKeyCommand(key.id.clone()),
+                selector: format!("ssh-key-command-{index}"),
+                label: t!("ssh_keys.copy_command").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let public = self.button(
+            Button {
+                stop: Some(Stop::KeyPublic(index)),
+                act: Act::CopyPublicKey(key.id.clone()),
+                selector: format!("ssh-key-public-{index}"),
+                label: t!("ssh_keys.copy_public").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let delete = self.button(
+            Button {
+                stop: Some(Stop::KeyDelete(index)),
+                act: Act::AskDeleteKey(key.id.clone()),
+                selector: format!("ssh-key-delete-{index}"),
+                label: t!("ssh.delete").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let said = self
+            .key_said
+            .as_ref()
+            .filter(|(id, _)| *id == key.id)
+            .map(|(_, said)| {
+                div()
+                    .debug_selector(|| "ssh-key-said".into())
+                    .text_color(rgb(TEXT))
+                    .child(said.clone())
+            });
+        row.child(command)
+            .child(public)
+            .child(delete)
+            .children(said)
     }
 
     /// Under the field of a secret that is kept: the action that forgets

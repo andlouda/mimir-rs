@@ -32,6 +32,8 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
 use crate::askpass::{Asks, Hop, Ticket};
+use crate::key_login::{KeyHeld, KeyLogin};
+use mimir_proto::ssh::{KeyLoginProblem, SshLogin};
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
     FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
@@ -638,6 +640,13 @@ impl SshHost {
             &jump,
         )
             .hash(&mut how);
+        // So does a key of Mimir's: a connection made with another key, or
+        // without one, is not this profile's. Only hashed where there is
+        // one, so that the connections of every other profile keep the
+        // names they had.
+        if !profile.login.is_default() {
+            format!("{:?}", profile.login).hash(&mut how);
+        }
         // Short, because `ssh` takes only a short path: the start of the id
         // for whoever looks into the directory, then the number that
         // tells the connections of one host apart, the rest is in the
@@ -1061,8 +1070,20 @@ impl SshHost {
     }
 
     /// What every call of `ssh` for this host starts with, over this one
-    /// of its shared connections.
+    /// of its shared connections. A profile with a key in the vault never
+    /// forwards an agent, on no call: also a session over the shared
+    /// connection would otherwise ask for it as the user's settings say.
     fn options_on(&self, carrier: usize) -> Vec<OsString> {
+        let mut options = self.options_as_configured(carrier);
+        if matches!(self.profile.login, SshLogin::VaultKey { .. }) {
+            option(&mut options, "ForwardAgent", "no");
+        }
+        options
+    }
+
+    /// The same without what Mimir adds against the forwarding of an
+    /// agent: for `ssh -G`, which is to say what the user's settings do.
+    fn options_as_configured(&self, carrier: usize) -> Vec<OsString> {
         let mut options = Vec::new();
         if let Some(config) = &self.client.config {
             options.push("-F".into());
@@ -1138,9 +1159,15 @@ impl SshHost {
     /// password helper of a login (`crate::askpass::Ticket::environment`).
     /// The number of the `ssh` comes back beside the terminal, which
     /// forgets it.
+    ///
+    /// `first` stands before every other option: the key of a login with
+    /// a key of Mimir's (`crate::key_login`). `ssh` takes the first value
+    /// it is given for an option, so nothing of the usual options can
+    /// stand in its way.
     fn spawn_in_terminal(
         &self,
         carrier: usize,
+        first: &[OsString],
         arguments: Vec<OsString>,
         size: PtySize,
         outlives_terminal: bool,
@@ -1158,9 +1185,10 @@ impl SshHost {
         } else {
             PtyCommand::new(&self.client.program)
         };
-        let command = self
-            .options_on(carrier)
-            .into_iter()
+        let command = first
+            .iter()
+            .cloned()
+            .chain(self.options_on(carrier))
             .chain(arguments)
             .fold(start, |command, word| command.arg(word))
             .env("TERM", "xterm-256color");
@@ -1452,7 +1480,7 @@ impl SshHost {
         // This one stays for as long as its program runs and has to end
         // with its terminal.
         let (pty, events, _) =
-            self.spawn_in_terminal(place.carrier, arguments, spec.size, false, &[])?;
+            self.spawn_in_terminal(place.carrier, &[], arguments, spec.size, false, &[])?;
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
@@ -1599,7 +1627,7 @@ impl SshHost {
     /// Two calls at the same time make one connection: the second waits
     /// for the first to end.
     pub async fn connect(&self, size: PtySize) -> Result<Session, HostError> {
-        self.connect_on(0, size, None).await
+        self.connect_on(0, size, None, None).await
     }
 
     /// Why a connection was not made, in Mimir's words: from what the
@@ -1611,6 +1639,17 @@ impl SshHost {
     /// only looked at: nothing connects to the agent for it.
     pub fn connect_failure(&self, output: &[u8], exit: Exit) -> Option<ConnectFailure> {
         let failure = crate::connect_failure::classify(output, exit, self.profile.auth)?;
+        // A profile with a key of Mimir's has no agent of the user in its
+        // login: a refused login means that the host does not take that
+        // key.
+        if self.profile.login.key().is_some() {
+            return Some(match failure {
+                ConnectFailure::LoginRefused { .. } => ConnectFailure::KeyLogin {
+                    problem: KeyLoginProblem::Refused,
+                },
+                other => other,
+            });
+        }
         if !self.client.agent || self.profile.auth != SshAuth::Agent {
             return Some(failure);
         }
@@ -1621,20 +1660,44 @@ impl SshHost {
 
     /// Makes the shared connection of a place, the same way.
     pub async fn connect_for(&self, place: &Place, size: PtySize) -> Result<Session, HostError> {
-        self.connect_on(place.carrier, size, None).await
+        self.connect_on(place.carrier, size, None, None).await
     }
 
     /// The same, with Mimir as the password helper of the `ssh` that makes
     /// the connection, if there is a ticket for its login
-    /// (`crate::askpass`). Only that `ssh` gets it, and only when it makes
-    /// the connection: one that stands asks nothing.
+    /// (`crate::askpass`), and with the key of Mimir's the profile logs in
+    /// with, if it names one (`crate::key_login`). Only that `ssh` gets
+    /// them, and only when it makes the connection: one that stands asks
+    /// nothing, and no key comes out of the vault for it.
     pub(crate) async fn connect_with_ticket(
         &self,
         place: &Place,
         size: PtySize,
         ticket: Option<&Ticket>,
+        key: Option<&KeyLogin>,
     ) -> Result<Session, HostError> {
-        self.connect_on(place.carrier, size, ticket).await
+        self.connect_on(place.carrier, size, ticket, key).await
+    }
+
+    /// Whether the user's own SSH settings forward the agent to this host,
+    /// as `ssh -G` says with the options of a login: `None` if `ssh -G`
+    /// could not be asked. Reads the configuration and connects to nothing.
+    async fn agent_forwarded(&self, carrier: usize) -> Option<bool> {
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        ssh.args(self.options_as_configured(carrier))
+            .args(self.making())
+            .args(["-G", "--"])
+            .arg(&self.profile.host)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let printed = timeout(CHECK_PATIENCE, ssh.output()).await.ok()?.ok()?;
+        if !printed.status.success() {
+            return None;
+        }
+        let text = std::str::from_utf8(&printed.stdout).ok()?;
+        Some(crate::ssh_keys::config_forwards_agent(text))
     }
 
     /// Who may get a stored secret when the connection of this place is
@@ -1696,14 +1759,32 @@ impl SshHost {
         carrier: usize,
         size: PtySize,
         ticket: Option<&Ticket>,
+        key: Option<&KeyLogin>,
     ) -> Result<Session, HostError> {
         let turn = Arc::clone(&self.connecting).lock_owned().await;
         let mut helper = None;
+        // The key of the login, while `ssh` needs it.
+        let mut held: Option<KeyHeld> = None;
         let arguments: Vec<OsString> = if self.control(carrier, "check").await {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
         } else {
             helper = ticket;
+            if let Some(key) = key {
+                let forwards = if key.wants_forward_check() {
+                    self.agent_forwarded(carrier).await
+                } else {
+                    None
+                };
+                // Nothing falls back to another way: without the key there
+                // is no login.
+                held = Some(key.prepare(forwards).await.map_err(|_| {
+                    HostError::Spawn(
+                        "Mimir did not start the login with its SSH key; the pane says why"
+                            .to_owned(),
+                    )
+                })?);
+            }
             // What a connection that ended badly left behind would keep
             // the new one from being shared.
             let _ = std::fs::remove_file(self.socket_of(carrier));
@@ -1719,22 +1800,36 @@ impl SshHost {
             .chain([OsString::from(&self.profile.host)])
             .collect();
         let environment = helper.map(Ticket::environment).unwrap_or_default();
+        let first = held.as_ref().map(KeyHeld::ssh_arguments).unwrap_or_default();
         let (pty, mut events, ssh) =
-            self.spawn_in_terminal(carrier, arguments, size, true, &environment)?;
-        // Only what descends from this `ssh` gets an answer of the helper.
+            self.spawn_in_terminal(carrier, &first, arguments, size, true, &environment)?;
+        // Only what descends from this `ssh` gets an answer of the helper,
+        // and of the agent of the key.
         if let (Some(ticket), Some(ssh)) = (helper, ssh) {
             ticket.bind(ssh);
+        }
+        if let (Some(held), Some(ssh)) = (&held, ssh) {
+            held.bind(ssh);
         }
         // The turn is kept until this attempt has ended, whoever reads it.
         let (forward, forwarded) = mpsc::channel(64);
         tokio::spawn(async move {
             let _turn = turn;
+            let mut held = held;
             while let Some(event) = events.recv().await {
                 let ended = matches!(event, PtyEvent::Exited(_));
+                // The connection stands (this `ssh` ends with 0 once the
+                // master is in the background) or `ssh` has ended: the
+                // file of the handle or the agent goes, before anyone
+                // hears of the end.
+                if ended {
+                    drop(held.take());
+                }
                 if forward.send(event).await.is_err() || ended {
                     break;
                 }
             }
+            drop(held);
         });
         Ok(Session::new(Backend::Pty(pty), forwarded))
     }

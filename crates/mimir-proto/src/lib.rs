@@ -131,6 +131,10 @@ impl Request {
             | Request::ListForwards {}
             | Request::AddForward { .. }
             | Request::RemoveForward { .. }
+            | Request::ListSshKeys {}
+            | Request::MakeVaultSshKey { .. }
+            | Request::MakeHardwareSshKey { .. }
+            | Request::DeleteSshKey { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -1527,6 +1531,31 @@ pub enum Request {
         profile: String,
         local_port: u16,
     },
+    /// The SSH keys Mimir made, oldest first, with their public parts only
+    /// (`docs/SPEC.md`, "SSH-Schlüssel"). Answer: `Response::SshKeys`. For
+    /// the window alone: the keys are on the list of exceptions from the
+    /// rule of tools, and no tool leads here.
+    ListSshKeys {},
+    /// Makes a key in the vault with this name. The vault has to be open.
+    /// Answer: `Response::SshKeyMade`. For the window alone.
+    MakeVaultSshKey { name: String },
+    /// Makes a key on the hardware key: `ssh-keygen` runs in a new pane on
+    /// this machine of this size, where it asks for touch and PIN itself.
+    /// Answer: `Response::PaneOpened`; when `ssh-keygen` has ended,
+    /// `Event::SshKeyMade` says what came of it. The vault has to be open.
+    /// For the window alone.
+    MakeHardwareSshKey {
+        name: String,
+        /// The PIN on every use (`verify-required`); the user turns it off
+        /// only after the hardware key refused it.
+        verify_required: bool,
+        columns: u16,
+        rows: u16,
+    },
+    /// Deletes a key: its secret in the vault and its entry. Its line stays
+    /// in `authorized_keys` on the hosts. Answer: `Response::Done`. For the
+    /// window alone.
+    DeleteSshKey { id: String },
 }
 
 /// Why a request was not carried out.
@@ -1771,6 +1800,14 @@ pub enum Response {
     ForwardRefused {
         problem: ForwardProblem,
     },
+    /// The answer to `Request::ListSshKeys`, oldest first.
+    SshKeys {
+        keys: Vec<ssh::SshKeyInfo>,
+    },
+    /// The answer to `Request::MakeVaultSshKey`: the key as it was made.
+    SshKeyMade {
+        key: ssh::SshKeyInfo,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1857,6 +1894,28 @@ pub enum Event {
         pane: PaneId,
         waits: bool,
     },
+    /// `ssh-keygen` for a key on the hardware key has ended in this pane
+    /// (`Request::MakeHardwareSshKey`), and this came of it. Goes to the
+    /// window only.
+    SshKeyMade {
+        pane: PaneId,
+        outcome: SshKeygenOutcome,
+    },
+}
+
+/// What came of `ssh-keygen` for a key on the hardware key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SshKeygenOutcome {
+    /// The key was made and kept.
+    Made { key: ssh::SshKeyInfo },
+    /// The hardware key cannot ask for its PIN on every use
+    /// (`verify-required`). Nothing was made; the window offers to make the
+    /// key without it, never silently.
+    VerifyRequiredUnsupported,
+    /// `ssh-keygen` did not make the key, or what it left could not be
+    /// kept: its own words stand in the pane.
+    Failed,
 }
 
 /// A request to the window instead of the core. Only the test interface of

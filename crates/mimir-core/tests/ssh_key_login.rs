@@ -1,0 +1,946 @@
+//! A login with an SSH key of Mimir's, the whole way through the core
+//! (`docs/SPEC.md`, "SSH-Schlüssel: auf dem Hardware-Schlüssel und im
+//! Tresor"): a key made in the vault, its line put into `authorized_keys` of
+//! the test's own `sshd`, and a pane that logs in with nothing but that key
+//! through Mimir's agent; the agent and its socket gone once the connection
+//! stands; the log of the logins; a user's configuration that forwards the
+//! agent; a locked vault.
+//!
+//! The key on a hardware key is made with a stand-in for `ssh-keygen` and
+//! logs in with a stand-in for `ssh` that only records what it was given:
+//! signing with a real FIDO key needs one plugged in and a finger, which a
+//! test on the development machine does not have.
+//!
+//! Every test has an SSH server of its own, as in `tests/ssh.rs`: the
+//! system's `sshd`, run as this user on 127.0.0.1 with keys made for the
+//! test, a temporary home on the "host", and a configuration of the client
+//! of its own (never `~/.ssh`). Without `sshd` the tests say so and do
+//! nothing.
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use mimir_core::askpass::AskpassListener;
+use mimir_core::audit::{AuditLog, ReadEntry};
+use mimir_core::ssh::SshClient;
+use mimir_core::{Core, CoreOptions};
+use mimir_proto::ssh::{
+    ConnectFailure, KeyLoginProblem, SshAuth, SshKeyInfo, SshKeyKind, SshLogin, SshProfile,
+    SshPurpose,
+};
+use mimir_proto::{Event, Exit, PaneId, Request, Response, SecretText, SshKeygenOutcome};
+use tokio::sync::mpsc::Receiver;
+use tokio::time::timeout;
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const SSHD: &str = "/usr/sbin/sshd";
+const MASTER: &str = "a master password of the test";
+const FAKE_HANDLE: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZSBoYW5kbGUsIG5vIGtleQ==\n-----END OPENSSH PRIVATE KEY-----\n"; // gitleaks:allow (test dummy, not a key)
+
+/// An SSH server for one test that knows no key of the user at the start.
+struct Server {
+    directory: tempfile::TempDir,
+    port: u16,
+    user: String,
+    sshd: std::process::Child,
+}
+
+impl Server {
+    fn start() -> Option<Self> {
+        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
+            eprintln!("skipped: sshd or ssh-keygen is not installed");
+            return None;
+        }
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let at = |name: &str| directory.path().join(name);
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "test-host", "-f"])
+            .arg(at("host_key"))
+            .status()
+            .expect("ssh-keygen runs");
+        assert!(made.success());
+        // No key of the user: the only one the host will know is Mimir's.
+        std::fs::write(at("authorized_keys"), "").unwrap();
+        for private in ["home", "control", "tmux", "run", "audit"] {
+            std::fs::create_dir(at(private)).unwrap();
+            std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // The configuration of the client of this test, empty: nothing of
+        // the user's own.
+        std::fs::write(at("ssh_config"), "").unwrap();
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let d = directory.path().display();
+        let config = format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+             AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
+             PrintLastLog no\nAllowAgentForwarding yes\n\
+             SetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux PATH=/usr/local/bin:/usr/bin:/bin\n"
+        );
+        std::fs::write(at("sshd_config"), config).unwrap();
+        let log = std::fs::File::create(at("sshd.log")).unwrap();
+        let sshd = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
+            ))
+            .arg(at("sshd_config"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .process_group(0)
+            .spawn()
+            .expect("sshd starts");
+        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let server = Self {
+            directory,
+            port,
+            user,
+            sshd,
+        };
+        let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
+        let mut words = host_key.split_whitespace();
+        let known = format!(
+            "[127.0.0.1]:{} {} {}\n",
+            port,
+            words.next().unwrap(),
+            words.next().unwrap()
+        );
+        std::fs::write(server.path("known_hosts"), known).unwrap();
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Some(server);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("sshd does not answer");
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    /// The test's own ssh, with the test's own configuration file.
+    fn client(&self, program: &Path) -> SshClient {
+        SshClient {
+            program: program.to_owned(),
+            config: Some(self.path("ssh_config")),
+            known_hosts: Some(self.path("known_hosts")),
+            agent: false,
+            control_directory: self.path("control"),
+        }
+    }
+
+    fn profile(&self, login: SshLogin) -> SshProfile {
+        SshProfile {
+            host: "127.0.0.1".to_owned(),
+            port: self.port,
+            user: self.user.clone(),
+            auth: SshAuth::Agent,
+            tmux: false,
+            purpose: Some(SshPurpose::Server),
+            login,
+            ..SshProfile::default()
+        }
+    }
+
+    /// How often somebody logged in with a key so far.
+    fn logins(&self) -> usize {
+        std::fs::read_to_string(self.path("sshd.log"))
+            .unwrap_or_default()
+            .matches("Accepted publickey")
+            .count()
+    }
+
+    /// Puts this line into `authorized_keys` of the "host".
+    fn authorize(&self, line: &str) {
+        std::fs::write(self.path("authorized_keys"), format!("{line}\n")).unwrap();
+    }
+
+    /// The directory of the short-lived files of logins with a key.
+    fn runtime(&self) -> PathBuf {
+        self.path("run").join("mimir-rs").join("ssh-keys")
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let sockets = std::fs::read_dir(self.path("control"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        for socket in sockets {
+            let _ = Command::new("ssh")
+                .args(["-F", "/dev/null", "-o"])
+                .arg(format!("ControlPath={}", socket.path().display()))
+                .args(["-O", "exit", "--", "127.0.0.1"])
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
+            .stderr(Stdio::null())
+            .status();
+        let _ = self.sshd.wait();
+    }
+}
+
+/// A core for the server: data, vault, the log of the logins (beside the
+/// socket of the helper, which no test here asks), the directory of the
+/// short-lived files of logins with a key, and this `ssh` and `ssh-keygen`.
+fn core_for(
+    server: &Server,
+    ssh: &Path,
+    keygen: &Path,
+    patience: Duration,
+) -> (Core, Receiver<Event>) {
+    let listener = AskpassListener::bind(
+        &server.path("run").join("askpass.sock"),
+        &server.path("audit"),
+        Path::new("/bin/false"),
+    )
+    .expect("the socket of the helper is bound")
+    .with_patience(patience);
+    Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(server.path("data")),
+        vault: Some(server.path("vault")),
+        ssh: Some(server.client(ssh)),
+        askpass: Some(listener),
+        ssh_keys: Some(server.runtime()),
+        ssh_keygen: keygen.to_owned(),
+        ..CoreOptions::default()
+    })
+}
+
+async fn ask(core: &Core, request: Request) -> Response {
+    timeout(PATIENCE, core.request(request))
+        .await
+        .expect("an answer in time")
+}
+
+async fn set_up_vault(core: &Core) {
+    let master = SecretText::new(MASTER.to_owned());
+    assert_eq!(
+        ask(core, Request::SetUpVault { master }).await,
+        Response::Done
+    );
+}
+
+async fn vault_key(core: &Core, name: &str) -> SshKeyInfo {
+    match ask(
+        core,
+        Request::MakeVaultSshKey {
+            name: name.to_owned(),
+        },
+    )
+    .await
+    {
+        Response::SshKeyMade { key } => key,
+        other => panic!("no key: {other:?}"),
+    }
+}
+
+async fn saved(core: &Core, profile: SshProfile) -> SshProfile {
+    match ask(
+        core,
+        Request::SaveProfile {
+            profile: Box::new(profile),
+        },
+    )
+    .await
+    {
+        Response::ProfileSaved { profile } => *profile,
+        other => panic!("not saved: {other:?}"),
+    }
+}
+
+async fn open_on_host(core: &Core, profile: &str) -> PaneId {
+    let request = Request::OpenSshPane {
+        profile: profile.to_owned(),
+        session: None,
+        columns: 100,
+        rows: 30,
+    };
+    match ask(core, request).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("no pane: {other:?}"),
+    }
+}
+
+/// The events of this pane until it says that its shell is there (it is
+/// kept in no session) or until it ended: what it printed, the failure in
+/// Mimir's words if it said one, and how it ended.
+async fn until_there(
+    events: &mut Receiver<Event>,
+    pane: PaneId,
+) -> (String, Option<ConnectFailure>, Option<Exit>, Vec<Event>) {
+    let mut output = Vec::new();
+    let mut failure = None;
+    let mut others = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                output.extend_from_slice(&bytes);
+            }
+            Ok(Some(Event::PaneKept { pane: from, .. })) if from == pane => {
+                return (
+                    String::from_utf8_lossy(&output).into_owned(),
+                    failure,
+                    None,
+                    others,
+                );
+            }
+            Ok(Some(Event::PaneUnreached { pane: from, failure: said })) if from == pane => {
+                failure = Some(said);
+            }
+            Ok(Some(Event::PaneExited { pane: from, exit })) if from == pane => {
+                return (
+                    String::from_utf8_lossy(&output).into_owned(),
+                    failure,
+                    Some(exit),
+                    others,
+                );
+            }
+            Ok(Some(other)) => others.push(other),
+            other => panic!(
+                "the pane neither came nor ended: {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+/// Reads the events until this pane printed `needle`.
+async fn printed(events: &mut Receiver<Event>, pane: PaneId, needle: &str) -> String {
+    let mut output = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                output.extend_from_slice(&bytes);
+                let text = String::from_utf8_lossy(&output).into_owned();
+                if text.contains(needle) {
+                    return text;
+                }
+            }
+            Ok(Some(_)) => {}
+            other => panic!(
+                "waiting for {needle:?}, got {other:?} after {:?}",
+                String::from_utf8_lossy(&output)
+            ),
+        }
+    }
+}
+
+fn logins_log(server: &Server) -> Vec<ReadEntry> {
+    AuditLog::open(&server.path("audit").join("logins"))
+        .and_then(|log| log.recent(100))
+        .expect("the log of the logins reads")
+        .entries
+}
+
+fn is_empty(directory: &Path) -> bool {
+    std::fs::read_dir(directory)
+        .map(|mut found| found.next().is_none())
+        .unwrap_or(true)
+}
+
+/// Every file below a directory, read as bytes.
+fn contents_below(directory: &Path) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(contents_below(&path));
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            found.push(bytes);
+        }
+    }
+    found
+}
+
+/// Writes a script and waits until it can be started: another thread of
+/// the tests may hold the file open for a moment ("Text file busy").
+fn script(path: &Path, body: &str) -> PathBuf {
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for _ in 0..40 {
+        match Command::new(path)
+            .args(["-O", "check"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Err(error) if error.raw_os_error() == Some(26) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => return path.to_owned(),
+        }
+    }
+    panic!("{} stays busy", path.display());
+}
+
+// A key in the vault, through the real `ssh` and `sshd`.
+
+#[tokio::test]
+async fn a_key_in_the_vault_logs_in_with_nothing_else_and_leaves_nothing_behind() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(5),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Test").await;
+    assert_eq!(key.kind, SshKeyKind::VaultKey);
+    assert!(key.public_key.starts_with("ssh-ed25519 "));
+    assert!(key.public_key.ends_with(" mimir-Test"));
+    // Only the public part goes to the host, by hand here as the user
+    // would with the command.
+    server.authorize(&key.public_key);
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+
+    let pane = open_on_host(&core, &profile.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, None), "{said}");
+    // The agent, its socket, the public key file and their directory are
+    // gone once the connection stands.
+    assert!(is_empty(&server.runtime()), "nothing left in the runtime directory");
+    let typed = Request::Input {
+        pane,
+        bytes: b"echo on-the-$((40 + 2))-host [$SSH_AUTH_SOCK]\n".to_vec(),
+    };
+    assert_eq!(ask(&core, typed).await, Response::Done);
+    let shown = printed(&mut events, pane, "on-the-42-host").await;
+    // Nothing was forwarded to the host.
+    assert!(shown.contains("on-the-42-host []"), "{shown}");
+    assert_eq!(server.logins(), 1);
+
+    // The log of the logins names the key and the profile, and nothing
+    // else: the key was made, and used for this profile.
+    let log = logins_log(&server);
+    let used: Vec<&ReadEntry> = log
+        .iter()
+        .filter(|entry| entry.tool == "login_key_used")
+        .collect();
+    assert_eq!(used.len(), 1, "{log:?}");
+    assert_eq!(used[0].ssh_key.as_deref(), Some(key.id.as_str()));
+    assert_eq!(used[0].profile.as_deref(), Some(profile.id.as_str()));
+    assert_eq!((used[0].pane, used[0].level), (None, None));
+    let made: Vec<&ReadEntry> = log
+        .iter()
+        .filter(|entry| entry.tool == "ssh_key_made")
+        .collect();
+    assert_eq!(made.len(), 1, "{log:?}");
+    assert_eq!(made[0].ssh_key.as_deref(), Some(key.id.as_str()));
+    assert_eq!(made[0].profile, None);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_configuration_that_forwards_the_agent_is_refused_unless_the_profile_says_so() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // The user's own settings forward the agent to every host.
+    std::fs::write(server.path("ssh_config"), "Host *\n  ForwardAgent yes\n").unwrap();
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(5),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Forward").await;
+    server.authorize(&key.public_key);
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+
+    let pane = open_on_host(&core, &profile.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!(
+        failure,
+        Some(ConnectFailure::KeyLogin {
+            problem: KeyLoginProblem::AgentForwarded
+        }),
+        "{said}"
+    );
+    assert_eq!(exit, Some(Exit::Lost));
+    assert_eq!(server.logins(), 0, "nobody logged in");
+    assert!(is_empty(&server.runtime()));
+    assert!(
+        !logins_log(&server)
+            .iter()
+            .any(|entry| entry.tool == "login_key_used"),
+        "the key was not used"
+    );
+
+    // With the switch of the profile the login goes, and forwards nothing.
+    let profile = saved(
+        &core,
+        SshProfile {
+            login: SshLogin::VaultKey {
+                key: key.id.clone(),
+                ignore_forward_agent: true,
+            },
+            ..profile
+        },
+    )
+    .await;
+    let pane = open_on_host(&core, &profile.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, None), "{said}");
+    let typed = Request::Input {
+        pane,
+        bytes: b"echo agent-$((40 + 2)) [$SSH_AUTH_SOCK]\n".to_vec(),
+    };
+    assert_eq!(ask(&core, typed).await, Response::Done);
+    let shown = printed(&mut events, pane, "agent-42").await;
+    assert!(shown.contains("agent-42 []"), "{shown}");
+    assert_eq!(server.logins(), 1);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_locked_vault_is_asked_for_and_nothing_connects_without_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Locked").await;
+    server.authorize(&key.public_key);
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+
+    let pane = open_on_host(&core, &profile.id).await;
+    let (said, failure, exit, others) = until_there(&mut events, pane).await;
+    // The window was asked to have the vault opened, and told when the
+    // login waited no longer.
+    let asked: Vec<bool> = others
+        .iter()
+        .filter_map(|event| match event {
+            Event::LoginWantsVault { pane: of, waits } if *of == pane => Some(*waits),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [true, false], "{others:?}");
+    assert_eq!(
+        failure,
+        Some(ConnectFailure::KeyLogin {
+            problem: KeyLoginProblem::VaultLocked
+        }),
+        "{said}"
+    );
+    assert_eq!(exit, Some(Exit::Lost));
+    assert_eq!(server.logins(), 0, "nothing connected, nothing fell back");
+    assert!(is_empty(&server.runtime()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_vault_opened_while_the_login_waits_lets_it_go_on() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(20),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Later").await;
+    server.authorize(&key.public_key);
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+
+    let pane = open_on_host(&core, &profile.id).await;
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::LoginWantsVault { pane: of, waits: true })) if of == pane => break,
+            Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
+                panic!("ended without asking for the vault: {exit:?}")
+            }
+            Ok(Some(_)) => {}
+            other => panic!("the vault was not asked for: {other:?}"),
+        }
+    }
+    let master = SecretText::new(MASTER.to_owned());
+    assert_eq!(
+        ask(&core, Request::UnlockVault { master }).await,
+        Response::Done
+    );
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, None), "{said}");
+    assert_eq!(server.logins(), 1);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_profile_names_only_a_key_that_is_there_and_of_its_kind() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (core, _events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Kind").await;
+    let refused = |answer: Response| match answer {
+        Response::ProfileRefused { problems } => problems
+            .into_iter()
+            .map(|problem| (problem.field, problem.problem))
+            .collect::<Vec<_>>(),
+        other => panic!("saved: {other:?}"),
+    };
+    use mimir_proto::ssh::{SshField, SshProblem};
+    // A key of the vault is no key of a hardware key.
+    let wrong_kind = server.profile(SshLogin::HardwareKey {
+        key: key.id.clone(),
+    });
+    assert_eq!(
+        refused(
+            ask(
+                &core,
+                Request::SaveProfile {
+                    profile: Box::new(wrong_kind)
+                }
+            )
+            .await
+        ),
+        [(SshField::LoginKey, SshProblem::Invalid)]
+    );
+    // A key that is not there.
+    let missing = server.profile(SshLogin::VaultKey {
+        key: "0123456789abcdef0123456789abcdef".to_owned(), // gitleaks:allow (test dummy, an id of no key)
+        ignore_forward_agent: false,
+    });
+    assert_eq!(
+        refused(
+            ask(
+                &core,
+                Request::SaveProfile {
+                    profile: Box::new(missing)
+                }
+            )
+            .await
+        ),
+        [(SshField::LoginKey, SshProblem::Missing)]
+    );
+    // Something that is no id at all.
+    let no_id = server.profile(SshLogin::VaultKey {
+        key: "../../etc/passwd".to_owned(),
+        ignore_forward_agent: false,
+    });
+    assert_eq!(
+        refused(
+            ask(
+                &core,
+                Request::SaveProfile {
+                    profile: Box::new(no_id)
+                }
+            )
+            .await
+        ),
+        [(SshField::LoginKey, SshProblem::Invalid)]
+    );
+    // A deleted key leaves a mark and takes the profiles' way with it.
+    assert_eq!(
+        ask(&core, Request::DeleteSshKey { id: key.id.clone() }).await,
+        Response::Done
+    );
+    let Response::SshKeys { keys } = ask(&core, Request::ListSshKeys {}).await else {
+        panic!("no list");
+    };
+    assert!(keys.is_empty());
+    let deleted: Vec<ReadEntry> = logins_log(&server)
+        .into_iter()
+        .filter(|entry| entry.tool == "ssh_key_deleted")
+        .collect();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].ssh_key.as_deref(), Some(key.id.as_str()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+// A key on a hardware key, with stand-ins.
+
+fn string(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// The public line of a key on a hardware key with this comment.
+fn sk_line(comment: &str) -> String {
+    let mut blob = Vec::new();
+    string(&mut blob, b"sk-ssh-ed25519@openssh.com");
+    string(&mut blob, &[9; 32]);
+    string(&mut blob, b"ssh:");
+    format!(
+        "sk-ssh-ed25519@openssh.com {} {comment}",
+        STANDARD.encode(blob)
+    )
+}
+
+/// A stand-in for `ssh-keygen` that writes the made-up handle and the
+/// public line for `name`, or, asked for `verify-required`, says what a key
+/// without it says and makes nothing.
+fn fake_keygen(directory: &Path, name: &str, refuses_verify: bool) -> PathBuf {
+    let line = sk_line(&format!("mimir-{name}"));
+    let refuse = if refuses_verify {
+        "for word in \"$@\"; do\n  if [ \"$word\" = verify-required ]; then\n    echo 'Key enrollment failed: requested feature not supported' >&2\n    exit 1\n  fi\ndone\n"
+    } else {
+        ""
+    };
+    script(
+        &directory.join("fake-ssh-keygen"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = -O ]; then exit 0; fi\n{refuse}out=\nfor word in \"$@\"; do\n  if [ \"$previous\" = -f ]; then out=$word; fi\n  previous=$word\ndone\nprintf '%s' '{FAKE_HANDLE}' > \"$out\"\nprintf '%s\\n' '{line}' > \"$out.pub\"\nexit 0\n"
+        ),
+    )
+}
+
+/// Makes a key on the hardware key through the core with the stand-in, and
+/// gives back what the window hears.
+async fn hardware_key(
+    core: &Core,
+    events: &mut Receiver<Event>,
+    name: &str,
+    verify_required: bool,
+) -> SshKeygenOutcome {
+    let request = Request::MakeHardwareSshKey {
+        name: name.to_owned(),
+        verify_required,
+        columns: 80,
+        rows: 24,
+    };
+    let pane = match ask(core, request).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("no pane for ssh-keygen: {other:?}"),
+    };
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(Event::SshKeyMade { pane: of, outcome })) if of == pane => return outcome,
+            Ok(Some(_)) => {}
+            other => panic!("ssh-keygen did not end: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_key_on_a_hardware_key_is_made_in_a_pane_and_a_refused_pin_is_said() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let refusing = fake_keygen(server.directory.path(), "Stick", true);
+    let (core, mut events) = core_for(&server, Path::new("ssh"), &refusing, Duration::from_secs(1));
+    // A locked vault makes no key: its handle could not be kept.
+    set_up_vault(&core).await;
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+    let locked = ask(
+        &core,
+        Request::MakeHardwareSshKey {
+            name: "Stick".to_owned(),
+            verify_required: true,
+            columns: 80,
+            rows: 24,
+        },
+    )
+    .await;
+    assert!(
+        matches!(locked, Response::Error { code: mimir_proto::ErrorCode::Locked, .. }),
+        "{locked:?}"
+    );
+    let master = SecretText::new(MASTER.to_owned());
+    assert_eq!(
+        ask(&core, Request::UnlockVault { master }).await,
+        Response::Done
+    );
+
+    // The stick does not ask for its PIN on every use: said, nothing made.
+    assert_eq!(
+        hardware_key(&core, &mut events, "Stick", true).await,
+        SshKeygenOutcome::VerifyRequiredUnsupported
+    );
+    let Response::SshKeys { keys } = ask(&core, Request::ListSshKeys {}).await else {
+        panic!("no list");
+    };
+    assert!(keys.is_empty());
+    assert!(is_empty(&server.runtime()));
+
+    // Without it, when the user says so.
+    let outcome = hardware_key(&core, &mut events, "Stick", false).await;
+    let SshKeygenOutcome::Made { key } = outcome else {
+        panic!("not made: {outcome:?}");
+    };
+    assert_eq!(
+        key.kind,
+        SshKeyKind::HardwareKey {
+            verify_required: false
+        }
+    );
+    assert_eq!(key.public_key, sk_line("mimir-Stick"));
+    assert!(is_empty(&server.runtime()), "what ssh-keygen wrote is gone");
+    let made: Vec<ReadEntry> = logins_log(&server)
+        .into_iter()
+        .filter(|entry| entry.tool == "ssh_key_made")
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].ssh_key.as_deref(), Some(key.id.as_str()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn the_handle_goes_to_ssh_with_i_alone_and_is_gone_when_ssh_has_ended() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let keygen = fake_keygen(server.directory.path(), "Stick", false);
+    // A stand-in for `ssh` that only records what it was given, with what
+    // was in the file after `-i`, and ends as a refused login does. Asked
+    // whether a connection stands (`-O`), it says no.
+    let record = server.path("ssh-record");
+    let ssh = script(
+        &server.path("fake-ssh"),
+        &format!(
+            "#!/bin/sh\nfor word in \"$@\"; do\n  if [ \"$word\" = -O ]; then exit 255; fi\ndone\nprintf '%s\\n' \"$@\" > '{record}'\nfor word in \"$@\"; do\n  if [ \"$previous\" = -i ]; then cat \"$word\" > '{record}.handle'; fi\n  previous=$word\ndone\nexit 255\n",
+            record = record.display()
+        ),
+    );
+    let (core, mut events) = core_for(&server, &ssh, &keygen, Duration::from_secs(1));
+    set_up_vault(&core).await;
+    let SshKeygenOutcome::Made { key } = hardware_key(&core, &mut events, "Stick", true).await
+    else {
+        panic!("no key");
+    };
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::HardwareKey {
+            key: key.id.clone(),
+        }),
+    )
+    .await;
+    // The key comes from the way of the login: no key path of the profile.
+    assert_eq!((profile.auth, profile.key_path.as_str()), (SshAuth::Agent, ""));
+
+    let pane = open_on_host(&core, &profile.id).await;
+    let (_, _, exit, _) = until_there(&mut events, pane).await;
+    assert!(exit.is_some(), "the stand-in ends");
+    let given: Vec<String> = std::fs::read_to_string(&record)
+        .expect("ssh was started")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    // This key alone, no agent of the user's, before every other option.
+    let at = |word: &str| given.iter().position(|given| given == word);
+    let only = at("IdentitiesOnly=yes").expect("IdentitiesOnly");
+    let no_agent = at("IdentityAgent=none").expect("IdentityAgent=none");
+    let i = at("-i").expect("-i");
+    assert!(only < 2 && no_agent < 4 && i < 6, "first: {given:?}");
+    let file = PathBuf::from(&given[i + 1]);
+    assert!(file.starts_with(server.runtime()), "{file:?}");
+    assert_eq!(
+        std::fs::read_to_string(format!("{}.handle", record.display())).unwrap(),
+        FAKE_HANDLE
+    );
+    // Gone once ssh has ended, with its directory.
+    assert!(!file.exists());
+    assert!(is_empty(&server.runtime()));
+    // The handle is in no file Mimir keeps but the vault's own, sealed.
+    let handle = FAKE_HANDLE.as_bytes();
+    for found in contents_below(&server.path("data"))
+        .into_iter()
+        .chain(contents_below(&server.path("audit")))
+    {
+        assert!(!found.windows(handle.len()).any(|window| window == handle));
+    }
+    let used: Vec<ReadEntry> = logins_log(&server)
+        .into_iter()
+        .filter(|entry| entry.tool == "login_key_used")
+        .collect();
+    assert_eq!(used.len(), 1);
+    assert_eq!(used[0].ssh_key.as_deref(), Some(key.id.as_str()));
+    assert_eq!(used[0].profile.as_deref(), Some(profile.id.as_str()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// The keys are on the list of exceptions from the rule of tools: no tool
+/// of the control interface makes, lists, deletes or uses one, or writes a
+/// public key or its command into a pane. A guard for whoever adds tools.
+#[test]
+fn no_tool_of_the_control_interface_reaches_the_keys() {
+    for name in mimir_proto::control::Tool::NAMES {
+        for word in ["ssh_key", "public_key", "keygen", "authorized", "login_key"] {
+            assert!(!name.contains(word), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn leftovers_of_an_earlier_run_go_when_the_core_starts() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let left = server.runtime().join("0123456789abcdef0123456789abcdef");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("id_ed25519_sk"), FAKE_HANDLE).unwrap();
+    let (core, _events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(1),
+    );
+    // The core has started once it answers.
+    let _ = ask(&core, Request::ListSshKeys {}).await;
+    assert!(is_empty(&server.runtime()));
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}

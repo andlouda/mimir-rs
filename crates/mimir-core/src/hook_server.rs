@@ -635,6 +635,7 @@ pub(crate) async fn record(
         },
         local_port: None,
         remote_port: None,
+        ssh_key: None,
     };
     let log = Arc::clone(log);
     matches!(
