@@ -1305,6 +1305,53 @@ fn the_switches_of_a_session_are_what_the_profile_gets(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_keyring_is_offered_as_the_place_of_the_secrets_only_where_the_run_reaches_one(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    click(cx, "ssh-new");
+
+    // Without a keyring there is no choice, and one line says why.
+    assert!(!shown(cx, "ssh-switch-keyring"));
+    assert!(shown(cx, "ssh-keyring-missing"));
+    assert_eq!(draft(&page, cx).secret_source, None);
+
+    // With one, the switch; off is the vault, which needs no name.
+    page.update(cx, |page, cx| page.set_keyring(true, cx));
+    assert!(shown(cx, "ssh-switch-keyring"));
+    assert!(!shown(cx, "ssh-keyring-missing"));
+    click(cx, "ssh-switch-keyring");
+    assert_eq!(draft(&page, cx).secret_source.as_deref(), Some("keyring"));
+    click(cx, "ssh-switch-keyring");
+    assert_eq!(draft(&page, cx).secret_source, None);
+}
+
+#[gpui::test]
+fn a_profile_that_names_a_keyring_this_run_does_not_reach_shows_it_and_can_go_back_to_the_vault(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    let in_keyring = SshProfile {
+        secret_source: Some("keyring".into()),
+        ..lab()
+    };
+    list(&page, cx, vec![in_keyring]);
+    with_window(&page, cx, |page, window, cx| {
+        page.edit_profile("p-lab", window, cx)
+    });
+
+    // What the profile names is shown as it is, never quietly the vault.
+    assert!(shown(cx, "ssh-switch-keyring"));
+    assert!(!shown(cx, "ssh-keyring-missing"));
+    assert_eq!(draft(&page, cx).secret_source.as_deref(), Some("keyring"));
+    // Back to the vault, and not again to a keyring that is not there.
+    click(cx, "ssh-switch-keyring");
+    assert_eq!(draft(&page, cx).secret_source, None);
+    assert!(!shown(cx, "ssh-switch-keyring"));
+    assert!(shown(cx, "ssh-keyring-missing"));
+}
+
+#[gpui::test]
 fn space_and_enter_use_a_switch_with_the_keyboard(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     click(cx, "ssh-new");

@@ -232,6 +232,8 @@ impl FakeCore {
                         | Request::ListSessionsWithoutPane {}
                         | Request::Vault {}
                         | Request::VaultWays {}
+                        // Asked with them: whether a keyring is there.
+                        | Request::SecretSources {}
                         | Request::Agents {}
                         // Nor the question where in Git the panes work,
                         // which is asked again and again as well.

@@ -3293,12 +3293,18 @@ impl Workspace {
             .vault
             .is_some()
             .then(|| self.client.send(Request::VaultWays {}));
+        // Whether a profile may keep its secrets in the system's keyring.
+        let sources = self.client.send(Request::SecretSources {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let ways = match ways {
                 Some(ways) => Some(ways.await),
                 None => None,
             };
+            let keyring = matches!(
+                sources.await,
+                Response::SecretSources { sources } if sources.iter().any(|name| name == "keyring")
+            );
             let _ = this.update(cx, |this, cx| {
                 this.vault_ways = match ways {
                     Some(Response::VaultWays { name, ways }) => Some((name, ways)),
@@ -3331,6 +3337,7 @@ impl Workspace {
                         // Secrets are in the sealed file, not in a keyring
                         // of the system: the page says where.
                         page.set_secrets_in_file(in_file, cx);
+                        page.set_keyring(keyring, cx);
                     });
                 }
                 // With the profiles, what is forwarded for them now.

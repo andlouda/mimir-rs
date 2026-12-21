@@ -507,6 +507,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "record_local_off" => "audit.tool_record_local_off",
         "record_local_actions" => "audit.tool_record_local_actions",
         "record_local_prompts" => "audit.tool_record_local_prompts",
+        "vault_exported" => "audit.tool_vault_exported",
+        "vault_imported" => "audit.tool_vault_imported",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

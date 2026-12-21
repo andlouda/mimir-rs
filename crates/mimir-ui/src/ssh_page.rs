@@ -661,7 +661,13 @@ enum Switch {
     /// "Weiterleitung aus meinen SSH-Einstellungen übergehen": only for a
     /// key in the vault, and set only after a warning.
     IgnoreForward,
+    /// Keep the secrets of this profile in the system's keyring instead of
+    /// the vault (`secret_source`).
+    Keyring,
 }
+
+/// What the keyring is called in a profile, as the core names it.
+const KEYRING: &str = "keyring";
 
 impl Switch {
     fn selector(self) -> &'static str {
@@ -676,6 +682,7 @@ impl Switch {
             Switch::HooksCheck => "ssh-switch-hooks-check",
             Switch::Record => "ssh-switch-record",
             Switch::RecordPrompts => "ssh-switch-record-prompts",
+            Switch::Keyring => "ssh-switch-keyring",
         }
     }
 
@@ -691,6 +698,7 @@ impl Switch {
             Switch::Record => t!("ssh.record").into_owned(),
             Switch::RecordPrompts => t!("ssh.record_prompts").into_owned(),
             Switch::IgnoreForward => t!("ssh_keys.ignore_forward").into_owned(),
+            Switch::Keyring => t!("ssh.keyring").into_owned(),
         }
     }
 }
@@ -1208,6 +1216,9 @@ pub struct SshPage {
     /// The ids of the profiles that are connecting.
     connecting: BTreeSet<String>,
     secrets_in_file: bool,
+    /// Whether this run reaches the system's keyring, so that a profile
+    /// may keep its secrets there.
+    keyring: bool,
     /// The keys on this machine, once the owner has told them.
     keys: Option<Vec<SshKey>>,
     /// The SSH keys of Mimir, as the owner listed them last.
@@ -1279,6 +1290,7 @@ impl SshPage {
             kept: Vec::new(),
             connecting: BTreeSet::new(),
             secrets_in_file: false,
+            keyring: false,
             keys: None,
             ssh_keys: Vec::new(),
             hardware_key_way: false,
@@ -1536,6 +1548,16 @@ impl SshPage {
     pub fn set_secrets_in_file(&mut self, in_file: bool, cx: &mut Context<Self>) {
         if self.secrets_in_file != in_file {
             self.secrets_in_file = in_file;
+            cx.notify();
+        }
+    }
+
+    /// Whether this run reaches the system's keyring. Only then does the
+    /// editor offer it as the place of a profile's secrets; otherwise it
+    /// says why not.
+    pub fn set_keyring(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.keyring != available {
+            self.keyring = available;
             cx.notify();
         }
     }
@@ -2192,6 +2214,7 @@ impl SshPage {
                     && draft.purpose != Some(SshPurpose::Server)
             }
             Switch::IgnoreForward => draft.way == LoginWay::VaultKey && draft.ignore_forward_agent,
+            Switch::Keyring => draft.secret_source.as_deref() == Some(KEYRING),
         }
     }
 
@@ -2217,6 +2240,9 @@ impl SshPage {
                 .editor
                 .as_ref()
                 .is_some_and(|editor| editor.draft.way == LoginWay::VaultKey),
+            // Chosen only where this run reaches a keyring; a profile that
+            // names one where it does not can still be switched back.
+            Switch::Keyring => self.keyring || self.is_on(Switch::Keyring),
         }
     }
 
@@ -2280,6 +2306,13 @@ impl SshPage {
             // Off at once; on only through the warning (`Act::Toggle` asks
             // it, `Question::IgnoreForward` sets it).
             Switch::IgnoreForward => draft.ignore_forward_agent = false,
+            // Off is the local vault, which a profile without a name has.
+            Switch::Keyring => {
+                draft.secret_source = match draft.secret_source.as_deref() {
+                    Some(KEYRING) => None,
+                    _ => Some(KEYRING.to_owned()),
+                };
+            }
         }
         editor.refused = false;
         cx.notify();
@@ -3947,6 +3980,32 @@ impl SshPage {
         self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(switch));
     }
 
+    /// Where the secrets of the profile are kept: the switch for the
+    /// system's keyring where this run reaches one (or the profile names
+    /// it already), else one line that says why there is no choice.
+    fn keyring_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let names_it = draft.secret_source.as_deref() == Some(KEYRING);
+        if self.keyring || names_it {
+            let hint = if self.keyring {
+                t!("ssh.keyring_help").into_owned()
+            } else {
+                t!("ssh.keyring_named_but_missing").into_owned()
+            };
+            self.switch_block(blocks, Switch::Keyring, Some(hint), window, cx);
+            return;
+        }
+        let why = prose(t!("ssh.keyring_missing").into_owned())
+            .text_color(rgb(TEXT_MUTED))
+            .debug_selector(|| "ssh-keyring-missing".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(why));
+    }
+
     /// The switch for the hooks of the host, with what it does in one
     /// sentence, and for a saved profile the way to set them up on the
     /// host now: the page "Hooks" shows first what would be written.
@@ -4336,6 +4395,7 @@ impl SshPage {
 
         self.section(blocks, t!("ssh.section_login").into_owned());
         self.login(blocks, false, &draft, choosing, window, cx);
+        self.keyring_block(blocks, &draft, window, cx);
 
         self.section(blocks, t!("ssh.section_jump").into_owned());
         self.switch_block(blocks, Switch::Jump, None, window, cx);

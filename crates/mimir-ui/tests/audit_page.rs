@@ -3071,6 +3071,22 @@ fn what_the_user_had_mimir_write_into_a_settings_file_of_claude_code_is_said_in_
 }
 
 #[test]
+fn an_export_or_import_of_the_vault_is_said_in_words_in_both_languages() {
+    for word in mimir_core::audit::VAULT_ACTIONS {
+        let mut row = entry(at(14, 0, 0), "window", word, None, None, LogOutcome::Done);
+        row.role = "user".to_owned();
+        let tool = mimir_ui::audit_page::line_of(&row, None).tool;
+        assert_eq!(tool, mimir_ui::text(&format!("audit.tool_{word}"), "en"));
+        assert!(tool.contains("vault"), "{tool}");
+        let german = mimir_ui::text(&format!("audit.tool_{word}"), "de");
+        assert!(german.contains("Tresor"), "{german}");
+        // A client that wrote such a word is shown the word, as data.
+        row.role = "mcp".to_owned();
+        assert_eq!(mimir_ui::audit_page::line_of(&row, None).tool, word);
+    }
+}
+
+#[test]
 fn a_row_of_a_pane_opened_under_a_name_says_so_and_not_the_name() {
     // The log holds that a client named the pane it opened, never the
     // name: that stands on the pane itself.
