@@ -531,7 +531,8 @@ pub struct RunningTool {
 /// What runs in the foreground of a pane, and where. Both from a host:
 /// data. The program is a plain name of at most
 /// `mimir_agents::MAX_PROGRAM_CHARS` characters, the directory the end of
-/// a path: "~" for the home directory and "~/a/b" below it, a short path
+/// a path: "~" for the home directory the host reports and "~/a/b" below
+/// it (nothing is "~" where the host reports none), a short path
 /// whole, of a longer one its last four parts after "…/"; one line without
 /// control or invisible characters. A header shows its last part, and more
 /// of it only where two panes would look alike.

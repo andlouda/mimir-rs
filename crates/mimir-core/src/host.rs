@@ -228,6 +228,13 @@ pub trait Host: Send + Sync + 'static {
     /// What the host can do, found out now.
     fn capabilities(&self) -> Answer<'_, Capabilities>;
 
+    /// The home directory of the user on this host, as the host reports
+    /// it, for showing a directory below it as "~". `None` where it is not
+    /// known: then nothing is shown as "~", rather than a wrong guess.
+    fn home_directory(&self) -> Option<&Path> {
+        None
+    }
+
     /// Starts a program, or takes up the session of that name if it exists.
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError>;
 
@@ -534,6 +541,12 @@ impl LocalHost {
 }
 
 impl Host for LocalHost {
+    /// The home the program was told (`$HOME`, which is what a shell on
+    /// this machine means by "~").
+    fn home_directory(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
     fn name(&self) -> String {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()

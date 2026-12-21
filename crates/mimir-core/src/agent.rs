@@ -23,6 +23,7 @@
 //! a plain name alone, never by what it was called on.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -324,7 +325,7 @@ async fn foregrounds_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneFore
             .await
             .ok()
             .flatten()
-            .and_then(|directory| shown_path(&directory));
+            .and_then(|directory| shown_path(&directory, host.home_directory()));
         found.push(PaneForeground {
             pane,
             program: program_name(&front.command),
@@ -342,9 +343,11 @@ pub(crate) const MAX_DIRECTORY_PARTS: usize = 4;
 /// panes apart by more than the last part: the home directory as "~" and
 /// what is below it ("~/src/mimir"), a short path whole ("/srv/work"), and
 /// of a longer one the last [`MAX_DIRECTORY_PARTS`] parts after "…/". The
-/// home directory is told by its place: "/root", or "/home/" and one name.
-/// Every part has to be as [`last_part`] lets it through; otherwise none.
-pub(crate) fn shown_path(directory: &str) -> Option<String> {
+/// home directory is the one the host reports ([`Host::home_directory`]),
+/// never one guessed from the path: on a host that does not report one
+/// (a host over SSH) nothing is shown as "~". Every part has to be as
+/// [`last_part`] lets it through; otherwise none.
+pub(crate) fn shown_path(directory: &str, home: Option<&Path>) -> Option<String> {
     let last = last_part(directory)?;
     if last == "/" {
         return Some(last);
@@ -359,9 +362,11 @@ pub(crate) fn shown_path(directory: &str) -> Option<String> {
     {
         return None;
     }
-    let below_home = match parts.as_slice() {
-        ["root", rest @ ..] if directory.starts_with('/') => Some(rest),
-        ["home", _, rest @ ..] if directory.starts_with('/') => Some(rest),
+    let home_parts = home.and_then(home_parts);
+    let below_home = match &home_parts {
+        Some(home) if directory.starts_with('/') && parts.starts_with(home) => {
+            Some(&parts[home.len()..])
+        }
         _ => None,
     };
     let (start, rest): (&str, &[&str]) = match below_home {
@@ -376,6 +381,21 @@ pub(crate) fn shown_path(directory: &str) -> Option<String> {
         ("~", false) => format!("~/{end}"),
         (_, false) => format!("/{end}"),
     })
+}
+
+/// The parts of a home directory as a host reported it, if it is one that
+/// can be shown as "~": absolute, not the root, every part plain.
+fn home_parts(home: &Path) -> Option<Vec<&str>> {
+    let home = home.to_str()?;
+    if !home.starts_with('/') {
+        return None;
+    }
+    let parts: Vec<&str> = home.split('/').filter(|part| !part.is_empty()).collect();
+    let plain = !parts.is_empty()
+        && parts
+            .iter()
+            .all(|part| *part != "." && *part != ".." && last_part(part).as_deref() == Some(*part));
+    plain.then_some(parts)
 }
 
 /// The last part of a directory as a header may show it: one line without
@@ -1170,11 +1190,16 @@ mod tests {
     /// often Git was asked.
     struct InGit {
         asked_git: Mutex<Vec<String>>,
+        home: Option<std::path::PathBuf>,
     }
 
     impl Host for InGit {
         fn name(&self) -> String {
             "in-git".to_owned()
+        }
+
+        fn home_directory(&self) -> Option<&Path> {
+            self.home.as_deref()
         }
 
         fn capabilities(&self) -> Answer<'_, Capabilities> {
@@ -1228,6 +1253,7 @@ mod tests {
     async fn the_branch_of_a_pane_is_that_of_its_agent_and_git_is_asked_once_a_directory() {
         let host = Arc::new(InGit {
             asked_git: Mutex::new(Vec::new()),
+            home: None,
         });
         let pane = |pane: u64, first: u32| Asked {
             pane: PaneId(pane),
@@ -1262,6 +1288,7 @@ mod tests {
     {
         let host = Arc::new(InGit {
             asked_git: Mutex::new(Vec::new()),
+            home: None,
         });
         let pane = |pane: u64, first: u32| Asked {
             pane: PaneId(pane),
@@ -1298,29 +1325,95 @@ mod tests {
         assert!(host.asked_git.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn the_directory_of_a_foreground_is_told_below_the_home_the_host_reports() {
+        let host = Arc::new(InGit {
+            asked_git: Mutex::new(Vec::new()),
+            home: Some("/srv".into()),
+        });
+        let pane = |pane: u64, first: u32| Asked {
+            pane: PaneId(pane),
+            root: Root::Process(first),
+            known: None,
+            hooked: None,
+        };
+        let hosts = vec![OnHost {
+            host,
+            panes: vec![pane(1, 40), pane(3, 50)],
+        }];
+
+        let found = foregrounds(hosts, Duration::from_secs(60)).await;
+
+        let directories: Vec<Option<&str>> = found
+            .iter()
+            .map(|foreground| foreground.directory.as_deref())
+            .collect();
+        assert_eq!(directories, [Some("~/work"), Some("~/plain")]);
+    }
+
     #[test]
     fn the_end_of_a_directory_shows_home_as_a_tilde_and_at_most_four_parts() {
-        assert_eq!(shown_path("/home/t3").as_deref(), Some("~"));
-        assert_eq!(shown_path("/home/t3/").as_deref(), Some("~"));
+        let home = Some(Path::new("/home/t3"));
+        assert_eq!(shown_path("/home/t3", home).as_deref(), Some("~"));
+        assert_eq!(shown_path("/home/t3/", home).as_deref(), Some("~"));
         assert_eq!(
-            shown_path("/home/t3/src/mimir").as_deref(),
+            shown_path("/home/t3/src/mimir", home).as_deref(),
             Some("~/src/mimir")
         );
-        assert_eq!(shown_path("/root").as_deref(), Some("~"));
-        assert_eq!(shown_path("/srv/work").as_deref(), Some("/srv/work"));
-        assert_eq!(shown_path("/home").as_deref(), Some("/home"));
-        assert_eq!(shown_path("/").as_deref(), Some("/"));
         assert_eq!(
-            shown_path("/srv/nvme/mimir/mimir-rs/crates/ui").as_deref(),
+            shown_path("/root", Some(Path::new("/root"))).as_deref(),
+            Some("~")
+        );
+        assert_eq!(shown_path("/srv/work", home).as_deref(), Some("/srv/work"));
+        assert_eq!(shown_path("/home", home).as_deref(), Some("/home"));
+        assert_eq!(shown_path("/", home).as_deref(), Some("/"));
+        assert_eq!(
+            shown_path("/srv/nvme/mimir/mimir-rs/crates/ui", home).as_deref(),
             Some("\u{2026}/mimir/mimir-rs/crates/ui")
         );
         assert_eq!(
-            shown_path("/home/t3/a/b/c/d/e").as_deref(),
+            shown_path("/home/t3/a/b/c/d/e", home).as_deref(),
             Some("\u{2026}/b/c/d/e")
         );
         // A part that is not plain makes the whole none.
-        assert_eq!(shown_path("/srv/a\u{202e}b/c"), None);
-        assert_eq!(shown_path(""), None);
+        assert_eq!(shown_path("/srv/a\u{202e}b/c", home), None);
+        assert_eq!(shown_path("", home), None);
+    }
+
+    #[test]
+    fn the_home_is_the_one_the_host_reports_not_one_guessed_from_the_path() {
+        // A home outside /home: shown as "~" all the same.
+        let home = Some(Path::new("/srv/users/t3"));
+        assert_eq!(shown_path("/srv/users/t3", home).as_deref(), Some("~"));
+        assert_eq!(
+            shown_path("/srv/users/t3/src/mimir", home).as_deref(),
+            Some("~/src/mimir")
+        );
+        // Another user's home, and /root for a user who is not root, are
+        // no "~".
+        assert_eq!(
+            shown_path("/home/other", home).as_deref(),
+            Some("/home/other")
+        );
+        assert_eq!(shown_path("/root", home).as_deref(), Some("/root"));
+        // A directory that only begins with the name of the home.
+        assert_eq!(
+            shown_path("/srv/users/t3x", home).as_deref(),
+            Some("/srv/users/t3x")
+        );
+        // A home that is not known (a host over SSH): never a "~", rather
+        // the path as it is than a wrong one.
+        assert_eq!(shown_path("/home/t3", None).as_deref(), Some("/home/t3"));
+        assert_eq!(shown_path("/root/src", None).as_deref(), Some("/root/src"));
+        // A home that is not plain, relative or the root makes no "~".
+        assert_eq!(
+            shown_path("/x", Some(Path::new("/"))).as_deref(),
+            Some("/x")
+        );
+        assert_eq!(
+            shown_path("/home/t3", Some(Path::new("home/t3"))).as_deref(),
+            Some("/home/t3")
+        );
     }
 
     #[test]

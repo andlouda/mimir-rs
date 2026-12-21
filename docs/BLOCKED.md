@@ -566,3 +566,10 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und der neuen Leitlinie, in
 6. **Gleiche Namen:** Zwei Panes mit demselben Namen des Nutzers tragen ihn unverändert, mit der Nummer dahinter. Host und Sitzung kommen nur dazu, wo sie sich wirklich unterscheiden.
 4. **Beim Bau:** Bringt ein Client die Übersicht über die Panes, nimmt das Fenster die Tastatur (nicht die Seite), weil das Pane, das sie hatte, nicht mehr gezeichnet wird; sonst erreichte weder Esc noch sonst eine Taste etwas Sichtbares. Die Grenze der Anleitung für Agenten (`guide.md`) stieg von 60 auf 61 Zeilen, weil die Namen der Werkzeuge der Stufe 2 nicht mehr in vier Zeilen passen (`crates/mimir-core/tests/access.rs`). Bestehende Tests umgestellt: Zahl der Werkzeuge 33 auf 35, Fuß der Sidebar mit sieben Einträgen (`crates/mimir-ui/tests/sidebar.rs`: Anordnung, schmale Form, Höhe, zwei Tests, die `sidebar-ssh` als erste Zeile unter der Liste nahmen, nehmen jetzt `sidebar-overview`).
 5. **Offen:** Die Tabelle scrollt in schmalen Fenstern nicht seitwärts; Zellen kürzen sich mit "…". Kein Tastenkürzel für die Seite.
+
+## Paket A und B vom 21. Dezember 2026: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Panes" (Nie zwei gleiche Zeilen), "Eingebaute KI und Steuerschnittstelle"; `crates/mimir-core/src/agent.rs`, `host.rs`.
+
+1. **`~` nur für das gemeldete Home-Verzeichnis:** Der Host sagt, wo das Home-Verzeichnis liegt (`Host::home_directory`). Auf diesem Rechner ist das `$HOME` des Programms (absolut, sonst keines), weil eine Shell genau das mit `~` meint; nicht der Eintrag aus `/etc/passwd`, der davon abweichen kann. Ein Host über SSH meldet keines: Dort zeigt Mimir den Pfad, nie ein geratenes `~` (lieber kein `~` als ein falsches). Ein `/home/<anderer>` oder `/root` eines Nutzers, der nicht root ist, heißt nicht mehr `~`. Offen: das Home-Verzeichnis eines SSH-Hosts über die bestehende Verbindung zu erfragen.
