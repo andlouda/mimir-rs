@@ -830,7 +830,18 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::OpenSessions,
         PlaceKind::Settings,
         PlaceKind::TakenOver,
+        PlaceKind::Device,
+        PlaceKind::ApprovalRules,
+        PlaceKind::DangerPatterns,
+        PlaceKind::DeveloperMode,
+        PlaceKind::RecordLevel,
+        PlaceKind::HookLog,
+        PlaceKind::LoginLog,
+        PlaceKind::HostHookSockets,
+        PlaceKind::NotTakenOver,
     ];
+    // Every kind there is: a new one has to say what is kept there too.
+    assert_eq!(kinds.as_slice(), PlaceKind::ALL.as_slice());
     for locale in ["en", "de"] {
         let texts: Vec<String> = kinds
             .into_iter()

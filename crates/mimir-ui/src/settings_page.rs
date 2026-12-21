@@ -75,7 +75,7 @@
 //! step is in the colour of text. The way back is for the pointer.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
@@ -237,6 +237,164 @@ pub enum PlaceKind {
     /// A file of before that Mimir took over into entries and no longer
     /// reads: listed while it is there.
     TakenOver,
+    /// The file with the id of this device, beside the entries.
+    Device,
+    /// The approval rules of AI access, one entry each.
+    ApprovalRules,
+    /// The user's own dangerous patterns of the checking hook, one entry
+    /// each.
+    DangerPatterns,
+    /// Whether the developer mode of AI access is on, as one entry.
+    DeveloperMode,
+    /// The level of the record of the agents for this machine, as one
+    /// entry.
+    RecordLevel,
+    /// The log of the hooks of Claude Code: which event for which pane.
+    HookLog,
+    /// The log of the logins with Mimir as the password helper of `ssh`.
+    LoginLog,
+    /// The sockets the hooks on SSH hosts send to, forwarded over the
+    /// connection: one per connected profile whose hooks are set up.
+    HostHookSockets,
+    /// A file of before (`layout.json`, `settings.json`) that was not taken
+    /// over, because it is damaged or of another version, and that this
+    /// run does not use: left as it is, listed while it is there.
+    NotTakenOver,
+}
+
+/// What of the disk a place stands for. The settings page shows the path;
+/// a test of the list asks every file and socket Mimir made which place
+/// holds it ([`Place::holds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// One file or socket, and the files Mimir puts beside it while it
+    /// writes it or keeps its backup there: the same name with a dot and
+    /// more behind it.
+    File,
+    /// A directory and the files directly in it; not what is in a
+    /// directory inside it.
+    Inside,
+    /// A directory and everything below it.
+    Below,
+    /// The files of one directory whose names fit the last part of the
+    /// path, in which one `*` stands for any text.
+    Pattern,
+}
+
+impl PlaceKind {
+    /// Every kind of place, in the order of the enum.
+    pub const ALL: [PlaceKind; 29] = [
+        PlaceKind::Layout,
+        PlaceKind::Profiles,
+        PlaceKind::TmuxSocket,
+        PlaceKind::SshSockets,
+        PlaceKind::ControlSocket,
+        PlaceKind::HookSocket,
+        PlaceKind::AskpassSocket,
+        PlaceKind::AuditLog,
+        PlaceKind::HostSessions,
+        PlaceKind::PaneNames,
+        PlaceKind::Folders,
+        PlaceKind::PaneFolders,
+        PlaceKind::PaneNumbers,
+        PlaceKind::OldProfiles,
+        PlaceKind::Vault,
+        PlaceKind::ClaudeSettings,
+        PlaceKind::Record,
+        PlaceKind::OpenSessions,
+        PlaceKind::Settings,
+        PlaceKind::TakenOver,
+        PlaceKind::Device,
+        PlaceKind::ApprovalRules,
+        PlaceKind::DangerPatterns,
+        PlaceKind::DeveloperMode,
+        PlaceKind::RecordLevel,
+        PlaceKind::HookLog,
+        PlaceKind::LoginLog,
+        PlaceKind::HostHookSockets,
+        PlaceKind::NotTakenOver,
+    ];
+
+    /// What of the disk a place of this kind stands for.
+    pub fn reach(self) -> Reach {
+        match self {
+            PlaceKind::Layout
+            | PlaceKind::TmuxSocket
+            | PlaceKind::ControlSocket
+            | PlaceKind::HookSocket
+            | PlaceKind::AskpassSocket
+            | PlaceKind::OldProfiles
+            | PlaceKind::ClaudeSettings
+            | PlaceKind::Device
+            | PlaceKind::TakenOver
+            | PlaceKind::NotTakenOver => Reach::File,
+            PlaceKind::Profiles
+            | PlaceKind::OpenSessions
+            | PlaceKind::Settings
+            | PlaceKind::SshSockets
+            | PlaceKind::AuditLog
+            | PlaceKind::HostSessions
+            | PlaceKind::PaneNames
+            | PlaceKind::Folders
+            | PlaceKind::PaneFolders
+            | PlaceKind::PaneNumbers
+            | PlaceKind::ApprovalRules
+            | PlaceKind::DangerPatterns
+            | PlaceKind::DeveloperMode
+            | PlaceKind::RecordLevel
+            | PlaceKind::HookLog
+            | PlaceKind::LoginLog => Reach::Inside,
+            PlaceKind::Vault | PlaceKind::Record => Reach::Below,
+            PlaceKind::HostHookSockets => Reach::Pattern,
+        }
+    }
+}
+
+impl Place {
+    /// Whether this place holds the file or socket at `path`, by the reach
+    /// of its kind. Paths are compared as they are, without following a
+    /// link.
+    pub fn holds(&self, path: &Path) -> bool {
+        match self.kind.reach() {
+            Reach::File => is_file_or_beside(&self.path, path),
+            Reach::Inside => path.parent() == Some(self.path.as_path()),
+            Reach::Below => path != self.path.as_path() && path.starts_with(&self.path),
+            Reach::Pattern => {
+                let (Some(directory), Some(pattern), Some(name)) = (
+                    self.path.parent(),
+                    self.path.file_name().and_then(|name| name.to_str()),
+                    path.file_name().and_then(|name| name.to_str()),
+                ) else {
+                    return false;
+                };
+                let Some((start, end)) = pattern.split_once('*') else {
+                    return false;
+                };
+                path.parent() == Some(directory)
+                    && name.len() > start.len() + end.len()
+                    && name.starts_with(start)
+                    && name.ends_with(end)
+            }
+        }
+    }
+}
+
+/// Whether `path` is the file `file`, or one Mimir puts beside it while it
+/// writes it or as its backup: the same name with a dot and more behind it.
+pub fn is_file_or_beside(file: &Path, path: &Path) -> bool {
+    if path == file {
+        return true;
+    }
+    let (Some(name), Some(other)) = (
+        file.file_name().and_then(|name| name.to_str()),
+        path.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return false;
+    };
+    path.parent() == file.parent()
+        && other.len() > name.len() + 1
+        && other.starts_with(name)
+        && other[name.len()..].starts_with('.')
 }
 
 /// The key of the text that says what is kept at a place.
@@ -262,6 +420,15 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::OpenSessions => "settings.place_open_sessions",
         PlaceKind::Settings => "settings.place_settings",
         PlaceKind::TakenOver => "settings.place_taken_over",
+        PlaceKind::Device => "settings.place_device",
+        PlaceKind::ApprovalRules => "settings.place_approval_rules",
+        PlaceKind::DangerPatterns => "settings.place_danger_patterns",
+        PlaceKind::DeveloperMode => "settings.place_developer_mode",
+        PlaceKind::RecordLevel => "settings.place_record_level",
+        PlaceKind::HookLog => "settings.place_hook_log",
+        PlaceKind::LoginLog => "settings.place_login_log",
+        PlaceKind::HostHookSockets => "settings.place_host_hook_sockets",
+        PlaceKind::NotTakenOver => "settings.place_not_taken_over",
     }
 }
 

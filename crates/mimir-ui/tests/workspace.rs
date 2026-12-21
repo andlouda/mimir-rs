@@ -6517,6 +6517,77 @@ fn panes_for_the_gate(setup: &mut Setup) -> Vec<PaneInfo> {
     answer.try_recv().expect("the window answered")
 }
 
+/// All text an answer of the window gives a client, as it would go on the
+/// wire; a refusal by its message. `Debug` of `Carried` hides the text,
+/// so every kind is taken apart here, and a new kind has to be added.
+fn carried_text(answer: &Result<Carried, Refusal>) -> String {
+    fn json(value: &impl serde::Serialize) -> String {
+        serde_json::to_string(value).expect("a part of an answer is JSON")
+    }
+    match answer {
+        Err(refusal) => refusal.message.clone(),
+        Ok(carried) => match carried {
+            Carried::Done => String::new(),
+            Carried::Changed(change) => json(change),
+            Carried::Content { text, .. } => text.clone(),
+            Carried::Opened { pane } => pane.to_string(),
+            Carried::Profiles(profiles) => json(profiles),
+            Carried::HostSessions { sessions, .. } => sessions.join("\n"),
+            Carried::Agent { agent, .. } => json(agent),
+            Carried::Inbox(waiting) => json(waiting),
+            Carried::Folders(folders) => json(folders),
+            Carried::FolderCreated { folder } => folder.clone(),
+            Carried::Record { entries, .. } => json(entries),
+        },
+    }
+}
+
+/// "Kein Terminal-Inhalt in einer Datei oder Meldung" (`docs/SPEC.md`,
+/// "Offenlegung"): what a pane shows reaches a client through `read_pane`
+/// and through no other answer of the window, a refusal included.
+#[gpui::test]
+fn no_answer_to_a_client_but_read_pane_carries_what_a_pane_shows(cx: &mut TestAppContext) {
+    const SHOWN: &str = "MIMIR-SHOWN-6c0f1e2d";
+    let mut setup = open_two(cx);
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: format!("{SHOWN}\r\n").into_bytes(),
+    });
+    assert_eq!(setup.row(1, 0), SHOWN);
+    // What the core reads of the pane for `read_pane`.
+    *setup.core.content.borrow_mut() = SHOWN.to_owned();
+
+    let read = carry(
+        &mut setup,
+        Tool::ReadPane {
+            pane: 1,
+            what: ReadWhat::Screen,
+            lines: None,
+            since: None,
+        },
+    );
+    assert!(carried_text(&read).contains(SHOWN), "{read:?}");
+
+    let listed = serde_json::to_string(&panes_for_the_gate(&mut setup)).unwrap();
+    assert!(!listed.contains(SHOWN), "{listed}");
+    for tool in [
+        Tool::ReadAgent { pane: 1 },
+        Tool::ReadInbox {},
+        Tool::ListFolders {},
+        Tool::ListProfiles {},
+        Tool::ReadRecord {
+            pane: 1,
+            limit: None,
+        },
+        Tool::FocusPane { pane: 1 },
+    ] {
+        let name = format!("{tool:?}");
+        let answer = carry(&mut setup, tool);
+        let text = carried_text(&answer);
+        assert!(!text.contains(SHOWN), "{name}: {text}");
+    }
+}
+
 fn isolated(setup: &mut Setup) -> Vec<u64> {
     setup
         .workspace

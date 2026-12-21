@@ -1,0 +1,292 @@
+//! Where Mimir keeps things on this machine, worked out once from the
+//! environment ("Offenlegung" in `docs/SPEC.md`).
+//!
+//! The program takes the places for the core, the logs, the sockets and
+//! what the window keeps itself (settings, list of sessions, geometry, and
+//! the files of before it takes over) from [`Paths`], and the settings page lists what [`places`] makes of the
+//! same [`Paths`]. So the list on the page and what the program writes come
+//! from one source; a test (`tests/kept_places.rs`) runs Mimir in a fresh
+//! directory and fails for every file or socket no place of the list holds.
+
+use std::path::{Path, PathBuf};
+
+use crate::access::claim_socket;
+use crate::layout::layout_path;
+use crate::session_list::{geometry_path, taken_over_files};
+use crate::settings_page::{is_file_or_beside, Place, PlaceKind};
+use crate::startup::{data_path, settings_path, vault_path};
+
+/// Every place this run may keep something, as the environment says.
+/// `None` where the environment names none: the run then keeps nothing
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Paths {
+    /// The `settings.json` of before: taken over into entries at the start,
+    /// read and written only by a run whose takeover failed.
+    pub settings: Option<PathBuf>,
+    /// The `layout.json` of before: taken over into entries and the
+    /// geometry file at the start, read and written only by a run whose
+    /// takeover failed.
+    pub layout: Option<PathBuf>,
+    /// The geometry of the window on this device, beside the `layout.json`
+    /// of before.
+    pub geometry: Option<PathBuf>,
+    /// The directory of the entries.
+    pub data: Option<PathBuf>,
+    /// The vault of secrets, beside the entries.
+    pub vault: Option<PathBuf>,
+    /// The record of what the agents did, beside the entries.
+    pub record: Option<PathBuf>,
+    /// The SSH profiles of the Go version: read at the user's wish, never
+    /// written.
+    pub old_profiles: Option<PathBuf>,
+    /// The directory of the audit log of AI clients; the log of the hooks
+    /// and the log of the logins are directories in it.
+    pub audit: Option<PathBuf>,
+    /// The socket AI clients connect to.
+    pub control_socket: Option<PathBuf>,
+    /// The socket the hooks of agents on this machine send to. The sockets
+    /// for the hooks on SSH hosts are beside it.
+    pub hook_socket: Option<PathBuf>,
+    /// The socket `ssh` asks through, with Mimir as its password helper.
+    pub askpass_socket: Option<PathBuf>,
+    /// The directory of the sockets of shared SSH connections.
+    pub ssh_sockets: Option<PathBuf>,
+}
+
+impl Paths {
+    /// The places for this environment. `variable` looks up an environment
+    /// variable.
+    pub fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Self {
+        let absolute = |name: &str| {
+            variable(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let layout = layout_path(&variable);
+        // Where the Go version of Mimir kept its SSH profiles.
+        let old_profiles = absolute("XDG_CONFIG_HOME")
+            .or_else(|| absolute("HOME").map(|home| home.join(".config")))
+            .map(|config| config.join("mimir").join("ssh_profiles.json"));
+        // The audit log beside the layout, in the state of this device.
+        let audit = layout
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|state| state.join("audit"));
+        // The sockets of shared SSH connections live where the system keeps
+        // what belongs to this login and goes with it.
+        let ssh_sockets =
+            absolute("XDG_RUNTIME_DIR").map(|runtime| runtime.join("mimir-rs").join("ssh"));
+        Self {
+            settings: settings_path(&variable),
+            geometry: geometry_path(&variable),
+            layout,
+            data: data_path(&variable),
+            vault: vault_path(&variable),
+            record: mimir_core::record::record_path(&variable),
+            old_profiles,
+            audit,
+            control_socket: mimir_core::mcp::socket_path(&variable),
+            hook_socket: mimir_core::hook_server::socket_path(&variable),
+            askpass_socket: mimir_core::askpass::socket_path(&variable),
+            ssh_sockets,
+        }
+    }
+}
+
+/// What this run has started, of what keeps something only while it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Running {
+    /// The control socket and the audit log of AI clients.
+    pub access: bool,
+    /// The socket of the hooks, with its log and the sockets for hosts.
+    pub hooks: bool,
+    /// The socket of the password helper, with the log of the logins.
+    pub askpass: bool,
+    /// The socket of Mimir's own tmux server, if sessions are kept in tmux.
+    pub tmux_socket: Option<PathBuf>,
+    /// Where the list of open sessions and the arrangement of the window
+    /// are kept in this run.
+    pub sessions: KeptIn,
+    /// Where the settings are kept in this run.
+    pub settings: KeptIn,
+}
+
+/// Where a run keeps what the window keeps itself (the list of open
+/// sessions with the geometry, or the settings), after the takeover of the
+/// files of before at its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeptIn {
+    /// Nowhere: the environment names no place, or there is no store.
+    #[default]
+    Nowhere,
+    /// As entries (and the geometry in its file of this device).
+    Entries,
+    /// In the file of before, because its takeover failed in this run.
+    OldFile,
+}
+
+/// The row "Where the settings are" of the settings page: the directory
+/// of the setting entries, or the `settings.json` of before in a run that
+/// still uses it.
+pub fn settings_row(paths: &Paths, running: &Running) -> Option<PathBuf> {
+    match running.settings {
+        KeptIn::Entries => paths
+            .data
+            .as_ref()
+            .map(|data| data.join(crate::settings_entries::KIND)),
+        KeptIn::OldFile => paths.settings.clone(),
+        KeptIn::Nowhere => None,
+    }
+}
+
+/// Whether there is something at `path`, without following a link.
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Every place on this machine where this run keeps something, in the
+/// order the settings page lists them. The settings themselves are not
+/// among them when they are in the file of before: the page shows that
+/// file in a row of its own ([`settings_row`]).
+///
+/// The files of before are looked at on the disk, as they are after the
+/// takeover at the start: one that was taken over is listed by its new name
+/// while it is there, one that was not and that this run does not use is
+/// listed while it is there.
+pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
+    let mut places = Vec::new();
+    let mut place = |kind: PlaceKind, path: Option<PathBuf>| {
+        places.extend(path.map(|path| Place { kind, path }));
+    };
+    // The store keeps each kind of entry in a directory of its own.
+    let kept = |kind: &str| paths.data.as_ref().map(|data| data.join(kind));
+    match running.sessions {
+        KeptIn::Entries => {
+            place(PlaceKind::Layout, paths.geometry.clone());
+            place(PlaceKind::OpenSessions, kept(crate::session_list::KIND));
+        }
+        KeptIn::OldFile => place(PlaceKind::Layout, paths.layout.clone()),
+        KeptIn::Nowhere => {}
+    }
+    if running.settings == KeptIn::Entries {
+        place(PlaceKind::Settings, kept(crate::settings_entries::KIND));
+    }
+    for (old, used) in [
+        (&paths.layout, running.sessions == KeptIn::OldFile),
+        (&paths.settings, running.settings == KeptIn::OldFile),
+    ] {
+        let Some(old) = old else {
+            continue;
+        };
+        if !used && is_there(old) {
+            place(PlaceKind::NotTakenOver, Some(old.clone()));
+        }
+        for file in taken_over_files(old) {
+            place(PlaceKind::TakenOver, Some(file));
+        }
+    }
+    place(PlaceKind::HostSessions, kept("host_session"));
+    place(PlaceKind::PaneNames, kept(crate::pane_names::KIND));
+    place(PlaceKind::Folders, kept(crate::pane_folders::FOLDER_KIND));
+    place(PlaceKind::PaneFolders, kept(crate::pane_folders::MEMBER_KIND));
+    place(PlaceKind::PaneNumbers, kept(mimir_core::pane_numbers::KIND));
+    place(PlaceKind::OldProfiles, paths.old_profiles.clone());
+    place(PlaceKind::Profiles, kept("ssh_profile"));
+    place(PlaceKind::ApprovalRules, kept(mimir_core::access::RULE_KIND));
+    place(PlaceKind::DangerPatterns, kept(mimir_core::access::DANGER_KIND));
+    place(PlaceKind::DeveloperMode, kept(mimir_core::access::DEVELOPER_KIND));
+    place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
+    place(PlaceKind::Device, kept("device"));
+    place(PlaceKind::Vault, paths.vault.clone());
+    place(PlaceKind::Record, paths.record.clone());
+    place(
+        PlaceKind::ClaudeSettings,
+        paths
+            .data
+            .as_deref()
+            .map(mimir_core::claude_hooks::mimir_settings_path),
+    );
+    place(PlaceKind::TmuxSocket, running.tmux_socket.clone());
+    place(PlaceKind::SshSockets, paths.ssh_sockets.clone());
+    if running.access {
+        place(PlaceKind::ControlSocket, paths.control_socket.clone());
+        place(PlaceKind::AuditLog, paths.audit.clone());
+    }
+    if running.hooks {
+        place(PlaceKind::HookSocket, paths.hook_socket.clone());
+        place(
+            PlaceKind::HookLog,
+            paths
+                .audit
+                .as_ref()
+                .map(|audit| audit.join(mimir_core::hook_server::LOG_DIRECTORY)),
+        );
+        // The sockets for the hooks on SSH hosts, beside the one of this
+        // machine (`mimir_core::remote_hooks`).
+        place(
+            PlaceKind::HostHookSockets,
+            paths
+                .hook_socket
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|directory| directory.join("hook-*.sock")),
+        );
+    }
+    if running.askpass {
+        place(PlaceKind::AskpassSocket, paths.askpass_socket.clone());
+        place(
+            PlaceKind::LoginLog,
+            paths
+                .audit
+                .as_ref()
+                .map(|audit| audit.join(mimir_core::askpass::LOG_DIRECTORY)),
+        );
+    }
+    places
+}
+
+/// Whether the settings page lists `path`: in the row of the settings
+/// ([`settings_row`]), or at a place of its list.
+pub fn is_listed(settings: Option<&Path>, places: &[Place], path: &Path) -> bool {
+    settings.is_some_and(|file| is_file_or_beside(file, path))
+        || places.iter().any(|place| place.holds(path))
+}
+
+/// Binds the socket of the hooks in a directory of the user's alone, with
+/// its log in `audit`. `None` if that cannot be done: the run goes on
+/// without it.
+pub fn listen_for_hooks(
+    socket: &Path,
+    audit: &Path,
+) -> Option<mimir_core::hook_server::HookListener> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let directory = socket.parent()?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .ok()?;
+    claim_socket(socket).ok()?;
+    mimir_core::hook_server::HookListener::bind(socket, audit).ok()
+}
+
+/// Binds the socket of the password helper the same way, for `program` as
+/// the helper. `None` if that cannot be done: the run goes on without it.
+pub fn listen_for_logins(
+    socket: &Path,
+    audit: &Path,
+    program: &Path,
+) -> Option<mimir_core::askpass::AskpassListener> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let directory = socket.parent()?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .ok()?;
+    claim_socket(socket).ok()?;
+    mimir_core::askpass::AskpassListener::bind(socket, audit, program).ok()
+}

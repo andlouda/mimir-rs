@@ -17,26 +17,28 @@ use mimir_core::access::AccessSettings;
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
+use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::control::Levels;
 use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest, UiResponse,
 };
-use mimir_ui::access::{ai_state, audit_state, claim_socket, mcp_command, with_level, Access};
+use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::hooks_page::HooksSetup;
-use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
-use mimir_ui::pane_folders::{self, PaneFolders};
-use mimir_ui::pane_names::{self, PaneNames, SessionKey};
+use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
+use mimir_ui::pane_folders::PaneFolders;
+use mimir_ui::pane_names::{PaneNames, SessionKey};
+use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
-use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
+use mimir_ui::settings_page::SettingsInfo;
 use mimir_ui::startup::{
-    choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
-    Command, Graphics, Persistence, RenderPath, Settings,
+    choose_render_path, parse_arguments, tmux_socket, Command, Graphics, Persistence, RenderPath,
+    Settings,
 };
 use mimir_ui::terminal;
 use mimir_ui::test_interface::answer;
@@ -102,14 +104,18 @@ fn main() -> ExitCode {
 
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    // Every place this run keeps something, worked out once: the settings,
+    // the window, the core, the logs and the sockets get theirs from here,
+    // and the settings page lists what the same paths make.
+    let paths = Paths::from_environment(variable);
     // The store of entries, for what the window keeps itself: the settings
     // and the list of open sessions. Without it they last for the run.
-    let entry_data = data_path(variable);
+    let entry_data = paths.data.clone();
     let entry_store = entry_data
         .as_deref()
         .and_then(|directory| mimir_core::store::Store::open(directory).ok())
         .map(Arc::new);
-    let settings_file = settings_path(variable);
+    let settings_file = paths.settings.clone();
     // The settings are entries. The settings file of before is taken over
     // once; while that fails, this run reads and writes the file as before
     // and the next start tries again.
@@ -182,9 +188,11 @@ fn main() -> ExitCode {
     };
     let rendering = options.rendering.unwrap_or(settings.rendering);
     let mut core_options = CoreOptions::from_environment();
+    // The sockets of shared SSH connections, where the settings page says.
+    core_options.ssh = paths.ssh_sockets.clone().map(SshClient::for_user);
     // What the core keeps lives with the data of the user's programs, and
     // the keys it offers for a profile are looked for where ssh has them.
-    core_options.data = data_path(variable);
+    core_options.data = paths.data.clone();
     core_options.home = variable("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
@@ -194,22 +202,12 @@ fn main() -> ExitCode {
         .map(|home| home.join(".ssh"));
     // Where the Go version of Mimir kept its SSH profiles. The core reads
     // the file when the user asks for the import, and never writes it.
-    core_options.go_profiles = variable("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|config| config.is_absolute())
-        .or_else(|| {
-            variable("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_absolute())
-                .map(|home| home.join(".config"))
-        })
-        .map(|config| config.join("mimir").join("ssh_profiles.json"));
+    core_options.go_profiles = paths.old_profiles.clone();
     // The vault of secrets: beside the entries, never among them.
-    core_options.vault = vault_path(variable);
+    core_options.vault = paths.vault.clone();
     // The record of what the agents did: beside the entries and the vault,
     // never among them, and on this device only.
-    core_options.record = mimir_core::record::record_path(variable);
-    let record_directory = core_options.record.clone();
+    core_options.record = paths.record.clone();
     // The hardware key at a USB port, as a way into the vault. A run that
     // a test drives gets none unless the test asks for it.
     if options.reaches_hardware_key() {
@@ -228,45 +226,29 @@ fn main() -> ExitCode {
         .home
         .as_deref()
         .map(claude_hooks::user_settings_path);
-    let old_profiles = core_options.go_profiles.clone();
-    let vault_directory = core_options.vault.clone();
-    let ssh_sockets = core_options
-        .ssh
-        .as_ref()
-        .map(|ssh| ssh.control_directory.clone());
     // The audit log, for the AI clients and the hooks alike.
-    let audit_directory =
-        layout_path(variable).and_then(|layout| layout.parent().map(|state| state.join("audit")));
+    let audit_directory = paths.audit.clone();
     // The socket the hooks of agents in the panes on this machine send to.
     // A run that cannot offer it goes on without it: what agents do is
     // then read from their session files alone.
-    let hook_socket = match (
-        mimir_core::hook_server::socket_path(variable),
-        &audit_directory,
-    ) {
-        (Some(socket), Some(audit)) => listen_for_hooks(&socket, audit),
+    let hook_socket = match (&paths.hook_socket, &audit_directory) {
+        (Some(socket), Some(audit)) => listen_for_hooks(socket, audit),
         _ => None,
     };
     core_options.hooks = hook_socket;
-    let hook_place = core_options
-        .hooks
-        .as_ref()
-        .map(|listener| listener.path().to_owned());
+    let hooks_running = core_options.hooks.is_some();
     // The socket of Mimir as the password helper of `ssh`, with this very
     // program as the helper. A run that cannot offer it goes on without it:
     // `ssh` then asks for every password in the pane.
     core_options.askpass = match (
-        mimir_core::askpass::socket_path(variable),
+        &paths.askpass_socket,
         &audit_directory,
         std::env::current_exe().ok(),
     ) {
-        (Some(socket), Some(audit), Some(program)) => listen_for_logins(&socket, audit, &program),
+        (Some(socket), Some(audit), Some(program)) => listen_for_logins(socket, audit, &program),
         _ => None,
     };
-    let askpass_place = core_options
-        .askpass
-        .as_ref()
-        .map(|listener| listener.path().to_owned());
+    let askpass_running = core_options.askpass.is_some();
     let mut software = false;
     match choose_render_path(rendering, &Graphics::detect(Path::new("/"))) {
         Ok(RenderPath::Gpu) => {}
@@ -331,7 +313,7 @@ fn main() -> ExitCode {
     // off until the user switches it on; a run that cannot offer it says
     // why and goes on without it.
     let (asks, asks_receiver) = mpsc::channel(ASK_QUEUE);
-    let access = match (mimir_core::mcp::socket_path(variable), audit_directory) {
+    let access = match (paths.control_socket.clone(), audit_directory) {
         (Some(socket), Some(log)) => {
             let _inside = runtime.enter();
             Access::start(asks, &log, &socket).map(Arc::new)
@@ -401,8 +383,8 @@ fn main() -> ExitCode {
     // without a word and never keeps the window from opening. An
     // arrangement that cannot be read is said, and the window opens where
     // it was all the same.
-    let old_layout = layout_path(variable);
-    let geometry_file = session_list::geometry_path(variable);
+    let old_layout = paths.layout.clone();
+    let geometry_file = paths.geometry.clone();
     let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
         (Some(geometry), Some(store), Some(data)) => {
             // Which session is on which host is the core's to know; it is
@@ -461,57 +443,35 @@ fn main() -> ExitCode {
         notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
     }
     // Every place where this run keeps something, for the settings page:
-    // nobody should have to search the disk to know.
-    let mut places = Vec::new();
-    let mut place = |kind: PlaceKind, path: Option<PathBuf>| {
-        places.extend(path.map(|path| Place { kind, path }));
+    // nobody should have to search the disk to know. Worked out from the
+    // same paths the run writes to.
+    let tmux_place = if settings.persistence == Persistence::Tmux {
+        std::fs::metadata("/proc/self")
+            .ok()
+            .map(|own| tmux_socket(variable, own.uid()))
+    } else {
+        None
     };
-    // The store keeps each kind of entry in a directory of its own.
-    let kept_in = |kind: &str| data_directory.as_ref().map(|data| data.join(kind));
-    match &keep_at {
-        Some(KeepAt::Entries { geometry, .. }) => {
-            place(PlaceKind::Layout, Some(geometry.clone()));
-            place(PlaceKind::OpenSessions, kept_in(session_list::KIND));
-        }
-        Some(KeepAt::OldFile(old)) => place(PlaceKind::Layout, Some(old.clone())),
-        None => {}
-    }
-    if kept_settings.is_some() {
-        place(PlaceKind::Settings, kept_in(settings_entries::KIND));
-    }
-    // The files of before that are taken over, while they are there.
-    for old in [&old_layout, &settings_file].into_iter().flatten() {
-        for file in session_list::taken_over_files(old) {
-            place(PlaceKind::TakenOver, Some(file));
-        }
-    }
-    place(PlaceKind::HostSessions, kept_in("host_session"));
-    place(PlaceKind::PaneNames, kept_in(pane_names::KIND));
-    place(PlaceKind::Folders, kept_in(pane_folders::FOLDER_KIND));
-    place(PlaceKind::PaneFolders, kept_in(pane_folders::MEMBER_KIND));
-    place(
-        PlaceKind::PaneNumbers,
-        kept_in(mimir_core::pane_numbers::KIND),
-    );
-    place(PlaceKind::OldProfiles, old_profiles);
-    place(PlaceKind::Profiles, data_directory.clone());
-    place(PlaceKind::Vault, vault_directory);
-    place(PlaceKind::Record, record_directory);
-    place(PlaceKind::ClaudeSettings, claude_settings.clone());
-    if settings.persistence == Persistence::Tmux {
-        let user = std::fs::metadata("/proc/self").map(|own| own.uid()).ok();
-        place(
-            PlaceKind::TmuxSocket,
-            user.map(|user| tmux_socket(variable, user)),
-        );
-    }
-    place(PlaceKind::SshSockets, ssh_sockets);
-    if let Some(access) = &access {
-        place(PlaceKind::ControlSocket, Some(access.socket.clone()));
-        place(PlaceKind::AuditLog, Some(access.log.directory().to_owned()));
-    }
-    place(PlaceKind::HookSocket, hook_place);
-    place(PlaceKind::AskpassSocket, askpass_place);
+    // Where the window's own things are kept in this run: as entries, in
+    // the files of before (while their takeover fails), or nowhere.
+    let running = Running {
+        access: access.is_some(),
+        hooks: hooks_running,
+        askpass: askpass_running,
+        tmux_socket: tmux_place,
+        sessions: match &keep_at {
+            Some(KeepAt::Entries { .. }) => KeptIn::Entries,
+            Some(KeepAt::OldFile(_)) => KeptIn::OldFile,
+            None => KeptIn::Nowhere,
+        },
+        settings: match (&kept_settings, &settings_file) {
+            (Some(_), _) => KeptIn::Entries,
+            (None, Some(_)) => KeptIn::OldFile,
+            (None, None) => KeptIn::Nowhere,
+        },
+    };
+    let places = mimir_ui::places::places(&paths, &running);
+    let settings_row = mimir_ui::places::settings_row(&paths, &running);
     // What the page "Hooks" works with. Mimir's hook is the program beside
     // this one. A write of hooks is one entry of the audit log; without a
     // log in this run the page writes nothing.
@@ -539,12 +499,7 @@ fn main() -> ExitCode {
         persistence: settings.persistence,
         software,
         settings_info: SettingsInfo {
-            file: match &kept_settings {
-                Some(_) => entry_data
-                    .as_ref()
-                    .map(|data| data.join(settings_entries::KIND)),
-                None => settings_file,
-            },
+            file: settings_row,
             rendering,
             software,
             persistence: settings.persistence,
@@ -1392,39 +1347,4 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             break;
         }
     }
-}
-
-/// Binds the socket of the hooks in a directory of the user's alone, after
-/// a socket an earlier run left behind is cleared away. `None` if that
-/// cannot be done: the run goes on without hooks.
-fn listen_for_hooks(socket: &Path, audit: &Path) -> Option<mimir_core::hook_server::HookListener> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    let directory = socket.parent()?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .ok()?;
-    claim_socket(socket).ok()?;
-    mimir_core::hook_server::HookListener::bind(socket, audit).ok()
-}
-
-/// Binds the socket of the password helper the same way, for `program` as
-/// the helper. `None` if that cannot be done: the run goes on without it.
-fn listen_for_logins(
-    socket: &Path,
-    audit: &Path,
-    program: &Path,
-) -> Option<mimir_core::askpass::AskpassListener> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    let directory = socket.parent()?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .ok()?;
-    claim_socket(socket).ok()?;
-    mimir_core::askpass::AskpassListener::bind(socket, audit, program).ok()
 }
