@@ -77,7 +77,7 @@ fn user_ids(line: &str) -> Option<(u32, u32)> {
 /// The number of a process and that of its parent, from its line of
 /// `/proc/<pid>/stat`. The name stands in brackets and may hold anything,
 /// brackets too: it runs to the last closing bracket of the line.
-fn process_and_parent(line: &str) -> Option<(u32, u32)> {
+pub(crate) fn process_and_parent(line: &str) -> Option<(u32, u32)> {
     let open = line.find(" (")?;
     let close = line.rfind(')')?;
     if close <= open {

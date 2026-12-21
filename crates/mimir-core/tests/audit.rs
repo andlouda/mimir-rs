@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use mimir_core::audit::{
     AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, Limits, ReadEntry, ReadOutcome,
-    Recent, HELLO, MAX_CLIENT_CHARS, MAX_READ, ROLES,
+    Recent, HELLO, HOOK, HOOK_CLIENT, HOOK_EVENTS, MAX_CLIENT_CHARS, MAX_READ, ROLES,
 };
 use mimir_proto::control::{RefusalCode, Tool};
 use serde_json::{json, Value};
@@ -2199,4 +2199,144 @@ fn every_text_size_of_the_list_is_taken_and_no_other_number_is_written_or_read()
         assert_eq!(times(&recent.entries), [START + 1, START + 3], "{odd}");
         assert_eq!(recent.damaged, 1, "{odd}");
     }
+}
+
+/// What a hook of Claude Code told about the agent of pane 3.
+fn hooked(tool: &'static str) -> AuditEntry {
+    AuditEntry {
+        time: START,
+        role: HOOK,
+        client: HOOK_CLIENT.to_owned(),
+        tool,
+        level: None,
+        pane: Some(3),
+        profile: None,
+        key: None,
+        size: None,
+        outcome: AuditOutcome::Done,
+        address: None,
+        allowed_by: None,
+    }
+}
+
+#[test]
+fn a_message_of_a_hook_is_one_line_with_the_event_and_the_pane_and_nothing_else() {
+    let setup = setup();
+    setup.log.record(&hooked("hook_pre_tool_use")).unwrap();
+    // A message that no pane could be proven for names none.
+    let unproven = AuditEntry {
+        pane: None,
+        outcome: AuditOutcome::Refused(RefusalCode::UnknownPane),
+        ..hooked("hook_stop")
+    };
+    setup.log.record(&unproven).unwrap();
+
+    assert_eq!(
+        text(&setup.root.join(CURRENT)),
+        format!(
+            "{{\"time\":{START},\"role\":\"hook\",\"client\":\"claude-code\",\"tool\":\"hook_pre_tool_use\",\"pane\":3,\"outcome\":\"done\"}}\n\
+             {{\"time\":{START},\"role\":\"hook\",\"client\":\"claude-code\",\"tool\":\"hook_stop\",\"outcome\":\"refused\",\"code\":\"unknown_pane\"}}\n"
+        )
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    let read: Vec<(&str, &str, &str, Option<u64>)> = recent
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.role.as_str(),
+                entry.client.as_str(),
+                entry.tool.as_str(),
+                entry.pane,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("hook", "claude-code", "hook_pre_tool_use", Some(3)),
+            ("hook", "claude-code", "hook_stop", None),
+        ]
+    );
+}
+
+#[test]
+fn every_event_of_a_hook_is_taken_and_only_under_the_role_hook() {
+    let setup = setup();
+    for tool in HOOK_EVENTS {
+        setup.log.record(&hooked(tool)).unwrap();
+    }
+    let recent = setup.log.recent(100).unwrap();
+    let read: Vec<&str> = recent
+        .entries
+        .iter()
+        .map(|entry| entry.tool.as_str())
+        .collect();
+    assert_eq!(read, HOOK_EVENTS);
+
+    // The words of a hook are no tools of a client, and the tools of a
+    // client and the words of the user are no events of a hook.
+    for role in ROLES {
+        let entry = AuditEntry {
+            role,
+            client: "claude-code".to_owned(),
+            ..hooked("hook_stop")
+        };
+        assert!(setup.log.record(&entry).is_err(), "{role}");
+    }
+    for tool in [
+        "read_pane",
+        HELLO,
+        "developer_mode_on",
+        "hook_bogus",
+        "stop",
+    ] {
+        assert!(setup.log.record(&hooked(tool)).is_err(), "{tool}");
+    }
+    assert_eq!(
+        setup.log.recent(100).unwrap().entries.len(),
+        HOOK_EVENTS.len()
+    );
+}
+
+#[test]
+fn an_entry_of_a_hook_with_anything_more_than_event_and_pane_is_not_written() {
+    let setup = setup();
+    let more = [
+        AuditEntry {
+            level: Some(1),
+            ..hooked("hook_stop")
+        },
+        AuditEntry {
+            client: "mimir".to_owned(),
+            ..hooked("hook_stop")
+        },
+        AuditEntry {
+            profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            ..hooked("hook_stop")
+        },
+        AuditEntry {
+            key: Some("escape"),
+            ..hooked("hook_stop")
+        },
+        AuditEntry {
+            size: Some(14),
+            ..hooked("hook_stop")
+        },
+        // The address is the one place for a text, and not for a hook:
+        // what an agent said never stands here.
+        AuditEntry {
+            address: Some("https://example.org/said".to_owned()),
+            ..hooked("hook_stop")
+        },
+        AuditEntry {
+            allowed_by: Some("pane".to_owned()),
+            ..hooked("hook_stop")
+        },
+    ];
+    for entry in &more {
+        assert!(setup.log.record(entry).is_err(), "{entry:?}");
+    }
+    assert!(setup.log.recent(100).unwrap().entries.is_empty());
 }

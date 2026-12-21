@@ -10,6 +10,8 @@ mod core;
 pub mod forge;
 pub mod git_head;
 pub mod hardware_key;
+pub mod hook_server;
+pub mod hooks;
 pub mod host;
 mod host_sessions;
 pub mod mcp;

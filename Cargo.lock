@@ -3478,6 +3478,12 @@ dependencies = [
 [[package]]
 name = "mimir-hook"
 version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "mimir-proto"

@@ -453,7 +453,7 @@ fn adopt(path: &Path, listener: std::os::unix::net::UnixListener) -> std::io::Re
 
 /// Removes what is at `path` if it is the socket with this device and
 /// inode, and nothing else.
-fn remove_socket(path: &Path, socket: (u64, u64)) {
+pub(crate) fn remove_socket(path: &Path, socket: (u64, u64)) {
     let ours = std::fs::symlink_metadata(path)
         .is_ok_and(|found| found.file_type().is_socket() && (found.dev(), found.ino()) == socket);
     if ours {

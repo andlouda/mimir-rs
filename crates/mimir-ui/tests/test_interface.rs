@@ -29,6 +29,7 @@ impl CoreClient for AgreeingCore {
                     directory: None,
                     state: AgentState::Waiting,
                     running: None,
+                    from_hooks: false,
                 }],
             },
             Request::Agent { .. } => Response::Agent {

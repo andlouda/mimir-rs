@@ -1,0 +1,1020 @@
+//! What the hooks of Claude Code tell about the agent of a pane, and how
+//! the core takes it: the line a hook sends, the proof of the pane it
+//! comes from, and what the core keeps of it for each pane.
+//!
+//! Claude Code runs `mimir-hook` for the events of a session. The hook
+//! sends one line to the socket of the running Mimir (`crate::hook_server`)
+//! with the mark of its pane and a few plain fields of the event. The core
+//! takes none of it at its word:
+//!
+//! - **The line** is read again by the rules of the hook program, strictly:
+//!   a key that does not belong there, a field of another form or a version
+//!   other than 1 and the whole line is dropped ([`parse_line`]).
+//! - **The pane** is the core's to decide, by the processes: a pane on this
+//!   machine is proven if its first process is the process that sent the
+//!   line or one of its ancestors ([`prove`]). The mark is only a claim. If
+//!   it is the mark of a pane of this run, only that pane can be proven; if
+//!   no pane of this run has it (a session of tmux that an earlier run of
+//!   Mimir opened), exactly one pane must be proven. A pane on an SSH host
+//!   is never proven: its programs run on another machine.
+//! - **What is kept** is the state of the agent, the tool that runs, the id
+//!   of the session and its file ([`HookState`]), nothing an agent or the
+//!   user said. The file is taken only where Claude Code keeps the
+//!   sessions, below the home of the user, for exactly this session.
+//!
+//! What a hook said is the first source of what an agent does; reading its
+//! session file stays the way for every pane that has no hook state.
+
+use std::path::{Component, Path};
+use std::sync::Arc;
+
+use mimir_proto::{AgentState, PaneAgent, PaneId, RunningTool};
+use serde_json::{Map, Value};
+
+use crate::agent::{Hooked, Root};
+use crate::host::{HomePath, Host};
+use crate::pane_mark::PaneMark;
+
+/// The variable that holds the path of the socket in the environment of a
+/// pane on this machine.
+pub const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
+/// The version of the line, as it stands in its key `v`.
+pub const LINE_VERSION: u64 = 1;
+/// The most bytes of a line, its line break included.
+pub const MAX_LINE: usize = 4096;
+/// The most processes from the sender of a line up to the first process of
+/// the system that are looked at.
+pub(crate) const MAX_ANCESTRY: usize = 64;
+/// The most open calls of subagents and the most subagents that are kept
+/// for a pane.
+pub(crate) const MAX_OPEN: usize = 64;
+
+/// The events Mimir takes from a hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HookEventName {
+    SessionStart,
+    SessionEnd,
+    UserPromptSubmit,
+    PreToolUse,
+    PostToolUse,
+    PostToolUseFailure,
+    PermissionRequest,
+    Notification,
+    Stop,
+    SubagentStart,
+    SubagentStop,
+    PreCompact,
+}
+
+impl HookEventName {
+    pub const ALL: [Self; 12] = [
+        Self::SessionStart,
+        Self::SessionEnd,
+        Self::UserPromptSubmit,
+        Self::PreToolUse,
+        Self::PostToolUse,
+        Self::PostToolUseFailure,
+        Self::PermissionRequest,
+        Self::Notification,
+        Self::Stop,
+        Self::SubagentStart,
+        Self::SubagentStop,
+        Self::PreCompact,
+    ];
+
+    /// The name as Claude Code writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SessionStart => "SessionStart",
+            Self::SessionEnd => "SessionEnd",
+            Self::UserPromptSubmit => "UserPromptSubmit",
+            Self::PreToolUse => "PreToolUse",
+            Self::PostToolUse => "PostToolUse",
+            Self::PostToolUseFailure => "PostToolUseFailure",
+            Self::PermissionRequest => "PermissionRequest",
+            Self::Notification => "Notification",
+            Self::Stop => "Stop",
+            Self::SubagentStart => "SubagentStart",
+            Self::SubagentStop => "SubagentStop",
+            Self::PreCompact => "PreCompact",
+        }
+    }
+
+    /// The event of this name, written exactly so.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|event| event.name() == name)
+    }
+
+    /// The word of the event in the audit log: one of
+    /// [`crate::audit::HOOK_EVENTS`].
+    pub fn audit_word(self) -> &'static str {
+        match self {
+            Self::SessionStart => "hook_session_start",
+            Self::SessionEnd => "hook_session_end",
+            Self::UserPromptSubmit => "hook_user_prompt_submit",
+            Self::PreToolUse => "hook_pre_tool_use",
+            Self::PostToolUse => "hook_post_tool_use",
+            Self::PostToolUseFailure => "hook_post_tool_use_failure",
+            Self::PermissionRequest => "hook_permission_request",
+            Self::Notification => "hook_notification",
+            Self::Stop => "hook_stop",
+            Self::SubagentStart => "hook_subagent_start",
+            Self::SubagentStop => "hook_subagent_stop",
+            Self::PreCompact => "hook_pre_compact",
+        }
+    }
+}
+
+/// The word in the audit log for a line that is no message of a hook.
+pub const INVALID_WORD: &str = "hook_invalid";
+
+/// An event as a hook told it, with the fields Mimir takes, each of the
+/// form its rule asks for. Nothing in it is a text an agent or the user
+/// wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookEvent {
+    pub name: HookEventName,
+    /// 1 to 64 of `A-Z a-z 0-9 -`.
+    pub session_id: Option<String>,
+    /// An absolute path of at most 1024 bytes without a control character.
+    pub transcript_path: Option<String>,
+    /// 1 to 48 of ASCII letters, digits, `_ - .`.
+    pub tool_name: Option<String>,
+    /// 1 to 64 of `A-Z a-z 0-9 _ -`.
+    pub tool_use_id: Option<String>,
+    /// 1 to 64 of `A-Z a-z 0-9 _ -`.
+    pub agent_id: Option<String>,
+    /// 1 to 32 of `a-z _`.
+    pub notification_type: Option<String>,
+    /// 1 to 32 of `a-z _`.
+    pub source: Option<String>,
+    /// 1 to 32 of `a-z _`.
+    pub reason: Option<String>,
+}
+
+/// 1 to `most` bytes, each one that `allowed` takes.
+fn made_of(text: &str, most: usize, allowed: impl Fn(u8) -> bool) -> bool {
+    (1..=most).contains(&text.len()) && text.bytes().all(allowed)
+}
+
+pub(crate) fn is_session_id(text: &str) -> bool {
+    made_of(text, 64, |byte| {
+        byte.is_ascii_alphanumeric() || byte == b'-'
+    })
+}
+
+fn is_transcript_path(text: &str) -> bool {
+    text.starts_with('/') && text.len() <= 1024 && !text.chars().any(char::is_control)
+}
+
+fn is_tool_name(text: &str) -> bool {
+    made_of(text, 48, |byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+    })
+}
+
+fn is_id(text: &str) -> bool {
+    made_of(text, 64, |byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+    })
+}
+
+fn is_word(text: &str) -> bool {
+    made_of(text, 32, |byte| byte.is_ascii_lowercase() || byte == b'_')
+}
+
+/// Reads a line of a hook: `{"v":1,"mark":"<mark>","event":{...}}` and
+/// nothing else, at most [`MAX_LINE`] bytes (without its line break). The
+/// event has `hook_event_name` and may have the other fields of
+/// [`HookEvent`], every one a text of the form its rule asks for. `None`
+/// for anything else: a key too many, a field of another form, a value
+/// that is no text, another version.
+pub fn parse_line(line: &[u8]) -> Option<(PaneMark, HookEvent)> {
+    if line.len() > MAX_LINE {
+        return None;
+    }
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
+        return None;
+    };
+    if fields.remove("v")?.as_u64()? != LINE_VERSION {
+        return None;
+    }
+    let mark = match fields.remove("mark")? {
+        Value::String(mark) => PaneMark::parse(&mark)?,
+        _ => return None,
+    };
+    let Value::Object(event) = fields.remove("event")? else {
+        return None;
+    };
+    if !fields.is_empty() {
+        return None;
+    }
+    Some((mark, event_from(event)?))
+}
+
+/// The event in the object of a line, by the rules of [`HookEvent`].
+fn event_from(mut fields: Map<String, Value>) -> Option<HookEvent> {
+    let mut take = |key: &str, fits: fn(&str) -> bool| -> Result<Option<String>, ()> {
+        match fields.remove(key) {
+            None => Ok(None),
+            Some(Value::String(text)) if fits(&text) => Ok(Some(text)),
+            Some(_) => Err(()),
+        }
+    };
+    let name = take("hook_event_name", |name| {
+        HookEventName::from_name(name).is_some()
+    })
+    .ok()??;
+    let event = HookEvent {
+        name: HookEventName::from_name(&name)?,
+        session_id: take("session_id", is_session_id).ok()?,
+        transcript_path: take("transcript_path", is_transcript_path).ok()?,
+        tool_name: take("tool_name", is_tool_name).ok()?,
+        tool_use_id: take("tool_use_id", is_id).ok()?,
+        agent_id: take("agent_id", is_id).ok()?,
+        notification_type: take("notification_type", is_word).ok()?,
+        source: take("source", is_word).ok()?,
+        reason: take("reason", is_word).ok()?,
+    };
+    // A key of no field.
+    fields.is_empty().then_some(event)
+}
+
+/// The panes a line may be for, as the core sees them when it comes: the
+/// pane whose mark the line claims, if it is one of this run, and the panes
+/// on this machine with where their first process is found. Only the
+/// claimed one if there is a claim.
+pub(crate) struct Candidates {
+    /// The host the first process of a session is asked of.
+    pub(crate) host: Arc<dyn Host>,
+    pub(crate) claimed: Option<PaneId>,
+    pub(crate) panes: Vec<(PaneId, Root)>,
+}
+
+/// The process that sent a line and its ancestors, from it upwards to the
+/// first process of the system, by `parent_of` (which says the parent of a
+/// process, 0 for the first one, or `None` if the process cannot be read).
+/// `None` if the sender itself cannot be read, if the processes form a
+/// ring, or if there are more than [`MAX_ANCESTRY`] of them: such an
+/// ancestry proves nothing. A process further up that cannot be read ends
+/// the ancestry where it is: what was seen is still true.
+pub(crate) fn ancestry(
+    peer: u32,
+    mut parent_of: impl FnMut(u32) -> Option<u32>,
+) -> Option<Vec<u32>> {
+    if peer == 0 {
+        return None;
+    }
+    let mut chain = vec![peer];
+    let mut parent = parent_of(peer)?;
+    loop {
+        if parent == 0 {
+            return Some(chain);
+        }
+        if chain.contains(&parent) || chain.len() >= MAX_ANCESTRY {
+            return None;
+        }
+        chain.push(parent);
+        match parent_of(parent) {
+            Some(next) => parent = next,
+            None => return Some(chain),
+        }
+    }
+}
+
+/// The pane a line is taken for, of the candidates with the number of their
+/// first process: the claimed pane if its first process is in the
+/// ancestry; without a claim the one pane whose first process is, if there
+/// is exactly one.
+pub(crate) fn proven_among(
+    chain: &[u32],
+    claimed: Option<PaneId>,
+    roots: &[(PaneId, u32)],
+) -> Option<PaneId> {
+    let mut proven = roots
+        .iter()
+        .filter(|(_, first)| chain.contains(first))
+        .map(|(pane, _)| *pane);
+    match claimed {
+        Some(claimed) => proven.any(|pane| pane == claimed).then_some(claimed),
+        None => {
+            let one = proven.next()?;
+            proven.next().is_none().then_some(one)
+        }
+    }
+}
+
+/// [`ancestry`] and [`proven_among`] in one: the pane a line of the process
+/// `peer` is for, or `None` if none is proven. (The server reads the
+/// ancestry first, while the sender waits, and asks the core afterwards.)
+#[cfg(test)]
+pub(crate) fn prove(
+    peer: u32,
+    claimed: Option<PaneId>,
+    roots: &[(PaneId, u32)],
+    parent_of: impl FnMut(u32) -> Option<u32>,
+) -> Option<PaneId> {
+    proven_among(&ancestry(peer, parent_of)?, claimed, roots)
+}
+
+/// The parent of a process of this machine, from `/proc/<pid>/stat`. `None`
+/// if the process is gone or its line does not read as one.
+pub(crate) fn parent_in_proc(process: u32) -> Option<u32> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(format!("/proc/{process}/stat")).ok()?;
+    let mut line = String::new();
+    // A line of `stat` is a few hundred bytes.
+    file.take(4096).read_to_string(&mut line).ok()?;
+    let (found, parent) = crate::pane_mark::process_and_parent(line.trim_end())?;
+    (found == process).then_some(parent)
+}
+
+/// What the core keeps of the hooks of the agent of a pane. Nothing an
+/// agent or the user said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HookState {
+    /// The session the hooks are about.
+    pub(crate) session_id: String,
+    /// Its file below the home of the user, as a hook named it and only if
+    /// it is where Claude Code keeps the sessions.
+    pub(crate) transcript: Option<HomePath>,
+    /// What the agent does; `None` while no event has said it.
+    pub(crate) state: Option<AgentState>,
+    /// The tool call that runs: from its `PreToolUse` until its end or the
+    /// end of the turn.
+    pub(crate) running: Option<RunningTool>,
+    /// When the last event came, in milliseconds since the Unix epoch. For
+    /// the inbox, which is to say since when an agent waits.
+    #[allow(dead_code)]
+    pub(crate) last_ms: u64,
+    /// The ids of the calls of the tools `Agent` and `Task` that have not
+    /// ended, at most [`MAX_OPEN`].
+    pub(crate) open_tasks: Vec<String>,
+    /// The ids of the subagents that have started and not stopped, at most
+    /// [`MAX_OPEN`].
+    pub(crate) subagents: Vec<String>,
+}
+
+impl HookState {
+    fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            transcript: None,
+            state: None,
+            running: None,
+            last_ms: 0,
+            open_tasks: Vec::new(),
+            subagents: Vec::new(),
+        }
+    }
+
+    /// What a round shows of it: the state and, while the agent works, the
+    /// tool that runs. `None` while no event has said what the agent does.
+    pub(crate) fn seen(&self) -> Option<Hooked> {
+        let state = self.state?;
+        Some(Hooked {
+            state,
+            running: self
+                .running
+                .clone()
+                .filter(|_| state == AgentState::Working),
+        })
+    }
+}
+
+/// Adds a text to a set of at most [`MAX_OPEN`].
+fn add(set: &mut Vec<String>, text: &str) {
+    if set.len() < MAX_OPEN && !set.iter().any(|known| known == text) {
+        set.push(text.to_owned());
+    }
+}
+
+/// The notices of Claude Code that ask the user something.
+const ASKING: [&str; 3] = [
+    "permission_prompt",
+    "elicitation_dialog",
+    "agent_needs_input",
+];
+
+/// What the core keeps of a pane after an event, from what it kept before.
+/// `None` if nothing is kept: after `SessionEnd`, and for an event without
+/// a session when nothing was kept.
+///
+/// - `SessionStart`: the agent waits for its first prompt (done), no tool
+///   runs. A session other than the one kept replaces everything.
+/// - `UserPromptSubmit`: it works. `PreToolUse`: it works and the tool
+///   runs. `PostToolUse`, `PostToolUseFailure`: it works, no tool runs.
+/// - `PermissionRequest`, a notice that asks the user: it waits.
+/// - The notice `idle_prompt`: it is done. Other notices change nothing.
+/// - `Stop`: it is done, no tool runs.
+/// - `SessionEnd`: nothing is kept.
+///
+/// An event of another session than the one kept starts anew with it.
+pub(crate) fn apply(
+    before: Option<HookState>,
+    event: &HookEvent,
+    now_ms: u64,
+    home: Option<&Path>,
+) -> Option<HookState> {
+    let Some(session) = event.session_id.as_deref() else {
+        // Without a session: the end of the one kept, or for it.
+        return match event.name {
+            HookEventName::SessionEnd => None,
+            _ => before.map(|kept| change(kept, event, now_ms)),
+        };
+    };
+    if event.name == HookEventName::SessionEnd {
+        // Another session that ends (a program of its own the agent
+        // started) is not the one of the pane.
+        return before.filter(|kept| kept.session_id != session);
+    }
+    let mut kept = match before {
+        Some(kept) if kept.session_id == session => kept,
+        _ => HookState::new(session),
+    };
+    if let Some(file) = event
+        .transcript_path
+        .as_deref()
+        .zip(home)
+        .and_then(|(path, home)| transcript_file(path, home, session))
+    {
+        kept.transcript = Some(file);
+    }
+    Some(change(kept, event, now_ms))
+}
+
+/// The change an event makes to what is kept of its session.
+fn change(mut kept: HookState, event: &HookEvent, now_ms: u64) -> HookState {
+    kept.last_ms = now_ms;
+    match event.name {
+        HookEventName::SessionStart | HookEventName::Stop => {
+            kept.state = Some(AgentState::Done);
+            kept.running = None;
+        }
+        HookEventName::UserPromptSubmit => {
+            kept.state = Some(AgentState::Working);
+            kept.running = None;
+        }
+        HookEventName::PreToolUse => {
+            kept.state = Some(AgentState::Working);
+            kept.running = event.tool_name.as_ref().map(|name| RunningTool {
+                name: name.clone(),
+                since_ms: Some(now_ms),
+            });
+            let starts_agent = matches!(event.tool_name.as_deref(), Some("Agent" | "Task"));
+            if let (true, Some(id)) = (starts_agent, &event.tool_use_id) {
+                add(&mut kept.open_tasks, id);
+            }
+        }
+        HookEventName::PostToolUse | HookEventName::PostToolUseFailure => {
+            kept.state = Some(AgentState::Working);
+            kept.running = None;
+            if let Some(id) = &event.tool_use_id {
+                kept.open_tasks.retain(|open| open != id);
+            }
+        }
+        HookEventName::PermissionRequest => kept.state = Some(AgentState::Waiting),
+        HookEventName::Notification => match event.notification_type.as_deref() {
+            Some(asking) if ASKING.contains(&asking) => kept.state = Some(AgentState::Waiting),
+            Some("idle_prompt") => kept.state = Some(AgentState::Done),
+            _ => {}
+        },
+        HookEventName::SubagentStart => {
+            if let Some(id) = &event.agent_id {
+                add(&mut kept.subagents, id);
+            }
+        }
+        HookEventName::SubagentStop => {
+            if let Some(id) = &event.agent_id {
+                kept.subagents.retain(|open| open != id);
+            }
+        }
+        HookEventName::SessionEnd | HookEventName::PreCompact => {}
+    }
+    kept
+}
+
+/// The session file a hook named, as a place below the home of the user:
+/// only `<home>/.claude/projects/<one plain name>/<session>.jsonl`.
+/// `None` for every other path.
+pub(crate) fn transcript_file(path: &str, home: &Path, session: &str) -> Option<HomePath> {
+    if !is_session_id(session) || !home.is_absolute() {
+        return None;
+    }
+    let below = Path::new(path).strip_prefix(home).ok()?;
+    let names: Vec<String> = below
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let file = format!("{session}{}", mimir_agents::SESSION_ENDING);
+    match names.as_slice() {
+        [claude, projects, _, name]
+            if claude == crate::agent::CLAUDE_DIRECTORY
+                && projects == mimir_agents::PROJECTS_DIRECTORY
+                && *name == file =>
+        {
+            HomePath::new(names)
+        }
+        _ => None,
+    }
+}
+
+/// Keeps the hook state of the panes in which a round found Claude Code,
+/// and forgets the rest: an agent that is gone takes what its hooks said
+/// with it.
+pub(crate) fn keep_where_claude_runs(
+    states: &mut std::collections::HashMap<PaneId, HookState>,
+    agents: &[PaneAgent],
+) {
+    states.retain(|pane, _| {
+        agents
+            .iter()
+            .any(|agent| agent.pane == *pane && agent.kind == mimir_proto::AgentKind::ClaudeCode)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    const MARK: &str = "0123456789abcdef0123456789abcdef";
+    const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
+
+    fn line(event: Value) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"v": 1, "mark": MARK, "event": event})).unwrap()
+    }
+
+    fn event(name: HookEventName) -> HookEvent {
+        HookEvent {
+            name,
+            session_id: Some(SESSION.to_owned()),
+            transcript_path: None,
+            tool_name: None,
+            tool_use_id: None,
+            agent_id: None,
+            notification_type: None,
+            source: None,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn every_event_has_its_own_word_in_the_audit_log() {
+        let words: Vec<&str> = HookEventName::ALL
+            .into_iter()
+            .map(HookEventName::audit_word)
+            .chain([INVALID_WORD])
+            .collect();
+        assert_eq!(words, crate::audit::HOOK_EVENTS);
+        for event in HookEventName::ALL {
+            assert_eq!(HookEventName::from_name(event.name()), Some(event));
+        }
+        assert_eq!(HookEventName::from_name("stop"), None);
+        assert_eq!(HookEventName::from_name("Stop "), None);
+    }
+
+    #[test]
+    fn a_line_with_every_field_in_its_form_is_read() {
+        let read = parse_line(&line(serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": SESSION,
+            "transcript_path": "/home/u/.claude/projects/-home-u-proj/x.jsonl",
+            "tool_name": "mcp__mimir__read_pane",
+            "tool_use_id": "toolu_01AB-c",
+            "agent_id": "a_1-B",
+            "notification_type": "permission_prompt",
+            "source": "startup",
+            "reason": "other",
+        })));
+        let (mark, event) = read.expect("the line is read");
+        assert_eq!(mark.as_str(), MARK);
+        assert_eq!(
+            event,
+            HookEvent {
+                name: HookEventName::PreToolUse,
+                session_id: Some(SESSION.to_owned()),
+                transcript_path: Some("/home/u/.claude/projects/-home-u-proj/x.jsonl".to_owned()),
+                tool_name: Some("mcp__mimir__read_pane".to_owned()),
+                tool_use_id: Some("toolu_01AB-c".to_owned()),
+                agent_id: Some("a_1-B".to_owned()),
+                notification_type: Some("permission_prompt".to_owned()),
+                source: Some("startup".to_owned()),
+                reason: Some("other".to_owned()),
+            }
+        );
+        // The name alone is an event.
+        let (_, event) = parse_line(&line(serde_json::json!({"hook_event_name": "Stop"}))).unwrap();
+        assert_eq!(event.name, HookEventName::Stop);
+        assert_eq!(event.session_id, None);
+    }
+
+    #[test]
+    fn a_line_that_is_not_exactly_a_message_of_a_hook_is_dropped_whole() {
+        let stop = serde_json::json!({"hook_event_name": "Stop", "session_id": SESSION});
+        let wrong: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"garbage".to_vec(),
+            b"[1,2]".to_vec(),
+            // Another version, no version, a version that is no number.
+            serde_json::to_vec(&serde_json::json!({"v": 2, "mark": MARK, "event": stop})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({"mark": MARK, "event": stop})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({"v": "1", "mark": MARK, "event": stop}))
+                .unwrap(),
+            // A mark that is none, no mark.
+            serde_json::to_vec(&serde_json::json!({"v": 1, "mark": "ABC", "event": stop})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({"v": 1, "event": stop})).unwrap(),
+            // A key too many at the top and in the event.
+            serde_json::to_vec(
+                &serde_json::json!({"v": 1, "mark": MARK, "event": stop, "prompt": "x"}),
+            )
+            .unwrap(),
+            line(serde_json::json!({"hook_event_name": "Stop", "prompt": "rm -rf /"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "message": "hi"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "cwd": "/home/u"})),
+            // No event, an event that is no object, no name, an unknown name.
+            serde_json::to_vec(&serde_json::json!({"v": 1, "mark": MARK, "event": "Stop"}))
+                .unwrap(),
+            line(serde_json::json!({"session_id": SESSION})),
+            line(serde_json::json!({"hook_event_name": "Bogus"})),
+            line(serde_json::json!({"hook_event_name": 7})),
+            // A field of another form, or no text.
+            line(serde_json::json!({"hook_event_name": "Stop", "session_id": "a b"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "session_id": "x".repeat(65)})),
+            line(serde_json::json!({"hook_event_name": "Stop", "session_id": ""})),
+            line(serde_json::json!({"hook_event_name": "Stop", "session_id": 5})),
+            line(serde_json::json!({"hook_event_name": "Stop", "session_id": null})),
+            line(serde_json::json!({"hook_event_name": "Stop", "transcript_path": "a/b"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "transcript_path": "/a\nb"})),
+            line(serde_json::json!({
+                "hook_event_name": "Stop",
+                "transcript_path": format!("/{}", "x".repeat(1024)),
+            })),
+            line(serde_json::json!({"hook_event_name": "Stop", "tool_name": "x".repeat(49)})),
+            line(serde_json::json!({"hook_event_name": "Stop", "tool_name": "Ba sh"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "tool_use_id": "a.b"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "agent_id": "a/b"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "source": "Startup"})),
+            line(serde_json::json!({"hook_event_name": "Stop", "reason": "x".repeat(33)})),
+            line(serde_json::json!({"hook_event_name": "Stop", "notification_type": "a-b"})),
+        ];
+        for line in wrong {
+            assert_eq!(
+                parse_line(&line),
+                None,
+                "{}",
+                String::from_utf8_lossy(&line)
+            );
+        }
+        // Longer than a line may be.
+        let mut long = line(stop);
+        assert!(parse_line(&long).is_some());
+        long.resize(MAX_LINE + 1, b' ');
+        assert_eq!(parse_line(&long), None);
+    }
+
+    /// The parents of a tree of processes: 1 is the first of the system.
+    fn tree(pairs: &[(u32, u32)]) -> impl FnMut(u32) -> Option<u32> + '_ {
+        move |process| {
+            pairs
+                .iter()
+                .find(|(child, _)| *child == process)
+                .map(|(_, parent)| *parent)
+        }
+    }
+
+    #[test]
+    fn a_pane_is_proven_by_its_first_process_above_the_sender() {
+        // 1 <- 500 (tmux server) <- 600 (shell of pane 2) <- 700 (claude)
+        // <- 800 (hook); 1 <- 900 (shell of pane 3).
+        let parents = [
+            (1, 0),
+            (500, 1),
+            (600, 500),
+            (700, 600),
+            (800, 700),
+            (900, 1),
+        ];
+        let roots = [(PaneId(2), 600), (PaneId(3), 900)];
+        // Claimed by its mark and proven.
+        assert_eq!(
+            prove(800, Some(PaneId(2)), &roots, tree(&parents)),
+            Some(PaneId(2))
+        );
+        // The first process itself may send.
+        assert_eq!(
+            prove(600, Some(PaneId(2)), &roots, tree(&parents)),
+            Some(PaneId(2))
+        );
+        // A mark of another pane of this run: that pane is not above.
+        assert_eq!(prove(800, Some(PaneId(3)), &roots, tree(&parents)), None);
+        // A claim of a pane that is no candidate (on an SSH host).
+        assert_eq!(prove(800, Some(PaneId(9)), &roots, tree(&parents)), None);
+        // A mark no pane of this run has: the one pane above.
+        assert_eq!(prove(800, None, &roots, tree(&parents)), Some(PaneId(2)));
+        // A sender below no pane.
+        let outside = [(1, 0), (500, 1), (600, 500), (950, 1), (951, 950)];
+        assert_eq!(prove(951, None, &roots, tree(&outside)), None);
+        assert_eq!(prove(951, Some(PaneId(2)), &roots, tree(&outside)), None);
+    }
+
+    #[test]
+    fn without_a_claim_two_panes_above_the_sender_prove_neither() {
+        let parents = [(1, 0), (600, 1), (700, 600), (800, 700)];
+        let roots = [(PaneId(2), 600), (PaneId(3), 700)];
+        assert_eq!(prove(800, None, &roots, tree(&parents)), None);
+        // With a claim, the claimed one.
+        assert_eq!(
+            prove(800, Some(PaneId(3)), &roots, tree(&parents)),
+            Some(PaneId(3))
+        );
+        // No candidates at all.
+        assert_eq!(prove(800, None, &[], tree(&parents)), None);
+    }
+
+    #[test]
+    fn an_ancestry_that_is_a_ring_too_deep_or_unreadable_proves_nothing() {
+        let roots = [(PaneId(2), 600)];
+        // A ring.
+        let ring = [(800, 700), (700, 600), (600, 800)];
+        assert_eq!(ancestry(800, tree(&ring)), None);
+        assert_eq!(prove(800, Some(PaneId(2)), &roots, tree(&ring)), None);
+        // A process that is its own parent.
+        assert_eq!(ancestry(800, tree(&[(800, 800)])), None);
+        // Deeper than may be looked at, with the pane at the very top.
+        let deep: Vec<(u32, u32)> = (0..100_u32)
+            .map(|step| (1000 + step, 1001 + step))
+            .chain([(1100, 600), (600, 1), (1, 0)])
+            .collect();
+        assert_eq!(ancestry(1000, tree(&deep)), None);
+        assert_eq!(prove(1000, Some(PaneId(2)), &roots, tree(&deep)), None);
+        // Exactly as deep as may be: proven.
+        let just: Vec<(u32, u32)> = (0..61_u32)
+            .map(|step| (1000 + step, 1001 + step))
+            .chain([(1061, 600), (600, 1), (1, 0)])
+            .collect();
+        let chain = ancestry(1000, tree(&just)).unwrap();
+        assert_eq!(chain.len(), MAX_ANCESTRY);
+        assert_eq!(
+            proven_among(&chain, Some(PaneId(2)), &roots),
+            Some(PaneId(2))
+        );
+        // The sender cannot be read; the sender 0.
+        assert_eq!(ancestry(800, tree(&[])), None);
+        assert_eq!(ancestry(0, tree(&[(0, 0)])), None);
+        // A process further up that cannot be read ends the ancestry.
+        assert_eq!(
+            ancestry(800, tree(&[(800, 700), (700, 600)])),
+            Some(vec![800, 700, 600])
+        );
+    }
+
+    #[test]
+    fn the_parent_of_this_process_is_read_from_proc() {
+        let me = std::process::id();
+        let parent = parent_in_proc(me).expect("this process can be read");
+        assert_ne!(parent, me);
+        let chain = ancestry(me, parent_in_proc).expect("an ancestry up to the first process");
+        assert_eq!(chain[0], me);
+        assert!(chain.len() < MAX_ANCESTRY);
+        // A process that is not there.
+        assert_eq!(parent_in_proc(u32::MAX), None);
+    }
+
+    fn after(events: &[HookEvent]) -> Option<HookState> {
+        let home = Path::new("/home/u");
+        events.iter().enumerate().fold(None, |kept, (at, event)| {
+            apply(kept, event, 1000 + at as u64, Some(home))
+        })
+    }
+
+    fn state_after(events: &[HookEvent]) -> Option<AgentState> {
+        after(events).and_then(|kept| kept.state)
+    }
+
+    fn tool(name: HookEventName, tool: &str, id: &str) -> HookEvent {
+        HookEvent {
+            tool_name: Some(tool.to_owned()),
+            tool_use_id: Some(id.to_owned()),
+            ..event(name)
+        }
+    }
+
+    fn notice(kind: &str) -> HookEvent {
+        HookEvent {
+            notification_type: Some(kind.to_owned()),
+            ..event(HookEventName::Notification)
+        }
+    }
+
+    #[test]
+    fn every_event_says_what_the_agent_does() {
+        use HookEventName as E;
+        let start = event(E::SessionStart);
+        assert_eq!(
+            state_after(std::slice::from_ref(&start)),
+            Some(AgentState::Done)
+        );
+        assert_eq!(
+            state_after(&[start.clone(), event(E::UserPromptSubmit)]),
+            Some(AgentState::Working)
+        );
+        let bash = tool(E::PreToolUse, "Bash", "t1");
+        let kept = after(&[start.clone(), event(E::UserPromptSubmit), bash.clone()]).unwrap();
+        assert_eq!(kept.state, Some(AgentState::Working));
+        assert_eq!(
+            kept.running,
+            Some(RunningTool {
+                name: "Bash".to_owned(),
+                since_ms: Some(1002),
+            })
+        );
+        assert_eq!(kept.seen().unwrap().running.unwrap().name, "Bash");
+        for ended in [E::PostToolUse, E::PostToolUseFailure] {
+            let kept = after(&[start.clone(), bash.clone(), tool(ended, "Bash", "t1")]).unwrap();
+            assert_eq!(kept.state, Some(AgentState::Working), "{ended:?}");
+            assert_eq!(kept.running, None, "{ended:?}");
+        }
+        // Asked for a permission: it waits, and shows no tool while it does.
+        let kept = after(&[start.clone(), bash.clone(), event(E::PermissionRequest)]).unwrap();
+        assert_eq!(kept.state, Some(AgentState::Waiting));
+        assert_eq!(kept.seen().unwrap().running, None);
+        for asking in [
+            "permission_prompt",
+            "elicitation_dialog",
+            "agent_needs_input",
+        ] {
+            assert_eq!(
+                state_after(&[start.clone(), bash.clone(), notice(asking)]),
+                Some(AgentState::Waiting),
+                "{asking}"
+            );
+        }
+        assert_eq!(
+            state_after(&[start.clone(), bash.clone(), notice("idle_prompt")]),
+            Some(AgentState::Done)
+        );
+        // Other notices, and the compaction, change nothing.
+        for unchanged in [
+            notice("auth_success"),
+            event(E::Notification),
+            event(E::PreCompact),
+        ] {
+            assert_eq!(
+                after(&[start.clone(), bash.clone(), unchanged.clone()]).map(|kept| kept.state),
+                after(&[start.clone(), bash.clone()]).map(|kept| kept.state),
+                "{unchanged:?}"
+            );
+        }
+        let kept = after(&[start.clone(), bash.clone(), event(E::Stop)]).unwrap();
+        assert_eq!(kept.state, Some(AgentState::Done));
+        assert_eq!(kept.running, None);
+        // The end of the session: nothing is kept.
+        assert_eq!(
+            after(&[start.clone(), bash.clone(), event(E::SessionEnd)]),
+            None
+        );
+        // A new start ends the tool that ran.
+        let kept = after(&[start.clone(), bash, start]).unwrap();
+        assert_eq!((kept.state, kept.running), (Some(AgentState::Done), None));
+        assert_eq!(kept.last_ms, 1002);
+    }
+
+    #[test]
+    fn another_session_replaces_everything_and_its_end_does_not_end_the_pane() {
+        use HookEventName as E;
+        let other = |name: E| HookEvent {
+            session_id: Some("11111111-2222-4333-8444-555555555555".to_owned()),
+            ..event(name)
+        };
+        let kept = after(&[
+            event(E::SessionStart),
+            tool(E::PreToolUse, "Task", "t9"),
+            other(E::UserPromptSubmit),
+        ])
+        .unwrap();
+        assert_eq!(kept.session_id, "11111111-2222-4333-8444-555555555555");
+        assert_eq!(kept.state, Some(AgentState::Working));
+        assert!(kept.open_tasks.is_empty());
+        // The end of another session leaves the pane's as it is.
+        let kept = after(&[event(E::UserPromptSubmit), other(E::SessionEnd)]).unwrap();
+        assert_eq!(kept.state, Some(AgentState::Working));
+        // An event without a session: for the one kept, and nothing without.
+        let unnamed = HookEvent {
+            session_id: None,
+            ..event(E::Stop)
+        };
+        assert_eq!(after(std::slice::from_ref(&unnamed)), None);
+        assert_eq!(
+            state_after(&[event(E::UserPromptSubmit), unnamed]),
+            Some(AgentState::Done)
+        );
+        // An event that says nothing of the state keeps the session, with
+        // no state to show.
+        let kept = after(&[event(E::PreCompact)]).unwrap();
+        assert_eq!(kept.state, None);
+        assert_eq!(kept.seen(), None);
+    }
+
+    #[test]
+    fn calls_of_subagents_and_subagents_are_counted_and_bounded() {
+        use HookEventName as E;
+        let mut events = vec![event(E::SessionStart)];
+        for number in 0..100 {
+            events.push(tool(E::PreToolUse, "Agent", &format!("a{number}")));
+            events.push(HookEvent {
+                agent_id: Some(format!("s{number}")),
+                ..event(E::SubagentStart)
+            });
+        }
+        events.push(tool(E::PreToolUse, "Bash", "b1"));
+        let kept = after(&events).unwrap();
+        assert_eq!(kept.open_tasks.len(), MAX_OPEN);
+        assert_eq!(kept.subagents.len(), MAX_OPEN);
+        assert!(!kept.open_tasks.contains(&"b1".to_owned()));
+        events.push(tool(E::PostToolUse, "Agent", "a0"));
+        events.push(HookEvent {
+            agent_id: Some("s0".to_owned()),
+            ..event(E::SubagentStop)
+        });
+        let kept = after(&events).unwrap();
+        assert_eq!(kept.open_tasks.len(), MAX_OPEN - 1);
+        assert_eq!(kept.subagents.len(), MAX_OPEN - 1);
+        assert!(!kept.open_tasks.contains(&"a0".to_owned()));
+    }
+
+    #[test]
+    fn the_session_file_is_taken_only_where_claude_code_keeps_this_session() {
+        let home = Path::new("/home/u");
+        let file = format!("/home/u/.claude/projects/-home-u-proj/{SESSION}.jsonl");
+        let taken = transcript_file(&file, home, SESSION).expect("the file is taken");
+        assert_eq!(
+            taken.names(),
+            [
+                ".claude".to_owned(),
+                "projects".to_owned(),
+                "-home-u-proj".to_owned(),
+                format!("{SESSION}.jsonl"),
+            ]
+        );
+        for wrong in [
+            // Another session, another ending, another place.
+            "/home/u/.claude/projects/-home-u-proj/11111111-2222-4333-8444-555555555555.jsonl"
+                .to_owned(),
+            format!("/home/u/.claude/projects/-home-u-proj/{SESSION}.json"),
+            format!("/home/u/.claude/other/-home-u-proj/{SESSION}.jsonl"),
+            format!("/home/v/.claude/projects/-home-u-proj/{SESSION}.jsonl"),
+            format!("/home/u/.claude/projects/{SESSION}.jsonl"),
+            format!("/home/u/.claude/projects/a/b/{SESSION}.jsonl"),
+            format!("/home/u/.claude/projects/../projects/x/{SESSION}.jsonl"),
+            format!("/home/u/.claude/projects/-home-u-proj/../x/{SESSION}.jsonl"),
+            format!("/home/u/.claude/projects/a b/{SESSION}.jsonl"),
+            format!("home/u/.claude/projects/-home-u-proj/{SESSION}.jsonl"),
+        ] {
+            assert_eq!(transcript_file(&wrong, home, SESSION), None, "{wrong}");
+        }
+        // Without a home there is no file; the hook state is kept without.
+        let named = HookEvent {
+            transcript_path: Some(file.clone()),
+            ..event(HookEventName::SessionStart)
+        };
+        let kept = apply(None, &named, 1, None).unwrap();
+        assert_eq!(kept.transcript, None);
+        let kept = apply(None, &named, 1, Some(home)).unwrap();
+        assert_eq!(kept.transcript, Some(taken));
+    }
+
+    #[test]
+    fn hook_state_goes_with_an_agent_that_a_round_does_not_find() {
+        let kept = after(&[event(HookEventName::UserPromptSubmit)]).unwrap();
+        let mut states: HashMap<PaneId, HookState> = [1, 2, 3, 4]
+            .into_iter()
+            .map(|pane| (PaneId(pane), kept.clone()))
+            .collect();
+        let agent = |pane: u64, kind: mimir_proto::AgentKind| PaneAgent {
+            pane: PaneId(pane),
+            kind,
+            directory: None,
+            state: AgentState::Working,
+            running: None,
+            from_hooks: true,
+        };
+        // Claude Code in 1 and 3; OpenCode in 2; nothing in 4.
+        keep_where_claude_runs(
+            &mut states,
+            &[
+                agent(1, mimir_proto::AgentKind::ClaudeCode),
+                agent(2, mimir_proto::AgentKind::OpenCode),
+                agent(3, mimir_proto::AgentKind::ClaudeCode),
+            ],
+        );
+        let mut left: Vec<u64> = states.keys().map(|pane| pane.0).collect();
+        left.sort_unstable();
+        assert_eq!(left, [1, 3]);
+    }
+}

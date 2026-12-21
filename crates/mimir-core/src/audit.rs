@@ -24,8 +24,13 @@
 //! the id of the rule that let a call of level 4 through without a
 //! question. Entries with the role `user` and the client
 //! `window` say what the user switched about the developer mode; their tool
-//! is one of `USER_ACTIONS`. `code` stands behind a refusal and nowhere else, as `RefusalCode`
-//! is written on the wire.
+//! is one of `USER_ACTIONS`. Entries with the role `hook` and the client
+//! `claude-code` say that a hook of Claude Code told Mimir about an agent
+//! (`crate::hook_server`): their tool is one of `HOOK_EVENTS`, they name at
+//! most the pane the event was taken for and have none of the other fields;
+//! no session, no tool of the agent and nothing it said. `code` stands
+//! behind a refusal and nowhere else, as `RefusalCode` is written on the
+//! wire.
 //!
 //! `address` is the one place where the text of a call stands, because the
 //! user has to be able to check which address an AI client had opened: the
@@ -89,6 +94,27 @@ pub const USER_ACTIONS: [&str; 6] = [
     "developer_ssh_off",
     "developer_off_at_start_on",
     "developer_off_at_start_off",
+];
+/// The role of an entry the core writes for a message of a hook of a coding
+/// agent, the only client such an entry may name, and the only words it may
+/// have as its tool: one for every event Mimir takes, and one for a message
+/// that was none.
+pub const HOOK: &str = "hook";
+pub const HOOK_CLIENT: &str = "claude-code";
+pub const HOOK_EVENTS: [&str; 13] = [
+    "hook_session_start",
+    "hook_session_end",
+    "hook_user_prompt_submit",
+    "hook_pre_tool_use",
+    "hook_post_tool_use",
+    "hook_post_tool_use_failure",
+    "hook_permission_request",
+    "hook_notification",
+    "hook_stop",
+    "hook_subagent_start",
+    "hook_subagent_stop",
+    "hook_pre_compact",
+    "hook_invalid",
 ];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
@@ -605,12 +631,29 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     // What the user switched has its own role and its own words, and no
     // client role may use those words.
     let by_user = role == USER;
-    let role_is_known = (ROLES.contains(&role) || by_user) && is_word(role);
+    // What a hook said has its own role and its own words too.
+    let by_hook = role == HOOK;
+    let role_is_known = (ROLES.contains(&role) || by_user || by_hook) && is_word(role);
     let tool_is_known = if by_user {
         USER_ACTIONS.contains(&tool)
+    } else if by_hook {
+        HOOK_EVENTS.contains(&tool)
     } else {
         tool == HELLO || Tool::NAMES.contains(&tool)
     } && is_word(tool);
+    // An entry of a hook names the event and the pane and nothing else: no
+    // level, no profile, no key, no size, no address, and no other client.
+    let hook_is_plain = !by_hook
+        || (entry.client == HOOK_CLIENT
+            && entry.level.is_none()
+            && entry.profile.is_none()
+            && entry.key.is_none()
+            && entry.size.is_none()
+            && entry.address.is_none()
+            && entry.allowed_by.is_none());
+    if !hook_is_plain {
+        return None;
+    }
     let level_is_known = entry.level.is_none_or(|level| (1..=4).contains(&level));
     if !(role_is_known && tool_is_known && level_is_known && is_client_name(&entry.client)) {
         return None;

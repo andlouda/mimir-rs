@@ -199,6 +199,8 @@ pub enum PlaceKind {
     SshSockets,
     /// The socket AI clients connect to.
     ControlSocket,
+    /// The socket the hooks of agents in the panes send to.
+    HookSocket,
     /// The log of what AI clients did.
     AuditLog,
     /// The sessions on SSH hosts that the next start opens again, one
@@ -222,6 +224,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::TmuxSocket => "settings.place_tmux",
         PlaceKind::SshSockets => "settings.place_ssh",
         PlaceKind::ControlSocket => "settings.place_control",
+        PlaceKind::HookSocket => "settings.place_hook",
         PlaceKind::AuditLog => "settings.place_audit",
         PlaceKind::HostSessions => "settings.place_host_sessions",
         PlaceKind::PaneNames => "settings.place_pane_names",

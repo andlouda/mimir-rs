@@ -513,3 +513,14 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und der neuen Leitlinie, in
 10. **Die Datei des Nutzers wird nur im Teil `hooks` geändert.** serde_json läuft im Workspace ohne `preserve_order`; die ganze Datei neu zu schreiben, würde die Reihenfolge aller Schlüssel umwerfen. Ein kleiner Scanner findet den Teil `hooks` und ersetzt nur ihn; das Ergebnis wird gelesen und mit dem Erwarteten verglichen, bevor es geschrieben wird. Ein Verweis (Symlink) wird nie überschrieben, weil das ihn durch eine Datei ersetzen würde.
 11. **Mimirs eigene Einstellungsdatei** liegt unter `<Datenverzeichnis>/claude/settings.json`. Mimir startet keine Agenten; die Seite zeigt den Befehl `claude --settings <Datei>`.
 12. **Host als Kennzeichen nur in der Kopfzeile:** Die Zeile der Sidebar steht schon unter ihrem Host (in einem Ordner nennt sie ihn leise).
+
+## Hooks als erste Quelle: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `crates/mimir-hook`, `crates/mimir-core/src/hooks.rs`, `hook_server.rs`, `host.rs`, `core.rs`, `agent.rs`, `audit.rs`; `crates/mimir-ui/src/main.rs`, `access.rs`, `settings_page.rs`.
+
+1. **Eigenes Audit-Log für Hooks.** Ein arbeitender Agent schickt je Tool-Aufruf zwei Ereignisse; im Log der Steuerschnittstelle (1 MiB und vier alte Dateien) würden sie die Aufrufe der KI-Clients nach kurzer Zeit verdrängen. Hook-Ereignisse stehen deshalb in `<Audit-Verzeichnis>/hooks/` (gleiche Form, gleiche Grenzen); die Seite "Protokoll" liest beide und zeigt sie nach Zeit gemischt. Ein Eintrag hat die Rolle `hook`, den Client `claude-code`, ein Wort aus einer festen Liste (`hook_stop`, `hook_pre_tool_use`, …) und das Pane, sonst nichts. Eine Zeile, die keine Nachricht ist, steht als `hook_invalid`, abgelehnt mit `protocol`.
+2. **Variablen eines äußeren Mimir fallen weg.** Läuft Mimir in einem Pane eines anderen Mimir, entfernt es `MIMIR_PANE_MARK` und `MIMIR_HOOK_SOCKET` aus Panes ohne Hooks, damit ein Hook nicht beim falschen Mimir ankommt.
+3. **Übernommene Marken.** Eine Marke, die der Kern nicht kennt (Sitzung aus einem früheren Lauf), gilt nach einem Beweis über den Prozessbaum für dieses Pane; der Kern merkt sie sich für den Rest des Laufs.
+4. **Kein Socket, kein Hinweis.** Lässt sich der Socket nicht binden, läuft Mimir ohne Hooks weiter (Sitzungsdateien wie bisher); die Einstellungsseite nennt den Socket nur, wenn er gebunden ist.
+5. **Offen:** `Capabilities.hooks` sagt für diesen Rechner weiter "nein"; die Fähigkeit meint das Eintragen von Hooks auf einem Host (Einmal-Freigabe) und wird mit ihr gesetzt.

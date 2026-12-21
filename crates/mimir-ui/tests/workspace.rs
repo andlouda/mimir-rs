@@ -9316,6 +9316,7 @@ fn pane_agent(pane: u64, kind: AgentKind, state: AgentState) -> PaneAgent {
         directory: Some("/home/u/proj".to_owned()),
         state,
         running: None,
+        from_hooks: false,
     }
 }
 
@@ -10701,6 +10702,7 @@ fn waiting_in(pane: u64, directory: Option<&str>) -> PaneAgent {
         directory: directory.map(str::to_owned),
         state: AgentState::Waiting,
         running: None,
+        from_hooks: false,
     }
 }
 

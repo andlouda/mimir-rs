@@ -1,0 +1,474 @@
+//! The socket the hooks of agents send to: where `mimir-hook` tells the
+//! core what Claude Code in a pane does.
+//!
+//! The program binds `$XDG_RUNTIME_DIR/mimir-rs/hook.sock` ([`socket_path`]),
+//! in the same private directory as the control socket, and hands the bound
+//! socket to the core ([`crate::CoreOptions::hooks`]). The core serves it
+//! for as long as it runs and puts its path into the environment of every
+//! pane on this machine; SSH hosts never get it.
+//!
+//! # A connection
+//!
+//! - Only the user who runs Mimir: the directory of the socket is this
+//!   user's and closed to everyone else, the socket is, and every process
+//!   that connects is asked who it is by its peer credentials. Another
+//!   user, or a process whose number the system does not tell, is closed
+//!   without a word.
+//! - At most [`MAX_CONNECTIONS`] at once; a further one is closed at once.
+//! - One line of at most [`hooks::MAX_LINE`] bytes, within [`READ_PATIENCE`].
+//!   Nothing else is read.
+//! - The line is read by [`hooks::parse_line`]: the core takes nothing of
+//!   the hook program at its word. The pane is the core's to find, by the
+//!   processes ([`hooks::ancestry`], [`hooks::proven_among`]); the ancestry
+//!   of the sender is read first, while it still waits for its answer.
+//! - Every line gets one entry in the audit log, with the role `hook`: the
+//!   event and the pane it was taken for, or `unknown_pane` if no pane was
+//!   proven, or `hook_invalid` with `protocol` for a line that is no
+//!   message. No session, no tool of the agent, nothing it said. If the
+//!   entry cannot be written, the event is dropped: nothing happens that the
+//!   log does not know of.
+//! - Then the sender gets one byte, whatever became of its line, and the
+//!   connection is closed.
+//!
+//! Nothing here writes to standard output or standard error. Nothing of a
+//! hook goes to AI clients: what the core keeps of it shows in the window.
+
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use mimir_proto::control::RefusalCode;
+use mimir_proto::PaneId;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use crate::access_server::remove_socket;
+use crate::agent::Root;
+use crate::audit::{
+    AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, HOOK, HOOK_CLIENT,
+};
+use crate::core::CoreLink;
+use crate::hooks;
+use crate::pane_mark::PaneMark;
+
+/// Hooks served at once. A further one is closed at once: its agent goes
+/// on, and its line is lost.
+pub const MAX_CONNECTIONS: usize = 8;
+/// How long a hook may take for its line.
+pub const READ_PATIENCE: Duration = Duration::from_secs(1);
+/// How long the host may take to say what runs in the sessions of the
+/// panes a line may be for.
+const FIRST_PATIENCE: Duration = Duration::from_secs(1);
+/// How long a hook may take to take its answer.
+const WRITE_PATIENCE: Duration = Duration::from_millis(500);
+/// How long accepting rests after it failed.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// What a hook is answered: one byte.
+const ACK: &[u8] = b"\n";
+
+/// Where the socket of the hooks of the running Mimir is:
+/// `$XDG_RUNTIME_DIR/mimir-rs/hook.sock`, beside the control socket.
+/// `None` without an absolute `XDG_RUNTIME_DIR`. `variable` looks up an
+/// environment variable.
+pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let runtime = variable("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())?;
+    Some(runtime.join("mimir-rs").join("hook.sock"))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HookError {
+    #[error("the path of the socket is not absolute: {0}")]
+    PathNotAbsolute(PathBuf),
+    #[error("the directory of the socket is open to other users: {0}")]
+    DirectoryNotPrivate(PathBuf),
+    #[error("there is something at the path of the socket already: {0}")]
+    PathExists(PathBuf),
+    #[error("cannot listen on {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Audit(#[from] AuditOpenError),
+}
+
+/// The socket of the hooks, bound and not yet served, with the audit log
+/// its lines are written into. Dropping it removes the socket.
+pub struct HookListener {
+    path: PathBuf,
+    /// Device and inode of the socket made here. Only that one is removed.
+    socket: (u64, u64),
+    listener: Option<std::os::unix::net::UnixListener>,
+    log: Arc<AuditLog>,
+}
+
+impl std::fmt::Debug for HookListener {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HookListener")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The directory below the audit directory that holds the log of the
+/// events of hooks, with the same form, rotation and limits as the log of
+/// the control interface.
+pub const LOG_DIRECTORY: &str = "hooks";
+
+impl HookListener {
+    /// Binds `path` and opens the audit log of hook events in
+    /// [`LOG_DIRECTORY`] below `audit_directory` (the directory of the log
+    /// of the control interface). Needs no runtime: the core serves it on its own.
+    ///
+    /// Only the user who runs the program can connect: the directory of
+    /// the socket must be this user's and closed to everyone else, and the
+    /// socket is made for its owner alone. What is at `path` already is
+    /// never removed or replaced; a socket an earlier run left behind is
+    /// the caller's to clear first.
+    pub fn bind(path: &Path, audit_directory: &Path) -> Result<Self, HookError> {
+        if !path.is_absolute() {
+            return Err(HookError::PathNotAbsolute(path.to_owned()));
+        }
+        let io = |source| HookError::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let me = rustix::process::getuid().as_raw();
+        let directory = path
+            .parent()
+            .ok_or_else(|| HookError::PathNotAbsolute(path.to_owned()))?;
+        let around = std::fs::metadata(directory).map_err(io)?;
+        if !around.is_dir() || around.uid() != me || around.mode() & 0o077 != 0 {
+            return Err(HookError::DirectoryNotPrivate(directory.to_owned()));
+        }
+        if path.symlink_metadata().is_ok() {
+            return Err(HookError::PathExists(path.to_owned()));
+        }
+        // The log first: without it no line would be taken. The events of
+        // hooks have a log of their own beside the one of the control
+        // interface: an agent at work sends one or two for every tool call,
+        // and they must not push the calls of AI clients out of theirs.
+        let log = Arc::new(AuditLog::open(&audit_directory.join(LOG_DIRECTORY))?);
+        let listener = std::os::unix::net::UnixListener::bind(path).map_err(io)?;
+        let made = match std::fs::symlink_metadata(path) {
+            Ok(made) if made.file_type().is_socket() && made.uid() == me => made,
+            Ok(_) => return Err(HookError::PathExists(path.to_owned())),
+            Err(source) => return Err(io(source)),
+        };
+        let socket = (made.dev(), made.ino());
+        let closed = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .and_then(|()| listener.set_nonblocking(true));
+        if let Err(source) = closed {
+            remove_socket(path, socket);
+            return Err(io(source));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            socket,
+            listener: Some(listener),
+            log,
+        })
+    }
+
+    /// Where the socket is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for HookListener {
+    fn drop(&mut self) {
+        remove_socket(&self.path, self.socket);
+    }
+}
+
+/// What the connections share.
+struct Shared {
+    link: CoreLink,
+    log: Arc<AuditLog>,
+}
+
+/// Serves the socket until the core stops (and drops this). The socket is
+/// removed when this ends.
+pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink) {
+    let Some(listener) = hooks
+        .listener
+        .take()
+        .and_then(|listener| UnixListener::from_std(listener).ok())
+    else {
+        return;
+    };
+    let me = rustix::process::getuid().as_raw();
+    let shared = Arc::new(Shared {
+        link,
+        log: Arc::clone(&hooks.log),
+    });
+    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else {
+                    // Out of file descriptors, for example; do not spin.
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
+                // Who cannot be told is not this user, and a process
+                // without a number cannot be found among the panes.
+                let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
+                let Some(sender) = peer
+                    .and_then(|peer| peer.pid())
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0)
+                else {
+                    continue;
+                };
+                // Beyond the limit the connection is closed by dropping it.
+                if let Ok(slot) = Arc::clone(&free).try_acquire_owned() {
+                    connections.spawn(connection(stream, sender, Arc::clone(&shared), slot));
+                }
+            }
+        }
+    }
+}
+
+/// How reading the line of a hook ended.
+enum Line {
+    /// The line, without its line break.
+    Complete(Vec<u8>),
+    /// More than a line may have, or no line break before the end: no
+    /// message.
+    Invalid,
+    /// Nothing came, or nothing in time.
+    Nothing,
+}
+
+/// One hook, from its line to its answer. `_slot` is its place among the
+/// connections and becomes free with it.
+async fn connection(
+    mut stream: UnixStream,
+    sender: u32,
+    shared: Arc<Shared>,
+    _slot: OwnedSemaphorePermit,
+) {
+    let line = timeout(READ_PATIENCE, read_line(&mut stream))
+        .await
+        .unwrap_or(Line::Nothing);
+    match line {
+        Line::Nothing => return,
+        Line::Invalid => {
+            record(
+                &shared.log,
+                hooks::INVALID_WORD,
+                None,
+                Some(RefusalCode::Protocol),
+            )
+            .await;
+        }
+        Line::Complete(line) => take(&line, sender, &shared).await,
+    }
+    let _ = timeout(WRITE_PATIENCE, stream.write_all(ACK)).await;
+}
+
+/// Reads up to the first line break, and never more than a line may have.
+async fn read_line(stream: &mut UnixStream) -> Line {
+    let mut line = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    loop {
+        let read = match stream.read(&mut buffer).await {
+            Ok(0) if line.is_empty() => return Line::Nothing,
+            Ok(0) => return Line::Invalid,
+            Ok(read) => read,
+            Err(_) => return Line::Nothing,
+        };
+        let part = &buffer[..read];
+        let end = part.iter().position(|byte| *byte == b'\n');
+        let part = &part[..end.unwrap_or(part.len())];
+        // The line break is one of the bytes a line may have.
+        if line.len() + part.len() >= hooks::MAX_LINE {
+            return Line::Invalid;
+        }
+        line.extend_from_slice(part);
+        if end.is_some() {
+            return Line::Complete(line);
+        }
+    }
+}
+
+/// What the core makes of a line: the pane it is for, the entry in the log,
+/// and the event for the core.
+async fn take(line: &[u8], sender: u32, shared: &Shared) {
+    let Some((mark, event)) = hooks::parse_line(line) else {
+        record(
+            &shared.log,
+            hooks::INVALID_WORD,
+            None,
+            Some(RefusalCode::Protocol),
+        )
+        .await;
+        return;
+    };
+    let at_ms = now_ms();
+    // The sender waits for its answer, so it is still there: its ancestry
+    // is read now, before anything else is asked.
+    let chain = tokio::task::spawn_blocking(move || hooks::ancestry(sender, hooks::parent_in_proc))
+        .await
+        .ok()
+        .flatten();
+    let pane = match chain {
+        Some(chain) => pane_of(&chain, mark.clone(), &shared.link).await,
+        None => None,
+    };
+    let word = event.name.audit_word();
+    let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
+    if !record(&shared.log, word, pane, refusal).await {
+        return;
+    }
+    if let Some(pane) = pane {
+        shared.link.deliver(pane, mark, event, at_ms).await;
+    }
+}
+
+/// The pane a line with this mark from a process with this ancestry is
+/// for, if the core has one that is proven.
+async fn pane_of(chain: &[u32], mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+    let candidates = link.candidates(mark).await?;
+    let mut roots = Vec::with_capacity(candidates.panes.len());
+    for (pane, root) in candidates.panes {
+        let first = match root {
+            Root::Process(process) => Some(process),
+            Root::Session(session) => {
+                timeout(FIRST_PATIENCE, candidates.host.first_process(&session))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            }
+            // Only panes on a host have marked shells, and they are no
+            // candidates.
+            Root::Marked { .. } => None,
+        };
+        if let Some(first) = first {
+            roots.push((pane, first));
+        }
+    }
+    hooks::proven_among(chain, candidates.claimed, &roots)
+}
+
+/// Writes the entry of a line into the log, away from the runtime. False if
+/// it could not be written.
+async fn record(
+    log: &Arc<AuditLog>,
+    word: &'static str,
+    pane: Option<PaneId>,
+    refusal: Option<RefusalCode>,
+) -> bool {
+    let entry = AuditEntry {
+        time: now_ms(),
+        role: HOOK,
+        client: HOOK_CLIENT.to_owned(),
+        tool: word,
+        level: None,
+        pane: pane.map(|pane| pane.0),
+        profile: None,
+        key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        outcome: match refusal {
+            Some(code) => AuditOutcome::Refused(code),
+            None => AuditOutcome::Done,
+        },
+    };
+    let log = Arc::clone(log);
+    matches!(
+        tokio::task::spawn_blocking(move || log.record(&entry)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_socket_is_beside_the_control_socket() {
+        let variable = |value: &'static str| {
+            move |name: &str| (name == "XDG_RUNTIME_DIR").then(|| value.to_owned())
+        };
+        assert_eq!(
+            socket_path(variable("/run/user/1000")),
+            Some(PathBuf::from("/run/user/1000/mimir-rs/hook.sock"))
+        );
+        assert_eq!(
+            socket_path(variable("/run/user/1000"))
+                .and_then(|path| path.parent().map(Path::to_owned)),
+            crate::mcp::socket_path(variable("/run/user/1000"))
+                .and_then(|path| path.parent().map(Path::to_owned))
+        );
+        assert_eq!(socket_path(variable("relative")), None);
+        assert_eq!(socket_path(|_| None), None);
+    }
+
+    #[test]
+    fn a_socket_is_bound_only_in_a_private_directory_and_never_over_something() {
+        let place = tempfile::tempdir().unwrap();
+        let audit = place.path().join("audit");
+        let open = place.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            HookListener::bind(&open.join("hook.sock"), &audit),
+            Err(HookError::DirectoryNotPrivate(_))
+        ));
+        assert!(matches!(
+            HookListener::bind(Path::new("hook.sock"), &audit),
+            Err(HookError::PathNotAbsolute(_))
+        ));
+
+        let private = place.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let taken = private.join("taken");
+        std::fs::write(&taken, b"mine").unwrap();
+        assert!(matches!(
+            HookListener::bind(&taken, &audit),
+            Err(HookError::PathExists(_))
+        ));
+        assert_eq!(std::fs::read(&taken).unwrap(), b"mine");
+
+        let path = private.join("hook.sock");
+        let bound = HookListener::bind(&path, &audit).expect("the socket is bound");
+        assert_eq!(bound.path(), path);
+        let made = std::fs::symlink_metadata(&path).unwrap();
+        assert!(made.file_type().is_socket());
+        assert_eq!(made.mode() & 0o777, 0o600);
+        // A second one at the same place is refused, and the first stays.
+        assert!(matches!(
+            HookListener::bind(&path, &audit),
+            Err(HookError::PathExists(_))
+        ));
+        assert!(path.exists());
+        // Dropped, it takes its socket with it.
+        drop(bound);
+        assert!(std::fs::symlink_metadata(&path).is_err());
+    }
+}

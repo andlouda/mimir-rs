@@ -51,7 +51,7 @@ const SESSION_STEP_BYTES: u64 = 1 << 20;
 /// agent again and again, and over SSH every byte of it travels.
 const STATE_END_BYTES: u64 = 256 << 10;
 /// The directory of Claude Code below the home of the user.
-const CLAUDE_DIRECTORY: &str = ".claude";
+pub(crate) const CLAUDE_DIRECTORY: &str = ".claude";
 
 /// Where the first process of a pane is found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,18 @@ pub(crate) struct Asked {
     pub(crate) root: Root,
     /// What the round before read of the session of this pane's agent.
     pub(crate) known: Option<Remembered>,
+    /// What the hooks of Claude Code in this pane said it does
+    /// ([`crate::hooks`]). If the round finds Claude Code in the pane, this
+    /// is what it does, and its session file is not read.
+    pub(crate) hooked: Option<Hooked>,
+}
+
+/// What the hooks of the agent of a pane said it does: the state, and the
+/// tool that runs while it works. Nothing that was said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hooked {
+    pub(crate) state: mimir_proto::AgentState,
+    pub(crate) running: Option<RunningTool>,
 }
 
 /// What is kept of a session from one round to the next: which state of
@@ -104,9 +116,16 @@ pub(crate) struct InPane {
 }
 
 /// Answers [`mimir_proto::Request::Agent`] for a pane whose first process
-/// is `root`.
-pub(crate) async fn report(host: &dyn Host, root: Root, known: Option<AgentStamp>) -> Response {
-    match find(host, root, known).await {
+/// is `root`. `hooked` is the session file a hook of Claude Code in the
+/// pane named ([`crate::hooks`]): if Claude Code runs there, that file is
+/// read and not the newest of its directory, as long as it is there.
+pub(crate) async fn report(
+    host: &dyn Host,
+    root: Root,
+    known: Option<AgentStamp>,
+    hooked: Option<HomePath>,
+) -> Response {
+    match find(host, root, known, hooked).await {
         Ok(Found::Unchanged) => Response::AgentUnchanged,
         Ok(Found::Agent(agent)) => Response::Agent { agent },
         Err(refusal) => Response::Error {
@@ -352,9 +371,15 @@ pub(crate) async fn round(hosts: Vec<OnHost>, patience: Duration) -> Vec<InPane>
 /// where it works and what its session says.
 async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, HostError> {
     let mut firsts = Vec::with_capacity(panes.len());
-    for Asked { pane, root, known } in panes {
+    for Asked {
+        pane,
+        root,
+        known,
+        hooked,
+    } in panes
+    {
         if let Some(first) = first_of(host, root).await? {
-            firsts.push((pane, first, known));
+            firsts.push((pane, first, known, hooked));
         }
     }
     // No pane has a process to look below: there is nothing to list for.
@@ -363,9 +388,9 @@ async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, Host
     }
     let processes = parse_ps(&host.processes().await?);
     let mut found = Vec::new();
-    for (pane, first, known) in firsts {
+    for (pane, first, known, hooked) in firsts {
         if let Some(agent) = find_agent(&processes, first) {
-            found.push(in_pane(host, pane, agent, known).await);
+            found.push(in_pane(host, pane, agent, known, hooked).await);
         }
     }
     Ok(found)
@@ -375,13 +400,32 @@ async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, Host
 /// is in the answer whatever the host says from here on or fails to say:
 /// without a directory if the host does not tell it, and with a state that
 /// is not known if the session is not found or cannot be read.
+///
+/// What the hooks of Claude Code said comes first: for Claude Code with
+/// hook state the session file is not read.
 async fn in_pane(
     host: &dyn Host,
     pane: PaneId,
     agent: FoundAgent,
     known: Option<Remembered>,
+    hooked: Option<Hooked>,
 ) -> InPane {
     let directory = host.working_directory(agent.pid).await.ok().flatten();
+    if let (AgentKind::ClaudeCode, Some(Hooked { state, running })) = (agent.kind, hooked) {
+        // Only while it works does a tool run, as for the session file.
+        let running = running.filter(|_| state == mimir_proto::AgentState::Working);
+        return InPane {
+            agent: PaneAgent {
+                pane,
+                kind: kind_of(agent.kind),
+                directory,
+                state,
+                running,
+                from_hooks: true,
+            },
+            remembered: None,
+        };
+    }
     let remembered = session_state(host, agent.kind, directory.as_deref(), known)
         .await
         .ok()
@@ -399,6 +443,7 @@ async fn in_pane(
             directory,
             state: doing,
             running,
+            from_hooks: false,
         },
         remembered,
     }
@@ -465,7 +510,12 @@ enum Found {
     Unchanged,
 }
 
-async fn find(host: &dyn Host, root: Root, known: Option<AgentStamp>) -> Result<Found, HostError> {
+async fn find(
+    host: &dyn Host,
+    root: Root,
+    known: Option<AgentStamp>,
+    hooked: Option<HomePath>,
+) -> Result<Found, HostError> {
     let Some(first) = first_of(host, root).await? else {
         return Ok(Found::Agent(None));
     };
@@ -484,7 +534,17 @@ async fn find(host: &dyn Host, root: Root, known: Option<AgentStamp>) -> Result<
             session: None,
         }))
     };
-    let Some(current) = current_of(host, agent.kind, directory.as_deref()).await? else {
+    // The file a hook of Claude Code named, while it is there; else the
+    // newest of the directory.
+    let named = match (hooked, agent.kind) {
+        (Some(file), AgentKind::ClaudeCode) => current_at(host, file).await?,
+        _ => None,
+    };
+    let current = match named {
+        Some(current) => Some(current),
+        None => current_of(host, agent.kind, directory.as_deref()).await?,
+    };
+    let Some(current) = current else {
         return Ok(without_session(directory));
     };
     if known.as_ref() == Some(&current.stamp) {
@@ -577,6 +637,30 @@ async fn current_of(
             size: current.size,
             modified_ms: current.modified_ms,
         },
+    }))
+}
+
+/// A session file named by its place, with its state as the listing of its
+/// directory shows it. `None` if it is not there.
+async fn current_at(host: &dyn Host, file: HomePath) -> Result<Option<Current>, HostError> {
+    let Some((name, place)) = file.names().split_last() else {
+        return Ok(None);
+    };
+    let Some(place) = HomePath::new(place.iter().cloned()) else {
+        return Ok(None);
+    };
+    let found = host
+        .list_files(&place)
+        .await?
+        .into_iter()
+        .find(|listed| listed.name == *name);
+    Ok(found.map(|listed| Current {
+        stamp: AgentStamp {
+            file: listed.name,
+            size: listed.size,
+            modified_ms: listed.modified_ms,
+        },
+        file,
     }))
 }
 
@@ -937,6 +1021,7 @@ mod tests {
             pane: PaneId(pane),
             root: Root::Process(40),
             known: None,
+            hooked: None,
         }
     }
 
@@ -1050,6 +1135,7 @@ mod tests {
             pane: PaneId(pane),
             root: Root::Process(first),
             known: None,
+            hooked: None,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1083,6 +1169,7 @@ mod tests {
             pane: PaneId(pane),
             root: Root::Process(first),
             known: None,
+            hooked: None,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1227,5 +1314,96 @@ mod tests {
         let found = round(hosts, Duration::from_secs(60)).await;
         assert_eq!(found[0].agent.state, mimir_proto::AgentState::Waiting);
         assert_eq!(found[0].agent.running, None);
+    }
+    #[tokio::test]
+    async fn what_the_hooks_said_comes_before_the_session_file_in_a_round() {
+        // The file says the agent works; its hooks say it waits.
+        let host = Told::with(prompt(10));
+        let waits = Hooked {
+            state: mimir_proto::AgentState::Waiting,
+            running: Some(RunningTool {
+                name: "Bash".to_owned(),
+                since_ms: Some(7),
+            }),
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(waits),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Waiting);
+        assert!(found[0].agent.from_hooks);
+        // A tool runs only while the agent works.
+        assert_eq!(found[0].agent.running, None);
+        assert_eq!(found[0].agent.directory.as_deref(), Some("/srv/work"));
+        // The file was not read, and nothing of it is kept.
+        assert!(host.asked_for.lock().unwrap().is_empty());
+        assert_eq!(found[0].remembered, None);
+
+        // While it works, the tool the hooks named runs.
+        let works = Hooked {
+            state: mimir_proto::AgentState::Working,
+            running: Some(RunningTool {
+                name: "Edit".to_owned(),
+                since_ms: Some(9),
+            }),
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                hooked: Some(works),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(
+            found[0]
+                .agent
+                .running
+                .as_ref()
+                .map(|tool| tool.name.as_str()),
+            Some("Edit")
+        );
+
+        // Without hook state the file is read, as before.
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![asked(1)],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert!(!found[0].agent.from_hooks);
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_panel_reads_the_session_file_the_hooks_named() {
+        let host = Told::with(prompt(10));
+        let place = [".claude", "projects", "-srv-work"];
+        let named = HomePath::new(place.iter().copied().chain([SESSION])).unwrap();
+        let answer = report(host.as_ref(), Root::Process(40), None, Some(named)).await;
+        let Response::Agent { agent: Some(agent) } = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(
+            agent.session.map(|session| session.stamp.file),
+            Some(SESSION.to_owned())
+        );
+
+        // A file the directory does not have: the newest of it, as before.
+        let gone = HomePath::new(place.iter().copied().chain(["gone.jsonl"])).unwrap();
+        let answer = report(host.as_ref(), Root::Process(40), None, Some(gone)).await;
+        let Response::Agent { agent: Some(agent) } = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(
+            agent.session.map(|session| session.stamp.file),
+            Some(SESSION.to_owned())
+        );
     }
 }

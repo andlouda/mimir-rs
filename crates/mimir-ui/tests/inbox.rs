@@ -324,6 +324,7 @@ fn pane_agent(pane: u64, state: AgentState) -> PaneAgent {
         directory: Some(DIRECTORY.to_owned()),
         state,
         running: None,
+        from_hooks: false,
     }
 }
 

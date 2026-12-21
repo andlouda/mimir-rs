@@ -85,6 +85,16 @@ pub struct SessionSpec {
     pub scrollback: usize,
 }
 
+/// What a pane on this machine carries in the environment of its program
+/// for the hooks of the agents in it ([`crate::hooks`]): the mark of the
+/// pane, and the socket of Mimir that the hooks reach, if there is one.
+/// Neither is ever shown, logged or put into a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneHooks {
+    pub mark: PaneMark,
+    pub socket: Option<PathBuf>,
+}
+
 /// A file in a directory of a host, as a listing shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileInfo {
@@ -220,6 +230,16 @@ pub trait Host: Send + Sync + 'static {
 
     /// Starts a program, or takes up the session of that name if it exists.
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError>;
+
+    /// Starts a program as [`Host::open`] does, with the mark of its pane
+    /// and the socket for hooks in its environment (`MIMIR_PANE_MARK`,
+    /// `MIMIR_HOOK_SOCKET`). A session that is taken up keeps the
+    /// environment it has. A host whose programs cannot reach the socket
+    /// of this Mimir (any host but this machine) opens as `open` does and
+    /// puts neither there.
+    fn open_with_hooks(&self, spec: SessionSpec, _hooks: &PaneHooks) -> Result<Session, HostError> {
+        self.open(spec)
+    }
 
     /// The names of the sessions on the host, sorted; none where sessions
     /// cannot be kept.
@@ -385,7 +405,11 @@ impl LocalHost {
 
     /// The variables every program of a pane gets, apart from the name of
     /// the terminal.
-    fn pane_environment(&self) -> Vec<(String, Option<String>)> {
+    ///
+    /// The mark of the pane and the socket for hooks are those of this
+    /// pane or none: what a Mimir around this one put there (Mimir in a
+    /// pane of Mimir) is taken away, so that no hook reaches the other.
+    fn pane_environment(&self, hooks: Option<&PaneHooks>) -> Vec<(String, Option<String>)> {
         let mut environment = self.environment.clone();
         for (name, value) in [
             ("COLORTERM", "truecolor"),
@@ -394,6 +418,14 @@ impl LocalHost {
         ] {
             environment.push((name.to_owned(), Some(value.to_owned())));
         }
+        let mark = hooks.map(|hooks| hooks.mark.as_str().to_owned());
+        // A path that is no text cannot be handed on: no hooks then.
+        let socket = hooks
+            .and_then(|hooks| hooks.socket.as_deref())
+            .and_then(Path::to_str)
+            .map(str::to_owned);
+        environment.push((crate::pane_mark::VARIABLE.to_owned(), mark));
+        environment.push((crate::hooks::SOCKET_VARIABLE.to_owned(), socket));
         environment
     }
 
@@ -415,7 +447,34 @@ impl LocalHost {
         tmux
     }
 
-    fn open_plain(&self, spec: SessionSpec) -> Result<Session, HostError> {
+    /// Opens a program of a pane, with the variables for hooks if there
+    /// are any.
+    fn open_here(
+        &self,
+        spec: SessionSpec,
+        hooks: Option<&PaneHooks>,
+    ) -> Result<Session, HostError> {
+        if spec.command.as_ref().is_some_and(Vec::is_empty) {
+            return Err(HostError::Invalid("the command is empty".to_owned()));
+        }
+        let mut spec = spec;
+        // Without a directory a program starts at home.
+        spec.directory = spec.directory.or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_dir())
+        });
+        match spec.session.clone() {
+            Some(session) => self.open_in_tmux(&session, spec, hooks),
+            None => self.open_plain(spec, hooks),
+        }
+    }
+
+    fn open_plain(
+        &self,
+        spec: SessionSpec,
+        hooks: Option<&PaneHooks>,
+    ) -> Result<Session, HostError> {
         let mut process = match spec.command.as_deref() {
             Some([program, arguments @ ..]) => arguments
                 .iter()
@@ -424,7 +483,7 @@ impl LocalHost {
                 }),
             _ => PtyCommand::new(&self.shell),
         };
-        for (name, value) in self.pane_environment() {
+        for (name, value) in self.pane_environment(hooks) {
             process = match value {
                 Some(value) => process.env(name, value),
                 None => process.env_remove(name),
@@ -439,7 +498,12 @@ impl LocalHost {
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
-    fn open_in_tmux(&self, session: &str, spec: SessionSpec) -> Result<Session, HostError> {
+    fn open_in_tmux(
+        &self,
+        session: &str,
+        spec: SessionSpec,
+        hooks: Option<&PaneHooks>,
+    ) -> Result<Session, HostError> {
         let shell = self.shell.to_string_lossy().into_owned();
         let mut tmux = TmuxCommand::new(session)
             .tmux_program(&self.tmux.program)
@@ -450,7 +514,7 @@ impl LocalHost {
             TmuxSocket::Path(path) => tmux.socket_path(path),
         };
         // The name of the terminal is tmux's to set inside its sessions.
-        for (name, value) in self.pane_environment() {
+        for (name, value) in self.pane_environment(hooks) {
             tmux = match value {
                 Some(value) => tmux.env(name, value),
                 None => tmux.env_remove(name),
@@ -506,20 +570,11 @@ impl Host for LocalHost {
     }
 
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
-        if spec.command.as_ref().is_some_and(Vec::is_empty) {
-            return Err(HostError::Invalid("the command is empty".to_owned()));
-        }
-        let mut spec = spec;
-        // Without a directory a program starts at home.
-        spec.directory = spec.directory.or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_dir())
-        });
-        match spec.session.clone() {
-            Some(session) => self.open_in_tmux(&session, spec),
-            None => self.open_plain(spec),
-        }
+        self.open_here(spec, None)
+    }
+
+    fn open_with_hooks(&self, spec: SessionSpec, hooks: &PaneHooks) -> Result<Session, HostError> {
+        self.open_here(spec, Some(hooks))
     }
 
     fn sessions(&self) -> Answer<'_, Vec<String>> {

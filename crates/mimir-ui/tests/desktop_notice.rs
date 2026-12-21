@@ -19,6 +19,7 @@ fn agents(states: &[(u64, AgentState)]) -> HashMap<PaneId, PaneAgent> {
                     directory: Some("/home/u/proj".to_owned()),
                     state,
                     running: None,
+                    from_hooks: false,
                 },
             )
         })

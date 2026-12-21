@@ -844,6 +844,7 @@ fn the_question_about_the_agents_of_all_panes_and_its_answer() {
                 directory: Some("/home/u/proj".to_owned()),
                 state: AgentState::Waiting,
                 running: None,
+                from_hooks: false,
             },
             // The host did not tell where it works, and no session was read.
             PaneAgent {
@@ -852,6 +853,7 @@ fn the_question_about_the_agents_of_all_panes_and_its_answer() {
                 directory: None,
                 state: AgentState::Unknown,
                 running: None,
+                from_hooks: false,
             },
         ],
     };
@@ -889,6 +891,7 @@ fn the_agent_of_a_pane_has_no_place_for_what_its_session_says() {
         directory: Some("/srv/work".to_owned()),
         state: AgentState::Working,
         running: None,
+        from_hooks: false,
     };
     // The pane, the kind, where it works, what it does: that is all of it.
     let sent = as_json(&agent);
@@ -930,6 +933,7 @@ fn the_tool_an_agent_runs_comes_by_its_name_and_start_and_nothing_else() {
             name: "Bash".to_owned(),
             since_ms: Some(1_791_367_205_000),
         }),
+        from_hooks: false,
     };
     let sent = json!({
         "pane": 1,
@@ -1549,4 +1553,42 @@ fn the_question_whether_the_shell_of_a_pane_waits_and_its_answer() {
             json!({"type": "shell_waits", "waits": written})
         );
     }
+}
+
+#[test]
+fn an_agent_whose_state_its_hooks_told_says_so_and_only_then() {
+    use mimir_proto::{AgentKind, AgentState, PaneAgent};
+
+    let hooked = PaneAgent {
+        pane: PaneId(2),
+        kind: AgentKind::ClaudeCode,
+        directory: None,
+        state: AgentState::Waiting,
+        running: None,
+        from_hooks: true,
+    };
+    let sent = json!({
+        "pane": 2,
+        "kind": "claude_code",
+        "state": "waiting",
+        "from_hooks": true,
+    });
+    assert_eq!(as_json(&hooked), sent);
+    assert_eq!(serde_json::from_value::<PaneAgent>(sent).unwrap(), hooked);
+
+    // From the session file: the field is left out, and a message without
+    // it reads as one from the file.
+    let from_file = PaneAgent {
+        from_hooks: false,
+        ..hooked.clone()
+    };
+    let sent = json!({"pane": 2, "kind": "claude_code", "state": "waiting"});
+    assert_eq!(as_json(&from_file), sent);
+    assert_eq!(
+        serde_json::from_value::<PaneAgent>(sent).unwrap(),
+        from_file
+    );
+    // It is a yes or a no, nothing else.
+    let odd = json!({"pane": 2, "kind": "claude_code", "state": "waiting", "from_hooks": "yes"});
+    assert!(serde_json::from_value::<PaneAgent>(odd).is_err());
 }

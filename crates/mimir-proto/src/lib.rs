@@ -480,6 +480,11 @@ pub struct PaneAgent {
     /// without it reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<RunningTool>,
+    /// The state and the tool come from what the hooks of the agent told
+    /// Mimir, not from its session file. Left out of the message when it is
+    /// false, so that a message without it reads as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_hooks: bool,
 }
 
 /// A tool call of an agent that runs: the name of the tool and when it was

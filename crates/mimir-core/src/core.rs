@@ -17,7 +17,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
-use crate::host::{Host, HostError, LocalHost, Session, SessionSpec};
+use crate::hook_server::HookListener;
+use crate::hooks::{self, HookEvent, HookState};
+use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
@@ -91,6 +93,12 @@ pub struct CoreOptions {
     /// (`hardware_key::Guard`) and asks it nothing around that. Without
     /// one, whatever needs a hardware key is refused and says so.
     pub hardware_key: Option<Box<dyn Authenticator>>,
+    /// The socket the hooks of agents in the panes on this machine send to
+    /// ([`crate::hook_server`]), bound already. The core serves it for as
+    /// long as it runs and puts its path into the environment of every
+    /// pane on this machine. Without it no hook reaches the core, and what
+    /// agents do is read from their session files alone.
+    pub hooks: Option<HookListener>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -112,6 +120,7 @@ impl fmt::Debug for CoreOptions {
             .field("ssh", &self.ssh)
             .field("agent_patience", &self.agent_patience)
             .field("hardware_key", &self.hardware_key.is_some())
+            .field("hooks", &self.hooks.as_ref().map(HookListener::path))
             .finish()
     }
 }
@@ -157,6 +166,7 @@ impl Default for CoreOptions {
             ssh: None,
             agent_patience: AGENT_PATIENCE,
             hardware_key: None,
+            hooks: None,
         }
     }
 }
@@ -198,7 +208,55 @@ enum Envelope {
     /// found; `None` if it did not come to an end. The core answers who
     /// waits for it and keeps what is to be remembered.
     AgentsFound(Option<Vec<agent::InPane>>),
+    /// The hook server asks which panes a line with this mark may be for.
+    HookCandidates {
+        mark: PaneMark,
+        reply: oneshot::Sender<hooks::Candidates>,
+    },
+    /// A line of a hook was proven to come from this pane and is in the
+    /// audit log: the core takes what it says.
+    HookEvent {
+        pane: PaneId,
+        mark: PaneMark,
+        event: HookEvent,
+        at_ms: u64,
+    },
     Stop(oneshot::Sender<()>),
+}
+
+/// The way of the hook server into the core. It does not keep the core
+/// alive: a core that has stopped answers nothing.
+#[derive(Clone)]
+pub(crate) struct CoreLink(mpsc::WeakSender<Envelope>);
+
+impl CoreLink {
+    /// The panes a line with this mark may be for, as the core sees them
+    /// now. `None` if the core has stopped.
+    pub(crate) async fn candidates(&self, mark: PaneMark) -> Option<hooks::Candidates> {
+        let (reply, answer) = oneshot::channel();
+        {
+            let core = self.0.upgrade()?;
+            core.send(Envelope::HookCandidates { mark, reply })
+                .await
+                .ok()?;
+        }
+        answer.await.ok()
+    }
+
+    /// Hands the core an event that was proven for a pane. It is in the
+    /// core's queue when this returns, before anything that is asked later.
+    pub(crate) async fn deliver(&self, pane: PaneId, mark: PaneMark, event: HookEvent, at_ms: u64) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core
+                .send(Envelope::HookEvent {
+                    pane,
+                    mark,
+                    event,
+                    at_ms,
+                })
+                .await;
+        }
+    }
 }
 
 /// A handle to the running core. The core runs until `stop` is called or
@@ -234,6 +292,15 @@ impl Core {
     ) -> (Self, mpsc::Receiver<Event>) {
         let (envelopes, receiver) = mpsc::channel(REQUEST_QUEUE);
         let (events, events_receiver) = mpsc::channel(EVENT_QUEUE);
+        // The hooks of the agents in the panes reach the core from here on.
+        let hook_listener = options.hooks.take();
+        let hook_socket = hook_listener
+            .as_ref()
+            .map(|listener| listener.path().to_owned());
+        let hook_task = hook_listener.map(|listener| {
+            let link = CoreLink(envelopes.downgrade());
+            tokio::spawn(crate::hook_server::serve(listener, link))
+        });
         // One guard for the whole run, made here and nowhere else: it
         // counts the wrong PINs of the run, and a second guard for the
         // same key would start that count anew.
@@ -273,6 +340,11 @@ impl Core {
             panes: HashMap::new(),
             remote_sessions: HashMap::new(),
             pane_marks: HashMap::new(),
+            local_marks: HashMap::new(),
+            adopted_marks: HashMap::new(),
+            hook_states: HashMap::new(),
+            hook_socket,
+            hook_task,
             processes: HashMap::new(),
             sessions: HashMap::new(),
             agent_states: HashMap::new(),
@@ -377,6 +449,22 @@ struct State {
     /// by pane: by it the host finds that shell if it runs without a
     /// session. Never shown, logged or put into a message.
     pane_marks: HashMap<PaneId, PaneMark>,
+    /// The mark in the environment of the program of every pane on this
+    /// machine, by pane. A hook names it; never shown, logged or put into
+    /// a message.
+    local_marks: HashMap<PaneId, PaneMark>,
+    /// Another mark a hook in a pane on this machine named, by pane, once
+    /// that pane was proven for it by its processes: the mark of a session
+    /// that an earlier run of Mimir opened. From then on the mark claims
+    /// the pane like its own.
+    adopted_marks: HashMap<PaneId, PaneMark>,
+    /// What the hooks of the agent in each pane on this machine said.
+    /// Nothing that was said; it goes with the pane and with the agent.
+    hook_states: HashMap<PaneId, HookState>,
+    /// The socket of the hooks, if the core serves one.
+    hook_socket: Option<PathBuf>,
+    /// The server of the hooks, until the core stops.
+    hook_task: Option<tokio::task::JoinHandle<()>>,
     /// The program of every pane that the core started itself in a
     /// terminal of its own, by pane.
     processes: HashMap<PaneId, ProcessNumber>,
@@ -410,11 +498,25 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
                 let _ = reply.send(state.open_on_host(*profile, session, size));
             }
             Some(Envelope::AgentsFound(found)) => state.agents_found(found),
+            Some(Envelope::HookCandidates { mark, reply }) => {
+                let _ = reply.send(state.hook_candidates(&mark));
+            }
+            Some(Envelope::HookEvent {
+                pane,
+                mark,
+                event,
+                at_ms,
+            }) => state.hook_event(pane, mark, &event, at_ms),
             Some(Envelope::Stop(done)) => break Some(done),
             // The last handle is gone.
             None => break None,
         }
     };
+    // No hook is taken any more, and the socket goes.
+    if let Some(task) = state.hook_task.take() {
+        task.abort();
+        let _ = task.await;
+    }
     let closing: Vec<_> = state
         .panes
         .into_values()
@@ -947,9 +1049,14 @@ impl State {
                     Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
                     None => (Arc::clone(&self.host), self.root_here(pane)),
                 };
+                // The session file a hook of the agent named, if one did.
+                let hooked = self
+                    .hook_states
+                    .get(&pane)
+                    .and_then(|kept| kept.transcript.clone());
                 tokio::spawn(async move {
                     let response = match root {
-                        Some(root) => agent::report(host.as_ref(), root, known).await,
+                        Some(root) => agent::report(host.as_ref(), root, known, hooked).await,
                         // A pane on a host without a session, or one whose
                         // program has ended: Mimir cannot say what runs
                         // below it.
@@ -1061,6 +1168,9 @@ impl State {
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
         self.pane_marks.remove(&pane);
+        self.local_marks.remove(&pane);
+        self.adopted_marks.remove(&pane);
+        self.hook_states.remove(&pane);
         self.processes.remove(&pane);
         self.pane_hosts.remove(&pane);
         // Nothing of the agent of a pane outlives the pane.
@@ -1153,6 +1263,8 @@ impl State {
         let mut there: HashMap<&str, Vec<agent::Asked>> = HashMap::new();
         for pane in panes {
             let known = self.agent_states.get(&pane).cloned();
+            // Only panes on this machine have hooks that reach the core.
+            let hooked = self.hook_states.get(&pane).and_then(HookState::seen);
             let (asked, root) = match self.pane_hosts.get(&pane) {
                 Some(host) => (
                     there.entry(host.profile_id()).or_default(),
@@ -1161,7 +1273,12 @@ impl State {
                 None => (&mut here, self.root_here(pane)),
             };
             if let Some(root) = root {
-                asked.push(agent::Asked { pane, root, known });
+                asked.push(agent::Asked {
+                    pane,
+                    root,
+                    known,
+                    hooked,
+                });
             }
         }
         let mut hosts = Vec::new();
@@ -1223,6 +1340,8 @@ impl State {
             .filter_map(|one| Some((one.agent.pane, one.remembered.clone()?)))
             .collect();
         let agents: Vec<PaneAgent> = found.into_iter().map(|one| one.agent).collect();
+        // What hooks said of an agent that is gone goes with it.
+        hooks::keep_where_claude_runs(&mut self.hook_states, &agents);
         for reply in askers {
             let _ = reply.send(Response::Agents {
                 agents: agents.clone(),
@@ -1260,7 +1379,22 @@ impl State {
             size: PtySize { columns, rows },
             scrollback: self.options.scrollback,
         };
-        let pane = match self.host.open(spec) {
+        // The mark of the pane, new for every pane, and the socket of the
+        // hooks: by them a hook of an agent in the pane reaches the core.
+        // Without the random source of the system the pane opens without
+        // either, and hooks in it are taken only by its processes.
+        let mark = PaneMark::new();
+        let opened = match &mark {
+            Some(mark) => {
+                let hooks = PaneHooks {
+                    mark: mark.clone(),
+                    socket: self.hook_socket.clone(),
+                };
+                self.host.open_with_hooks(spec, &hooks)
+            }
+            None => self.host.open(spec),
+        };
+        let pane = match opened {
             // A pane on this machine never lets its program write to the
             // clipboard.
             Ok(opened) => self.adopt(opened, columns, rows, false),
@@ -1270,7 +1404,58 @@ impl State {
         if let Some(session) = session {
             self.sessions.insert(pane, session);
         }
+        if let Some(mark) = mark {
+            self.local_marks.insert(pane, mark);
+        }
         Response::PaneOpened { pane }
+    }
+
+    /// The panes a line of a hook with this mark may be for: if the mark is
+    /// one of a pane of this run, that pane alone (and none if it is on an
+    /// SSH host); else every pane on this machine. Each with where its
+    /// first process is found, while it has one.
+    fn hook_candidates(&self, mark: &PaneMark) -> hooks::Candidates {
+        let claimed = self
+            .local_marks
+            .iter()
+            .chain(&self.adopted_marks)
+            .chain(&self.pane_marks)
+            .find(|(_, known)| *known == mark)
+            .map(|(pane, _)| *pane);
+        let mut here: Vec<PaneId> = self
+            .panes
+            .keys()
+            .copied()
+            .filter(|pane| !self.pane_hosts.contains_key(pane))
+            .filter(|pane| claimed.is_none_or(|claimed| claimed == *pane))
+            .collect();
+        here.sort_unstable();
+        let panes = here
+            .into_iter()
+            .filter_map(|pane| Some((pane, self.root_here(pane)?)))
+            .collect();
+        hooks::Candidates {
+            host: Arc::clone(&self.host),
+            claimed,
+            panes,
+        }
+    }
+
+    /// Takes an event of a hook that was proven for a pane on this machine.
+    /// A pane that was closed meanwhile, or that is not on this machine,
+    /// takes nothing.
+    fn hook_event(&mut self, pane: PaneId, mark: PaneMark, event: &HookEvent, at_ms: u64) {
+        if !self.panes.contains_key(&pane) || self.pane_hosts.contains_key(&pane) {
+            return;
+        }
+        if self.local_marks.get(&pane) != Some(&mark) {
+            self.adopted_marks.insert(pane, mark);
+        }
+        let before = self.hook_states.remove(&pane);
+        let home = self.options.home.as_deref();
+        if let Some(kept) = hooks::apply(before, event, at_ms, home) {
+            self.hook_states.insert(pane, kept);
+        }
     }
 
     /// Gives a program that a host started a pane of its own.

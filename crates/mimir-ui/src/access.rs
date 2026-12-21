@@ -383,7 +383,32 @@ pub fn mcp_command(program: &Path) -> String {
 /// at all is said as one line that could not be read: a page shows no
 /// entries it does not have.
 fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
-    match access.log.recent(count) {
+    let (mut rows, mut damaged) = rows_of(access.log.recent(count));
+    // The events of hooks stand in a log of their own beside it
+    // (`mimir_core::hook_server::LOG_DIRECTORY`). It is there once a run
+    // took hooks; a log that was never made is no damage.
+    let hooks = access
+        .log
+        .directory()
+        .join(mimir_core::hook_server::LOG_DIRECTORY);
+    if hooks.is_dir() {
+        let (more, broken) =
+            rows_of(mimir_core::audit::AuditLog::open(&hooks).and_then(|log| log.recent(count)));
+        rows.extend(more);
+        damaged += broken;
+        // The newest last, and no more than one log would give.
+        rows.sort_by_key(|row| row.time);
+        let over = rows.len().saturating_sub(count);
+        rows.drain(..over);
+    }
+    (rows, damaged)
+}
+
+/// The entries of one log as rows, and how many lines could not be read.
+fn rows_of(
+    recent: Result<mimir_core::audit::Recent, mimir_core::audit::AuditOpenError>,
+) -> (Vec<LogRow>, usize) {
+    match recent {
         Ok(recent) => {
             let rows = recent
                 .entries

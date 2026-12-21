@@ -21,7 +21,7 @@ use mimir_proto::control::Levels;
 use mimir_proto::{
     ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest,
 };
-use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
+use mimir_ui::access::{ai_state, audit_state, claim_socket, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
@@ -143,6 +143,24 @@ fn main() -> ExitCode {
         .ssh
         .as_ref()
         .map(|ssh| ssh.control_directory.clone());
+    // The audit log, for the AI clients and the hooks alike.
+    let audit_directory =
+        layout_path(variable).and_then(|layout| layout.parent().map(|state| state.join("audit")));
+    // The socket the hooks of agents in the panes on this machine send to.
+    // A run that cannot offer it goes on without it: what agents do is
+    // then read from their session files alone.
+    let hook_socket = match (
+        mimir_core::hook_server::socket_path(variable),
+        &audit_directory,
+    ) {
+        (Some(socket), Some(audit)) => listen_for_hooks(&socket, audit),
+        _ => None,
+    };
+    core_options.hooks = hook_socket;
+    let hook_place = core_options
+        .hooks
+        .as_ref()
+        .map(|listener| listener.path().to_owned());
     let mut software = false;
     match choose_render_path(rendering, &Graphics::detect(Path::new("/"))) {
         Ok(RenderPath::Gpu) => {}
@@ -207,8 +225,6 @@ fn main() -> ExitCode {
     // off until the user switches it on; a run that cannot offer it says
     // why and goes on without it.
     let (asks, asks_receiver) = mpsc::channel(ASK_QUEUE);
-    let audit_directory =
-        layout_path(variable).and_then(|layout| layout.parent().map(|state| state.join("audit")));
     let access = match (mimir_core::mcp::socket_path(variable), audit_directory) {
         (Some(socket), Some(log)) => {
             let _inside = runtime.enter();
@@ -293,6 +309,7 @@ fn main() -> ExitCode {
         place(PlaceKind::ControlSocket, Some(access.socket.clone()));
         place(PlaceKind::AuditLog, Some(access.log.directory().to_owned()));
     }
+    place(PlaceKind::HookSocket, hook_place);
     // What is wrong in the part about the window is dropped without a
     // word and never keeps the window from opening. An arrangement that
     // cannot be read is said, and the window opens where it was all the
@@ -1079,4 +1096,20 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             break;
         }
     }
+}
+
+/// Binds the socket of the hooks in a directory of the user's alone, after
+/// a socket an earlier run left behind is cleared away. `None` if that
+/// cannot be done: the run goes on without hooks.
+fn listen_for_hooks(socket: &Path, audit: &Path) -> Option<mimir_core::hook_server::HookListener> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let directory = socket.parent()?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .ok()?;
+    claim_socket(socket).ok()?;
+    mimir_core::hook_server::HookListener::bind(socket, audit).ok()
 }
