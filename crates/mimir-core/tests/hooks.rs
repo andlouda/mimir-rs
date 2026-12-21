@@ -439,3 +439,29 @@ async fn a_pane_without_hook_socket_gets_only_its_mark_and_no_socket_of_another_
     assert_eq!(socket, "none");
     core.stop().await;
 }
+
+/// That the hooks of the panes on this machine reach Mimir is asked of
+/// the core, not assumed by the window: true with the socket for hooks,
+/// false without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn this_machine_says_it_has_hooks_only_while_the_core_serves_their_socket() {
+    for served in [true, false] {
+        let places = places();
+        let hooks = served.then(|| {
+            HookListener::bind(&places.socket, &places.audit).expect("the socket is bound")
+        });
+        let options = CoreOptions {
+            shell: "/bin/sh".into(),
+            home: Some(places.home.clone()),
+            hooks,
+            ..CoreOptions::default()
+        };
+        let (core, mut events) = Core::start(options);
+        tokio::spawn(async move { while events.recv().await.is_some() {} });
+        match core.request(Request::Host {}).await {
+            Response::Host { capabilities, .. } => assert_eq!(capabilities.hooks, served),
+            other => panic!("{other:?}"),
+        }
+        core.stop().await;
+    }
+}

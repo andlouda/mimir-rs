@@ -1015,14 +1015,17 @@ async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() 
     if !is_socket(&socket) {
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
     }
-    let stale = std::fs::symlink_metadata(&socket).unwrap().ino();
+    // Nobody listens on the old socket.
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
 
     // The next pane connects anew, and the hooks are forwarded again.
     let pane = setup.open(&profile).await;
     let (mark, said) = setup.environment_of(pane).await;
     assert_eq!(said, socket.display().to_string());
     assert!(is_socket(&socket));
-    assert_ne!(std::fs::symlink_metadata(&socket).unwrap().ino(), stale);
+    // The socket there now is a new one that is listened on. (Its inode
+    // number tells nothing: the system may give the freed one again.)
+    assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
     let hooks = setup.hooks_of(&profile).await;
     assert_eq!(hooks.forward, HostHooksForward::Up);
     assert!(hooks.active);

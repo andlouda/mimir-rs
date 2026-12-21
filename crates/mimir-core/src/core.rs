@@ -808,13 +808,15 @@ impl State {
             }
             Request::Host {} => {
                 let host = Arc::clone(&self.host);
+                // Hooks reach the core only while it serves their socket.
+                let served = self.hook_socket.is_some();
                 tokio::spawn(async move {
                     let can = host.capabilities().await;
                     let _ = reply.send(Response::Host {
                         name: host.name(),
                         capabilities: HostCapabilities {
                             resume: can.resume,
-                            hooks: can.hooks,
+                            hooks: can.hooks && served,
                             read_files: can.read_files,
                             upload: can.upload,
                             run: can.run,

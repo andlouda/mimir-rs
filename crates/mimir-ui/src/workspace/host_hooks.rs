@@ -67,6 +67,10 @@ pub(super) struct HostHooksState {
     offered: HashSet<String>,
     /// The profile whose offer stands in a pane now.
     offer: Option<String>,
+    /// Whether the hooks of the panes on this machine reach Mimir, as the
+    /// core says of this machine (`HostCapabilities::hooks`); `None` while
+    /// it has not said.
+    local: Option<bool>,
 }
 
 impl Workspace {
@@ -75,9 +79,17 @@ impl Workspace {
     /// leaves nothing standing that may be untrue.
     pub(super) fn ask_host_hooks(&mut self, cx: &mut Context<Self>) {
         let response = self.client.send(Request::ListHostHooks {});
+        // This machine is asked as well: whether its hooks reach Mimir is
+        // what the core says it can do, never assumed.
+        let local = self.client.send(Request::Host {});
         cx.spawn(async move |this, cx| {
             let response = response.await;
+            let local = match local.await {
+                Response::Host { capabilities, .. } => Some(capabilities.hooks),
+                _ => None,
+            };
             let _ = this.update(cx, |this, cx| {
+                this.host_hooks.local = local;
                 this.host_hooks.listed = match response {
                     Response::HostHooksList { hosts } => hosts,
                     _ => Vec::new(),
@@ -459,12 +471,19 @@ impl Workspace {
             .unwrap_or_else(|| profile.to_owned())
     }
 
-    /// Whether the hooks of each SSH host of the panes reach Mimir, by the
-    /// name of the host in the sidebar, in its order. A host the core did
-    /// not list says nothing.
+    /// Whether the hooks of this machine and of each SSH host of the panes
+    /// reach Mimir, by the name of the host in the sidebar, in its order. A
+    /// host the core said nothing about says nothing.
     fn hooks_by_host(&self) -> Vec<(String, bool)> {
         let mut hosts: Vec<(String, bool)> = Vec::new();
-        for (host, panes) in self.panes_by_host().into_iter().skip(1) {
+        let by_host = self.panes_by_host();
+        // This machine first, where it has panes and the core has said.
+        if let (Some((host, panes)), Some(local)) = (by_host.first(), self.host_hooks.local) {
+            if !panes.is_empty() {
+                hosts.push((host.clone(), local));
+            }
+        }
+        for (host, panes) in by_host.into_iter().skip(1) {
             let active = panes.iter().find_map(|pane| {
                 let profile = self.pane_profiles.get(pane)?;
                 self.host_hooks

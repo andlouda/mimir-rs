@@ -662,6 +662,11 @@ impl Host for LocalHost {
                 // Only below the home directory of the user, and only if
                 // the host was told where that is.
                 read_files: self.home.is_some(),
+                // A program on this machine gets the mark of its pane and
+                // the socket of the hooks in its environment
+                // (`open_with_hooks`); whether the core serves that socket
+                // is the core's to add.
+                hooks: true,
                 // The rest is not built for this machine.
                 ..Capabilities::default()
             }

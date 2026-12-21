@@ -141,6 +141,9 @@ struct FakeCore {
     foregrounds: RefCell<Vec<PaneForeground>>,
     /// What the core says about the hooks of the SSH hosts.
     host_hooks: RefCell<Vec<HostHooks>>,
+    /// Whether the core says the hooks of this machine reach it; without
+    /// a value it gives no answer about this machine.
+    local_hooks: Cell<Option<bool>>,
     /// The settings file the core reads on a host; without one the core
     /// cannot read it.
     host_file: RefCell<Option<HostSettingsFile>>,
@@ -218,6 +221,8 @@ impl FakeCore {
                         // host (counted in `host_files_asked`).
                         | Request::ListHostHooks {}
                         | Request::HostHooksFile { .. }
+                        // Nor what this machine can do, asked with them.
+                        | Request::Host {}
                 )
             })
             .collect()
@@ -511,6 +516,16 @@ impl CoreClient for FakeCore {
                 Some(message) => Response::Error {
                     code: ErrorCode::Invalid,
                     message,
+                },
+                None => Response::Done,
+            },
+            Request::Host {} => match self.local_hooks.get() {
+                Some(hooks) => Response::Host {
+                    name: "pi5".to_owned(),
+                    capabilities: mimir_proto::HostCapabilities {
+                        hooks,
+                        ..Default::default()
+                    },
                 },
                 None => Response::Done,
             },
@@ -12940,4 +12955,26 @@ fn the_sidebar_and_the_overview_say_at_each_host_whether_its_hooks_are_on(cx: &m
     a_round(&mut setup);
     assert_eq!(sidebar_host_hooks(&mut setup, &host), None);
     assert_eq!(overview_host_hooks(&mut setup), Some(Vec::new()));
+}
+
+/// The hooks of this machine are what the core says this machine can do:
+/// asked, not assumed (`Capabilities.hooks`).
+#[gpui::test]
+fn this_machine_says_whether_its_hooks_reach_mimir_as_the_core_tells(cx: &mut TestAppContext) {
+    for told in [true, false] {
+        let mut setup = open_two(cx);
+        setup
+            .workspace
+            .update(setup.cx, |workspace, cx| workspace.set_host("pi5", cx));
+        setup.core.local_hooks.set(Some(told));
+        *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(true, true)];
+        connect_to(
+            &mut setup,
+            SshProfile {
+                hooks: true,
+                ..build_box()
+            },
+        );
+        assert_eq!(sidebar_host_hooks(&mut setup, "pi5"), Some(told));
+    }
 }

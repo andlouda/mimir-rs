@@ -215,9 +215,12 @@ async fn this_machine_has_a_name_and_says_what_it_can_do() {
     assert!(!name.trim().is_empty());
     assert!(!name.contains('\n'));
     // Without tmux nothing can be taken up again. What is not built yet is
-    // not claimed either.
+    // not claimed either. Hooks are: a pane on this machine gets its mark
+    // and the socket for hooks (whether the core serves one is the core's
+    // to say, `Request::Host`).
     assert!(!without.resume);
-    assert!(!without.hooks && !without.read_files && !without.upload && !without.run);
+    assert!(without.hooks);
+    assert!(!without.read_files && !without.upload && !without.run);
     // What runs on this machine can always be asked. Files are read below
     // the home directory of the user and nowhere else: a host that was
     // not told where that is reads none.
