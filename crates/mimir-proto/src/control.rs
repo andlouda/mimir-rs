@@ -127,13 +127,112 @@ impl Default for Levels {
     }
 }
 
-/// Where a new pane goes, seen from the pane it is opened beside.
+/// Where a new pane goes, seen from the pane it is opened beside. For
+/// `Tool::ResizeSplit`: the border of the pane that moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Right,
     Below,
 }
+
+/// Where `Tool::MovePane` puts a pane, seen from the pane it goes beside:
+/// the four sides a dragged pane can be dropped on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneSide {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+impl PaneSide {
+    /// Every side, in the order of the variants.
+    pub const ALL: [PaneSide; 4] = [
+        PaneSide::Left,
+        PaneSide::Right,
+        PaneSide::Above,
+        PaneSide::Below,
+    ];
+
+    /// The side as it stands on the wire.
+    pub fn word(self) -> &'static str {
+        match self {
+            PaneSide::Left => "left",
+            PaneSide::Right => "right",
+            PaneSide::Above => "above",
+            PaneSide::Below => "below",
+        }
+    }
+}
+
+/// A page of the window that `Tool::ShowPage` brings out. Only pages that
+/// show nothing a client may not cause the user to look at: the vault, the
+/// hooks, the rights of the clients and the record of a host have no place
+/// here (`docs/SPEC.md`, "Ausnahmen von der Werkzeugregel").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    /// The settings.
+    Settings,
+    /// The SSH profiles.
+    Ssh,
+    /// The audit log. It is shown to the user; nothing of it goes to the
+    /// client.
+    Log,
+}
+
+impl Page {
+    /// Every page, in the order of the variants.
+    pub const ALL: [Page; 3] = [Page::Settings, Page::Ssh, Page::Log];
+
+    /// The page as it stands on the wire.
+    pub fn word(self) -> &'static str {
+        match self {
+            Page::Settings => "settings",
+            Page::Ssh => "ssh",
+            Page::Log => "log",
+        }
+    }
+}
+
+/// A part of the window whose width `Tool::SetWidth` sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowPart {
+    /// The sidebar at the left.
+    Sidebar,
+    /// The agent panel at the right, and the inbox in its place.
+    AgentPanel,
+}
+
+impl WindowPart {
+    /// Every part, in the order of the variants.
+    pub const ALL: [WindowPart; 2] = [WindowPart::Sidebar, WindowPart::AgentPanel];
+
+    /// The part as it stands on the wire.
+    pub fn word(self) -> &'static str {
+        match self {
+            WindowPart::Sidebar => "sidebar",
+            WindowPart::AgentPanel => "agent_panel",
+        }
+    }
+}
+
+/// What `Tool::ListHostSessions`, `Tool::OpenHostSession` and
+/// `Tool::EndHostSession` take in the place of the id of a profile for the
+/// sessions on Mimir's own tmux server of this machine. An id of a profile
+/// is 32 characters of 0-9 and a-f, so the two are never the same.
+pub const THIS_MACHINE: &str = "local";
+
+/// The most a border moves in one call of `Tool::ResizeSplit`, in percent
+/// of the room of its split, either way.
+pub const MAX_RESIZE_PERCENT: i32 = 90;
+
+/// The widest a part of the window may be asked to get with
+/// `Tool::SetWidth`, in pixels. The window holds it to its own limits.
+pub const MAX_PART_WIDTH: u32 = 4000;
 
 /// Which part of a pane `Tool::ReadPane` returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,19 +480,22 @@ pub enum Tool {
         name: Option<String>,
     },
     /// Returns the sessions on the host of a profile that run without a
-    /// pane, if the host can be asked.
+    /// pane, if the host can be asked. With [`THIS_MACHINE`] in the place
+    /// of the profile: those on Mimir's own tmux server of this machine.
     ListHostSessions { profile: String },
     /// Opens a pane for a session on the host of a profile that has
-    /// none. That reaches the host: the user confirms it every time. With
-    /// `name` the new pane gets that name, as with `ConnectProfile`.
+    /// none, or on this machine ([`THIS_MACHINE`]). The user confirms it
+    /// every time. With `name` the new pane gets that name, as with
+    /// `ConnectProfile`.
     OpenHostSession {
         profile: String,
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    /// Ends a session on the host of a profile, and the program in it.
-    /// The user confirms it every time.
+    /// Ends a session on the host of a profile, or on this machine
+    /// ([`THIS_MACHINE`]), and the program in it. The user confirms it
+    /// every time.
     EndHostSession { profile: String, session: String },
     /// Returns whether a coding agent runs in a pane, which one and in
     /// which directory. What the agent said or does is not returned.
@@ -534,6 +636,46 @@ pub enum Tool {
     },
     /// Ends the forward of the profile that listens on this port here.
     RemoveForward { profile: String, local_port: u16 },
+    /// Shows the sidebar, as Ctrl+Shift+B does where it is hidden.
+    ShowSidebar {},
+    /// Hides the sidebar. If it had the keyboard, the active pane gets it
+    /// back.
+    HideSidebar {},
+    /// Brings out a page in the place of the panes, as its shortcut does,
+    /// but without the keyboard: a page that is open stays, and this one
+    /// comes when the user leaves it. Nothing of the page goes to the
+    /// client.
+    ShowPage { page: Page },
+    /// Folds a group of the sidebar away, or unfolds it (`folded` false):
+    /// a folder by its id, a host by the name `ListPanes` gives it, or the
+    /// Git directory a pane stands in by that pane. Exactly one of the
+    /// three. It only arranges the sidebar.
+    FoldGroup {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<u64>,
+        folded: bool,
+    },
+    /// Moves the border on the `side` of a pane by `percent` of the room
+    /// of its split, as dragging it does: positive is right or down. Each
+    /// pane keeps a least share.
+    ResizeSplit {
+        pane: u64,
+        side: Side,
+        percent: i32,
+    },
+    /// Makes the sidebar or the agent panel this wide, in pixels, as
+    /// dragging its edge does; the window holds it to its limits.
+    SetWidth { part: WindowPart, width: u32 },
+    /// Moves a pane to a side of another one, as dragging its header does.
+    MovePane {
+        pane: u64,
+        beside: u64,
+        side: PaneSide,
+    },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -543,7 +685,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 41] = [
+    pub const NAMES: [&'static str; 48] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -585,6 +727,13 @@ impl Tool {
         "list_forwards",
         "add_forward",
         "remove_forward",
+        "show_sidebar",
+        "hide_sidebar",
+        "show_page",
+        "fold_group",
+        "resize_split",
+        "set_width",
+        "move_pane",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -631,6 +780,13 @@ impl Tool {
             Tool::ListForwards {} => "list_forwards",
             Tool::AddForward { .. } => "add_forward",
             Tool::RemoveForward { .. } => "remove_forward",
+            Tool::ShowSidebar {} => "show_sidebar",
+            Tool::HideSidebar {} => "hide_sidebar",
+            Tool::ShowPage { .. } => "show_page",
+            Tool::FoldGroup { .. } => "fold_group",
+            Tool::ResizeSplit { .. } => "resize_split",
+            Tool::SetWidth { .. } => "set_width",
+            Tool::MovePane { .. } => "move_pane",
         }
     }
 
@@ -677,6 +833,12 @@ impl Tool {
     /// forward listens on this machine for a path to another one:
     /// `Level::Run`, asked every time. Ending one only closes a port here:
     /// `Level::Navigate`.
+    ///
+    /// Showing and hiding the sidebar, bringing out a page without the
+    /// keyboard, folding a group of the sidebar, moving a border, setting
+    /// the width of the sidebar or the agent panel and moving a pane only
+    /// arrange the window, as the pointer and the keys do: `Level::Navigate`.
+    /// Nothing of a page goes to the client, and no pane ends.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -708,7 +870,14 @@ impl Tool {
             | Tool::MoveFolder { .. }
             | Tool::ShowTerminalOverview {}
             | Tool::ShowAgentOverview {}
-            | Tool::RemoveForward { .. } => Level::Navigate,
+            | Tool::RemoveForward { .. }
+            | Tool::ShowSidebar {}
+            | Tool::HideSidebar {}
+            | Tool::ShowPage { .. }
+            | Tool::FoldGroup { .. }
+            | Tool::ResizeSplit { .. }
+            | Tool::SetWidth { .. }
+            | Tool::MovePane { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -726,8 +895,9 @@ impl Tool {
 
     /// The pane the call touches: the one it reads or acts on, for
     /// `OpenPane` the one it opens beside, for `MoveToFolder` the one it
-    /// puts into a folder or takes out. The core refuses the call if that
-    /// pane is isolated.
+    /// puts into a folder or takes out, for `FoldGroup` the one whose
+    /// directory it folds, for `MovePane` the one it moves. The core
+    /// refuses the call if that pane is isolated.
     pub fn pane(&self) -> Option<u64> {
         match self {
             Tool::ListPanes {}
@@ -751,8 +921,13 @@ impl Tool {
             | Tool::CurrentAccess {}
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
-            | Tool::RemoveForward { .. } => None,
+            | Tool::RemoveForward { .. }
+            | Tool::ShowSidebar {}
+            | Tool::HideSidebar {}
+            | Tool::ShowPage { .. }
+            | Tool::SetWidth { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
+            Tool::FoldGroup { pane, .. } => *pane,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
             | Tool::MinimizePane { pane }
@@ -770,7 +945,19 @@ impl Tool {
             | Tool::NamePane { pane, .. }
             | Tool::MoveToFolder { pane, .. }
             | Tool::WaitFor { pane, .. }
-            | Tool::ReadRecord { pane, .. } => Some(*pane),
+            | Tool::ReadRecord { pane, .. }
+            | Tool::ResizeSplit { pane, .. }
+            | Tool::MovePane { pane, .. } => Some(*pane),
+        }
+    }
+
+    /// The other pane a call names beside [`Tool::pane`]: for `MovePane`
+    /// the one the pane goes beside. The core refuses the call if it is
+    /// isolated, exactly as for the first one.
+    pub fn second_pane(&self) -> Option<u64> {
+        match self {
+            Tool::MovePane { beside, .. } => Some(*beside),
+            _ => None,
         }
     }
 
@@ -891,6 +1078,31 @@ impl Tool {
             "remove_forward" => Tool::RemoveForward {
                 profile: empty(),
                 local_port: FORWARD_LOWEST_LOCAL_PORT,
+            },
+            "show_sidebar" => Tool::ShowSidebar {},
+            "hide_sidebar" => Tool::HideSidebar {},
+            "show_page" => Tool::ShowPage {
+                page: Page::Settings,
+            },
+            "fold_group" => Tool::FoldGroup {
+                folder: None,
+                host: None,
+                pane: Some(0),
+                folded: true,
+            },
+            "resize_split" => Tool::ResizeSplit {
+                pane: 0,
+                side: Side::Right,
+                percent: 1,
+            },
+            "set_width" => Tool::SetWidth {
+                part: WindowPart::Sidebar,
+                width: 1,
+            },
+            "move_pane" => Tool::MovePane {
+                pane: 0,
+                beside: 0,
+                side: PaneSide::Right,
             },
             _ => return None,
         };
@@ -1263,6 +1475,30 @@ pub enum Change {
     LinkOpened {},
     /// The session on the host has ended.
     SessionEnded {},
+    SidebarShown {},
+    SidebarHidden {},
+    /// The page is shown, or comes when the user leaves the one open.
+    PageShown {
+        page: Page,
+    },
+    /// The group is folded away (`folded`), or no longer.
+    GroupFolded {
+        folded: bool,
+    },
+    /// The border of the pane moved.
+    SplitResized {
+        pane: u64,
+    },
+    /// The part of the window is this wide now, in pixels, as its limits
+    /// held it.
+    WidthSet {
+        part: WindowPart,
+        width: u32,
+    },
+    /// The pane stands beside the other one now.
+    PaneMoved {
+        pane: u64,
+    },
 }
 
 impl Change {
@@ -1286,6 +1522,10 @@ impl Change {
                     | Tool::ShowAgentOverview {}
                     | Tool::NamePane { .. }
                     | Tool::MoveToFolder { .. }
+                    | Tool::ShowSidebar {}
+                    | Tool::HideSidebar {}
+                    | Tool::ShowPage { .. }
+                    | Tool::FoldGroup { .. }
             ),
             (Change::Focused { pane }, Tool::FocusPane { pane: asked })
             | (Change::Minimized { pane }, Tool::MinimizePane { pane: asked })
@@ -1295,9 +1535,14 @@ impl Change {
             | (Change::CommandRun { pane }, Tool::RunCommand { pane: asked, .. })
             | (Change::Closed { pane }, Tool::ClosePane { pane: asked })
             | (Change::Detached { pane }, Tool::DetachPane { pane: asked })
-            | (Change::AgentPanelShown { pane }, Tool::ShowAgentPanel { pane: asked }) => {
-                pane == asked
+            | (Change::AgentPanelShown { pane }, Tool::ShowAgentPanel { pane: asked })
+            | (Change::SplitResized { pane }, Tool::ResizeSplit { pane: asked, .. })
+            | (Change::PaneMoved { pane }, Tool::MovePane { pane: asked, .. }) => pane == asked,
+            (Change::PageShown { page }, Tool::ShowPage { page: asked }) => page == asked,
+            (Change::GroupFolded { folded }, Tool::FoldGroup { folded: asked, .. }) => {
+                folded == asked
             }
+            (Change::WidthSet { part, .. }, Tool::SetWidth { part: asked, .. }) => part == asked,
             (Change::TextWritten { pane, bytes }, Tool::WriteText { pane: asked, text }) => {
                 pane == asked && usize::try_from(*bytes).is_ok_and(|bytes| bytes == text.len())
             }
@@ -1345,7 +1590,9 @@ impl Change {
             | (Change::TerminalOverviewShown {}, Tool::ShowTerminalOverview {})
             | (Change::AgentOverviewShown {}, Tool::ShowAgentOverview {})
             | (Change::LinkOpened {}, Tool::OpenLink { .. })
-            | (Change::SessionEnded {}, Tool::EndHostSession { .. }) => true,
+            | (Change::SessionEnded {}, Tool::EndHostSession { .. })
+            | (Change::SidebarShown {}, Tool::ShowSidebar {})
+            | (Change::SidebarHidden {}, Tool::HideSidebar {}) => true,
             _ => false,
         }
     }
@@ -1404,6 +1651,19 @@ impl Change {
             }
             Change::LinkOpened {} => "The address went to the user's browser.".to_owned(),
             Change::SessionEnded {} => "The session on the host has ended.".to_owned(),
+            Change::SidebarShown {} => "The sidebar is shown.".to_owned(),
+            Change::SidebarHidden {} => "The sidebar is hidden.".to_owned(),
+            Change::PageShown { page } => format!(
+                "The page {} is shown, or comes when the user leaves the page open now.",
+                page.word()
+            ),
+            Change::GroupFolded { folded: true } => "The group is folded away.".to_owned(),
+            Change::GroupFolded { folded: false } => "The group is unfolded.".to_owned(),
+            Change::SplitResized { pane } => format!("The border of pane {pane} moved."),
+            Change::WidthSet { part, width } => {
+                format!("The {} is {width} pixels wide.", part.word())
+            }
+            Change::PaneMoved { pane } => format!("Pane {pane} stands in its new place."),
         }
     }
 }

@@ -885,6 +885,51 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 local_port: 3000,
             },
         ),
+        ("show_sidebar", json!({}), Tool::ShowSidebar {}),
+        ("hide_sidebar", json!({}), Tool::HideSidebar {}),
+        (
+            "show_page",
+            json!({"page": "log"}),
+            Tool::ShowPage {
+                page: mimir_proto::control::Page::Log,
+            },
+        ),
+        (
+            "fold_group",
+            json!({"host": "pi5", "folded": true}),
+            Tool::FoldGroup {
+                folder: None,
+                host: Some("pi5".into()),
+                pane: None,
+                folded: true,
+            },
+        ),
+        (
+            "resize_split",
+            json!({"pane": 3, "side": "right", "percent": -20}),
+            Tool::ResizeSplit {
+                pane: 3,
+                side: Side::Right,
+                percent: -20,
+            },
+        ),
+        (
+            "set_width",
+            json!({"part": "agent_panel", "width": 480}),
+            Tool::SetWidth {
+                part: mimir_proto::control::WindowPart::AgentPanel,
+                width: 480,
+            },
+        ),
+        (
+            "move_pane",
+            json!({"pane": 3, "beside": 1, "side": "below"}),
+            Tool::MovePane {
+                pane: 3,
+                beside: 1,
+                side: mimir_proto::control::PaneSide::Below,
+            },
+        ),
     ]
 }
 
@@ -1790,7 +1835,12 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             | "hide_agent_panel"
             | "set_text_size"
             | "show_terminal_overview"
-            | "show_agent_overview" => {
+            | "show_agent_overview"
+            | "show_sidebar"
+            | "hide_sidebar"
+            | "show_page"
+            | "fold_group"
+            | "set_width" => {
                 // The side or the window as a whole: no pane is named.
                 assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
@@ -4661,6 +4711,18 @@ fn the_schema_of_a_change_holds_every_word_a_change_has() {
         },
         Change::LinkOpened {},
         Change::SessionEnded {},
+        Change::SidebarShown {},
+        Change::SidebarHidden {},
+        Change::PageShown {
+            page: mimir_proto::control::Page::Log,
+        },
+        Change::GroupFolded { folded: true },
+        Change::SplitResized { pane: 1 },
+        Change::WidthSet {
+            part: mimir_proto::control::WindowPart::Sidebar,
+            width: 320,
+        },
+        Change::PaneMoved { pane: 1 },
     ] {
         let value = serde_json::to_value(&change).unwrap();
         fits(changed, &value).unwrap_or_else(|why| panic!("{why}: {value}"));
@@ -4669,7 +4731,8 @@ fn the_schema_of_a_change_holds_every_word_a_change_has() {
         .as_array()
         .expect("the words")
         .len();
-    assert_eq!(words, 26);
+    // Seven more for arranging the window (21 December 2026).
+    assert_eq!(words, 33);
 }
 
 #[test]
@@ -4789,4 +4852,89 @@ fn opening_a_port_is_described_as_reaching_a_host_and_asked_every_time() {
     let list = tools["list_forwards"]["description"].as_str().unwrap();
     assert!(list.contains("level 1"), "{list}");
     assert_eq!(tools["list_forwards"]["annotations"]["readOnlyHint"], true);
+}
+
+// Arranging the window, and the sessions of this machine (21 December
+// 2026).
+
+#[test]
+fn the_tools_that_arrange_the_window_are_on_level_two_and_tell_nothing_of_a_page() {
+    let tools = listed_tools();
+    for name in [
+        "show_sidebar",
+        "hide_sidebar",
+        "show_page",
+        "fold_group",
+        "resize_split",
+        "set_width",
+        "move_pane",
+    ] {
+        let tool = &tools[name];
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("level 2"), "{name}: {description}");
+        assert!(!description.contains("confirms"), "{name}: {description}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
+        assert_eq!(tool["annotations"]["destructiveHint"], false, "{name}");
+        assert_eq!(tool["annotations"]["openWorldHint"], false, "{name}");
+    }
+    // A page comes without the keyboard, and nothing of it comes back.
+    let page = &tools["show_page"];
+    let description = page["description"].as_str().unwrap();
+    for part in ["the keyboard stays where it is", "returns nothing"] {
+        assert!(description.contains(part), "{part}: {description}");
+    }
+    assert_eq!(
+        page["inputSchema"]["properties"]["page"]["enum"],
+        json!(["settings", "ssh", "log"])
+    );
+    assert_eq!(page["outputSchema"]["required"], json!(["done"]));
+    // A group is named by one of three, and the answer names none.
+    let fold = &tools["fold_group"];
+    assert_eq!(fold["inputSchema"]["required"], json!(["folded"]));
+    let mut named: Vec<&str> = fold["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, ["folded", "folder", "host", "pane"]);
+    assert_eq!(fold["outputSchema"]["required"], json!(["done"]));
+    // Two panes for a move, and four sides.
+    let moving = &tools["move_pane"];
+    assert_eq!(
+        moving["inputSchema"]["required"],
+        json!(["pane", "beside", "side"])
+    );
+    assert_eq!(
+        moving["inputSchema"]["properties"]["side"]["enum"],
+        json!(["left", "right", "above", "below"])
+    );
+    let resize = &tools["resize_split"]["inputSchema"]["properties"]["percent"];
+    assert_eq!(resize["minimum"], -90);
+    assert_eq!(resize["maximum"], 90);
+    let width = &tools["set_width"]["inputSchema"]["properties"];
+    assert_eq!(width["part"]["enum"], json!(["sidebar", "agent_panel"]));
+    assert_eq!(width["width"]["maximum"], 4000);
+}
+
+#[test]
+fn the_tools_for_sessions_say_that_local_is_this_machine() {
+    let tools = listed_tools();
+    for name in ["list_host_sessions", "open_host_session", "end_host_session"] {
+        let tool = &tools[name];
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            description.contains("profile local") && description.contains("this machine"),
+            "{name}: {description}"
+        );
+        let profile = tool["inputSchema"]["properties"]["profile"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(profile.contains("local"), "{name}: {profile}");
+    }
+    // A session there is ended as on a host: asked every time, for good.
+    let end = tools["end_host_session"]["description"].as_str().unwrap();
+    assert!(end.contains("cannot be taken back"), "{end}");
+    assert_eq!(tools["end_host_session"]["annotations"]["destructiveHint"], true);
 }

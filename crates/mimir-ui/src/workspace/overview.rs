@@ -138,6 +138,8 @@ impl Workspace {
         }
         if self.page_open() {
             self.overview_pending = Some(view);
+            // The last wish of a client counts.
+            self.page_pending = None;
             return;
         }
         // The page covers the panes. A pane that had the keyboard is not

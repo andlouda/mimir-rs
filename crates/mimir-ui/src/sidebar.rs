@@ -2816,6 +2816,41 @@ impl Sidebar {
         }
     }
 
+    /// Whether a group is folded away: a host, a directory of a host or a
+    /// folder. Anything else is not.
+    pub fn group_folded(&self, group: &Target) -> bool {
+        self.is_folded(group)
+    }
+
+    /// Folds or unfolds a group for an AI client (`fold_group`), as the
+    /// keys do, but the cursor stays where the user left it. What a
+    /// folded group hides can no longer be answered: a question about a
+    /// session that stood goes. Whether anything changed; a target that is
+    /// no group changes nothing.
+    pub fn fold_group(&mut self, group: &Target, folded: bool, cx: &mut Context<Self>) -> bool {
+        if self.is_folded(group) == folded {
+            return false;
+        }
+        match group {
+            Target::Host(host) => self.folded.set_host(host, folded),
+            Target::Directory { host, path } => self.folded.set_directory(host, path, folded),
+            Target::Folder(id) => self.folded.set_folder(id, folded),
+            Target::Lamp
+            | Target::Pane(_)
+            | Target::Session(_)
+            | Target::End(_)
+            | Target::Profile(_)
+            | Target::NewFolder
+            | Target::Choice(..) => return false,
+        }
+        if folded {
+            self.drop_question();
+        }
+        self.settle_choices();
+        cx.notify();
+        true
+    }
+
     /// Folds or unfolds a group. The lamp, the line of an agent, the line
     /// of a session and the line of a profile have nothing to fold.
     fn set_folded(&mut self, target: &Target, folded: bool, cx: &mut Context<Self>) {

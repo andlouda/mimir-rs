@@ -66,6 +66,7 @@ use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, 
 
 mod access;
 mod agent;
+mod arrange;
 mod branch;
 mod host_clipboard;
 mod host_hooks;
@@ -666,6 +667,11 @@ pub struct Workspace {
     /// The view of the overview an AI client asked for while another page
     /// was open: the overview comes when the user leaves that page.
     overview_pending: Option<OverviewView>,
+    /// The page Settings, SSH or Log an AI client asked for while another
+    /// page was open: it comes, without the keyboard, when the user leaves
+    /// that page. Only the last wish of a client counts, the overview's or
+    /// this.
+    page_pending: Option<mimir_proto::control::Page>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -913,6 +919,7 @@ impl Workspace {
             hooks: None,
             overview: None,
             overview_pending: None,
+            page_pending: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_ways: None,
@@ -2719,9 +2726,10 @@ impl Workspace {
             self.hooks = None;
             self.overview = None;
             self.record = None;
-            // The user chose a pane: an overview a client asked for while
-            // a page was open does not come any more.
+            // The user chose a pane: an overview or a page a client asked
+            // for while a page was open does not come any more.
             self.overview_pending = None;
+            self.page_pending = None;
             self.ssh_shown = false;
             self.audit_shown = false;
             // Another pane than the zoomed one is to be seen.
@@ -2832,31 +2840,33 @@ impl Workspace {
         // An overview a client asked for while this page was open comes
         // now; activating the pane below would forget it.
         let pending = self.overview_pending.take();
+        // So does a page a client asked for.
+        let page_pending = self.page_pending.take();
         let ssh = std::mem::take(&mut self.ssh_shown);
         let audit = std::mem::take(&mut self.audit_shown);
         let vault = self.vault.take().is_some();
         let hooks = self.hooks.take().is_some();
         let overview = self.overview.take().is_some();
         let record = self.record.take().is_some();
-        if self.settings.take().is_none()
-            && self.ai.take().is_none()
-            && !ssh
-            && !audit
-            && !vault
-            && !hooks
-            && !overview
-            && !record
-        {
+        let settings = self.settings.take().is_some();
+        let ai = self.ai.take().is_some();
+        if !settings && !ai && !ssh && !audit && !vault && !hooks && !overview && !record {
             return;
         }
-        self.ai = None;
         match self.active {
             Some(active) => self.activate(active, window, cx),
             None => self.focus_handle.focus(window, cx),
         }
-        match pending {
+        // Not the page itself that the user just left.
+        let left = |page: mimir_proto::control::Page| match page {
+            mimir_proto::control::Page::Settings => settings,
+            mimir_proto::control::Page::Ssh => ssh,
+            mimir_proto::control::Page::Log => audit,
+        };
+        match (pending, page_pending) {
             // Not the overview itself: it was what the user just left.
-            Some(view) if !overview => self.show_overview(view, false, window, cx),
+            (Some(view), _) if !overview => self.show_overview(view, false, window, cx),
+            (_, Some(page)) if !left(page) => self.show_page_without_keyboard(page, window, cx),
             _ => self.tell_open_page(cx),
         }
         cx.notify();
@@ -4544,27 +4554,34 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
-                this.local_sessions = match response {
-                    Response::Sessions { sessions } => sessions
-                        .into_iter()
-                        .filter(|name| session_number(name).is_some())
-                        .collect(),
+                let sessions = match response {
+                    Response::Sessions { sessions } => sessions,
                     _ => Vec::new(),
                 };
-                // A new pane never gets the name of a session that runs.
-                let last = this
-                    .local_sessions
-                    .iter()
-                    .filter_map(|name| session_number(name))
-                    .max();
-                if let Some(last) = last {
-                    this.next_session = this.next_session.max(last.saturating_add(1));
-                }
-                this.update_sidebar(cx);
-                cx.notify();
+                this.local_sessions_heard(sessions, cx);
             });
         })
         .detach();
+    }
+
+    /// Takes what the core said of the sessions on this machine that have
+    /// no pane: only names of Mimir's making.
+    fn local_sessions_heard(&mut self, sessions: Vec<String>, cx: &mut Context<Self>) {
+        self.local_sessions = sessions
+            .into_iter()
+            .filter(|name| session_number(name).is_some())
+            .collect();
+        // A new pane never gets the name of a session that runs.
+        let last = self
+            .local_sessions
+            .iter()
+            .filter_map(|name| session_number(name))
+            .max();
+        if let Some(last) = last {
+            self.next_session = self.next_session.max(last.saturating_add(1));
+        }
+        self.update_sidebar(cx);
+        cx.notify();
     }
 
     /// Opens a pane for a session on this machine that has none. Asked for
@@ -4820,6 +4837,136 @@ impl Workspace {
         .detach();
     }
 
+    /// `Tool::ListHostSessions` for this machine (`THIS_MACHINE`): asks
+    /// the core which sessions on Mimir's own tmux server have no pane,
+    /// takes the answer as the sidebar does, and tells the client those it
+    /// may reach: never one whose pane was isolated.
+    pub(crate) fn local_sessions_for_client(
+        &mut self,
+        asked: access::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let response = self.client.send(Request::ListSessionsWithoutPane {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                let answer = match response {
+                    Response::Sessions { sessions } => {
+                        this.local_sessions_heard(sessions, cx);
+                        let sessions = this
+                            .local_sessions
+                            .iter()
+                            .filter(|session| this.client_may_reach(session))
+                            .cloned()
+                            .collect();
+                        Ok(Carried::HostSessions {
+                            connected: true,
+                            sessions,
+                        })
+                    }
+                    Response::Error { message, .. } => Err(Refusal {
+                        code: RefusalCode::Busy,
+                        message,
+                    }),
+                    _ => Err(Refusal {
+                        code: RefusalCode::Busy,
+                        message: "This machine did not say which sessions it has.".to_owned(),
+                    }),
+                };
+                let _ = asked.send(answer);
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a client may open or end this session on this machine: one
+    /// the core listed without a pane, of Mimir's making, and none whose
+    /// pane was isolated.
+    fn local_session_reachable(&self, session: &str) -> bool {
+        session_number(session).is_some()
+            && self.local_sessions.iter().any(|known| known == session)
+            && self.client_may_reach(session)
+    }
+
+    /// `Tool::OpenHostSession` for this machine: a pane for a session that
+    /// has none, as choosing it in the sidebar opens one.
+    pub(crate) fn open_local_session_for_client(
+        &mut self,
+        session: String,
+        asked: access::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.local_session_reachable(&session) {
+            let _ = asked.send(Err(no_such(NO_SESSION_WITHOUT_PANE)));
+            return;
+        }
+        // The user sees that a client did this.
+        self.note = Some(
+            t!(
+                "notice.ai_opened_local_session",
+                session = session.as_str()
+            )
+            .into_owned(),
+        );
+        self.request_pane(None, Some(session), Some(asked), window, cx);
+        self.update_sidebar(cx);
+    }
+
+    /// `Tool::EndHostSession` for this machine: ends a session that has no
+    /// pane, and the program in it.
+    pub(crate) fn end_local_session_for_client(
+        &mut self,
+        session: String,
+        asked: access::Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.local_session_reachable(&session) {
+            let _ = asked.send(Err(no_such(NO_SESSION_WITHOUT_PANE)));
+            return;
+        }
+        let key = SessionKey::local(session.clone());
+        let response = self.client.send(Request::EndSession {
+            session: session.clone(),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let answer = match response {
+                    Response::Error { message, .. } => {
+                        this.notice = Some(
+                            t!("notice.session_not_ended", reason = message.clone()).into_owned(),
+                        );
+                        Err(Refusal {
+                            code: RefusalCode::Busy,
+                            message,
+                        })
+                    }
+                    _ => {
+                        // A session that has ended keeps no name, and the
+                        // user sees that a client ended it.
+                        this.forget_name(&key);
+                        this.note = Some(
+                            t!(
+                                "notice.ai_ended_local_session",
+                                session = session.as_str()
+                            )
+                            .into_owned(),
+                        );
+                        Ok(Carried::Changed(Change::SessionEnded {}))
+                    }
+                };
+                let _ = asked.send(answer);
+                // Whatever came of it, this machine says what is there now.
+                this.look_at_this_machine(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// `Tool::ListForwards`: the forwards the core lists, as they are.
     pub(crate) fn forwards_for_client(
         &mut self,
@@ -5027,7 +5174,13 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_shown = !self.sidebar_shown;
+        self.set_sidebar_shown(!self.sidebar_shown, window, cx);
+    }
+
+    /// Shows or hides the sidebar: the one way for the key and for a client
+    /// (`show_sidebar`, `hide_sidebar`).
+    fn set_sidebar_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_shown = shown;
         // A sidebar that is put away cannot keep the keyboard.
         if !self.sidebar_shown && self.sidebar.focus_handle(cx).contains_focused(window, cx) {
             match self.active {
@@ -5793,6 +5946,13 @@ impl Workspace {
         // An overview a client brought out has not the keyboard, and so
         // not its Escape: the window takes it, and the user is back.
         if event.keystroke.key == "escape" && self.overview_without_keyboard(window, cx) {
+            self.close_settings(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // So has a page Settings, SSH or Log a client brought out, where the
+        // window keeps the keyboard (`show_page`).
+        if event.keystroke.key == "escape" && self.client_page_without_keyboard(window) {
             self.close_settings(window, cx);
             cx.stop_propagation();
             return;

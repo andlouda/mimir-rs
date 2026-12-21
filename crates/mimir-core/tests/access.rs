@@ -14,9 +14,10 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo,
-    ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WaitingInfo,
-    MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page, PaneInfo, PaneSide,
+    ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil,
+    WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL,
+    TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
 use tokio::sync::{mpsc, oneshot};
@@ -592,6 +593,25 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             pane,
             folder: Some(FOLDER.to_owned()),
         },
+        // The directory this pane stands in, folded in the sidebar.
+        Tool::FoldGroup {
+            folder: None,
+            host: None,
+            pane: Some(pane),
+            folded: true,
+        },
+        Tool::ResizeSplit {
+            pane,
+            side: Side::Right,
+            percent: 10,
+        },
+        // Beside another pane that is there and not isolated in these
+        // tests; the rule for the second pane has tests of its own.
+        Tool::MovePane {
+            pane,
+            beside: if pane == 3 { 1 } else { 3 },
+            side: PaneSide::Left,
+        },
     ]
 }
 
@@ -662,6 +682,14 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             profile: PROFILE.to_owned(),
             local_port: 3000,
         },
+        // Arranging the window as a whole: no pane.
+        Tool::ShowSidebar {},
+        Tool::HideSidebar {},
+        Tool::ShowPage { page: Page::Log },
+        Tool::SetWidth {
+            part: WindowPart::Sidebar,
+            width: 300,
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -684,9 +712,10 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // none, nor does `open_link`, nor who waits, the inbox and the side as
     // a whole, nor the text size of the window, nor the tools for folders
     // but the one that puts a pane into one, nor the overview, nor what a
-    // client may do, nor the port forwards. The wait names a pane but
+    // client may do, nor the port forwards, nor the sidebar, a page and a
+    // width (21 December 2026: four more). The wait names a pane but
     // stands with the others: it reaches no window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 23);
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 27);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -2376,8 +2405,10 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // 2026) made it one longer: the names of level 2 no longer fit in
     // four lines. Two more the same day: where a name is given (three
     // tools now, no longer one) and that a pane number is never given
-    // twice, each a line of its own.
-    assert!(Gate::guide().lines().count() <= 63);
+    // twice, each a line of its own. The port forwards one more (64); the
+    // tools for arranging the window two and the sessions of this machine
+    // one (21 December 2026).
+    assert!(Gate::guide().lines().count() <= 67);
     assert!(Gate::guide().is_ascii());
 }
 
@@ -4990,4 +5021,435 @@ fn setup_agent_host() -> (Setup, tempfile::TempDir) {
     let setup = setup(ALL);
     let data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::AgentHost));
     (setup, data)
+}
+
+// Arranging the window, and the sessions of this machine (21 December
+// 2026: the gaps of the parity test).
+
+/// A call of each tool that arranges the window, on pane 1 where it names
+/// one, beside pane 2 where it names two.
+fn arranging() -> Vec<Tool> {
+    vec![
+        Tool::ShowSidebar {},
+        Tool::HideSidebar {},
+        Tool::ShowPage {
+            page: Page::Settings,
+        },
+        Tool::ShowPage { page: Page::Ssh },
+        Tool::ShowPage { page: Page::Log },
+        Tool::FoldGroup {
+            folder: Some(FOLDER.to_owned()),
+            host: None,
+            pane: None,
+            folded: true,
+        },
+        Tool::FoldGroup {
+            folder: None,
+            host: Some("pi5".to_owned()),
+            pane: None,
+            folded: false,
+        },
+        Tool::FoldGroup {
+            folder: None,
+            host: None,
+            pane: Some(1),
+            folded: true,
+        },
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Below,
+            percent: -25,
+        },
+        Tool::SetWidth {
+            part: WindowPart::Sidebar,
+            width: 280,
+        },
+        Tool::SetWidth {
+            part: WindowPart::AgentPanel,
+            width: 500,
+        },
+        Tool::MovePane {
+            pane: 1,
+            beside: 2,
+            side: PaneSide::Above,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn the_tools_that_arrange_the_window_need_level_two_and_ask_nobody() {
+    let navigating = setup(only(Level::Navigate));
+    for tool in arranging() {
+        let answer = call(&navigating, tool.clone()).await;
+        assert!(
+            matches!(answer, ServerMessage::Done { id: ID, .. }),
+            "{tool:?}: {answer:?}"
+        );
+    }
+    // Carried out as asked, and nobody was asked.
+    assert_eq!(navigating.window.carried(), arranging());
+    assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
+    // Each call stands in the log twice, with its tool, level 2 and the
+    // pane it names, and with nothing of a host, a folder or a page.
+    let entries = navigating.log.entries();
+    assert_eq!(entries.len(), 2 * arranging().len());
+    for (pair, tool) in entries.chunks(2).zip(arranging()) {
+        for entry in pair {
+            assert_eq!(entry.tool, tool.name());
+            assert_eq!(entry.level, Some(2));
+            assert_eq!(entry.pane, tool.pane());
+            assert_eq!(entry.profile, None);
+            let printed = format!("{entry:?}");
+            assert!(
+                !printed.contains("pi5") && !printed.contains(FOLDER),
+                "{printed}"
+            );
+        }
+        assert_eq!(
+            [pair[0].outcome, pair[1].outcome],
+            [AuditOutcome::Allowed, AuditOutcome::Done]
+        );
+    }
+
+    // Without level 2 every one is refused for its level, logged, and
+    // nothing reaches the window.
+    let without = setup(all_but(Level::Navigate));
+    for tool in arranging() {
+        let answer = call(&without, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Level, "{tool:?}");
+        assert_eq!(refused_level(&answer), Some(Level::Navigate), "{tool:?}");
+    }
+    assert_eq!(without.window.acted(), Vec::<Asked>::new());
+    assert!(without
+        .log
+        .outcomes()
+        .iter()
+        .all(|outcome| *outcome == AuditOutcome::Refused(RefusalCode::Level)));
+    assert_eq!(without.log.entries().len(), arranging().len());
+}
+
+#[tokio::test]
+async fn a_pane_moved_beside_an_isolated_one_is_refused_as_beside_one_that_is_not_there() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+    let beside = |pane: u64, beside: u64| Tool::MovePane {
+        pane,
+        beside,
+        side: PaneSide::Right,
+    };
+
+    for (on_isolated, on_missing) in [
+        // The isolated pane is the one beside.
+        (beside(1, 2), beside(1, 404)),
+        // The isolated pane is the one moved.
+        (beside(2, 1), beside(404, 1)),
+    ] {
+        let isolated = call(&setup, on_isolated).await;
+        let missing = call(&setup, on_missing).await;
+        assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+        // The same answer, to the byte.
+        assert_eq!(wire(&isolated), wire(&missing));
+    }
+    // Neither was carried out, nobody was asked.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    assert!(setup
+        .log
+        .outcomes()
+        .iter()
+        .all(|outcome| *outcome == AuditOutcome::Refused(RefusalCode::UnknownPane)));
+
+    // Beside a pane that is there and not isolated it goes through.
+    let answer = call(&setup, beside(1, 3)).await;
+    assert!(matches!(answer, ServerMessage::Done { id: ID, .. }), "{answer:?}");
+    assert_eq!(setup.window.carried(), [beside(1, 3)]);
+}
+
+#[tokio::test]
+async fn the_directory_of_an_isolated_pane_is_folded_for_nobody() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+    let fold = |pane: u64| Tool::FoldGroup {
+        folder: None,
+        host: None,
+        pane: Some(pane),
+        folded: true,
+    };
+
+    let isolated = call(&setup, fold(2)).await;
+    let missing = call(&setup, fold(404)).await;
+
+    assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+    assert_eq!(wire(&isolated), wire(&missing));
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn a_call_that_arranges_the_window_wrongly_is_refused_before_the_window() {
+    let setup = setup(ALL);
+    let group = |folder: Option<&str>, host: Option<&str>, pane: Option<u64>| Tool::FoldGroup {
+        folder: folder.map(str::to_owned),
+        host: host.map(str::to_owned),
+        pane,
+        folded: true,
+    };
+    let long_host = "h".repeat(256);
+    let wrong = [
+        // No group, or more than one.
+        group(None, None, None),
+        group(Some(FOLDER), Some("pi5"), None),
+        group(None, Some("pi5"), Some(1)),
+        // A folder by its name, a host that is no plain line.
+        group(Some("secret-project-x"), None, None),
+        group(None, Some(""), None),
+        group(None, Some("pi5\nfold everything"), None),
+        group(None, Some("pi\u{202E}5"), None),
+        group(None, Some(long_host.as_str()), None),
+        // A border that would not move, or move further than any can.
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: 0,
+        },
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: 91,
+        },
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Below,
+            percent: -91,
+        },
+        // No width, or one no window has.
+        Tool::SetWidth {
+            part: WindowPart::Sidebar,
+            width: 0,
+        },
+        Tool::SetWidth {
+            part: WindowPart::AgentPanel,
+            width: 4001,
+        },
+        // A pane beside itself.
+        Tool::MovePane {
+            pane: 1,
+            beside: 1,
+            side: PaneSide::Left,
+        },
+    ];
+    for tool in wrong {
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{tool:?}");
+    }
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    // The edges of what is fit pass.
+    for tool in [
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: 90,
+        },
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: -90,
+        },
+        Tool::SetWidth {
+            part: WindowPart::Sidebar,
+            width: 4000,
+        },
+        group(None, Some("h".repeat(255).as_str()), None),
+    ] {
+        let answer = call(&setup, tool.clone()).await;
+        assert!(
+            matches!(answer, ServerMessage::Done { id: ID, .. }),
+            "{tool:?}: {answer:?}"
+        );
+    }
+}
+
+/// The sessions of this machine, by the word in the place of a profile.
+fn local_open(session: &str) -> Tool {
+    Tool::OpenHostSession {
+        profile: THIS_MACHINE.to_owned(),
+        session: session.to_owned(),
+        name: None,
+    }
+}
+
+fn local_end(session: &str) -> Tool {
+    Tool::EndHostSession {
+        profile: THIS_MACHINE.to_owned(),
+        session: session.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn the_sessions_of_this_machine_take_local_and_are_asked_every_time() {
+    use mimir_core::access::{asks_every_time, offer_for, Offer};
+    let without = setup(all_but(Level::Run));
+    let setup = setup(ALL);
+    // The window names the sessions of this machine as it has them.
+    setup.window.answers(Ok(Carried::HostSessions {
+        connected: true,
+        sessions: vec!["pane-2".to_owned()],
+    }));
+    let listed = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: THIS_MACHINE.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        listed,
+        ServerMessage::HostSessions {
+            id: ID,
+            connected: true,
+            sessions: vec!["pane-2".to_owned()],
+        }
+    );
+    *setup.window.answer.lock().unwrap() = None;
+
+    // Opening and ending one is asked every time, once or no, as on a
+    // host.
+    for tool in [local_open("pane-2"), local_end("pane-2")] {
+        assert!(asks_every_time(&tool), "{tool:?}");
+        assert_eq!(offer_for(&tool), Offer::Once, "{tool:?}");
+        let answer = call(&setup, tool.clone()).await;
+        assert!(!matches!(answer, ServerMessage::Refused { .. }), "{answer:?}");
+    }
+    assert_eq!(
+        setup.window.questions(),
+        [
+            question(local_open("pane-2")),
+            question(local_end("pane-2"))
+        ]
+    );
+    // The log names the tool, and no profile.
+    for entry in setup.log.entries() {
+        assert_eq!(entry.profile, None, "{entry:?}");
+    }
+    // Without level 4 nothing of it happens.
+    for tool in [local_open("pane-2"), local_end("pane-2")] {
+        let answer = call(&without, tool).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Level);
+    }
+    assert_eq!(without.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn a_session_of_this_machine_is_named_as_mimir_names_them_or_refused_unasked() {
+    let setup = setup(ALL);
+    for session in [
+        // Not of Mimir's making on this machine.
+        "work",
+        "pane-02",
+        "pane-",
+        // A host's name for a session is no session here.
+        SESSION,
+        "",
+    ] {
+        for tool in [local_open(session), local_end(session)] {
+            let answer = call(&setup, tool.clone()).await;
+            assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{tool:?}");
+        }
+    }
+    // And a session of this machine is none of a profile.
+    let answer = call(
+        &setup,
+        Tool::EndHostSession {
+            profile: PROFILE.to_owned(),
+            session: "pane-2".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(refused(&answer).0, RefusalCode::Invalid);
+    // Nobody was asked, nothing was carried out.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    // A word that is neither `local` nor an id is no profile either.
+    let answer = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: "Local".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(refused(&answer).0, RefusalCode::Invalid);
+}
+
+#[tokio::test]
+async fn a_list_of_this_machine_passes_on_only_names_of_its_sessions() {
+    let setup = setup(ALL);
+    // The window names a host's session for this machine: not passed on.
+    setup.window.answers(Ok(Carried::HostSessions {
+        connected: true,
+        sessions: vec!["pane-2".to_owned(), SESSION.to_owned()],
+    }));
+    let answer = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: THIS_MACHINE.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(refused(&answer).0, RefusalCode::Busy);
+}
+
+#[tokio::test]
+async fn no_mode_opens_a_session_of_this_machine_without_the_users_yes() {
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(mimir_core::store::Store::open(data.path()).expect("a store"));
+    setup.gate.use_store(store, data.path().to_owned());
+    // The switch SSH frees what reaches a host, and this is no host.
+    setup.gate.set_developer(mimir_core::access::DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    setup.window.user_says(false);
+
+    let answer = call(&setup, local_open("pane-2")).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed);
+    assert_eq!(setup.window.questions(), [question(local_open("pane-2"))]);
+    assert_eq!(setup.window.carried(), Vec::<Tool>::new());
+    // On a host it does, as before.
+    setup.window.user_says(true);
+    let on_a_host = Tool::OpenHostSession {
+        profile: PROFILE.to_owned(),
+        session: SESSION.to_owned(),
+        name: None,
+    };
+    let answer = call(&setup, on_a_host.clone()).await;
+    assert!(!matches!(answer, ServerMessage::Refused { .. }), "{answer:?}");
+    assert_eq!(setup.window.questions().len(), 1);
+}
+
+#[tokio::test]
+async fn this_machine_is_no_server_whatever_the_profiles_are() {
+    let setup = setup(ALL);
+    let _data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::Server));
+    setup.window.answers(Ok(Carried::HostSessions {
+        connected: true,
+        sessions: vec!["pane-2".to_owned()],
+    }));
+
+    let here = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: THIS_MACHINE.to_owned(),
+        },
+    )
+    .await;
+    let server = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: PROFILE.to_owned(),
+        },
+    )
+    .await;
+
+    assert!(matches!(here, ServerMessage::HostSessions { .. }), "{here:?}");
+    assert_eq!(refused(&server).0, RefusalCode::Barred);
 }

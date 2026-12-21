@@ -5,9 +5,10 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo,
-    ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, ToolAccess, WaitUntil,
-    WaitingInfo, MAX_AGENT_DIRECTORY, MAX_LINE, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
+    PaneInfo, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool,
+    ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
+    MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -75,6 +76,13 @@ fn place(tool: &Tool) -> usize {
         Tool::ListForwards {} => 38,
         Tool::AddForward { .. } => 39,
         Tool::RemoveForward { .. } => 40,
+        Tool::ShowSidebar {} => 41,
+        Tool::HideSidebar {} => 42,
+        Tool::ShowPage { .. } => 43,
+        Tool::FoldGroup { .. } => 44,
+        Tool::ResizeSplit { .. } => 45,
+        Tool::SetWidth { .. } => 46,
+        Tool::MovePane { .. } => 47,
     }
 }
 
@@ -287,6 +295,44 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 local_port: 3000,
             },
             r#"{"type":"remove_forward","profile":"0123456789abcdef0123456789abcdef","local_port":3000}"#,
+        ),
+        (Tool::ShowSidebar {}, r#"{"type":"show_sidebar"}"#),
+        (Tool::HideSidebar {}, r#"{"type":"hide_sidebar"}"#),
+        (
+            Tool::ShowPage { page: Page::Log },
+            r#"{"type":"show_page","page":"log"}"#,
+        ),
+        (
+            Tool::FoldGroup {
+                folder: None,
+                host: None,
+                pane: Some(3),
+                folded: true,
+            },
+            r#"{"type":"fold_group","pane":3,"folded":true}"#,
+        ),
+        (
+            Tool::ResizeSplit {
+                pane: 3,
+                side: Side::Below,
+                percent: -10,
+            },
+            r#"{"type":"resize_split","pane":3,"side":"below","percent":-10}"#,
+        ),
+        (
+            Tool::SetWidth {
+                part: WindowPart::AgentPanel,
+                width: 500,
+            },
+            r#"{"type":"set_width","part":"agent_panel","width":500}"#,
+        ),
+        (
+            Tool::MovePane {
+                pane: 3,
+                beside: 1,
+                side: PaneSide::Above,
+            },
+            r#"{"type":"move_pane","pane":3,"beside":1,"side":"above"}"#,
         ),
     ]
 }
@@ -728,6 +774,43 @@ fn the_level_of_every_tool() {
             },
             Level::Navigate,
         ),
+        // Arranging the window as the keys and the pointer do: navigating,
+        // and asked by nobody.
+        (Tool::ShowSidebar {}, Level::Navigate),
+        (Tool::HideSidebar {}, Level::Navigate),
+        (Tool::ShowPage { page: Page::Log }, Level::Navigate),
+        (
+            Tool::FoldGroup {
+                folder: Some(FOLDER.to_owned()),
+                host: None,
+                pane: None,
+                folded: false,
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::ResizeSplit {
+                pane: 1,
+                side: Side::Right,
+                percent: 20,
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::SetWidth {
+                part: WindowPart::Sidebar,
+                width: 300,
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::MovePane {
+                pane: 1,
+                beside: 2,
+                side: PaneSide::Left,
+            },
+            Level::Navigate,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -794,7 +877,12 @@ fn the_pane_a_tool_touches() {
             // A forward belongs to a profile, not to a pane.
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
-            | Tool::RemoveForward { .. } => {
+            | Tool::RemoveForward { .. }
+            // The sidebar, a page and a width are the whole window's.
+            | Tool::ShowSidebar {}
+            | Tool::HideSidebar {}
+            | Tool::ShowPage { .. }
+            | Tool::SetWidth { .. } => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -2292,4 +2380,255 @@ fn the_list_of_forwards_has_profile_ports_and_host_and_nothing_else() {
     assert_eq!(Tool::plain("remove_forward").unwrap().pane(), None);
     assert!(Tool::plain("add_forward").unwrap().may_ask());
     assert!(!Tool::plain("remove_forward").unwrap().may_ask());
+}
+
+// Arranging the window, and the sessions of this machine (21 December
+// 2026, the gaps of the parity test).
+
+#[test]
+fn the_tools_that_arrange_the_window_take_their_words_and_nothing_more() {
+    for page in Page::ALL {
+        pinned(
+            &Tool::ShowPage { page },
+            &format!(r#"{{"type":"show_page","page":"{}"}}"#, page.word()),
+        );
+    }
+    assert_eq!(Page::ALL.map(Page::word), ["settings", "ssh", "log"]);
+    assert_eq!(WindowPart::ALL.map(WindowPart::word), ["sidebar", "agent_panel"]);
+    assert_eq!(
+        PaneSide::ALL.map(PaneSide::word),
+        ["left", "right", "above", "below"]
+    );
+    for side in PaneSide::ALL {
+        pinned(&side, &format!(r#""{}""#, side.word()));
+    }
+    pinned(
+        &Tool::FoldGroup {
+            folder: Some(FOLDER.to_owned()),
+            host: None,
+            pane: None,
+            folded: false,
+        },
+        r#"{"type":"fold_group","folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa","folded":false}"#,
+    );
+    pinned(
+        &Tool::FoldGroup {
+            folder: None,
+            host: Some("pi5".to_owned()),
+            pane: None,
+            folded: true,
+        },
+        r#"{"type":"fold_group","host":"pi5","folded":true}"#,
+    );
+    // No page of the vault, the hooks, the rights of the clients or the
+    // record, and nothing beside the page.
+    for wrong in [
+        r#"{"type":"show_page","page":"vault"}"#,
+        r#"{"type":"show_page","page":"ai"}"#,
+        r#"{"type":"show_page","page":"hooks"}"#,
+        r#"{"type":"show_page","page":"record"}"#,
+        r#"{"type":"show_page","page":"log","focus":true}"#,
+        r#"{"type":"show_page"}"#,
+        r#"{"type":"show_sidebar","width":300}"#,
+        r#"{"type":"hide_sidebar","pane":1}"#,
+        r#"{"type":"fold_group","pane":1}"#,
+        r#"{"type":"fold_group","pane":1,"folded":"yes"}"#,
+        r#"{"type":"fold_group","path":"/home/u","folded":true}"#,
+        r#"{"type":"resize_split","pane":1,"side":"left","percent":10}"#,
+        r#"{"type":"resize_split","pane":1,"side":"right"}"#,
+        r#"{"type":"resize_split","pane":1,"side":"right","percent":1.5}"#,
+        r#"{"type":"set_width","part":"vault","width":300}"#,
+        r#"{"type":"set_width","part":"sidebar","width":-1}"#,
+        r#"{"type":"move_pane","pane":1,"side":"left"}"#,
+        r#"{"type":"move_pane","pane":1,"beside":2,"side":"middle"}"#,
+        r#"{"type":"move_pane","pane":1,"beside":2,"side":"left","close":true}"#,
+    ] {
+        refused::<Tool>(wrong);
+    }
+    // Which numbers are fit is the gate's to say, in its own words.
+    let read: Tool =
+        serde_json::from_str(r#"{"type":"resize_split","pane":1,"side":"right","percent":0}"#)
+            .unwrap();
+    assert_eq!(
+        read,
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: 0
+        }
+    );
+    assert_eq!(MAX_RESIZE_PERCENT, 90);
+    assert_eq!(MAX_PART_WIDTH, 4000);
+}
+
+#[test]
+fn moving_a_pane_names_two_panes_and_both_are_held_to_the_rule_of_panes() {
+    let moving = Tool::MovePane {
+        pane: 3,
+        beside: 5,
+        side: PaneSide::Right,
+    };
+    assert_eq!(moving.pane(), Some(3));
+    assert_eq!(moving.second_pane(), Some(5));
+    // Every other tool names one pane at most.
+    for (tool, _) in every_tool() {
+        if !matches!(tool, Tool::MovePane { .. }) {
+            assert_eq!(tool.second_pane(), None, "{tool:?}");
+        }
+    }
+    // Folding the directory of a pane names that pane; a folder or a host
+    // names none.
+    let by_pane = Tool::FoldGroup {
+        folder: None,
+        host: None,
+        pane: Some(4),
+        folded: true,
+    };
+    assert_eq!(by_pane.pane(), Some(4));
+    let by_host = Tool::FoldGroup {
+        folder: None,
+        host: Some("pi5".to_owned()),
+        pane: None,
+        folded: true,
+    };
+    assert_eq!(by_host.pane(), None);
+    // None of them asks the user.
+    for name in [
+        "show_sidebar",
+        "hide_sidebar",
+        "show_page",
+        "fold_group",
+        "resize_split",
+        "set_width",
+        "move_pane",
+    ] {
+        let plain = Tool::plain(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(plain.level(), Level::Navigate, "{name}");
+        assert!(!plain.may_ask(), "{name}");
+    }
+}
+
+#[test]
+fn what_arranging_changed_is_said_in_fixed_words_and_belongs_to_its_call() {
+    pinned(&Change::SidebarShown {}, r#"{"what":"sidebar_shown"}"#);
+    pinned(&Change::SidebarHidden {}, r#"{"what":"sidebar_hidden"}"#);
+    pinned(
+        &Change::PageShown { page: Page::Ssh },
+        r#"{"what":"page_shown","page":"ssh"}"#,
+    );
+    pinned(
+        &Change::GroupFolded { folded: true },
+        r#"{"what":"group_folded","folded":true}"#,
+    );
+    pinned(
+        &Change::SplitResized { pane: 2 },
+        r#"{"what":"split_resized","pane":2}"#,
+    );
+    pinned(
+        &Change::WidthSet {
+            part: WindowPart::Sidebar,
+            width: 320,
+        },
+        r#"{"what":"width_set","part":"sidebar","width":320}"#,
+    );
+    pinned(
+        &Change::PaneMoved { pane: 2 },
+        r#"{"what":"pane_moved","pane":2}"#,
+    );
+
+    assert!(Change::SidebarShown {}.belongs_to(&Tool::ShowSidebar {}));
+    assert!(!Change::SidebarShown {}.belongs_to(&Tool::HideSidebar {}));
+    assert!(Change::SidebarHidden {}.belongs_to(&Tool::HideSidebar {}));
+    let log = Tool::ShowPage { page: Page::Log };
+    assert!(Change::PageShown { page: Page::Log }.belongs_to(&log));
+    assert!(!Change::PageShown {
+        page: Page::Settings
+    }
+    .belongs_to(&log));
+    let fold = Tool::FoldGroup {
+        folder: None,
+        host: Some("pi5".to_owned()),
+        pane: None,
+        folded: true,
+    };
+    assert!(Change::GroupFolded { folded: true }.belongs_to(&fold));
+    assert!(!Change::GroupFolded { folded: false }.belongs_to(&fold));
+    let resize = Tool::ResizeSplit {
+        pane: 2,
+        side: Side::Right,
+        percent: 10,
+    };
+    assert!(Change::SplitResized { pane: 2 }.belongs_to(&resize));
+    assert!(!Change::SplitResized { pane: 3 }.belongs_to(&resize));
+    let width = Tool::SetWidth {
+        part: WindowPart::AgentPanel,
+        width: 9,
+    };
+    // The width the window held it to, of the part that was named.
+    assert!(Change::WidthSet {
+        part: WindowPart::AgentPanel,
+        width: 320
+    }
+    .belongs_to(&width));
+    assert!(!Change::WidthSet {
+        part: WindowPart::Sidebar,
+        width: 9
+    }
+    .belongs_to(&width));
+    let moving = Tool::MovePane {
+        pane: 2,
+        beside: 1,
+        side: PaneSide::Below,
+    };
+    assert!(Change::PaneMoved { pane: 2 }.belongs_to(&moving));
+    assert!(!Change::PaneMoved { pane: 1 }.belongs_to(&moving));
+    // What may be so already: the sidebar, a page, a group. A border that
+    // did not move or a pane that did not go is a refusal, not nothing.
+    for tool in [Tool::ShowSidebar {}, Tool::HideSidebar {}, log, fold] {
+        assert!(Change::Nothing {}.belongs_to(&tool), "{tool:?}");
+    }
+    for tool in [resize, moving] {
+        assert!(!Change::Nothing {}.belongs_to(&tool), "{tool:?}");
+    }
+    assert!(Change::WidthSet {
+        part: WindowPart::Sidebar,
+        width: 320
+    }
+    .sentence()
+    .contains("320 pixels"));
+}
+
+#[test]
+fn the_sessions_of_this_machine_are_named_by_a_word_no_profile_can_have() {
+    // An id of a profile is 32 characters of 0-9 and a-f: never this.
+    assert_eq!(THIS_MACHINE, "local");
+    for tool in [
+        Tool::ListHostSessions {
+            profile: THIS_MACHINE.to_owned(),
+        },
+        Tool::OpenHostSession {
+            profile: THIS_MACHINE.to_owned(),
+            session: "pane-2".to_owned(),
+            name: None,
+        },
+        Tool::EndHostSession {
+            profile: THIS_MACHINE.to_owned(),
+            session: "pane-2".to_owned(),
+        },
+    ] {
+        // The same levels as on a host, and no pane named.
+        let on_a_host = match &tool {
+            Tool::ListHostSessions { .. } => Level::Read,
+            _ => Level::Run,
+        };
+        assert_eq!(tool.level(), on_a_host, "{tool:?}");
+        assert_eq!(tool.pane(), None, "{tool:?}");
+    }
+    pinned(
+        &Tool::EndHostSession {
+            profile: THIS_MACHINE.to_owned(),
+            session: "pane-2".to_owned(),
+        },
+        r#"{"type":"end_host_session","profile":"local","session":"pane-2"}"#,
+    );
 }

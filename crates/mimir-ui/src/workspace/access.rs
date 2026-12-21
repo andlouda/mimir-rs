@@ -24,7 +24,7 @@ use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Sho
 use mimir_core::reading;
 use mimir_proto::control::{
     AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
-    Tool, MAX_AGENT_DIRECTORY,
+    Tool, MAX_AGENT_DIRECTORY, THIS_MACHINE,
 };
 use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
 use mimir_term::{encode_key, KeyModifiers};
@@ -665,13 +665,24 @@ impl Workspace {
                 session,
                 name,
             } => {
-                let mut text = t!(
-                    "question.open_session",
-                    client = client,
-                    session = session,
-                    profile = self.profile_name(profile)
-                )
-                .into_owned();
+                // A session of this machine is no host's: the question says
+                // so, and nothing of ssh.
+                let mut text = if profile == THIS_MACHINE {
+                    t!(
+                        "question.open_local_session",
+                        client = client,
+                        session = session
+                    )
+                    .into_owned()
+                } else {
+                    t!(
+                        "question.open_session",
+                        client = client,
+                        session = session,
+                        profile = self.profile_name(profile)
+                    )
+                    .into_owned()
+                };
                 if let Some(name) = name {
                     // A session may carry a name from an earlier run. The
                     // pane keeps it: a new name in its place would be a
@@ -713,6 +724,12 @@ impl Workspace {
                 text.push_str(&t!("question.add_forward_warning"));
                 text
             }
+            Tool::EndHostSession { profile, session } if profile == THIS_MACHINE => t!(
+                "question.end_local_session",
+                client = client,
+                session = session
+            )
+            .into_owned(),
             Tool::EndHostSession { profile, session } => t!(
                 "question.end_session",
                 client = client,
@@ -1041,6 +1058,10 @@ impl Workspace {
     /// names are kept and it has one.
     fn kept_session_name(&self, profile: &str, session: &str) -> Option<String> {
         let names = self.pane_names.as_ref()?;
+        // A session of this machine is kept by its name alone.
+        if profile == THIS_MACHINE {
+            return names.name(&SessionKey::local(session));
+        }
         names.name(&SessionKey::host(profile, session))
     }
 
@@ -1089,7 +1110,8 @@ impl Workspace {
     ) {
         // The pane a tool touches has to be there and must not be
         // isolated: checked here too, with the answer the gate gives.
-        if let Some(pane) = tool.pane().map(PaneId) {
+        // So is the second pane of `move_pane`.
+        for pane in tool.pane().into_iter().chain(tool.second_pane()).map(PaneId) {
             if !self.panes.contains_key(&pane) || self.isolated.contains(&pane) {
                 let _ = reply.send(Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)));
                 return;
@@ -1292,6 +1314,11 @@ impl Workspace {
                 let reply = self.naming_new_pane(name, reply, window, cx);
                 self.connect_for(profile, Some(reply), window, cx);
             }
+            // The sessions of this machine, by its word in the place of a
+            // profile.
+            Tool::ListHostSessions { profile } if profile == THIS_MACHINE => {
+                self.local_sessions_for_client(reply, window, cx);
+            }
             Tool::ListHostSessions { profile } => {
                 self.sessions_for_client(profile, reply, window, cx);
             }
@@ -1303,10 +1330,56 @@ impl Workspace {
                 // A session that carries a name keeps it (see the question).
                 let name = name.filter(|_| self.kept_session_name(&profile, &session).is_none());
                 let reply = self.naming_new_pane(name, reply, window, cx);
-                self.open_session_for_client(profile, session, reply, window, cx);
+                if profile == THIS_MACHINE {
+                    self.open_local_session_for_client(session, reply, window, cx);
+                } else {
+                    self.open_session_for_client(profile, session, reply, window, cx);
+                }
+            }
+            Tool::EndHostSession { profile, session } if profile == THIS_MACHINE => {
+                self.end_local_session_for_client(session, reply, window, cx);
             }
             Tool::EndHostSession { profile, session } => {
                 self.end_session_for_client(profile, session, reply, window, cx);
+            }
+            Tool::ShowSidebar {} => {
+                let change = self.sidebar_for_client(true, window, cx);
+                let _ = reply.send(Ok(Carried::Changed(change)));
+            }
+            Tool::HideSidebar {} => {
+                let change = self.sidebar_for_client(false, window, cx);
+                let _ = reply.send(Ok(Carried::Changed(change)));
+            }
+            // The page comes forward without the keyboard; nothing of it
+            // goes to the client, not even of the log.
+            Tool::ShowPage { page } => {
+                let change = self.show_page_for_client(page, window, cx);
+                let _ = reply.send(Ok(Carried::Changed(change)));
+            }
+            Tool::FoldGroup {
+                folder,
+                host,
+                pane,
+                folded,
+            } => {
+                let answer = self.fold_group_for_client(folder, host, pane, folded, cx);
+                let _ = reply.send(answer.map(Carried::Changed));
+            }
+            Tool::ResizeSplit {
+                pane,
+                side,
+                percent,
+            } => {
+                let answer = self.resize_split_for_client(pane, side, percent, cx);
+                let _ = reply.send(answer.map(Carried::Changed));
+            }
+            Tool::SetWidth { part, width } => {
+                let change = self.set_width_for_client(part, width, window, cx);
+                let _ = reply.send(Ok(Carried::Changed(change)));
+            }
+            Tool::MovePane { pane, beside, side } => {
+                let answer = self.move_pane_for_client(pane, beside, side, cx);
+                let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
             Tool::AddForward {

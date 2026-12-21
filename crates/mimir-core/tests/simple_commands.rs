@@ -747,6 +747,8 @@ fn the_guide_tells_clients_of_the_switch_and_that_it_is_not_theirs() {
     ] {
         assert!(guide.contains(phrase), "{phrase:?}");
     }
-    // No longer than it was.
-    assert!(Gate::guide().lines().count() <= 63);
+    // No longer than it was. The port forwards made it one line longer
+    // (64), the tools for arranging the window two more and the sessions
+    // of this machine one (21 December 2026).
+    assert!(Gate::guide().lines().count() <= 67);
 }

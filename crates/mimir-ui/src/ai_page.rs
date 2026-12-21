@@ -498,6 +498,32 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         // The page "Overview" in either view: it only arranges the window.
         Tool::ShowTerminalOverview {},
         Tool::ShowAgentOverview {},
+        // The rest of the arrangement, as the keys and the pointer do it.
+        Tool::ShowSidebar {},
+        Tool::HideSidebar {},
+        Tool::ShowPage {
+            page: mimir_proto::control::Page::Settings,
+        },
+        Tool::FoldGroup {
+            folder: None,
+            host: None,
+            pane: Some(0),
+            folded: true,
+        },
+        Tool::ResizeSplit {
+            pane: 0,
+            side: mimir_proto::control::Side::Right,
+            percent: 10,
+        },
+        Tool::SetWidth {
+            part: mimir_proto::control::WindowPart::Sidebar,
+            width: 240,
+        },
+        Tool::MovePane {
+            pane: 0,
+            beside: 1,
+            side: mimir_proto::control::PaneSide::Right,
+        },
         // A pane let go ends nothing: navigating, like minimising.
         Tool::DetachPane { pane: 0 },
         Tool::OpenReference {
@@ -682,6 +708,13 @@ fn tool_words(name: &str) -> String {
         "list_forwards" => t!("ai.tool_list_forwards").into_owned(),
         "add_forward" => t!("ai.tool_add_forward").into_owned(),
         "remove_forward" => t!("ai.tool_remove_forward").into_owned(),
+        "show_sidebar" => t!("ai.tool_show_sidebar").into_owned(),
+        "hide_sidebar" => t!("ai.tool_hide_sidebar").into_owned(),
+        "show_page" => t!("ai.tool_show_page").into_owned(),
+        "fold_group" => t!("ai.tool_fold_group").into_owned(),
+        "resize_split" => t!("ai.tool_resize_split").into_owned(),
+        "set_width" => t!("ai.tool_set_width").into_owned(),
+        "move_pane" => t!("ai.tool_move_pane").into_owned(),
         _ => String::new(),
     }
 }

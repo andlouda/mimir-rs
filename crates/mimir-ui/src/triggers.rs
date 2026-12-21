@@ -327,6 +327,11 @@ const CLIENT_ONLY: &[ClientOnly] = &[
         reason: SHOWN,
     },
     ClientOnly {
+        tool: "list_forwards",
+        reason: "Reads the port forwards the page SSH shows the user at the profile whose \
+                 forwards stand; seeing needs no trigger.",
+    },
+    ClientOnly {
         tool: "wait_for",
         reason: "A client cannot watch the window as the user does; it waits for a \
                  change instead.",
@@ -369,17 +374,9 @@ const OPEN_ADDRESS: Parity = tools(&["open_link", "open_reference"]);
 const AGENT_PANEL: Parity = tools(&["show_agent_panel", "hide_agent_panel"]);
 const OVERVIEWS: Parity = tools(&["show_terminal_overview", "show_agent_overview"]);
 
-const SHOW_PAGE: Parity = Parity::Missing(
-    "show_page { page } for the pages Settings, SSH and Log, level 2, like \
-     show_terminal_overview: the page comes when the user leaves the one open",
-);
-const FOLD: Parity = Parity::Missing(
-    "fold_group { group, folded } for a host, a directory or a folder of the sidebar, \
-     level 2: it only arranges the sidebar",
-);
-const LOCAL_SESSIONS: &str = "sessions on this machine without a pane: list_host_sessions, \
-     open_host_session and end_host_session take only a profile \
-     (docs/BLOCKED.md, \"Rückfrage beim Schließen und Pane trennen\", 7.)";
+const SHOW_PAGE: Parity = tools(&["show_page"]);
+const FOLD: Parity = tools(&["fold_group"]);
+const SIDEBAR: Parity = tools(&["show_sidebar", "hide_sidebar"]);
 
 const fn entry(id: &'static str, parity: Parity) -> Trigger {
     Trigger {
@@ -402,14 +399,7 @@ const ALL: &[Trigger] = &[
     shown("workspace::SplitRight", &["keys.split_right"], tools(&["open_pane"])),
     shown("workspace::SplitDown", &["keys.split_down"], tools(&["open_pane"])),
     shown("workspace::ClosePane", &["keys.close_pane"], tools(&["close_pane"])),
-    shown(
-        "workspace::ToggleSidebar",
-        &["keys.toggle_sidebar"],
-        Parity::Missing(
-            "show_sidebar and hide_sidebar, level 2, like show_agent_panel and \
-             hide_agent_panel: it only arranges the window",
-        ),
-    ),
+    shown("workspace::ToggleSidebar", &["keys.toggle_sidebar"], SIDEBAR),
     shown("workspace::ToggleAgentPanel", &["keys.toggle_agent_panel"], AGENT_PANEL),
     shown(
         "workspace::MinimizePane",
@@ -504,19 +494,10 @@ const ALL: &[Trigger] = &[
     entry("click:header.zoom", tools(&["zoom_pane"])),
     entry("click:header.minimize", tools(&["minimize_pane"])),
     entry("click:header.close", tools(&["close_pane"])),
-    entry(
-        "pointer:drag-divider",
-        Parity::Missing(
-            "resize_split, and the widths of the sidebar and the agent panel, level 2: \
-             it only arranges the window",
-        ),
-    ),
-    entry(
-        "pointer:drag-pane-header",
-        Parity::Missing(
-            "move_pane { pane, beside, side }, level 2: it only arranges the panes",
-        ),
-    ),
+    // A border between panes, and the edges of the sidebar and of the
+    // agent panel.
+    entry("pointer:drag-divider", tools(&["resize_split", "set_width"])),
+    entry("pointer:drag-pane-header", tools(&["move_pane"])),
     // Bars in the window.
     entry(
         "click:question-bar.answer",
@@ -531,13 +512,11 @@ const ALL: &[Trigger] = &[
     shown("sidebar::Activate", &["keys.sidebar_choose"], HAND),
     shown("sidebar::Fold", &["keys.sidebar_fold"], FOLD),
     shown("sidebar::Unfold", &["keys.sidebar_unfold"], FOLD),
+    // On a host by its profile, on this machine by `local`.
     shown(
         "sidebar::AskToEnd",
         &["keys.sidebar_end"],
-        Parity::Partly {
-            tools: &["end_host_session"],
-            missing: LOCAL_SESSIONS,
-        },
+        tools(&["end_host_session"]),
     ),
     shown("sidebar::TakeBack", &["keys.sidebar_keep"], OWN_QUESTION),
     entry("sidebar::ShowChoices", HAND),
@@ -570,17 +549,11 @@ const ALL: &[Trigger] = &[
     entry("event:SidebarEvent.VaultRequested", VAULT),
     entry(
         "event:SidebarEvent.SessionOpenRequested",
-        Parity::Partly {
-            tools: &["open_host_session"],
-            missing: LOCAL_SESSIONS,
-        },
+        tools(&["open_host_session"]),
     ),
     entry(
         "event:SidebarEvent.SessionEndRequested",
-        Parity::Partly {
-            tools: &["end_host_session"],
-            missing: LOCAL_SESSIONS,
-        },
+        tools(&["end_host_session"]),
     ),
     entry("event:SidebarEvent.ConnectRequested", tools(&["connect_profile"])),
     entry(
@@ -661,6 +634,11 @@ const ALL: &[Trigger] = &[
     entry("event:SshPageEvent.KeysRequested", Parity::Exception(Reason::SshFiles)),
     entry("event:SshPageEvent.ImportRequested", PROFILES),
     entry("event:SshPageEvent.HooksSetUpRequested", HOOKS),
+    // "Forward" and "End" at the port forwards of a profile. Typing the
+    // ports is the way of the hand (the text fields); which forwards stand
+    // a client reads with list_forwards.
+    entry("event:SshPageEvent.ForwardRequested", tools(&["add_forward"])),
+    entry("event:SshPageEvent.EndForwardRequested", tools(&["remove_forward"])),
     // The page Vault.
     entry("vault_page::Close", VAULT),
     entry("vault_page::FocusNext", HAND),
@@ -998,6 +976,10 @@ pub fn ssh_page_event(event: &SshPageEvent) -> &'static str {
         SshPageEvent::ImportRequested => on_list!("event:SshPageEvent.ImportRequested"),
         SshPageEvent::HooksSetUpRequested { .. } => {
             on_list!("event:SshPageEvent.HooksSetUpRequested")
+        }
+        SshPageEvent::ForwardRequested(_) => on_list!("event:SshPageEvent.ForwardRequested"),
+        SshPageEvent::EndForwardRequested { .. } => {
+            on_list!("event:SshPageEvent.EndForwardRequested")
         }
     }
 }

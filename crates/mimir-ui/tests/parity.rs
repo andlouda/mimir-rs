@@ -294,24 +294,10 @@ fn every_reason_is_used_and_says_where_it_was_decided() {
 
 /// The gaps: functions of the window with no tool and no reason against
 /// one. They are known and counted here; a new one fails until it is
-/// written down here, and a closed one fails until it is taken out.
-const KNOWN_GAPS: &[&str] = &[
-    "workspace::ToggleSidebar",
-    "workspace::OpenSettings",
-    "workspace::OpenSsh",
-    "workspace::OpenAudit",
-    "sidebar::Fold",
-    "sidebar::Unfold",
-    "sidebar::AskToEnd",
-    "event:SidebarEvent.SettingsRequested",
-    "event:SidebarEvent.SshRequested",
-    "event:SidebarEvent.AuditRequested",
-    "event:SidebarEvent.SessionOpenRequested",
-    "event:SidebarEvent.SessionEndRequested",
-    "event:AiPageEvent.LogRequested",
-    "pointer:drag-divider",
-    "pointer:drag-pane-header",
-];
+/// written down here, and a closed one fails until it is taken out. The
+/// fifteen of 21 December 2026 are closed by the tools for arranging the
+/// window and for the sessions of this machine; none is left.
+const KNOWN_GAPS: &[&str] = &[];
 
 #[test]
 fn the_gaps_are_known_and_counted() {
@@ -342,6 +328,90 @@ fn the_gaps_are_known_and_counted() {
         closed.is_empty(),
         "these gaps are closed or gone: take them out of KNOWN_GAPS: {closed:?}"
     );
+}
+
+#[test]
+fn no_function_of_the_window_is_left_without_a_tool_or_a_reason() {
+    // 21 December 2026: the gaps are closed, and none may come back
+    // unwritten.
+    let gaps: Vec<&str> = triggers::all()
+        .iter()
+        .filter(|trigger| matches!(trigger.parity, Parity::Missing(_) | Parity::Partly { .. }))
+        .map(|trigger| trigger.id)
+        .collect();
+    assert!(gaps.is_empty(), "gaps: {gaps:?}");
+}
+
+#[test]
+fn arranging_the_window_has_its_tools() {
+    let cases = [
+        ("workspace::ToggleSidebar", "show_sidebar"),
+        ("workspace::ToggleSidebar", "hide_sidebar"),
+        ("workspace::OpenSettings", "show_page"),
+        ("workspace::OpenSsh", "show_page"),
+        ("workspace::OpenAudit", "show_page"),
+        ("sidebar::Fold", "fold_group"),
+        ("sidebar::Unfold", "fold_group"),
+        ("pointer:drag-divider", "resize_split"),
+        ("pointer:drag-divider", "set_width"),
+        ("pointer:drag-pane-header", "move_pane"),
+        // On a host by its profile, on this machine by `local`.
+        ("sidebar::AskToEnd", "end_host_session"),
+    ];
+    for (id, tool) in cases {
+        assert!(names(id).contains(&tool), "{id} should name {tool}");
+    }
+    let sidebar = [
+        (SidebarEvent::SettingsRequested, "show_page"),
+        (SidebarEvent::SshRequested, "show_page"),
+        (SidebarEvent::AuditRequested, "show_page"),
+        (
+            SidebarEvent::SessionOpenRequested {
+                profile: String::new(),
+                session: "pane-2".into(),
+            },
+            "open_host_session",
+        ),
+        (
+            SidebarEvent::SessionEndRequested {
+                profile: String::new(),
+                session: "pane-2".into(),
+            },
+            "end_host_session",
+        ),
+    ];
+    for (event, tool) in sidebar {
+        let id = triggers::sidebar_event(&event);
+        assert!(names(id).contains(&tool), "{event:?} ({id}) should name {tool}");
+    }
+    // The way to the log from the page AI shows the page, and nothing of
+    // the log reaches a client: its own controls stay an exception.
+    assert!(names(triggers::ai_page_event(&AiPageEvent::LogRequested)).contains(&"show_page"));
+    assert!(matches!(
+        parity(triggers::audit_page_event(&AuditPageEvent::RefreshRequested)),
+        Parity::Exception(Reason::AuditLog)
+    ));
+}
+
+#[test]
+fn the_port_forwards_of_the_page_ssh_have_their_tools() {
+    let forward = mimir_proto::PortForward {
+        profile: "0123456789abcdef0123456789abcdef".into(),
+        local_port: 3000,
+        remote_host: "localhost".into(),
+        remote_port: 3000,
+    };
+    assert!(names(triggers::ssh_page_event(&SshPageEvent::ForwardRequested(forward)))
+        .contains(&"add_forward"));
+    assert!(names(triggers::ssh_page_event(&SshPageEvent::EndForwardRequested {
+        profile: "0123456789abcdef0123456789abcdef".into(),
+        local_port: 3000,
+    }))
+    .contains(&"remove_forward"));
+    // Which forwards stand is read like what the window shows.
+    assert!(triggers::client_only()
+        .iter()
+        .any(|only| only.tool == "list_forwards"));
 }
 
 #[test]

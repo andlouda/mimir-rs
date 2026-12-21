@@ -175,6 +175,27 @@
 //! 127.0.0.1. `remove_forward` (level 2) only closes a port here. The
 //! audit entries of both name the profile and the ports, never the host.
 //!
+//! # Sessions on this machine
+//!
+//! `list_host_sessions`, `open_host_session` and `end_host_session` take
+//! [`THIS_MACHINE`] in the place of a profile for the sessions on Mimir's
+//! own tmux server here. The same levels, the same question every time
+//! with once and no, and no developer mode lets one through: it is no SSH.
+//! A name is held to the form Mimir gives such sessions before anybody is
+//! asked. Which session belonged to an isolated pane only the window
+//! knows; it answers for such a session as for one that is not there.
+//!
+//! # Arranging the window
+//!
+//! `show_sidebar`, `hide_sidebar`, `show_page`, `fold_group`,
+//! `resize_split`, `set_width` and `move_pane` (level 2) arrange the
+//! window as the pointer and the keys do. They ask nobody. Every pane they
+//! name is refused in step 3 if it is isolated or not there, the second
+//! pane of `move_pane` ([`Tool::second_pane`]) as the first. A group of the
+//! sidebar is named by a folder's id, a host or a pane; the window refuses
+//! a group that only isolated panes make, as one that is not there. The log
+//! names the tool and the first pane, never a host, a folder or a page.
+//!
 //! # What a client may do now
 //!
 //! `current_access` (level 1) tells the levels switched on now and, for
@@ -201,7 +222,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
     RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
-    MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
+    MAX_AGENT_DIRECTORY, MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT,
+    MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
@@ -485,7 +507,9 @@ pub fn asks_every_time(tool: &Tool) -> bool {
     reaches_machine(tool) || is_enter(tool) || names_pane(tool) || names_folder(tool)
 }
 
-/// Whether a tool reaches another machine.
+/// Whether a tool reaches another machine. The tools for sessions count
+/// so also for a session on this machine ([`THIS_MACHINE`]): opening or
+/// ending one is asked every time all the same.
 pub fn reaches_machine(tool: &Tool) -> bool {
     matches!(
         tool,
@@ -1702,15 +1726,19 @@ impl Gate {
     async fn check(&self, tool: &Tool) -> Result<(), Refusal> {
         self.admit(tool)?;
         self.not_a_server(tool)?;
-        let Some(pane) = tool.pane() else {
+        // Every pane the call names: `move_pane` names two, and the second
+        // is held to the same rule as the first.
+        let named: Vec<u64> = tool.pane().into_iter().chain(tool.second_pane()).collect();
+        if named.is_empty() {
             return Ok(());
-        };
+        }
         // An isolated pane takes the same way as one that is not there, up
         // to the same answer: the executor is asked in both cases, and what
         // is isolated is looked up after it has answered.
         let panes = self.executor.panes().await.map_err(from_executor)?;
-        let there = panes.iter().any(|info| info.pane == pane);
-        if there && !self.is_isolated(pane) {
+        let known =
+            |pane: u64| panes.iter().any(|info| info.pane == pane) && !self.is_isolated(pane);
+        if named.into_iter().all(known) {
             Ok(())
         } else {
             Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE))
@@ -1731,6 +1759,10 @@ impl Gate {
             | Tool::RemoveForward { profile, .. } => profile,
             _ => return Ok(()),
         };
+        // This machine is no profile, and no server.
+        if profile == THIS_MACHINE {
+            return Ok(());
+        }
         let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
             return Ok(());
         };
@@ -1907,7 +1939,14 @@ impl Gate {
             | Tool::RenameFolder { .. }
             | Tool::MoveFolder { .. }
             | Tool::ShowTerminalOverview {}
-            | Tool::ShowAgentOverview {} => Expected::Done,
+            | Tool::ShowAgentOverview {}
+            | Tool::ShowSidebar {}
+            | Tool::HideSidebar {}
+            | Tool::ShowPage { .. }
+            | Tool::FoldGroup { .. }
+            | Tool::ResizeSplit { .. }
+            | Tool::SetWidth { .. }
+            | Tool::MovePane { .. } => Expected::Done,
         };
         // What the window says it changed is held against the call as the
         // window got it.
@@ -1972,7 +2011,7 @@ impl Gate {
                 },
             ) if sessions
                 .iter()
-                .all(|session| host_sessions::belongs(&profile, session)) =>
+                .all(|session| session_of(&profile, session)) =>
             {
                 Ok(ServerMessage::HostSessions {
                     id,
@@ -2092,7 +2131,10 @@ impl Gate {
         // `end_host_session`, not `rm`, not Enter.
         if developer.ssh_free() {
             let free = match (tool, judged) {
-                (Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. }, _) => true,
+                (Tool::ConnectProfile { .. }, _) => true,
+                // A session on this machine is no SSH: the switch does not
+                // reach it.
+                (Tool::OpenHostSession { profile, .. }, _) => profile != THIS_MACHINE,
                 (Tool::RunCommand { .. }, Some(judged)) => judged.only_remote,
                 _ => false,
             };
@@ -2992,6 +3034,53 @@ const NO_PROFILE_ID: &str =
 const NO_SESSION_OF_PROFILE: &str = "A session is named by the id of its profile and by its own \
      name, as list_host_sessions gives it for that profile.";
 
+/// What a call about a session on this machine is told when the name is
+/// none of Mimir's sessions there.
+const NO_LOCAL_SESSION: &str = "A session on this machine is named by its own name, as \
+     list_host_sessions gives it for the profile local.";
+
+/// Whether a session of this name can be one of the profile named, or of
+/// this machine where [`THIS_MACHINE`] stands in the place of a profile:
+/// the one rule for the questions and for the answers of the window.
+fn session_of(profile: &str, session: &str) -> bool {
+    if profile == THIS_MACHINE {
+        mimir_proto::pane_session_number(session).is_some()
+    } else {
+        host_sessions::belongs(profile, session)
+    }
+}
+
+/// The longest name of a host `Tool::FoldGroup` takes, in bytes.
+const MAX_GROUP_HOST: usize = 255;
+
+/// Whether this can be the name of a host as `Tool::ListPanes` gives it:
+/// one plain line, not empty, not too long.
+fn host_fits(host: &str) -> bool {
+    !host.trim().is_empty() && host.len() <= MAX_GROUP_HOST && is_plain(host)
+}
+
+/// What `Tool::FoldGroup` is told when it names no group or more than one.
+const ONE_GROUP: &str =
+    "A group is named by exactly one of folder (its id), host (as list_panes gives it) and \
+     pane (the Git directory that pane stands in).";
+
+/// What `Tool::FoldGroup` is told when its host is no plain name.
+const BAD_GROUP_HOST: &str =
+    "A host is named as list_panes gives it: one line of at most 255 bytes.";
+
+/// What `Tool::ResizeSplit` is told when the border would not move or move
+/// too far. Says `MAX_RESIZE_PERCENT`.
+const BAD_PERCENT: &str = "A border moves by a percent from -90 to 90 of the room of its \
+     split, not 0; positive is right or down.";
+
+/// What `Tool::SetWidth` is told when the width is none. Says
+/// `MAX_PART_WIDTH`.
+const BAD_WIDTH: &str = "A width is a number of pixels from 1 to 4000; the window holds it to \
+     its own limits.";
+
+/// What `Tool::MovePane` is told when a pane is to go beside itself.
+const BESIDE_ITSELF: &str = "A pane is moved beside another pane, not beside itself.";
+
 /// What `Tool::AddForward` and `Tool::RemoveForward` are told when a port
 /// here is no port a forward may listen on.
 const BAD_LOCAL_PORT: &str =
@@ -3077,8 +3166,11 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         // The one rule for what may be opened, the same as for links in a
         // pane and in the agent panel.
         Tool::OpenLink { url } if !is_web_link(url) => NOT_A_LINK,
-        Tool::ConnectProfile { profile, .. } | Tool::ListHostSessions { profile }
-            if !is_profile_id(profile) =>
+        Tool::ConnectProfile { profile, .. } if !is_profile_id(profile) => NO_PROFILE_ID,
+        // The sessions of this machine are asked for by its word, those of
+        // a host by the id of its profile.
+        Tool::ListHostSessions { profile }
+            if profile != THIS_MACHINE && !is_profile_id(profile) =>
         {
             NO_PROFILE_ID
         }
@@ -3086,10 +3178,38 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             profile, session, ..
         }
         | Tool::EndHostSession { profile, session }
-            if !host_sessions::belongs(profile, session) =>
+            if profile == THIS_MACHINE && !session_of(profile, session) =>
+        {
+            NO_LOCAL_SESSION
+        }
+        Tool::OpenHostSession {
+            profile, session, ..
+        }
+        | Tool::EndHostSession { profile, session }
+            if !session_of(profile, session) =>
         {
             NO_SESSION_OF_PROFILE
         }
+        Tool::FoldGroup {
+            folder,
+            host,
+            pane,
+            ..
+        } => match (folder, host, pane) {
+            (Some(folder), None, None) if is_profile_id(folder) => return Ok(()),
+            (Some(_), None, None) => NO_FOLDER_ID,
+            (None, Some(host), None) if host_fits(host) => return Ok(()),
+            (None, Some(_), None) => BAD_GROUP_HOST,
+            (None, None, Some(_)) => return Ok(()),
+            _ => ONE_GROUP,
+        },
+        Tool::ResizeSplit { percent, .. }
+            if *percent == 0 || !(-MAX_RESIZE_PERCENT..=MAX_RESIZE_PERCENT).contains(percent) =>
+        {
+            BAD_PERCENT
+        }
+        Tool::SetWidth { width, .. } if !(1..=MAX_PART_WIDTH).contains(width) => BAD_WIDTH,
+        Tool::MovePane { pane, beside, .. } if pane == beside => BESIDE_ITSELF,
         Tool::SetTextSize { size } if !TEXT_SIZES.contains(size) => NOT_A_TEXT_SIZE,
         Tool::ReadPane {
             lines: Some(lines), ..

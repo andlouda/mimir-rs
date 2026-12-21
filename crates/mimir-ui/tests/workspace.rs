@@ -15898,3 +15898,587 @@ fn a_client_is_not_told_of_the_forwards_of_a_server(cx: &mut TestAppContext) {
 
     assert_eq!(carried, Ok(Carried::Forwards(vec![to_staging])));
 }
+
+// Arranging the window for a client, and the sessions of this machine
+// (21 December 2026: the gaps of the parity test). Each tool does what
+// the key, the click or the drag of the user does.
+
+/// Gives a pane the keyboard and isolates it, as the user does.
+fn isolate(setup: &mut Setup, pane: u64) {
+    choose_in_sidebar(setup, SidebarEvent::PaneChosen(PaneId(pane)));
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    assert!(isolated(setup).contains(&pane));
+}
+
+fn sidebar_shown_now(setup: &mut Setup) -> bool {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar_shown())
+}
+
+#[gpui::test]
+fn a_client_shows_and_hides_the_sidebar_as_its_key_does(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    assert!(sidebar_shown_now(&mut setup));
+
+    assert_eq!(
+        carry(&mut setup, Tool::HideSidebar {}),
+        Ok(Carried::Changed(Change::SidebarHidden {}))
+    );
+    assert!(!sidebar_shown_now(&mut setup));
+    // Hidden already: nothing changed.
+    assert_eq!(
+        carry(&mut setup, Tool::HideSidebar {}),
+        Ok(Carried::Changed(Change::Nothing {}))
+    );
+    assert_eq!(
+        carry(&mut setup, Tool::ShowSidebar {}),
+        Ok(Carried::Changed(Change::SidebarShown {}))
+    );
+    assert!(sidebar_shown_now(&mut setup));
+    // The key and the tool are one way: the key hides it again.
+    setup.cx.dispatch_action(ToggleSidebar);
+    assert!(!sidebar_shown_now(&mut setup));
+    // The keyboard stayed in the pane that had it.
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(2, b"x")));
+}
+
+/// Whether the keyboard is in the page Settings, SSH or Log.
+fn page_has_keyboard(setup: &mut Setup, page: mimir_proto::control::Page) -> bool {
+    use mimir_proto::control::Page;
+    let handle = setup.workspace.read_with(setup.cx, |workspace, cx| match page {
+        Page::Settings => workspace
+            .settings_page()
+            .map(|page| gpui::Focusable::focus_handle(page, cx)),
+        Page::Ssh => workspace
+            .ssh_page()
+            .map(|page| gpui::Focusable::focus_handle(page, cx)),
+        Page::Log => workspace
+            .audit_page()
+            .map(|page| gpui::Focusable::focus_handle(page, cx)),
+    });
+    let Some(handle) = handle else {
+        return false;
+    };
+    setup
+        .cx
+        .update(|window, cx| handle.contains_focused(window, cx))
+}
+
+/// What each page says of whether it stands in the place of the panes.
+fn page_shown(setup: &mut Setup, page: mimir_proto::control::Page) -> bool {
+    use mimir_proto::control::Page;
+    match page {
+        Page::Settings => settings_shown(setup),
+        Page::Ssh => ssh_shown(setup),
+        Page::Log => audit_shown(setup),
+    }
+}
+
+#[gpui::test]
+fn a_page_is_shown_for_a_client_without_the_keyboard(cx: &mut TestAppContext) {
+    use mimir_proto::control::Page;
+    let mut setup = open_two(cx);
+    for page in Page::ALL {
+        assert!(!page_shown(&mut setup, page));
+
+        assert_eq!(
+            carry(&mut setup, Tool::ShowPage { page }),
+            Ok(Carried::Changed(Change::PageShown { page }))
+        );
+
+        // The page is there, as its shortcut brings it, but the keyboard
+        // is not in it: a client does not give it away.
+        assert!(page_shown(&mut setup, page), "{page:?}");
+        assert!(!page_has_keyboard(&mut setup, page), "{page:?}");
+        assert_eq!(setup.active(), Some(PaneId(2)));
+        // Shown already: nothing changed.
+        assert_eq!(
+            carry(&mut setup, Tool::ShowPage { page }),
+            Ok(Carried::Changed(Change::Nothing {}))
+        );
+        // Escape takes the user back to the panes, as from any page.
+        setup.cx.simulate_keystrokes("escape");
+        assert!(!page_shown(&mut setup, page), "{page:?}");
+        assert_eq!(setup.active(), Some(PaneId(2)));
+    }
+}
+
+#[gpui::test]
+fn a_page_a_client_asks_for_comes_when_the_user_leaves_the_open_one(cx: &mut TestAppContext) {
+    use mimir_proto::control::Page;
+    let mut setup = open_two(cx);
+    setup.cx.simulate_keystrokes("ctrl-,");
+    assert!(settings_shown(&mut setup));
+
+    assert_eq!(
+        carry(&mut setup, Tool::ShowPage { page: Page::Log }),
+        Ok(Carried::Changed(Change::PageShown { page: Page::Log }))
+    );
+
+    // The page of the user stays, with the keyboard; the log waits.
+    assert!(settings_shown(&mut setup));
+    assert!(!audit_shown(&mut setup));
+    assert!(page_has_keyboard(&mut setup, Page::Settings));
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!settings_shown(&mut setup));
+    assert!(audit_shown(&mut setup));
+    assert!(!page_has_keyboard(&mut setup, Page::Log));
+
+    // A page asked for while another is open does not come once the user
+    // has chosen a pane.
+    setup.cx.simulate_keystrokes("escape");
+    setup.cx.simulate_keystrokes("ctrl-,");
+    assert_eq!(
+        carry(&mut setup, Tool::ShowPage { page: Page::Ssh }),
+        Ok(Carried::Changed(Change::PageShown { page: Page::Ssh }))
+    );
+    choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
+    assert!(!settings_shown(&mut setup));
+    assert!(!ssh_shown(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+}
+
+/// Whether the sidebar has this group folded away.
+fn group_folded(setup: &mut Setup, group: &mimir_ui::sidebar::Target) -> bool {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).group_folded(group)
+    })
+}
+
+fn fold(folder: Option<&str>, host: Option<&str>, pane: Option<u64>, folded: bool) -> Tool {
+    Tool::FoldGroup {
+        folder: folder.map(str::to_owned),
+        host: host.map(str::to_owned),
+        pane,
+        folded,
+    }
+}
+
+#[gpui::test]
+fn a_client_folds_the_groups_of_the_sidebar_as_the_keys_do(cx: &mut TestAppContext) {
+    use mimir_ui::sidebar::Target;
+    let mut setup = panes_in_two_worktrees(cx);
+    let hosts: Vec<String> = groups_of(&mut setup)
+        .into_iter()
+        .map(|(host, _)| host)
+        .collect();
+    let (here, build_box) = (hosts[0].clone(), hosts[1].clone());
+
+    // The Git directory pane 3 stands in, by the pane.
+    let app = Target::Directory {
+        host: build_box.clone(),
+        path: "/srv/app".to_owned(),
+    };
+    assert_eq!(
+        carry(&mut setup, fold(None, None, Some(3), true)),
+        Ok(Carried::Changed(Change::GroupFolded { folded: true }))
+    );
+    assert!(group_folded(&mut setup, &app));
+    // Folded already: nothing changed.
+    assert_eq!(
+        carry(&mut setup, fold(None, None, Some(5), true)),
+        Ok(Carried::Changed(Change::Nothing {}))
+    );
+    assert_eq!(
+        carry(&mut setup, fold(None, None, Some(3), false)),
+        Ok(Carried::Changed(Change::GroupFolded { folded: false }))
+    );
+    assert!(!group_folded(&mut setup, &app));
+
+    // A host by its name, as list_panes gives it; this machine as well.
+    for host in [&build_box, &here] {
+        assert_eq!(
+            carry(&mut setup, fold(None, Some(host.as_str()), None, true)),
+            Ok(Carried::Changed(Change::GroupFolded { folded: true }))
+        );
+        assert!(group_folded(&mut setup, &Target::Host(host.clone())));
+    }
+
+    // A folder by its id.
+    let folder = setup
+        .workspace
+        .update_in(setup.cx, |workspace, _, cx| {
+            workspace.create_folder("ops", None, cx)
+        })
+        .expect("a folder is made");
+    assert_eq!(
+        carry(&mut setup, fold(Some(folder.as_str()), None, None, true)),
+        Ok(Carried::Changed(Change::GroupFolded { folded: true }))
+    );
+    assert!(group_folded(&mut setup, &Target::Folder(folder)));
+
+    // What is no group of the sidebar is none for a client either: a pane
+    // in no Git directory, a host nothing stands on, a folder not there.
+    for wrong in [
+        fold(None, None, Some(2), true),
+        fold(None, Some("nowhere"), None, true),
+        fold(Some("0123456789abcdef0123456789abcdef"), None, None, true),
+    ] {
+        let answer = carry(&mut setup, wrong.clone());
+        assert_eq!(
+            answer.map_err(|refusal| refusal.code),
+            Err(RefusalCode::Invalid),
+            "{wrong:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_group_only_isolated_panes_make_is_folded_for_no_client(cx: &mut TestAppContext) {
+    use mimir_ui::sidebar::Target;
+    let mut setup = panes_in_two_worktrees(cx);
+    let build_box = groups_of(&mut setup)[1].0.clone();
+    // Every pane on the build box is isolated.
+    for pane in [3, 4, 5] {
+        isolate(&mut setup, pane);
+    }
+
+    let on_the_host = carry(&mut setup, fold(None, Some(build_box.as_str()), None, true));
+    let nowhere = carry(&mut setup, fold(None, Some("nowhere"), None, true));
+    // The directory of an isolated pane, by that pane: as a pane that is
+    // not there.
+    let by_pane = carry(&mut setup, fold(None, None, Some(3), true));
+
+    // The same answer as for a host that is not there, word for word.
+    assert_eq!(on_the_host, nowhere);
+    assert!(on_the_host.is_err());
+    assert!(refused_as_unknown(&by_pane));
+    // Nothing of the sidebar changed.
+    assert!(!group_folded(&mut setup, &Target::Host(build_box.clone())));
+    assert!(!group_folded(
+        &mut setup,
+        &Target::Directory {
+            host: build_box,
+            path: "/srv/app".to_owned(),
+        }
+    ));
+}
+
+/// Whether two shares are the same but for rounding.
+fn same_share(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+#[gpui::test]
+fn a_client_moves_a_border_as_a_drag_does(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    assert_eq!(setup.shares(), [vec![0.5, 0.5]]);
+
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::ResizeSplit {
+                pane: 1,
+                side: Side::Right,
+                percent: 20,
+            }
+        ),
+        Ok(Carried::Changed(Change::SplitResized { pane: 1 }))
+    );
+    let shares = setup.shares();
+    assert!(
+        same_share(shares[0][0], 0.7) && same_share(shares[0][1], 0.3),
+        "{shares:?}"
+    );
+
+    // Every pane keeps its least share, as under the pointer.
+    carry(
+        &mut setup,
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: 90,
+        },
+    )
+    .expect("the border moves as far as it may");
+    let shares = setup.shares();
+    assert!(shares[0][1] >= 0.05 - 1e-4, "{shares:?}");
+
+    // No border below pane 1, none right of pane 2: refused, and nothing
+    // moved.
+    let before = setup.shares();
+    for (pane, side) in [(1, Side::Below), (2, Side::Right)] {
+        let answer = carry(
+            &mut setup,
+            Tool::ResizeSplit {
+                pane,
+                side,
+                percent: 10,
+            },
+        );
+        assert_eq!(
+            answer.map_err(|refusal| refusal.code),
+            Err(RefusalCode::Invalid)
+        );
+    }
+    assert_eq!(setup.shares(), before);
+
+    // An isolated pane is not there for a client.
+    isolate(&mut setup, 1);
+    let answer = carry(
+        &mut setup,
+        Tool::ResizeSplit {
+            pane: 1,
+            side: Side::Right,
+            percent: -10,
+        },
+    );
+    assert!(refused_as_unknown(&answer), "{answer:?}");
+    assert_eq!(setup.shares(), before);
+}
+
+#[gpui::test]
+fn a_client_moves_a_pane_as_a_drag_of_its_header_does(cx: &mut TestAppContext) {
+    use mimir_proto::control::PaneSide;
+    let mut setup = open_three(cx);
+    assert_eq!(setup.shape(), "[1 2 3]");
+
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::MovePane {
+                pane: 3,
+                beside: 1,
+                side: PaneSide::Left,
+            }
+        ),
+        Ok(Carried::Changed(Change::PaneMoved { pane: 3 }))
+    );
+    assert_eq!(setup.shape(), "[3 1 2]");
+    // The keyboard stays where it was.
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    carry(
+        &mut setup,
+        Tool::MovePane {
+            pane: 1,
+            beside: 2,
+            side: PaneSide::Below,
+        },
+    )
+    .expect("moved");
+    assert_eq!(setup.shape(), "[3 {2 1}]");
+    // Nothing was closed or ended on the way.
+    assert!(!setup
+        .core
+        .take()
+        .iter()
+        .any(|request| matches!(request, Request::ClosePane { .. })));
+
+    // Beside an isolated pane: as beside one that is not there.
+    isolate(&mut setup, 2);
+    let isolated_beside = carry(
+        &mut setup,
+        Tool::MovePane {
+            pane: 3,
+            beside: 2,
+            side: PaneSide::Left,
+        },
+    );
+    let missing_beside = carry(
+        &mut setup,
+        Tool::MovePane {
+            pane: 3,
+            beside: 404,
+            side: PaneSide::Left,
+        },
+    );
+    assert!(refused_as_unknown(&isolated_beside));
+    assert_eq!(isolated_beside, missing_beside);
+    assert_eq!(setup.shape(), "[3 {2 1}]");
+
+    // A minimised pane stands nowhere to be put beside.
+    carry(&mut setup, Tool::MinimizePane { pane: 1 }).expect("minimised");
+    let answer = carry(
+        &mut setup,
+        Tool::MovePane {
+            pane: 3,
+            beside: 1,
+            side: PaneSide::Right,
+        },
+    );
+    assert_eq!(
+        answer.map_err(|refusal| refusal.code),
+        Err(RefusalCode::Invalid)
+    );
+}
+
+#[gpui::test]
+fn a_client_sets_the_widths_of_the_sidebar_and_the_agent_panel_within_their_limits(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::control::WindowPart;
+    /// The width the window says the part got.
+    fn width_of(setup: &mut Setup, part: WindowPart, width: u32) -> u32 {
+        match carry(setup, Tool::SetWidth { part, width }) {
+            Ok(Carried::Changed(Change::WidthSet { part: told, width })) => {
+                assert_eq!(told, part);
+                width
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    fn sidebar_now(setup: &mut Setup) -> f32 {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).width()
+        })
+    }
+    let mut setup = open_two(cx);
+    let window = setup
+        .cx
+        .update(|window, _| f32::from(window.viewport_size().width));
+
+    // The sidebar as wide as asked, where that fits.
+    assert_eq!(width_of(&mut setup, WindowPart::Sidebar, 300), 300);
+    assert!((sidebar_now(&mut setup) - 300.).abs() < 0.5);
+    // No narrower than it shows something, no wider than half of what it
+    // shares with the panes.
+    let least = width_of(&mut setup, WindowPart::Sidebar, 1);
+    assert_eq!(least, mimir_ui::theme::SIDEBAR_MIN_WIDTH.round() as u32);
+    let most = width_of(&mut setup, WindowPart::Sidebar, 4000);
+    assert!(most < 4000 && (most as f32) <= window / 2. + 1., "{most}");
+    assert!((sidebar_now(&mut setup) - most as f32).abs() < 0.5);
+
+    // The agent panel by the same rule as its edge under the pointer.
+    for wanted in [400, 1, 4000] {
+        let got = width_of(&mut setup, WindowPart::AgentPanel, wanted);
+        let held = workspace::held_agent_width(wanted as f32, window);
+        assert_eq!(got, held.round() as u32, "{wanted}");
+    }
+}
+
+#[gpui::test]
+fn a_client_lists_opens_and_ends_the_sessions_of_this_machine(cx: &mut TestAppContext) {
+    use mimir_proto::control::THIS_MACHINE;
+    let mut setup = open_with_a_local_session(cx);
+    let local = || THIS_MACHINE.to_owned();
+
+    // pane-1 has its pane: it is reached as a pane, not here.
+    assert_eq!(
+        carry(&mut setup, Tool::ListHostSessions { profile: local() }),
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec!["pane-2".to_owned()],
+        })
+    );
+
+    // Ending one asks the core, and the user sees that a client did.
+    setup.core.take();
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::EndHostSession {
+                profile: local(),
+                session: "pane-2".to_owned(),
+            }
+        ),
+        Ok(Carried::Changed(Change::SessionEnded {}))
+    );
+    assert!(setup.core.take().contains(&Request::EndSession {
+        session: "pane-2".to_owned(),
+    }));
+    let note = notice_of(&mut setup).expect("the user is told");
+    assert!(note.contains("pane-2"), "{note}");
+
+    // Opening one gives it a pane, as choosing it in the sidebar does.
+    *setup.core.here.borrow_mut() = vec!["pane-1".to_owned(), "pane-3".to_owned()];
+    carry(&mut setup, Tool::ListHostSessions { profile: local() }).expect("listed");
+    setup.core.take();
+    let opened = carry(
+        &mut setup,
+        Tool::OpenHostSession {
+            profile: local(),
+            session: "pane-3".to_owned(),
+            name: None,
+        },
+    );
+    assert!(matches!(opened, Ok(Carried::Opened { .. })), "{opened:?}");
+    assert!(setup.core.take().contains(&Request::OpenPane {
+        command: None,
+        directory: None,
+        session: Some("pane-3".to_owned()),
+        columns: 80,
+        rows: 24,
+    }));
+
+    // A session the core did not list, and the session a pane shows, are
+    // none to open or end: nothing is asked of the core.
+    for session in ["pane-9", "pane-1"] {
+        for tool in [
+            Tool::OpenHostSession {
+                profile: local(),
+                session: session.to_owned(),
+                name: None,
+            },
+            Tool::EndHostSession {
+                profile: local(),
+                session: session.to_owned(),
+            },
+        ] {
+            let answer = carry(&mut setup, tool.clone());
+            assert_eq!(
+                answer.map_err(|refusal| refusal.code),
+                Err(RefusalCode::Invalid),
+                "{tool:?}"
+            );
+        }
+    }
+    assert!(!setup.core.take().iter().any(|request| matches!(
+        request,
+        Request::OpenPane { .. } | Request::EndSession { .. }
+    )));
+}
+
+#[gpui::test]
+fn a_session_of_this_machine_whose_pane_was_isolated_is_kept_from_clients(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::control::THIS_MACHINE;
+    let mut setup = open_with_a_local_session(cx);
+    // The user isolates pane 1, which shows pane-1, and it goes; its
+    // session runs on without it.
+    isolate(&mut setup, 1);
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    let listed = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: THIS_MACHINE.to_owned(),
+        },
+    );
+    assert_eq!(
+        listed,
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec!["pane-2".to_owned()],
+        })
+    );
+    // Opening or ending it is refused as for a session that is not there.
+    setup.core.take();
+    let end = |session: &str| Tool::EndHostSession {
+        profile: THIS_MACHINE.to_owned(),
+        session: session.to_owned(),
+    };
+    let isolated = carry(&mut setup, end("pane-1"));
+    let missing = carry(&mut setup, end("pane-9"));
+    assert!(isolated.is_err());
+    assert_eq!(isolated, missing);
+    let open = carry(
+        &mut setup,
+        Tool::OpenHostSession {
+            profile: THIS_MACHINE.to_owned(),
+            session: "pane-1".to_owned(),
+            name: None,
+        },
+    );
+    assert!(open.is_err());
+    assert!(!setup.core.take().iter().any(|request| matches!(
+        request,
+        Request::OpenPane { .. } | Request::EndSession { .. }
+    )));
+}
