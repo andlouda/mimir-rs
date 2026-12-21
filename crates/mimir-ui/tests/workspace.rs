@@ -12978,3 +12978,33 @@ fn this_machine_says_whether_its_hooks_reach_mimir_as_the_core_tells(cx: &mut Te
         assert_eq!(sidebar_host_hooks(&mut setup, "pi5"), Some(told));
     }
 }
+
+/// A profile whose switch for hooks is on has its section on the page
+/// Hooks before it is connected in this run: the page says that it is not
+/// connected, and offers nothing to write.
+#[gpui::test]
+fn a_profile_with_its_hooks_switched_on_is_on_the_page_before_it_connects(cx: &mut TestAppContext) {
+    let setup = open_two(cx);
+    setup.core.profiles.borrow_mut().extend([
+        SshProfile {
+            hooks: true,
+            ..build_box()
+        },
+        staging(),
+    ]);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    let views = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.host_hooks_views());
+    assert_eq!(views.len(), 1, "only the profile whose switch is on");
+    assert_eq!(views[0].label, "Build box");
+    assert!(views[0].hooks.switched_on);
+    assert!(!views[0].hooks.connected);
+    assert!(!views[0].hooks.active);
+}

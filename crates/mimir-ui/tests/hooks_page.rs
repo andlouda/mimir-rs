@@ -1170,3 +1170,40 @@ fn tab_reaches_every_control_of_a_host_with_the_frame_and_enter_presses_it(
     click(cx, "hooks-again");
     assert_eq!(*events.borrow(), [HooksPageEvent::HostsReadRequested]);
 }
+
+/// The columns of the table stand one under the other: the timeout of a
+/// row with its actions is under the head of the column, and so is the one
+/// of a row without them.
+#[gpui::test]
+fn the_cells_of_a_row_stand_under_the_heads_of_their_columns(cx: &mut TestAppContext) {
+    let home = Home::new();
+    put(&home.user_file(), TWO_HOOKS);
+    let (_page, cx, _events) = open(cx, home.setup());
+    let head = bounds_if_any(cx, "hooks-head-timeout").expect("the head of the timeouts");
+    for row in ["hooks-user-timeout-0", "hooks-user-timeout-1"] {
+        let cell = bounds_if_any(cx, row).unwrap_or_else(|| panic!("no {row}"));
+        assert_eq!(cell.left(), head.left(), "{row}");
+        assert_eq!(cell.size.width, head.size.width, "{row}");
+    }
+}
+
+/// In a narrow window the command keeps room to be read: it goes on in the
+/// next line, in the head as in the row, and stays under its head.
+#[gpui::test]
+fn in_a_narrow_window_the_command_keeps_its_room_under_its_head(cx: &mut TestAppContext) {
+    let home = Home::new();
+    put(&home.user_file(), TWO_HOOKS);
+    let (_page, cx, _events) = open(cx, home.setup());
+    cx.simulate_resize(size(px(460.), px(4000.)));
+    cx.run_until_parked();
+    let head = bounds_if_any(cx, "hooks-head-target").expect("the head of the commands");
+    let cell = bounds_if_any(cx, "hooks-user-target-0").expect("the command of the first row");
+    assert!(
+        f32::from(cell.size.width) >= 12. * 17. - 1.,
+        "the command is {:?} wide",
+        cell.size.width
+    );
+    assert_eq!(cell.left(), head.left());
+    let timeout = bounds_if_any(cx, "hooks-head-timeout").unwrap();
+    assert!(timeout.left() >= head.right() || timeout.top() > head.top());
+}

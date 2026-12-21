@@ -173,9 +173,9 @@ pub const MISSING_MARK: &str = "\u{2013}";
 pub const FAILED_MARK: &str = AgentState::Failed.mark();
 pub const KEPT_MARK: &str = "\u{00b7}";
 
-/// The first column of the rows that name a thing and give its value: 12
-/// cells.
-const NAME_COLUMN: f32 = INDENT * 6.;
+/// The first column of the rows that name a thing and give its value: 14
+/// cells; the longest name, "Weiterleitung", has 13.
+const NAME_COLUMN: f32 = INDENT * 7.;
 /// Between two columns: two cells.
 const COLUMN_GAP: f32 = INDENT;
 /// Above and below the text of a row, so that a row with one line of text
@@ -187,8 +187,17 @@ const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
 const EVENT_COLUMN: f32 = INDENT * 10.;
 const MATCHER_COLUMN: f32 = INDENT * 6.;
 const TYPE_COLUMN: f32 = INDENT * 4.;
-const TIMEOUT_COLUMN: f32 = INDENT * 3.;
+const TIMEOUT_COLUMN: f32 = INDENT * 5.;
 const OTHER_COLUMN: f32 = INDENT * 8.;
+/// The least room of the command: where the window has less beside the
+/// columns before it, the command and the columns after it go on in the
+/// next line, in the head as in every row, so that a column never narrows
+/// to a letter and heads never run into each other.
+const TARGET_LEAST: f32 = INDENT * 12.;
+/// Room for the actions of a row ("Edit", "Remove"; the longest words of
+/// both languages), also in rows and the head without them, so that the
+/// columns stand one under the other.
+const ACTIONS_COLUMN: f32 = INDENT * 11.;
 /// How wide a field of the form gets at most: 40 cells.
 const FIELD_WIDTH: f32 = INDENT * 20.;
 
@@ -1329,8 +1338,9 @@ impl HooksPage {
             blocks,
             false,
             div()
-                .h(m(ROW_HEIGHT))
+                .min_h(m(ROW_HEIGHT))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(m(PAD))
                 .child(head(EVENT_COLUMN, "hooks.column_event"))
@@ -1339,11 +1349,16 @@ impl HooksPage {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(m(TARGET_LEAST))
+                        .debug_selector(|| "hooks-head-target".into())
                         .child(page::column_head(t!("hooks.column_target").into_owned())),
                 )
-                .child(head(TIMEOUT_COLUMN, "hooks.column_timeout"))
-                .child(head(OTHER_COLUMN, "hooks.column_other")),
+                .child(
+                    head(TIMEOUT_COLUMN, "hooks.column_timeout")
+                        .debug_selector(|| "hooks-head-timeout".into()),
+                )
+                .child(head(OTHER_COLUMN, "hooks.column_other"))
+                .child(page::cell(ACTIONS_COLUMN)),
         );
         let writable = file.loaded.writable();
         let editing = match &self.form {
@@ -1392,6 +1407,7 @@ impl HooksPage {
             .min_h(m(ROW_HEIGHT))
             .py(m(ROW_INSET))
             .flex()
+            .flex_wrap()
             .items_start()
             .gap(m(PAD))
             .child(
@@ -1401,8 +1417,18 @@ impl HooksPage {
             )
             .child(page::cell(MATCHER_COLUMN).child(faint(row.matcher.clone())))
             .child(page::cell(TYPE_COLUMN).child(faint(row.kind.clone())))
-            .child(div().flex_1().min_w_0().child(faint(row.target.clone())))
-            .child(page::cell(TIMEOUT_COLUMN).child(faint(timeout)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(m(TARGET_LEAST))
+                    .debug_selector(move || format!("hooks-{tag}-target-{index}"))
+                    .child(faint(row.target.clone())),
+            )
+            .child(
+                page::cell(TIMEOUT_COLUMN)
+                    .debug_selector(move || format!("hooks-{tag}-timeout-{index}"))
+                    .child(faint(timeout)),
+            )
             .child(
                 page::cell(OTHER_COLUMN)
                     .text_color(rgb(TEXT_MUTED))
@@ -1427,13 +1453,15 @@ impl HooksPage {
                 cx,
             );
             line = line.child(
-                div()
-                    .flex_none()
+                page::cell(ACTIONS_COLUMN)
                     .flex()
+                    .justify_end()
                     .gap(m(PAD_SMALL))
                     .child(edit)
                     .child(remove),
             );
+        } else {
+            line = line.child(page::cell(ACTIONS_COLUMN));
         }
         line
     }

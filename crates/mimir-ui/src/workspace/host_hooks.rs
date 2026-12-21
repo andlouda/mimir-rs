@@ -431,6 +431,13 @@ impl Workspace {
             })
             .map(|(profile, _)| profile)
             .collect();
+        // And every profile whose switch is on, reached in this run or
+        // not: the page says for it that it is not connected.
+        for kept in &self.profiles {
+            if kept.hooks && !seen.contains(kept.id.as_str()) && !rest.contains(&&kept.id) {
+                rest.push(&kept.id);
+            }
+        }
         rest.sort();
         for profile in rest {
             let kept = self.profiles.iter().find(|known| known.id == *profile);
