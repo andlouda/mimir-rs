@@ -633,6 +633,8 @@ pub(crate) async fn record(
             Some(code) => AuditOutcome::Refused(code),
             None => AuditOutcome::Done,
         },
+        local_port: None,
+        remote_port: None,
     };
     let log = Arc::clone(log);
     matches!(

@@ -1330,6 +1330,8 @@ pub fn save_checking(
         allowed_by: None,
         named: false,
         outcome: AuditOutcome::Done,
+        local_port: None,
+        remote_port: None,
     };
     let Some(content) = content else {
         // Nothing is changed that the log does not know of.
@@ -1752,6 +1754,8 @@ pub fn save(
         allowed_by: None,
         named: false,
         outcome: AuditOutcome::Done,
+        local_port: None,
+        remote_port: None,
     };
     write(path, current.as_deref(), &content, mode, &entry, audit)?;
     Ok(Saved::Written)

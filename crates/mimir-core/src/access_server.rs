@@ -797,7 +797,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::FolderCreated { id, .. }
         | ServerMessage::Waited { id, .. }
         | ServerMessage::Record { id, .. }
-        | ServerMessage::Access { id, .. } => Some(*id),
+        | ServerMessage::Access { id, .. }
+        | ServerMessage::Forwards { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }
 }

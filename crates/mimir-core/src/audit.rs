@@ -17,9 +17,14 @@
 //! {"time":1766160000002,"role":"mcp","client":"claude-code","tool":"open_link","level":2,"address":"https://example.org/a","outcome":"done"}
 //! ```
 //!
-//! `level`, `pane`, `profile`, `key`, `size`, `address`, `allowed_by` and
-//! `named` are left out when there is none. `size` is the text size a
-//! `set_text_size` call chose, one of `TEXT_SIZES`. `named` is `true` when
+//! `level`, `pane`, `profile`, `key`, `size`, `local_port`, `remote_port`,
+//! `address`, `allowed_by` and `named` are left out when there is none.
+//! `size` is the text size a `set_text_size` call chose, one of
+//! `TEXT_SIZES`. `local_port` and `remote_port` are the ports of a port
+//! forward, and stand only beside one of [`FORWARD_TOOLS`]: the port on
+//! this machine (1024 to 65535) of `add_forward` and `remove_forward`, the
+//! port on the host (1 to 65535) of `add_forward` alone. Where a forward
+//! leads on the host is never written. `named` is `true` when
 //! the call gives the pane it opens a name, and stands only beside one of
 //! [`NAMING_TOOLS`]; the name itself is never written. `allowed_by` is
 //! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH),
@@ -238,6 +243,14 @@ pub struct AuditEntry {
     /// The text size a `set_text_size` call chose, in pixels. One of
     /// [`TEXT_SIZES`]: an entry with another number here is not written.
     pub size: Option<u32>,
+    /// The port on this machine of a port forward a call opened or ended:
+    /// from 1024 to 65535, and only beside one of [`FORWARD_TOOLS`], or the
+    /// entry is not written.
+    pub local_port: Option<u16>,
+    /// The port on the host of a forward an `add_forward` call opened:
+    /// from 1 to 65535, beside that tool alone, or the entry is not
+    /// written. The host it leads to has no place in the log.
+    pub remote_port: Option<u16>,
     /// The address a call opened or was refused to open: of `open_link`
     /// the one the client named (cleaned and cut if the call was refused
     /// for it), of `open_reference` the one Mimir made. One line of at
@@ -328,6 +341,9 @@ pub struct ReadEntry {
     pub key: Option<String>,
     /// The text size of a `set_text_size` call, one of [`TEXT_SIZES`].
     pub size: Option<u32>,
+    /// The ports of a port forward, as `AuditEntry` takes them.
+    pub local_port: Option<u16>,
+    pub remote_port: Option<u16>,
     /// The address of a call that opens one, in the form `AuditEntry`
     /// takes.
     pub address: Option<String>,
@@ -819,7 +835,11 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             && entry.size.is_none()
             && entry.address.is_none()
             && entry.allowed_by.is_none());
-    if !hook_is_plain || !login_is_plain || !named_fits(entry.named, role, tool) {
+    if !hook_is_plain
+        || !login_is_plain
+        || !named_fits(entry.named, role, tool)
+        || !ports_fit(entry.local_port, entry.remote_port, role, tool)
+    {
         return None;
     }
     let level_is_known = entry.level.is_none_or(|level| (1..=4).contains(&level));
@@ -855,6 +875,15 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         Some(_) => return None,
         None => String::new(),
     };
+    // Checked above by `ports_fit`.
+    let local_port = entry
+        .local_port
+        .map(|port| format!(r#","local_port":{port}"#))
+        .unwrap_or_default();
+    let remote_port = entry
+        .remote_port
+        .map(|port| format!(r#","remote_port":{port}"#))
+        .unwrap_or_default();
     // The second text of free form, again as a JSON string. It has the form
     // of one line, and a line that its escapes would make too long is not
     // written (checked below).
@@ -880,7 +909,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
         }
     };
     let mut line = format!(
-        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
+        r#"{{"time":{time},"role":"{role}","client":{client},"tool":"{tool}"{level}{pane}{profile}{key}{size}{local_port}{remote_port}{address}{allowed_by}{named},"outcome":"{outcome}"{code}}}"#
     );
     line.push('\n');
     (line.len() <= MAX_LINE_BYTES).then_some(line)
@@ -942,6 +971,17 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         ),
         None => None,
     };
+    let port = |value: Option<Value>| -> Option<Option<u16>> {
+        match value {
+            Some(port) => Some(Some(u16::try_from(port.as_u64()?).ok()?)),
+            None => Some(None),
+        }
+    };
+    let local_port = port(fields.remove("local_port"))?;
+    let remote_port = port(fields.remove("remote_port"))?;
+    if !ports_fit(local_port, remote_port, &role, &tool) {
+        return None;
+    }
 
     let address = match fields.remove("address") {
         Some(Value::String(address)) if is_address(&address) => Some(address),
@@ -1003,6 +1043,8 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         profile,
         key,
         size,
+        local_port,
+        remote_port,
         address,
         allowed_by,
         named,
@@ -1021,6 +1063,25 @@ pub const NAMING_TOOLS: [&str; 3] = ["open_pane", "connect_profile", "open_host_
 /// [`NAMING_TOOLS`].
 fn named_fits(named: bool, role: &str, tool: &str) -> bool {
     !named || (ROLES.contains(&role) && NAMING_TOOLS.contains(&tool))
+}
+
+/// The tools whose entry may name the ports of a port forward.
+pub const FORWARD_TOOLS: [&str; 2] = ["add_forward", "remove_forward"];
+
+/// Whether these ports may stand in an entry of this role and tool: none
+/// at all, or those of a forward a client opened (both, each a port it may
+/// be) or ended (the one here alone).
+fn ports_fit(local_port: Option<u16>, remote_port: Option<u16>, role: &str, tool: &str) -> bool {
+    if local_port.is_none() && remote_port.is_none() {
+        return true;
+    }
+    let local_fits =
+        local_port.is_none_or(|port| port >= mimir_proto::FORWARD_LOWEST_LOCAL_PORT);
+    let remote_fits = match remote_port {
+        Some(port) => port > 0 && tool == "add_forward",
+        None => true,
+    };
+    ROLES.contains(&role) && FORWARD_TOOLS.contains(&tool) && local_fits && remote_fits
 }
 
 /// Whether this has the form of the id of an SSH profile: 32 characters

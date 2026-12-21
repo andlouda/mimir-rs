@@ -23,7 +23,10 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::ssh::{ConnectFailure, SshAuth, SshJump, SshProfile, SshShell};
-use mimir_proto::{Exit, HostHooksForward, HostHooksProblem, RecordLevel};
+use mimir_proto::{
+    forward_problem, Exit, ForwardProblem, HostHooksForward, HostHooksProblem, PortForward,
+    RecordLevel, FORWARD_BIND, MAX_FORWARDS_PER_PROFILE,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
@@ -480,6 +483,31 @@ pub struct SshHost {
     hook_turn: Mutex<()>,
     /// The forwarding of the socket of the hooks.
     forwarding: std::sync::Mutex<Forwarding>,
+    /// The port forwards over the shared connections, in the order they
+    /// were made. Held across the question to `ssh`, so that forwards are
+    /// made and ended one at a time.
+    port_forwards: Mutex<Vec<OpenForward>>,
+}
+
+/// A port forward over one of the shared connections.
+#[derive(Debug, Clone)]
+struct OpenForward {
+    forward: PortForward,
+    /// The connection it was made on.
+    carrier: usize,
+    /// The process of the master of that connection: a new connection at
+    /// the same place has another one, and forwards nothing.
+    master: u32,
+}
+
+/// The argument of `ssh -L` for a forward: always on [`FORWARD_BIND`]. The
+/// forward has passed [`forward_problem`], so nothing in it can be read as
+/// anything but a port or a host.
+fn local_spec(forward: &PortForward) -> String {
+    format!(
+        "{FORWARD_BIND}:{}:{}:{}",
+        forward.local_port, forward.remote_host, forward.remote_port
+    )
 }
 
 /// The forwarding of the socket of the hooks of a host.
@@ -645,6 +673,7 @@ impl SshHost {
             serving: None,
             hook_turn: Mutex::new(()),
             forwarding: std::sync::Mutex::new(Forwarding::default()),
+            port_forwards: Mutex::new(Vec::new()),
         })
     }
 
@@ -736,6 +765,21 @@ impl SshHost {
         PaneMark::parse(line.strip_prefix("MIMIR_PANE_MARK=")?)
     }
 
+    /// `ssh` for a request to the master of one of the shared connections
+    /// that forwards or ends a forward (`-O forward|cancel`). It reads no
+    /// configuration, neither the user's nor the one a test names: `ssh`
+    /// sends every `LocalForward`, `RemoteForward` and `DynamicForward` the
+    /// configuration names for the host along with the one asked for, and
+    /// a cancel would end the user's own forwards. The socket is named on
+    /// the command line; nothing else of a configuration matters to such a
+    /// request (`docs/BLOCKED.md`, "Port-Weiterleitung", item 14).
+    fn forward_request(&self, carrier: usize) -> tokio::process::Command {
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        ssh.args(["-F", "/dev/null", "-o"])
+            .arg(format!("ControlPath={}", self.socket_of(carrier)));
+        ssh
+    }
+
     /// Asks one of the shared connections to forward a socket of the host
     /// to one of this machine, or to end that (`ssh -O forward|cancel -R`).
     async fn forward_control(
@@ -751,13 +795,8 @@ impl SshHost {
         if !usable_in_forward(remote) || !usable_in_forward(local) {
             return false;
         }
-        let mut ssh = tokio::process::Command::new(&self.client.program);
-        if let Some(config) = &self.client.config {
-            ssh.arg("-F").arg(config);
-        }
-        ssh.arg("-o")
-            .arg(format!("ControlPath={}", self.socket_of(carrier)))
-            .args(["-O", what, "-R"])
+        let mut ssh = self.forward_request(carrier);
+        ssh.args(["-O", what, "-R"])
             .arg(format!("{remote}:{local}"))
             .arg("--")
             .arg(&self.profile.host)
@@ -1706,6 +1745,8 @@ impl SshHost {
     /// still there.
     pub async fn disconnect(&self) {
         self.stop_hooks_now(false).await;
+        // The forwards go with their connections.
+        self.port_forwards.lock().await.clear();
         for carrier in 0..self.carriers() {
             self.control(carrier, "exit").await;
             let socket = self.socket_of(carrier);
@@ -1714,6 +1755,126 @@ impl SshHost {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    /// Asks one of the shared connections to forward a port of this machine
+    /// or to end that (`ssh -O forward|cancel -L`). Without a master there
+    /// `ssh -O` ends at once with a failure and logs in nowhere.
+    async fn port_control(&self, carrier: usize, what: &str, spec: &str) -> bool {
+        let mut ssh = self.forward_request(carrier);
+        ssh.args(["-O", what, "-L"])
+            .arg(spec)
+            .arg("--")
+            .arg(&self.profile.host)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        matches!(
+            timeout(CHECK_PATIENCE, ssh.status()).await,
+            Ok(Ok(status)) if status.success()
+        )
+    }
+
+    /// Leaves out the forwards whose connection is gone: their master is
+    /// not the one they were made on any more, and took them along.
+    async fn prune_forwards(&self, open: &mut Vec<OpenForward>) {
+        let mut standing = Vec::with_capacity(open.len());
+        for forward in open.drain(..) {
+            if self.master(forward.carrier).await == Some(forward.master) {
+                standing.push(forward);
+            }
+        }
+        *open = standing;
+    }
+
+    /// See [`Host::add_forward`].
+    async fn add_port_forward(&self, forward: &PortForward) -> Result<(), ForwardProblem> {
+        if forward.profile != self.profile.id {
+            return Err(ForwardProblem::UnknownProfile);
+        }
+        if let Some(problem) = forward_problem(forward) {
+            return Err(problem);
+        }
+        let mut open = self.port_forwards.lock().await;
+        self.prune_forwards(&mut open).await;
+        if open
+            .iter()
+            .any(|known| known.forward.local_port == forward.local_port)
+        {
+            return Err(ForwardProblem::PortTaken);
+        }
+        if open.len() >= MAX_FORWARDS_PER_PROFILE {
+            return Err(ForwardProblem::TooMany);
+        }
+        // The first connection that stands; none is made for a forward.
+        let mut standing = None;
+        for carrier in 0..self.carriers() {
+            if let Some(master) = self.master(carrier).await {
+                standing = Some((carrier, master));
+                break;
+            }
+        }
+        let Some((carrier, master)) = standing else {
+            return Err(ForwardProblem::NotConnected);
+        };
+        if !self
+            .port_control(carrier, "forward", &local_spec(forward))
+            .await
+        {
+            return Err(ForwardProblem::Refused);
+        }
+        open.push(OpenForward {
+            forward: forward.clone(),
+            carrier,
+            master,
+        });
+        Ok(())
+    }
+
+    /// See [`Host::remove_forward`].
+    async fn remove_port_forward(&self, local_port: u16) -> Result<(), ForwardProblem> {
+        let mut open = self.port_forwards.lock().await;
+        let Some(at) = open
+            .iter()
+            .position(|known| known.forward.local_port == local_port)
+        else {
+            return Err(ForwardProblem::NotForwarded);
+        };
+        let known = open[at].clone();
+        // Gone with its connection already: nothing is left to end.
+        if self.master(known.carrier).await != Some(known.master) {
+            open.remove(at);
+            return Ok(());
+        }
+        if !self
+            .port_control(known.carrier, "cancel", &local_spec(&known.forward))
+            .await
+        {
+            return Err(ForwardProblem::Refused);
+        }
+        open.remove(at);
+        Ok(())
+    }
+
+    /// See [`Host::forwards`].
+    async fn port_forwards_now(&self) -> Vec<PortForward> {
+        let mut open = self.port_forwards.lock().await;
+        self.prune_forwards(&mut open).await;
+        open.iter().map(|known| known.forward.clone()).collect()
+    }
+
+    /// See [`Host::end_forwards`]. A forward whose connection is gone is
+    /// gone with it; the others are ended one by one.
+    async fn end_port_forwards(&self) {
+        let mut open = self.port_forwards.lock().await;
+        for known in open.drain(..) {
+            if self.master(known.carrier).await == Some(known.master) {
+                let _ = self
+                    .port_control(known.carrier, "cancel", &local_spec(&known.forward))
+                    .await;
             }
         }
     }
@@ -1926,6 +2087,8 @@ impl Host for SshHost {
                 upload: true,
                 run: true,
                 hooks,
+                // Over the connection that stands, which this answer found.
+                forward_ports: true,
             }
         })
     }
@@ -2007,6 +2170,25 @@ impl Host for SshHost {
 
     fn stop_hooks(&self, remove_directory: bool) -> Answer<'_, ()> {
         Box::pin(self.stop_hooks_now(remove_directory))
+    }
+
+    fn add_forward<'a>(
+        &'a self,
+        forward: &'a PortForward,
+    ) -> Answer<'a, Result<(), ForwardProblem>> {
+        Box::pin(self.add_port_forward(forward))
+    }
+
+    fn remove_forward(&self, local_port: u16) -> Answer<'_, Result<(), ForwardProblem>> {
+        Box::pin(self.remove_port_forward(local_port))
+    }
+
+    fn forwards(&self) -> Answer<'_, Vec<PortForward>> {
+        Box::pin(self.port_forwards_now())
+    }
+
+    fn end_forwards(&self) -> Answer<'_, ()> {
+        Box::pin(self.end_port_forwards())
     }
 
     fn hooks_state(&self) -> HooksState {

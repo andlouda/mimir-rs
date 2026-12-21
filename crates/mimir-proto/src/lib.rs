@@ -128,6 +128,9 @@ impl Request {
             | Request::PlanHostHooks { .. }
             | Request::ApplyHostHooks { .. }
             | Request::ListChecks {}
+            | Request::ListForwards {}
+            | Request::AddForward { .. }
+            | Request::RemoveForward { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -691,6 +694,102 @@ pub struct HostCapabilities {
     pub upload: bool,
     /// A command can be run beside the sessions.
     pub run: bool,
+}
+
+/// The address a port forward listens on here, and no other: the loopback
+/// of this machine by its IPv4 address (`localhost` could mean `::1` as
+/// well). There is no way to name another one (`docs/SPEC.md`,
+/// "Port-Weiterleitung").
+pub const FORWARD_BIND: &str = "127.0.0.1";
+/// Where a forward leads on the host when no host is named.
+pub const FORWARD_DEFAULT_HOST: &str = "localhost";
+/// The lowest port a forward listens on here: below it only root may.
+pub const FORWARD_LOWEST_LOCAL_PORT: u16 = 1024;
+/// The longest name of the host a forward leads to.
+pub const MAX_FORWARD_HOST: usize = 253;
+/// How many forwards one profile may have at once.
+pub const MAX_FORWARDS_PER_PROFILE: usize = 16;
+
+/// A local port forward over the shared connection of an SSH profile: a
+/// port on this machine (on [`FORWARD_BIND`] only) leads to a port that
+/// the host of the profile reaches. It lives as long as that connection
+/// and is never kept on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortForward {
+    /// The id of the profile.
+    pub profile: String,
+    /// The port here, from [`FORWARD_LOWEST_LOCAL_PORT`] to 65535.
+    pub local_port: u16,
+    /// Where it leads, as the host resolves it: [`FORWARD_DEFAULT_HOST`]
+    /// unless a name was given. Letters, digits, `-` and dots only
+    /// ([`forward_host_fits`]).
+    pub remote_host: String,
+    /// The port there, from 1 to 65535.
+    pub remote_port: u16,
+}
+
+/// Why a forward was not opened or not ended. Fixed words; nothing of the
+/// host is in them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardProblem {
+    /// The forward names another profile than the host it was handed to.
+    UnknownProfile,
+    /// There is no connection to the host: Mimir opens none for a forward.
+    NotConnected,
+    /// This host cannot forward ports (this machine itself).
+    NotSupported,
+    /// The port here is below 1024 or 0.
+    LocalPort,
+    /// The port there is 0.
+    RemotePort,
+    /// The host there is not a plain name or IPv4 address.
+    RemoteHost,
+    /// The port here is forwarded already, for this profile or another.
+    PortTaken,
+    /// The profile has [`MAX_FORWARDS_PER_PROFILE`] forwards already.
+    TooMany,
+    /// The connection did not take it: the port here is in use by another
+    /// program, or `ssh` said no.
+    Refused,
+    /// There is no such forward.
+    NotForwarded,
+}
+
+/// Whether a forward may lead to this host: 1 to [`MAX_FORWARD_HOST`]
+/// characters, parts of 1 to 63 ASCII letters, digits and `-` between
+/// dots, no part beginning or ending with `-`. An IPv4 address fits; an
+/// IPv6 address does not (it would need brackets in the argument of
+/// `ssh -L`), and nothing that `ssh` or a shell could read as an option, a
+/// separator or a command does either.
+pub fn forward_host_fits(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= MAX_FORWARD_HOST
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+/// What is wrong with the form of a forward: its ports and its host. The
+/// one rule, for the gate, the core and the window alike. Whether the
+/// profile is one is the caller's to know.
+pub fn forward_problem(forward: &PortForward) -> Option<ForwardProblem> {
+    if forward.local_port < FORWARD_LOWEST_LOCAL_PORT {
+        Some(ForwardProblem::LocalPort)
+    } else if forward.remote_port == 0 {
+        Some(ForwardProblem::RemotePort)
+    } else if !forward_host_fits(&forward.remote_host) {
+        Some(ForwardProblem::RemoteHost)
+    } else {
+        None
+    }
 }
 
 /// The program on an SSH host that hands the line of a hook to the
@@ -1413,6 +1512,21 @@ pub enum Request {
     /// an entry; the entry in the audit log comes first. Answer:
     /// `Response::RecordStatus`.
     SetLocalRecordLevel { level: RecordLevel },
+    /// The port forwards of the hosts this run has reached, by profile and
+    /// port. Asks no host anything but whether its connection still
+    /// stands: a forward whose connection is gone is not listed. Answer:
+    /// `Response::Forwards`.
+    ListForwards {},
+    /// Opens a port forward over the connection that stands to the host of
+    /// the profile. Without one it is refused: Mimir never logs in for a
+    /// forward. Answer: `Response::Done` or `Response::ForwardRefused`.
+    AddForward { forward: PortForward },
+    /// Ends the forward of this profile that listens on this port here.
+    RemoveForward {
+        /// The id of the profile.
+        profile: String,
+        local_port: u16,
+    },
 }
 
 /// Why a request was not carried out.
@@ -1648,6 +1762,14 @@ pub enum Response {
     /// The answer to `Request::RecordStatus`.
     RecordStatus {
         status: RecordStatus,
+    },
+    /// The answer to `Request::ListForwards`, by profile and port.
+    Forwards {
+        forwards: Vec<PortForward>,
+    },
+    /// A forward was not opened or not ended, for this reason.
+    ForwardRefused {
+        problem: ForwardProblem,
     },
     Error {
         code: ErrorCode,

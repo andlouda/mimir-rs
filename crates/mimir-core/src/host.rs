@@ -30,7 +30,7 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::time::{Duration, UNIX_EPOCH};
 
-use mimir_proto::HostHooksForward;
+use mimir_proto::{ForwardProblem, HostHooksForward, PortForward};
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -70,6 +70,9 @@ pub struct Capabilities {
     pub run: bool,
     /// What runs in a session can be asked.
     pub processes: bool,
+    /// A port of this machine can be forwarded to the host, over the
+    /// connection that stands ([`Host::add_forward`]).
+    pub forward_ports: bool,
 }
 
 /// What a host says of the sessions on Mimir's own tmux server there
@@ -487,6 +490,30 @@ pub trait Host: Send + Sync + 'static {
     /// What the host knows of its hooks right now, without asking it.
     fn hooks_state(&self) -> HooksState {
         HooksState::default()
+    }
+
+    /// Forwards a port of this machine, on 127.0.0.1 only, to a port the
+    /// host reaches, over the connection that stands (`docs/SPEC.md`,
+    /// "Port-Weiterleitung"). Never makes a connection for it: without one
+    /// it is refused. The forward lives as long as that connection.
+    fn add_forward<'a>(&'a self, _forward: &'a PortForward) -> Answer<'a, Result<(), ForwardProblem>> {
+        Box::pin(async { Err(ForwardProblem::NotSupported) })
+    }
+
+    /// Ends the forward that listens on this port here.
+    fn remove_forward(&self, _local_port: u16) -> Answer<'_, Result<(), ForwardProblem>> {
+        Box::pin(async { Err(ForwardProblem::NotForwarded) })
+    }
+
+    /// The forwards that stand, by the port here. One whose connection is
+    /// gone is not among them.
+    fn forwards(&self) -> Answer<'_, Vec<PortForward>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    /// Ends every forward of the host.
+    fn end_forwards(&self) -> Answer<'_, ()> {
+        Box::pin(async {})
     }
 }
 

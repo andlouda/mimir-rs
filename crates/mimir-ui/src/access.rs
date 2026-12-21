@@ -453,6 +453,8 @@ fn rows_of(
                     address: entry.address,
                     allowed_by: entry.allowed_by,
                     named: entry.named,
+                    local_port: entry.local_port,
+                    remote_port: entry.remote_port,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,

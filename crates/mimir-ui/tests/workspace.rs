@@ -15772,6 +15772,8 @@ fn the_question_about_a_forward_names_profile_and_ports_and_warns(cx: &mut TestA
 #[gpui::test]
 fn the_page_ssh_lists_every_forward_and_ends_one(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
+    // Tall enough for the whole page, the editor included.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
     setup.core.forwards.borrow_mut().push(dev_server());
 
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
@@ -15798,6 +15800,8 @@ fn the_page_ssh_lists_every_forward_and_ends_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn without_a_forward_the_page_ssh_says_there_is_none(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
+    // Tall enough for the whole page, the editor included.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
 
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
 
@@ -15808,6 +15812,8 @@ fn without_a_forward_the_page_ssh_says_there_is_none(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_editor_of_a_profile_forwards_a_port_to_localhost_of_its_host(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
+    // Tall enough for the whole page, the editor included.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
     choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
     press(&mut setup, "ssh-edit-0");
     setup.core.take();
@@ -15834,6 +15840,8 @@ fn the_editor_of_a_profile_forwards_a_port_to_localhost_of_its_host(cx: &mut Tes
 #[gpui::test]
 fn a_forward_the_core_refuses_in_the_editor_says_why_there(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
+    // Tall enough for the whole page, the editor included.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
     setup
         .core
         .forward_refusal

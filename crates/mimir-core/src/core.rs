@@ -43,6 +43,7 @@ use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
+use mimir_proto::{forward_problem, ForwardProblem};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 
@@ -1181,6 +1182,92 @@ impl State {
                         ),
                     };
                     let _ = reply.send(ended);
+                });
+                return;
+            }
+            Request::ListForwards {} => {
+                // Only hosts a pane of this run has reached; each says which
+                // of its forwards still stand.
+                let hosts: Vec<Arc<SshHost>> = self
+                    .ssh_hosts
+                    .values()
+                    .map(|(_, host)| Arc::clone(host))
+                    .collect();
+                tokio::spawn(async move {
+                    let mut forwards = Vec::new();
+                    for host in hosts {
+                        forwards.extend(host.forwards().await);
+                    }
+                    forwards.sort_by(|a, b| {
+                        (&a.profile, a.local_port).cmp(&(&b.profile, b.local_port))
+                    });
+                    let _ = reply.send(Response::Forwards { forwards });
+                });
+                return;
+            }
+            Request::AddForward { forward } => {
+                let refused = |problem| Response::ForwardRefused { problem };
+                if let Some(problem) = forward_problem(&forward) {
+                    let _ = reply.send(refused(problem));
+                    return;
+                }
+                // Only over a connection a pane has made: the core makes
+                // none behind the user, and asks nobody for a password.
+                let Some(host) = self
+                    .ssh_hosts
+                    .get(&forward.profile)
+                    .map(|(_, host)| Arc::clone(host))
+                else {
+                    let _ = reply.send(refused(ForwardProblem::NotConnected));
+                    return;
+                };
+                // A port here is forwarded once, whichever profile has it.
+                let others: Vec<Arc<SshHost>> = self
+                    .ssh_hosts
+                    .iter()
+                    .filter(|(id, _)| **id != forward.profile)
+                    .map(|(_, (_, host))| Arc::clone(host))
+                    .collect();
+                tokio::spawn(async move {
+                    for other in &others {
+                        let taken = other
+                            .forwards()
+                            .await
+                            .iter()
+                            .any(|known| known.local_port == forward.local_port);
+                        if taken {
+                            let _ = reply.send(refused(ForwardProblem::PortTaken));
+                            return;
+                        }
+                    }
+                    let answer = match host.add_forward(&forward).await {
+                        Ok(()) => Response::Done,
+                        Err(problem) => refused(problem),
+                    };
+                    let _ = reply.send(answer);
+                });
+                return;
+            }
+            Request::RemoveForward {
+                profile,
+                local_port,
+            } => {
+                let Some(host) = self
+                    .ssh_hosts
+                    .get(&profile)
+                    .map(|(_, host)| Arc::clone(host))
+                else {
+                    let _ = reply.send(Response::ForwardRefused {
+                        problem: ForwardProblem::NotForwarded,
+                    });
+                    return;
+                };
+                tokio::spawn(async move {
+                    let answer = match host.remove_forward(local_port).await {
+                        Ok(()) => Response::Done,
+                        Err(problem) => Response::ForwardRefused { problem },
+                    };
+                    let _ = reply.send(answer);
                 });
                 return;
             }
@@ -2816,6 +2903,10 @@ impl State {
                     // one's to keep or to end: the socket on the host is
                     // the same for both, and only one may touch it.
                     host.take_hooks_from(&old);
+                    // Its port forwards end: nothing listens here for a
+                    // connection the user can no longer see.
+                    let ending = Arc::clone(&old);
+                    tokio::spawn(async move { ending.end_forwards().await });
                     self.retired.push(old);
                 }
                 host
@@ -3041,6 +3132,8 @@ async fn carry_out(
         allowed_by: None,
         named: false,
         outcome: AuditOutcome::Done,
+        local_port: None,
+        remote_port: None,
     };
     let writer = Arc::clone(log);
     let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;

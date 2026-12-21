@@ -91,6 +91,19 @@
 //! on last, or to the first row of the list. So the owner gives the
 //! keyboard to the page as to any other, and Enter connects.
 //!
+//! # Port forwards
+//!
+//! Under the list stands every port forward that is open, whichever
+//! profile it belongs to, each with "End": the user sees every port Mimir
+//! listens on for a host (`docs/SPEC.md`, "Port-Weiterleitung"). The
+//! editor of a saved profile has the forwards of that profile, a field for
+//! the port here and one for the port on the host, and "Forward"; the
+//! forward always leads to `localhost` of the host. The page asks for
+//! nothing itself: [`SshPageEvent::ForwardRequested`] and
+//! [`SshPageEvent::EndForwardRequested`] go to the owner, who hands the
+//! list back ([`SshPage::set_forwards`]) and says whether it was opened
+//! ([`SshPage::forward_answered`]).
+//!
 //! # Questions
 //!
 //! Deleting a profile, forgetting a kept secret and discarding changes ask
@@ -122,7 +135,10 @@ use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
     SshShell, SSH_PORT,
 };
-use mimir_proto::{RecordLevel, SecretText};
+use mimir_proto::{
+    ForwardProblem, PortForward, RecordLevel, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
+    FORWARD_LOWEST_LOCAL_PORT,
+};
 use rust_i18n::t;
 
 use crate::page::{self, Tone};
@@ -242,6 +258,11 @@ pub enum SshPageEvent {
     /// profile. The owner shows on the page "Hooks" exactly what would be
     /// written where; nothing is written before the user says yes there.
     HooksSetUpRequested { id: String },
+    /// Open this port forward over the connection that stands. The owner
+    /// answers with [`SshPage::forward_answered`].
+    ForwardRequested(PortForward),
+    /// End the forward of this profile on this port here.
+    EndForwardRequested { profile: String, local_port: u16 },
 }
 
 /// A profile to save, and the secrets the user typed for it.
@@ -374,6 +395,23 @@ pub fn problem_text(problem: SshFieldProblem) -> String {
     }
 }
 
+/// Why a forward was not opened, in the words of the page.
+pub fn forward_problem_text(problem: ForwardProblem) -> String {
+    match problem {
+        ForwardProblem::NotConnected => t!("ssh.forward_problem_not_connected"),
+        ForwardProblem::LocalPort => t!("ssh.forward_problem_local_port"),
+        ForwardProblem::RemotePort => t!("ssh.forward_problem_remote_port"),
+        ForwardProblem::RemoteHost => t!("ssh.forward_problem_remote_host"),
+        ForwardProblem::PortTaken => t!("ssh.forward_problem_port_taken"),
+        ForwardProblem::TooMany => t!("ssh.forward_problem_too_many"),
+        ForwardProblem::Refused => t!("ssh.forward_problem_refused"),
+        ForwardProblem::UnknownProfile
+        | ForwardProblem::NotSupported
+        | ForwardProblem::NotForwarded => t!("ssh.forward_problem_other"),
+    }
+    .into_owned()
+}
+
 /// A text field of the editor. The order is the order on the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Input {
@@ -391,12 +429,16 @@ enum Input {
     JumpPassphrase,
     JumpPassword,
     ShellSettings,
+    /// The port here of a new forward.
+    ForwardLocal,
+    /// The port on the host of a new forward.
+    ForwardRemote,
 }
 
 impl Input {
     /// Every field, in the order of the page. A field's place here is its
     /// place in `SshPage::fields`.
-    const ALL: [Input; 14] = [
+    const ALL: [Input; 16] = [
         Input::Name,
         Input::Host,
         Input::Port,
@@ -411,6 +453,8 @@ impl Input {
         Input::JumpPassphrase,
         Input::JumpPassword,
         Input::ShellSettings,
+        Input::ForwardLocal,
+        Input::ForwardRemote,
     ];
 
     /// The name of the field for tests.
@@ -430,6 +474,8 @@ impl Input {
             Input::JumpPassphrase => "jump-passphrase",
             Input::JumpPassword => "jump-password",
             Input::ShellSettings => "shell-settings",
+            Input::ForwardLocal => "forward-local",
+            Input::ForwardRemote => "forward-remote",
         }
     }
 
@@ -442,7 +488,10 @@ impl Input {
     }
 
     fn port(self) -> bool {
-        matches!(self, Input::Port | Input::JumpPort)
+        matches!(
+            self,
+            Input::Port | Input::JumpPort | Input::ForwardLocal | Input::ForwardRemote
+        )
     }
 
     /// The field of a profile that this one fills. A secret is no part of
@@ -459,9 +508,13 @@ impl Input {
             Input::JumpUser => Some(SshField::JumpUser),
             Input::JumpKeyPath => Some(SshField::JumpKeyPath),
             Input::ShellSettings => Some(SshField::ShellSettings),
-            Input::Passphrase | Input::Password | Input::JumpPassphrase | Input::JumpPassword => {
-                None
-            }
+            // A secret is no part of a profile, and neither is a forward.
+            Input::Passphrase
+            | Input::Password
+            | Input::JumpPassphrase
+            | Input::JumpPassword
+            | Input::ForwardLocal
+            | Input::ForwardRemote => None,
         }
     }
 
@@ -668,6 +721,10 @@ enum Stop {
     Switch(Switch),
     /// The action that sets up Mimir's hooks on the host of the profile.
     SetUpHooks,
+    /// The action that opens a port forward for the profile.
+    AddForward,
+    /// The action that ends a forward, by its place in the list of all.
+    EndForward(usize),
     Save,
     Cancel,
     /// The answer to the open question that does what was asked for.
@@ -718,6 +775,13 @@ enum Act {
     },
     /// Set up the hooks on the host of the saved profile with this id.
     SetUpHooks(String),
+    /// Open a forward for the profile of the editor, from its two fields.
+    AddForward,
+    /// End this forward.
+    EndForward {
+        profile: String,
+        local_port: u16,
+    },
     Save,
     Cancel,
     Answer {
@@ -960,6 +1024,10 @@ enum Landing {
 
 pub struct SshPage {
     profiles: Vec<SshProfile>,
+    /// The port forwards that stand, as the owner listed them last.
+    forwards: Vec<PortForward>,
+    /// Why the last forward the editor asked for was not opened.
+    forward_problem: Option<ForwardProblem>,
     kept: Vec<KeptSecret>,
     /// The ids of the profiles that are connecting.
     connecting: BTreeSet<String>,
@@ -1020,6 +1088,8 @@ impl SshPage {
         }
         let page = Self {
             profiles: Vec::new(),
+            forwards: Vec::new(),
+            forward_problem: None,
             kept: Vec::new(),
             connecting: BTreeSet::new(),
             secrets_in_file: false,
@@ -1068,6 +1138,82 @@ impl SshPage {
         self.land();
         self.landing = None;
         self.set_secret_placeholders(cx);
+        cx.notify();
+    }
+
+    /// The port forwards that stand now, of every profile.
+    pub fn set_forwards(&mut self, forwards: Vec<PortForward>, cx: &mut Context<Self>) {
+        if self.forwards != forwards {
+            self.forwards = forwards;
+            cx.notify();
+        }
+    }
+
+    /// The port forwards the page shows.
+    pub fn forwards(&self) -> &[PortForward] {
+        &self.forwards
+    }
+
+    /// The owner's answer to [`SshPageEvent::ForwardRequested`]: opened
+    /// (`None`), and the fields are emptied, or why not, which the editor
+    /// shows under them.
+    pub fn forward_answered(&mut self, problem: Option<ForwardProblem>, cx: &mut Context<Self>) {
+        self.forward_problem = problem;
+        if problem.is_none() {
+            for input in [Input::ForwardLocal, Input::ForwardRemote] {
+                self.field(input)
+                    .update(cx, |field, cx| field.set_text("", cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Puts these ports into the two fields of a new forward, as if typed.
+    pub fn set_forward_ports(&mut self, local: &str, remote: &str, cx: &mut Context<Self>) {
+        for (input, text) in [(Input::ForwardLocal, local), (Input::ForwardRemote, remote)] {
+            let text = text.to_owned();
+            self.field(input)
+                .update(cx, |field, cx| field.set_text(text, cx));
+        }
+        cx.notify();
+    }
+
+    /// Asks for a forward from the two fields of the editor of a saved
+    /// profile, to `localhost` of its host. A port that is none, or one
+    /// below 1024 here, is said under the fields and not sent.
+    fn request_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.draft.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let local = parse_port(&self.text(Input::ForwardLocal, cx))
+            .ok()
+            .filter(|port| *port >= FORWARD_LOWEST_LOCAL_PORT);
+        let remote = parse_port(&self.text(Input::ForwardRemote, cx)).ok();
+        let (local_port, remote_port) = match (local, remote) {
+            (None, _) => {
+                self.forward_problem = Some(ForwardProblem::LocalPort);
+                cx.notify();
+                return;
+            }
+            (_, None) => {
+                self.forward_problem = Some(ForwardProblem::RemotePort);
+                cx.notify();
+                return;
+            }
+            (Some(local), Some(remote)) => (local, remote),
+        };
+        self.forward_problem = None;
+        cx.emit(SshPageEvent::ForwardRequested(PortForward {
+            profile: id,
+            local_port,
+            remote_host: FORWARD_DEFAULT_HOST.to_owned(),
+            remote_port,
+        }));
         cx.notify();
     }
 
@@ -1261,6 +1407,8 @@ impl SshPage {
                 Input::ShellSettings,
                 t!("ssh.shell_placeholder").into_owned(),
             ),
+            (Input::ForwardLocal, "3000".to_owned()),
+            (Input::ForwardRemote, "3000".to_owned()),
         ];
         for (input, text) in texts {
             self.set_placeholder(input, text, cx);
@@ -1330,6 +1478,8 @@ impl SshPage {
             }
             Input::JumpPassword => draft.jump && draft.jump_auth == SshAuth::Password,
             Input::ShellSettings => draft.shell == SshShell::Own,
+            // A forward is made for a profile that is saved.
+            Input::ForwardLocal | Input::ForwardRemote => !draft.id.is_empty(),
         }
     }
 
@@ -1438,6 +1588,8 @@ impl SshPage {
             (Input::JumpPassphrase, String::new()),
             (Input::JumpPassword, String::new()),
             (Input::ShellSettings, profile.shell_settings.clone()),
+            (Input::ForwardLocal, String::new()),
+            (Input::ForwardRemote, String::new()),
         ];
         for (input, text) in texts {
             self.field(input)
@@ -1462,6 +1614,7 @@ impl SshPage {
         self.asked = None;
         self.landing = None;
         self.wanted = None;
+        self.forward_problem = None;
         self.set_secret_placeholders(cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.focus_stop(Stop::Input(Input::Name), window, cx);
@@ -2030,6 +2183,14 @@ impl SshPage {
                 }
             }
             Act::SetUpHooks(id) => cx.emit(SshPageEvent::HooksSetUpRequested { id }),
+            Act::AddForward => self.request_forward(cx),
+            Act::EndForward {
+                profile,
+                local_port,
+            } => cx.emit(SshPageEvent::EndForwardRequested {
+                profile,
+                local_port,
+            }),
             Act::Save => self.save(window, cx),
             Act::Cancel => self.cancel(window, cx),
             Act::Answer { question, yes } => self.answer(question, yes, window, cx),
@@ -2072,7 +2233,8 @@ impl SshPage {
         self.escape(window, cx);
     }
 
-    /// Enter in a field saves, as in any form.
+    /// Enter in a field saves, as in any form; in a field of a new port
+    /// forward it asks for the forward instead.
     fn field_submitted(
         &mut self,
         _: &text_field::Submit,
@@ -2080,7 +2242,12 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        self.save(window, cx);
+        match self.focused_stop(window, cx) {
+            Some(Stop::Input(Input::ForwardLocal | Input::ForwardRemote)) => {
+                self.request_forward(cx);
+            }
+            _ => self.save(window, cx),
+        }
     }
 
     /// A question whose answers lost the keyboard is taken back: the user
@@ -2574,6 +2741,8 @@ impl SshPage {
                 .child(import)
                 .child(prose(t!("ssh.import_note").into_owned()));
             self.push(blocks, offer);
+            // Every port Mimir listens on for a host, whichever profile.
+            self.forward_list_blocks(blocks, window, cx);
             // This note also says what a profile is. An empty list says
             // that in its invitation and has no row to connect to.
             notes.push(note(
@@ -3139,6 +3308,148 @@ impl SshPage {
         self.switch_block(blocks, Switch::RecordPrompts, Some(help), window, cx);
     }
 
+    /// One port forward: where it listens here, where it leads, and in the
+    /// list of all the profile it belongs to; then "End". `index` is its
+    /// place among all forwards, which names it for tests.
+    fn forward_row(
+        &mut self,
+        index: usize,
+        forward: &PortForward,
+        with_profile: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Numbers, a host and the user's name of the profile: data, no
+        // words of the page.
+        let mut words = format!(
+            "{FORWARD_BIND}:{} \u{2192} {}:{}",
+            forward.local_port, forward.remote_host, forward.remote_port
+        );
+        if with_profile {
+            let label = self
+                .profiles
+                .iter()
+                .find(|profile| profile.id == forward.profile)
+                .map(SshProfile::label)
+                .unwrap_or_default();
+            if !label.is_empty() {
+                words.push_str(" \u{b7} ");
+                words.push_str(&label);
+            }
+        }
+        let end = self.button(
+            Button {
+                stop: Some(Stop::EndForward(index)),
+                act: Act::EndForward {
+                    profile: forward.profile.clone(),
+                    local_port: forward.local_port,
+                },
+                selector: format!("ssh-forward-end-{index}"),
+                label: t!("ssh.forward_end").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        block()
+            .mt(m(PAD_SMALL))
+            .debug_selector(move || format!("ssh-forward-{index}"))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(m(PAD))
+            .child(div().min_w_0().text_color(rgb(TEXT)).child(words))
+            .child(end)
+    }
+
+    /// Every port forward that stands, under the list of profiles, or a
+    /// line that says there is none.
+    fn forward_list_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ssh.section_forwards").into_owned());
+        if self.forwards.is_empty() {
+            let none = prose(t!("ssh.forwards_none").into_owned())
+                .text_color(rgb(TEXT_FAINT))
+                .debug_selector(|| "ssh-forwards-none".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(none));
+            return;
+        }
+        let forwards = self.forwards.clone();
+        for (index, forward) in forwards.iter().enumerate() {
+            let row = self.forward_row(index, forward, true, window, cx);
+            self.push(blocks, row);
+        }
+    }
+
+    /// The forwards of the profile in the editor, the two fields for a new
+    /// one and "Forward"; for a profile that is not saved yet only a line
+    /// that says it has to be.
+    fn forward_editor_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ssh.section_forwards").into_owned());
+        if draft.id.is_empty() {
+            let hint = prose(t!("ssh.forward_save_first").into_owned())
+                .text_color(rgb(TEXT_FAINT))
+                .debug_selector(|| "ssh-forward-save-first".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(hint));
+            return;
+        }
+        let forwards = self.forwards.clone();
+        for (index, forward) in forwards.iter().enumerate() {
+            if forward.profile == draft.id {
+                let row = self.forward_row(index, forward, false, window, cx);
+                self.push(blocks, row);
+            }
+        }
+        self.plain_field(
+            blocks,
+            Input::ForwardLocal,
+            t!("ssh.forward_local").into_owned(),
+        );
+        self.plain_field(
+            blocks,
+            Input::ForwardRemote,
+            t!("ssh.forward_remote").into_owned(),
+        );
+        let add = self.button(
+            Button {
+                stop: Some(Stop::AddForward),
+                act: Act::AddForward,
+                selector: "ssh-forward-add".into(),
+                label: t!("ssh.forward_add").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(m(PAD))
+            .child(add)
+            .child(prose(t!("ssh.forward_help").into_owned()).text_color(rgb(TEXT_MUTED)));
+        self.push(blocks, beside_labels(row).mt(m(PAD_SMALL)));
+        if let Some(problem) = self.forward_problem {
+            // Told by its place and its words, as the problem of a field.
+            let line = div()
+                .debug_selector(|| "ssh-forward-problem".into())
+                .py(m(ROW_INSET))
+                .text_color(rgb(TEXT))
+                .child(forward_problem_text(problem));
+            self.push(blocks, beside_labels(line));
+        }
+    }
+
     /// The start of a group of the editor: its name on a rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
         let section = page::section(title);
@@ -3337,6 +3648,8 @@ impl SshPage {
         self.switch_block(blocks, Switch::ClipboardWrite, None, window, cx);
 
         self.hooks_blocks(blocks, &draft, window, cx);
+
+        self.forward_editor_blocks(blocks, &draft, window, cx);
 
         self.section(blocks, t!("ssh.section_shell").into_owned());
         let shell = self.choice(Choice::Shell, window, cx);

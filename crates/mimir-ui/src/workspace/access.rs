@@ -689,6 +689,30 @@ impl Workspace {
                 }
                 text
             }
+            // Where it listens, where it leads, and on which host: the port
+            // here, the host and port there as the gate let them through.
+            Tool::AddForward {
+                profile,
+                local_port,
+                remote_host,
+                remote_port,
+            } => {
+                let host = remote_host
+                    .as_deref()
+                    .unwrap_or(mimir_proto::FORWARD_DEFAULT_HOST);
+                let target = as_data(&format!("{host}:{remote_port}"));
+                let mut text = t!(
+                    "question.add_forward",
+                    client = client,
+                    local = local_port,
+                    target = target,
+                    profile = self.profile_name(profile)
+                )
+                .into_owned();
+                text.push(' ');
+                text.push_str(&t!("question.add_forward_warning"));
+                text
+            }
             Tool::EndHostSession { profile, session } => t!(
                 "question.end_session",
                 client = client,
@@ -1078,7 +1102,9 @@ impl Workspace {
             Tool::ConnectProfile { profile, .. }
             | Tool::ListHostSessions { profile }
             | Tool::OpenHostSession { profile, .. }
-            | Tool::EndHostSession { profile, .. } => Some(profile.as_str()),
+            | Tool::EndHostSession { profile, .. }
+            | Tool::AddForward { profile, .. }
+            | Tool::RemoveForward { profile, .. } => Some(profile.as_str()),
             _ => None,
         };
         if profile.is_some_and(|profile| self.is_server_profile(profile)) {
@@ -1282,6 +1308,25 @@ impl Workspace {
             Tool::EndHostSession { profile, session } => {
                 self.end_session_for_client(profile, session, reply, window, cx);
             }
+            Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
+            Tool::AddForward {
+                profile,
+                local_port,
+                remote_host,
+                remote_port,
+            } => {
+                let forward = mimir_core::access::forward_of(
+                    &profile,
+                    local_port,
+                    remote_host.as_deref(),
+                    remote_port,
+                );
+                self.add_forward_for_client(forward, reply, window, cx);
+            }
+            Tool::RemoveForward {
+                profile,
+                local_port,
+            } => self.remove_forward_for_client(profile, local_port, reply, window, cx),
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
                 let request = Request::ClosePane { pane: PaneId(pane) };

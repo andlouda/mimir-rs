@@ -21,7 +21,7 @@
 use serde::de::Unexpected;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{AgentKind, AgentState, WaitsFor};
+use crate::{AgentKind, AgentState, PortForward, WaitsFor, FORWARD_LOWEST_LOCAL_PORT};
 
 /// The version of this interface. A client names it in `Hello`.
 pub const PROTOCOL: u32 = 1;
@@ -515,6 +515,25 @@ pub enum Tool {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// Returns the port forwards of the SSH profiles that stand right now:
+    /// profile, port here, host and port there. Nothing else. The answer is
+    /// `ServerMessage::Forwards`.
+    ListForwards {},
+    /// Opens a port forward over the connection that stands to the host of
+    /// the profile: `127.0.0.1:<local_port>` on this machine leads to
+    /// `<remote_host>:<remote_port>` as the host reaches it,
+    /// `localhost` there if no host is given. There is no address to
+    /// listen on but 127.0.0.1. The user confirms it every time
+    /// (`docs/SPEC.md`, "Port-Weiterleitung").
+    AddForward {
+        profile: String,
+        local_port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_host: Option<String>,
+        remote_port: u16,
+    },
+    /// Ends the forward of the profile that listens on this port here.
+    RemoveForward { profile: String, local_port: u16 },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -524,7 +543,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 38] = [
+    pub const NAMES: [&'static str; 41] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -563,6 +582,9 @@ impl Tool {
         "wait_for",
         "current_access",
         "read_record",
+        "list_forwards",
+        "add_forward",
+        "remove_forward",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -606,6 +628,9 @@ impl Tool {
             Tool::WaitFor { .. } => "wait_for",
             Tool::CurrentAccess {} => "current_access",
             Tool::ReadRecord { .. } => "read_record",
+            Tool::ListForwards {} => "list_forwards",
+            Tool::AddForward { .. } => "add_forward",
+            Tool::RemoveForward { .. } => "remove_forward",
         }
     }
 
@@ -647,6 +672,11 @@ impl Tool {
     /// The folders are read like the list of panes. Making, ordering and
     /// removing them, and putting a pane into one, only arranges the
     /// sidebar: `Level::Navigate`. No folder tool closes or ends a pane.
+    ///
+    /// Which ports are forwarded is read like the profiles. Opening a
+    /// forward listens on this machine for a path to another one:
+    /// `Level::Run`, asked every time. Ending one only closes a port here:
+    /// `Level::Navigate`.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -658,7 +688,8 @@ impl Tool {
             | Tool::ListFolders {}
             | Tool::WaitFor { .. }
             | Tool::CurrentAccess {}
-            | Tool::ReadRecord { .. } => Level::Read,
+            | Tool::ReadRecord { .. }
+            | Tool::ListForwards {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -676,7 +707,8 @@ impl Tool {
             | Tool::RemoveFolder { .. }
             | Tool::MoveFolder { .. }
             | Tool::ShowTerminalOverview {}
-            | Tool::ShowAgentOverview {} => Level::Navigate,
+            | Tool::ShowAgentOverview {}
+            | Tool::RemoveForward { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -687,7 +719,8 @@ impl Tool {
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
             | Tool::NamePane { .. }
-            | Tool::RenameFolder { .. } => Level::Run,
+            | Tool::RenameFolder { .. }
+            | Tool::AddForward { .. } => Level::Run,
         }
     }
 
@@ -715,7 +748,10 @@ impl Tool {
             | Tool::MoveFolder { .. }
             | Tool::ShowTerminalOverview {}
             | Tool::ShowAgentOverview {}
-            | Tool::CurrentAccess {} => None,
+            | Tool::CurrentAccess {}
+            | Tool::ListForwards {}
+            | Tool::AddForward { .. }
+            | Tool::RemoveForward { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -844,6 +880,17 @@ impl Tool {
             "read_record" => Tool::ReadRecord {
                 pane: 0,
                 limit: None,
+            },
+            "list_forwards" => Tool::ListForwards {},
+            "add_forward" => Tool::AddForward {
+                profile: empty(),
+                local_port: FORWARD_LOWEST_LOCAL_PORT,
+                remote_host: None,
+                remote_port: 1,
+            },
+            "remove_forward" => Tool::RemoveForward {
+                profile: empty(),
+                local_port: FORWARD_LOWEST_LOCAL_PORT,
             },
             _ => return None,
         };
@@ -1480,6 +1527,12 @@ pub enum ServerMessage {
         /// isolated one. Left out where there is none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         simple_commands_unasked: Vec<u64>,
+    },
+    /// The answer to `Tool::ListForwards`: the forwards that stand, by
+    /// profile and port.
+    Forwards {
+        id: u64,
+        forwards: Vec<PortForward>,
     },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.

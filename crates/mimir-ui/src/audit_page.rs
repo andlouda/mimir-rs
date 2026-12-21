@@ -443,6 +443,8 @@ pub fn mark_asked(rows: &mut [LogRow]) {
             && first.size == later.size
             && first.address == later.address
             && first.profile == later.profile
+            && first.local_port == later.local_port
+            && first.remote_port == later.remote_port
     };
     let asked: Vec<usize> = (0..rows.len())
         .filter(|&at| rows[at].outcome == LogOutcome::Allowed && rows[at].allowed_by.is_none())
@@ -527,10 +529,24 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
         // So does a text size that was set, and that a client gave the
         // pane it opened a name (the name stands on the pane, not here).
         tool: {
-            let tool = match (entry.key.as_deref(), entry.size) {
-                (Some(key), _) => format!("{} {}", as_data(&entry.tool), as_data(key)),
-                (None, Some(size)) => format!("{} {size}", as_data(&entry.tool)),
-                (None, None) => tool_text(entry),
+            // So do the ports of a port forward: where it listens here and
+            // to which port on the host it leads. The host is not logged.
+            let tool = match (entry.key.as_deref(), entry.size, entry.local_port) {
+                (Some(key), _, _) => format!("{} {}", as_data(&entry.tool), as_data(key)),
+                (None, Some(size), _) => format!("{} {size}", as_data(&entry.tool)),
+                (None, None, Some(local)) => match entry.remote_port {
+                    Some(remote) => format!(
+                        "{} {}:{local} \u{2192} {remote}",
+                        as_data(&entry.tool),
+                        mimir_proto::FORWARD_BIND
+                    ),
+                    None => format!(
+                        "{} {}:{local}",
+                        as_data(&entry.tool),
+                        mimir_proto::FORWARD_BIND
+                    ),
+                },
+                (None, None, None) => tool_text(entry),
             };
             if entry.named {
                 format!("{tool} {}", t!("audit.named"))

@@ -271,6 +271,12 @@ pub struct LogRow {
     /// the log.
     pub named: bool,
     pub outcome: LogOutcome,
+    /// The port on this machine of a port forward the call opened or
+    /// ended.
+    pub local_port: Option<u16>,
+    /// The port on the host of a forward the call opened. Where it led is
+    /// not in the log.
+    pub remote_port: Option<u16>,
 }
 
 /// What became of a call.
@@ -548,6 +554,19 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             profile: String::new(),
             session: String::new(),
         },
+        // Port forwards: which stand is read like the profiles; opening
+        // one is asked every time; ending one only closes a port here.
+        Tool::ListForwards {},
+        Tool::AddForward {
+            profile: String::new(),
+            local_port: mimir_proto::FORWARD_LOWEST_LOCAL_PORT,
+            remote_host: None,
+            remote_port: 1,
+        },
+        Tool::RemoveForward {
+            profile: String::new(),
+            local_port: mimir_proto::FORWARD_LOWEST_LOCAL_PORT,
+        },
     ];
     let mut lines: Vec<ToolLine> = calls
         .iter()
@@ -660,6 +679,9 @@ fn tool_words(name: &str) -> String {
         "move_folder" => t!("ai.tool_move_folder").into_owned(),
         "remove_folder" => t!("ai.tool_remove_folder").into_owned(),
         "rename_folder" => t!("ai.tool_rename_folder").into_owned(),
+        "list_forwards" => t!("ai.tool_list_forwards").into_owned(),
+        "add_forward" => t!("ai.tool_add_forward").into_owned(),
+        "remove_forward" => t!("ai.tool_remove_forward").into_owned(),
         _ => String::new(),
     }
 }

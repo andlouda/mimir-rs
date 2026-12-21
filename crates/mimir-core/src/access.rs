@@ -163,6 +163,18 @@
 //! `RefusalCode::RateLimited`); the place of a wait is freed when its
 //! future is dropped, also when the client goes.
 //!
+//! # Port forwards
+//!
+//! `list_forwards` (level 1) tells the forwards of the profiles that stand
+//! now and nothing else; the gate passes on only a list whose every entry
+//! has the form of one (an id, ports and a host as [`forward_problem`]
+//! takes them). `add_forward` (level 4) reaches another machine: asked
+//! every time, once or no, and no rule, permission or mode covers it. Its
+//! ports and host are checked in step 4 by the one rule of
+//! `mimir_proto::forward_problem`; there is no address to listen on but
+//! 127.0.0.1. `remove_forward` (level 2) only closes a port here. The
+//! audit entries of both name the profile and the ports, never the host.
+//!
 //! # What a client may do now
 //!
 //! `current_access` (level 1) tells the levels switched on now and, for
@@ -191,7 +203,7 @@ use mimir_proto::control::{
     RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
     MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
-use mimir_proto::{AgentState, PaneAgent};
+use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -477,7 +489,10 @@ pub fn asks_every_time(tool: &Tool) -> bool {
 pub fn reaches_machine(tool: &Tool) -> bool {
     matches!(
         tool,
-        Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } | Tool::EndHostSession { .. }
+        Tool::ConnectProfile { .. }
+            | Tool::OpenHostSession { .. }
+            | Tool::EndHostSession { .. }
+            | Tool::AddForward { .. }
     )
 }
 
@@ -570,6 +585,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "run_command"
                 | "name_pane"
                 | "rename_folder"
+                | "add_forward"
         )
 }
 
@@ -817,6 +833,8 @@ pub enum Carried {
         entries: Vec<RecordInfo>,
         complete: bool,
     },
+    /// The port forwards of the profiles that stand.
+    Forwards(Vec<PortForward>),
 }
 
 impl fmt::Debug for Carried {
@@ -884,6 +902,12 @@ impl fmt::Debug for Carried {
                 .field("pane", pane)
                 .field("count", &entries.len())
                 .field("complete", complete)
+                .finish(),
+            // Where they lead may name a host inside the user's network:
+            // how many, not which.
+            Carried::Forwards(forwards) => formatter
+                .debug_struct("Forwards")
+                .field("count", &forwards.len())
                 .finish(),
         }
     }
@@ -1246,6 +1270,8 @@ impl Gate {
             allowed_by: None,
             named: false,
             outcome: AuditOutcome::Done,
+            local_port: None,
+            remote_port: None,
         }
     }
 
@@ -1358,6 +1384,8 @@ impl Gate {
                     allowed_by: None,
                     named: false,
                     outcome: AuditOutcome::Done,
+                    local_port: None,
+                    remote_port: None,
                 };
                 kept &= self.audit.record(&entry).is_ok();
             }
@@ -1549,6 +1577,8 @@ impl Gate {
             allowed_by: record.allowed_by.clone(),
             named: record.named,
             outcome,
+            local_port: record.local_port,
+            remote_port: record.remote_port,
         }
     }
 
@@ -1696,7 +1726,9 @@ impl Gate {
             Tool::ConnectProfile { profile, .. }
             | Tool::ListHostSessions { profile }
             | Tool::OpenHostSession { profile, .. }
-            | Tool::EndHostSession { profile, .. } => profile,
+            | Tool::EndHostSession { profile, .. }
+            | Tool::AddForward { profile, .. }
+            | Tool::RemoveForward { profile, .. } => profile,
             _ => return Ok(()),
         };
         let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
@@ -1708,6 +1740,18 @@ impl Gate {
             }
             Ok(_) => Ok(()),
         }
+    }
+
+    /// Whether the stored profile of this id is a server, or cannot be
+    /// read (taken as one). Without a store the gate cannot tell: no.
+    fn is_server(&self, profile: &str) -> bool {
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return false;
+        };
+        matches!(
+            crate::profiles::purpose_in(&store, profile),
+            Ok(Some(mimir_proto::ssh::SshPurpose::Server)) | Err(())
+        )
     }
 
     /// Steps 1 and 2, from one look at the settings.
@@ -1837,7 +1881,10 @@ impl Gate {
             Tool::ReadInbox {} => Expected::Inbox,
             Tool::ListFolders {} => Expected::Folders,
             Tool::CreateFolder { .. } => Expected::FolderCreated,
-            Tool::EndHostSession { .. } => Expected::Done,
+            Tool::ListForwards {} => Expected::Forwards,
+            Tool::EndHostSession { .. } | Tool::AddForward { .. } | Tool::RemoveForward { .. } => {
+                Expected::Done
+            }
             Tool::FocusPane { .. }
             | Tool::OpenReference { .. }
             | Tool::OpenLink { .. }
@@ -2014,6 +2061,19 @@ impl Gate {
                     entries,
                     complete,
                 })
+            }
+            // Only forwards in the form one may have: anything else the
+            // window may have put there does not reach a client.
+            (Expected::Forwards, Carried::Forwards(forwards))
+                if forwards.iter().all(forward_fits) =>
+            {
+                // A forward the user made to a server is the user's: a
+                // client is not told of it, as of nothing else of a server.
+                let forwards = forwards
+                    .into_iter()
+                    .filter(|forward| !self.is_server(&forward.profile))
+                    .collect();
+                Ok(ServerMessage::Forwards { id, forwards })
             }
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
@@ -2472,6 +2532,8 @@ impl Service for Gate {
             allowed_by: None,
             named: false,
             outcome,
+            local_port: None,
+            remote_port: None,
         };
         match admitted {
             Err(refusal) => {
@@ -2624,6 +2686,11 @@ struct Record {
     size: Option<u32>,
     /// The address the call opens or was refused to open.
     address: Option<String>,
+    /// The port here of a forward the call opens or ends, if it is one a
+    /// forward may have.
+    local_port: Option<u16>,
+    /// The port there of a forward the call opens, if it is one.
+    remote_port: Option<u16>,
     /// `"pane"` or the id of the rule that let the call through.
     allowed_by: Option<String>,
     /// The call gives the pane it opens a name: set once the name is
@@ -2795,6 +2862,8 @@ impl Record {
                 | Tool::ListHostSessions { profile }
                 | Tool::OpenHostSession { profile, .. }
                 | Tool::EndHostSession { profile, .. }
+                | Tool::AddForward { profile, .. }
+                | Tool::RemoveForward { profile, .. }
                     if is_profile_id(profile) =>
                 {
                     Some(profile.clone())
@@ -2811,6 +2880,21 @@ impl Record {
             },
             address: match tool {
                 Tool::OpenLink { url } => clean_address(url),
+                _ => None,
+            },
+            // The ports of a forward, each only if it is one a forward may
+            // have: a refused one is not taken into the log, so that the
+            // entry of the refusal is written.
+            local_port: match tool {
+                Tool::AddForward { local_port, .. } | Tool::RemoveForward { local_port, .. }
+                    if *local_port >= mimir_proto::FORWARD_LOWEST_LOCAL_PORT =>
+                {
+                    Some(*local_port)
+                }
+                _ => None,
+            },
+            remote_port: match tool {
+                Tool::AddForward { remote_port, .. } if *remote_port > 0 => Some(*remote_port),
                 _ => None,
             },
             allowed_by: None,
@@ -2838,6 +2922,8 @@ enum Expected {
     FolderCreated,
     /// The record of the agents of this pane.
     Record(u64),
+    /// The port forwards.
+    Forwards,
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -2906,9 +2992,62 @@ const NO_PROFILE_ID: &str =
 const NO_SESSION_OF_PROFILE: &str = "A session is named by the id of its profile and by its own \
      name, as list_host_sessions gives it for that profile.";
 
+/// What `Tool::AddForward` and `Tool::RemoveForward` are told when a port
+/// here is no port a forward may listen on.
+const BAD_LOCAL_PORT: &str =
+    "The port on this machine is one from 1024 to 65535: below 1024 only root may listen.";
+
+/// What `Tool::AddForward` is told when the port on the host is 0.
+const BAD_REMOTE_PORT: &str = "The port on the host is one from 1 to 65535.";
+
+/// What `Tool::AddForward` is told when its host is not a plain name.
+const BAD_FORWARD_HOST: &str = "The host a forward leads to is a name or an IPv4 address of \
+     letters, digits, - and dots, at most 253 characters; left out, it is localhost of the host.";
+
+/// A forward as the call asks for it, with the host it leads to filled in.
+pub fn forward_of(profile: &str, local_port: u16, remote_host: Option<&str>, remote_port: u16) -> PortForward {
+    PortForward {
+        profile: profile.to_owned(),
+        local_port,
+        remote_host: remote_host.unwrap_or(FORWARD_DEFAULT_HOST).to_owned(),
+        remote_port,
+    }
+}
+
+/// Whether a forward the window lists is in the form a client may get.
+fn forward_fits(forward: &PortForward) -> bool {
+    is_profile_id(&forward.profile) && forward_problem(forward).is_none()
+}
+
 /// Step 4: what is wrong with a call in itself.
 fn valid(tool: &Tool) -> Result<(), Refusal> {
     let wrong = match tool {
+        Tool::AddForward { profile, .. } | Tool::RemoveForward { profile, .. }
+            if !is_profile_id(profile) =>
+        {
+            NO_PROFILE_ID
+        }
+        Tool::AddForward {
+            profile,
+            local_port,
+            remote_host,
+            remote_port,
+        } => match forward_problem(&forward_of(
+            profile,
+            *local_port,
+            remote_host.as_deref(),
+            *remote_port,
+        )) {
+            Some(mimir_proto::ForwardProblem::LocalPort) => BAD_LOCAL_PORT,
+            Some(mimir_proto::ForwardProblem::RemotePort) => BAD_REMOTE_PORT,
+            Some(_) => BAD_FORWARD_HOST,
+            None => return Ok(()),
+        },
+        Tool::RemoveForward { local_port, .. }
+            if *local_port < mimir_proto::FORWARD_LOWEST_LOCAL_PORT =>
+        {
+            BAD_LOCAL_PORT
+        }
         Tool::WriteText { text, .. } if text.is_empty() => EMPTY_TEXT,
         Tool::WriteText { text, .. } if text.len() > MAX_TEXT => LONG_TEXT,
         Tool::RunCommand { command, .. } if command.trim().is_empty() => EMPTY_COMMAND,

@@ -5471,3 +5471,36 @@ async fn a_changed_profile_takes_no_forward_of_its_old_connection_along() {
     assert_eq!(forwards_of(&core).await, Vec::<PortForward>::new());
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+#[tokio::test]
+async fn a_forward_neither_sends_nor_ends_a_forward_of_the_users_configuration() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let service = echo_service();
+    let own = free_port();
+    // The user's configuration (here the test's) has a forward of its own,
+    // which the connection makes when it is made.
+    let config = server.path("ssh_config");
+    std::fs::write(
+        &config,
+        format!("Host *\n    LocalForward 127.0.0.1:{own} 127.0.0.1:{service}\n"),
+    )
+    .unwrap();
+    let client = SshClient {
+        config: Some(config),
+        ..server.client()
+    };
+    let host = SshHost::new(server.profile(), client).unwrap();
+    connect(&host).await;
+    assert_eq!(echoed_at(own, "own").as_deref(), Some("own"));
+    let here = free_port();
+
+    assert_eq!(host.add_forward(&forward_to(&server, here, service)).await, Ok(()));
+    assert_eq!(host.remove_forward(here).await, Ok(()));
+
+    // Only the one Mimir made came and went.
+    assert_eq!(echoed_at(here, "gone"), None);
+    assert_eq!(echoed_at(own, "still").as_deref(), Some("still"));
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+}
