@@ -7,6 +7,7 @@
 //! belong to Mimir, never to the program in the pane.
 
 mod copy;
+mod host_clipboard;
 mod keys;
 pub mod links;
 mod mouse;
@@ -17,6 +18,7 @@ mod selection;
 mod terminal;
 
 pub use copy::{as_one_line, without_box_frame};
+pub use host_clipboard::{host_may_write, MAX_HOST_CLIPBOARD_BYTES};
 pub use keys::{encode_key, KeyModifiers};
 pub use links::{link_at, links_in_rows, Link};
 pub use mouse::{encode_mouse, MouseAction, MouseButton, MouseModes, MouseReporting};

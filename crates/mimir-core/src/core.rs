@@ -1190,7 +1190,9 @@ impl State {
             scrollback: self.options.scrollback,
         };
         let pane = match self.host.open(spec) {
-            Ok(opened) => self.adopt(opened, columns, rows),
+            // A pane on this machine never lets its program write to the
+            // clipboard.
+            Ok(opened) => self.adopt(opened, columns, rows, false),
             Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
             Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
         };
@@ -1201,17 +1203,26 @@ impl State {
     }
 
     /// Gives a program that a host started a pane of its own.
-    fn adopt(&mut self, opened: Session, columns: u16, rows: u16) -> PaneId {
+    /// `clipboard_write` lets the program put text into the clipboard
+    /// (OSC 52); only the SSH profile of the pane can say so.
+    fn adopt(&mut self, opened: Session, columns: u16, rows: u16, clipboard_write: bool) -> PaneId {
         let process = opened.process();
         let (backend, backend_events) = opened.into_parts();
         let options = TerminalOptions {
             scrollback: self.options.scrollback,
-            ..TerminalOptions::default()
+            clipboard_write,
         };
         let terminal = Terminal::with_options(columns.into(), rows.into(), options);
         let pane = PaneId(self.next_pane);
         self.next_pane += 1;
-        let handle = pane::start(pane, terminal, backend, backend_events, self.events.clone());
+        let handle = pane::start(
+            pane,
+            terminal,
+            backend,
+            backend_events,
+            self.events.clone(),
+            clipboard_write,
+        );
         self.panes.insert(pane, handle);
         if let Some(process) = process {
             self.processes.insert(pane, process);
@@ -1467,6 +1478,12 @@ impl State {
             .ssh_hosts
             .get(host.profile_id())
             .is_some_and(|(profile, _)| profile.tmux);
+        // Whether the host may write to the clipboard, as the profile says
+        // when the pane opens.
+        let clipboard_write = self
+            .ssh_hosts
+            .get(host.profile_id())
+            .is_some_and(|(profile, _)| profile.clipboard_write);
         // The user's own shell settings, read from their file when the
         // shell starts. A path that starts with `~/` is below the home.
         let own_settings = self
@@ -1500,7 +1517,7 @@ impl State {
             let (staged, stages) = Staged::new(size);
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
             let opened = Session::new(Backend::Staged(staged), from_stages);
-            let pane = self.adopt(opened, size.columns, size.rows);
+            let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             self.remote_sessions.insert(pane, session.clone());
             if let Some(mark) = &mark {
@@ -1525,7 +1542,7 @@ impl State {
         let (staged, stages) = Staged::new(size);
         let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
         let opened = Session::new(Backend::Staged(staged), from_stages);
-        let pane = self.adopt(opened, size.columns, size.rows);
+        let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
         self.pane_hosts.insert(pane, Arc::clone(&host));
         if let Some(mark) = &mark {
             self.pane_marks.insert(pane, mark.clone());

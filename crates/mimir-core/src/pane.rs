@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Response};
-use mimir_term::{clean_paste, encode_paste, GridPoint, Paste, Terminal, TerminalEvent};
+use mimir_proto::{ClipboardText, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
+use mimir_term::{
+    clean_paste, encode_paste, host_may_write, GridPoint, Paste, Terminal, TerminalEvent,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep_until, timeout, Instant};
 
@@ -331,12 +333,17 @@ impl PaneHandle {
     }
 }
 
+/// Starts a pane. `clipboard_write` says whether its program may put text
+/// into the clipboard (OSC 52): only the SSH profile of the pane can allow
+/// it. The grid has to be made with the same permission; a write is
+/// passed on only if both allow it.
 pub(crate) fn start(
     id: PaneId,
     terminal: Terminal,
     backend: Backend,
     pty_events: mpsc::Receiver<PtyEvent>,
     events: mpsc::Sender<Event>,
+    clipboard_write: bool,
 ) -> PaneHandle {
     let (commands, commands_receiver) = mpsc::channel(COMMAND_QUEUE);
     let (close, close_receiver) = oneshot::channel();
@@ -355,6 +362,7 @@ pub(crate) fn start(
         outbox,
         exit_reported: false,
         in_session: Arc::clone(&in_session),
+        clipboard_write,
     };
     tokio::spawn(pane.run(pty_events, events, commands_receiver, close_receiver));
     PaneHandle {
@@ -374,6 +382,8 @@ struct Pane {
     exit_reported: bool,
     /// Shared with the handle: see `PaneHandle::in_session`.
     in_session: Arc<AtomicBool>,
+    /// Whether the program may put text into the clipboard.
+    clipboard_write: bool,
 }
 
 impl Pane {
@@ -481,14 +491,29 @@ impl Pane {
         let mut answer = Vec::new();
         let mut title = None;
         let mut bell = false;
+        // Of many writes to one place only the last counts.
+        let mut clipboard = None;
+        let mut primary = None;
         for request in requests {
             match request {
                 TerminalEvent::Reply(bytes) => answer.extend_from_slice(&bytes),
                 TerminalEvent::Title(new) => title = Some(new),
                 TerminalEvent::Bell => bell = true,
-                // Panes are created without the permission to write to the
-                // clipboard; that becomes a setting per SSH profile.
-                TerminalEvent::ClipboardWrite { .. } => {}
+                // Only where the profile allows it, and only text by the
+                // rules of `host_may_write`; anything else is dropped
+                // without a word to the program.
+                TerminalEvent::ClipboardWrite {
+                    primary: to_primary,
+                    text,
+                } => {
+                    if self.clipboard_write && host_may_write(&text) {
+                        if to_primary {
+                            primary = Some(text);
+                        } else {
+                            clipboard = Some(text);
+                        }
+                    }
+                }
             }
         }
         if !answer.is_empty() {
@@ -512,6 +537,15 @@ impl Pane {
         }
         if bell {
             self.outbox.push_back(Event::Bell { pane: self.id });
+        }
+        for (to_primary, text) in [(false, clipboard), (true, primary)] {
+            if let Some(text) = text {
+                self.outbox.push_back(Event::ClipboardWrite {
+                    pane: self.id,
+                    primary: to_primary,
+                    text: ClipboardText::new(text),
+                });
+            }
         }
     }
 

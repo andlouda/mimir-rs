@@ -4105,3 +4105,108 @@ async fn tmux_is_offered_only_for_a_pane_on_a_host_whose_profile_asks_for_sessio
     assert_eq!(host.recorded(), "", "nothing ran");
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
+
+// Writing to the clipboard from the host (OSC 52).
+
+/// The clipboard writes that reach the client while a pane on the test
+/// server, of a profile with `clipboard_write` as given, runs `typed`.
+/// `None` without `sshd` on this machine.
+async fn clipboard_writes(clipboard_write: bool, typed: &str) -> Option<Vec<(bool, String)>> {
+    let server = Server::start()?;
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = Box::new(SshProfile {
+        id: String::new(),
+        clipboard_write,
+        ..server.profile()
+    });
+    let Response::ProfileSaved { profile } = core.request(Request::SaveProfile { profile }).await
+    else {
+        panic!("not saved");
+    };
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+    let mut writes = Vec::new();
+    // A write comes after the output it came with, so the pane is asked
+    // for more output after it: once that is there, everything before it
+    // is in, as the events of a pane come in order.
+    let steps = [
+        (format!("{typed}; echo after-$((1 + 1))\n"), "after-2"),
+        ("echo done-$((2 + 2))\n".to_owned(), "done-4"),
+    ];
+    for (line, needle) in steps {
+        let typed = Request::Input {
+            pane,
+            bytes: line.into_bytes(),
+        };
+        assert_eq!(core.request(typed).await, Response::Done);
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains(needle) {
+            match timeout(PATIENCE, events.recv()).await {
+                Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
+                    output.extend_from_slice(&bytes);
+                }
+                Ok(Some(Event::ClipboardWrite {
+                    pane: from,
+                    primary,
+                    text,
+                })) if from == pane => writes.push((primary, text.into_string())),
+                Ok(Some(_)) => {}
+                other => panic!(
+                    "waiting for {needle:?}, got {other:?} after {:?}",
+                    String::from_utf8_lossy(&output)
+                ),
+            }
+        }
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    Some(writes)
+}
+
+/// `printf` that writes OSC 52 with this base64 to the clipboard (`c`) or
+/// the primary selection (`p`).
+fn osc52(target: char, base64: &str) -> String {
+    format!("printf '\\033]52;{target};{base64}\\007'")
+}
+
+#[tokio::test]
+async fn a_host_whose_profile_allows_it_writes_to_the_clipboard() {
+    // "from the host" and "primary".
+    let typed = format!(
+        "{}; {}",
+        osc52('c', "ZnJvbSB0aGUgaG9zdA=="),
+        osc52('p', "cHJpbWFyeQ==")
+    );
+    let Some(writes) = clipboard_writes(true, &typed).await else {
+        return;
+    };
+
+    assert_eq!(
+        writes,
+        [
+            (false, "from the host".to_owned()),
+            (true, "primary".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_host_whose_profile_does_not_allow_it_writes_nothing() {
+    let Some(writes) = clipboard_writes(false, &osc52('c', "ZnJvbSB0aGUgaG9zdA==")).await else {
+        return;
+    };
+
+    assert_eq!(writes, []);
+}
+
+#[tokio::test]
+async fn a_write_with_an_escape_sequence_is_dropped_even_where_it_is_allowed() {
+    // ESC [ 3 1 m
+    let Some(writes) = clipboard_writes(true, &osc52('c', "G1szMW0=")).await else {
+        return;
+    };
+
+    assert_eq!(writes, []);
+}

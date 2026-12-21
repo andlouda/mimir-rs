@@ -52,6 +52,7 @@ use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, 
 
 mod access;
 mod agent;
+mod host_clipboard;
 mod tmux_offer;
 
 pub use agent::{
@@ -1495,6 +1496,11 @@ impl Workspace {
             }
             // Neither a sound nor a flash yet.
             Event::Bell { .. } => {}
+            Event::ClipboardWrite {
+                pane,
+                primary,
+                text,
+            } => self.host_wrote_clipboard(pane, primary, text, cx),
             // A pane that is kept in a session is what the profile asked
             // for and needs no word.
             Event::PaneKept {

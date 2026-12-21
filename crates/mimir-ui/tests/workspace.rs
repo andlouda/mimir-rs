@@ -10716,3 +10716,155 @@ fn a_detached_pane_keeps_its_name_with_its_session(cx: &mut TestAppContext) {
         Some("build")
     );
 }
+
+// Writing to the clipboard from the host (OSC 52).
+
+use mimir_proto::ClipboardText;
+
+/// What the clipboard holds before a host writes to it.
+const MINE: &str = "what the user copied";
+
+/// Connects to the build box, whose profile does or does not let the host
+/// write to the clipboard, as pane 3; the clipboard holds [`MINE`].
+fn build_box_writing(setup: &mut Setup, allowed: bool) {
+    setup.core.profiles.borrow_mut().push(SshProfile {
+        clipboard_write: allowed,
+        ..build_box()
+    });
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-connect-0");
+    setup.announce(3);
+    setup.core.take();
+    setup.cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(MINE.to_owned()));
+        cx.write_to_primary(ClipboardItem::new_string(MINE.to_owned()));
+    });
+}
+
+fn host_writes(setup: &mut Setup, pane: u64, primary: bool, text: &str) {
+    setup.event(Event::ClipboardWrite {
+        pane: PaneId(pane),
+        primary,
+        text: ClipboardText::new(text.to_owned()),
+    });
+}
+
+fn clipboard_of(setup: &mut Setup) -> Option<String> {
+    setup
+        .cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|item| item.text())
+}
+
+fn primary_of(setup: &mut Setup) -> Option<String> {
+    setup
+        .cx
+        .update(|_, cx| cx.read_from_primary())
+        .and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn a_host_whose_profile_allows_it_writes_to_the_clipboard_and_the_window_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_writing(&mut setup, true);
+
+    host_writes(&mut setup, 3, false, "hello from the host");
+
+    assert_eq!(
+        clipboard_of(&mut setup).as_deref(),
+        Some("hello from the host")
+    );
+    assert_eq!(primary_of(&mut setup).as_deref(), Some(MINE));
+    // The user sees which host changed the clipboard, and how much it put
+    // there, but not what.
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(!says_a_failure(&mut setup));
+    assert!(notice.contains("Build box"), "{notice}");
+    assert!(notice.contains("19"), "{notice}");
+    assert!(!notice.contains("hello"), "{notice}");
+}
+
+#[gpui::test]
+fn a_host_that_names_the_primary_selection_writes_there_and_nowhere_else(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_writing(&mut setup, true);
+
+    host_writes(&mut setup, 3, true, "for the middle button");
+
+    assert_eq!(
+        primary_of(&mut setup).as_deref(),
+        Some("for the middle button")
+    );
+    assert_eq!(clipboard_of(&mut setup).as_deref(), Some(MINE));
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("primary"), "{notice}");
+    assert!(!notice.contains("middle"), "{notice}");
+}
+
+#[gpui::test]
+fn a_host_whose_profile_does_not_allow_it_changes_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_writing(&mut setup, false);
+
+    // The event should not have come; the window does not believe it.
+    host_writes(&mut setup, 3, false, "hello from the host");
+    host_writes(&mut setup, 3, true, "hello from the host");
+
+    assert_eq!(clipboard_of(&mut setup).as_deref(), Some(MINE));
+    assert_eq!(primary_of(&mut setup).as_deref(), Some(MINE));
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_pane_on_this_machine_or_one_that_is_not_there_changes_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_writing(&mut setup, true);
+
+    host_writes(&mut setup, 1, false, "from this machine");
+    host_writes(&mut setup, 9, false, "from nowhere");
+
+    assert_eq!(clipboard_of(&mut setup).as_deref(), Some(MINE));
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_write_that_is_too_large_or_no_plain_text_changes_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_writing(&mut setup, true);
+
+    let too_large = "a".repeat(mimir_term::MAX_HOST_CLIPBOARD_BYTES + 1);
+    host_writes(&mut setup, 3, false, &too_large);
+    host_writes(&mut setup, 3, false, "echo safe\x1b[31m");
+    host_writes(&mut setup, 3, true, "rm -rf ~\x03");
+    host_writes(&mut setup, 3, false, "");
+
+    assert_eq!(clipboard_of(&mut setup).as_deref(), Some(MINE));
+    assert_eq!(primary_of(&mut setup).as_deref(), Some(MINE));
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_write_of_the_greatest_size_is_taken(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_writing(&mut setup, true);
+
+    let largest = "a".repeat(mimir_term::MAX_HOST_CLIPBOARD_BYTES);
+    host_writes(&mut setup, 3, false, &largest);
+
+    assert_eq!(clipboard_of(&mut setup), Some(largest));
+}
+
+#[test]
+fn printing_a_write_shows_nothing_of_its_text() {
+    let event = Event::ClipboardWrite {
+        pane: PaneId(3),
+        primary: false,
+        text: ClipboardText::new("hunter2".to_owned()),
+    };
+
+    let printed = format!("{event:?}");
+
+    assert!(!printed.contains("hunter2"), "{printed}");
+}

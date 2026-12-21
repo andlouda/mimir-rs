@@ -381,3 +381,24 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 6. **`detach_pane` ist Stufe 2** wie `minimize_pane`: Nichts endet. Keine Rückfrage an der Freigabe. Isolierte und unbekannte Panes lehnt es gleich ab. Das Fenster sagt, dass eine KI ein Pane getrennt hat.
 7. **Offen, lokale Sitzungen ohne Pane:** Die Sidebar listet Sitzungen ohne Pane bisher nur für SSH-Hosts, und nur solange von dem Host ein Pane offen ist. Eine lokal getrennte Sitzung steht im laufenden Lauf nirgends (sie kommt beim nächsten Start als Pane zurück); eine auf einem Host, von dem kein Pane mehr offen ist, ebenfalls nicht. Nach der Vorgabe wurde keine zweite Liste gebaut; das Fenster sagt beim Trennen, wo die Sitzung weiterläuft. Vorschlag: Die Liste "läuft ohne Pane" fragt auch Mimirs lokalen tmux-Server (`ListSessions`) und bleibt für einen Host stehen, solange die Verbindung steht.
 8. **Bestehende Tests:** `the_close_key_asks_the_core_to_close_the_active_pane` und `the_close_button_asks_the_core_to_close_its_pane` (`crates/mimir-ui/tests/workspace.rs`) lassen den Kern jetzt sagen, dass die Shell wartet, und erwarten vor `ClosePane` die Frage `ShellWaits`. Ohne diese Angabe fragt das Fenster nach, wie es soll.
+
+## OSC 52 von Ende zu Ende: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Kopieren", Schreiben in die Zwischenablage vom Host (OSC 52); `crates/mimir-term/src/host_clipboard.rs`, `crates/mimir-core/src/pane.rs`, `crates/mimir-ui/src/workspace/host_clipboard.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. **Nur Panes eines SSH-Profils mit Schalter** bekommen ein Gitter, das OSC 52 annimmt; der Schalter gilt, wie er beim Öffnen des Panes war. Lokale Panes nie: Ein lokales Programm kann die Zwischenablage ohnehin selbst beschreiben, und ein Schalter dafür steht nicht in der Spezifikation.
+2. **Ein isoliertes Pane folgt seinem Profil.** Isolation regelt, was eine KI über Mimir sieht und tut; das Schreiben kommt vom Host, den der Nutzer mit dem Schalter dafür freigegeben hat.
+3. **Steuerzeichen verwerfen das ganze Schreiben**, statt sie zu entfernen: Ein gesäuberter Text wäre nicht der, den der Host meinte, und Escape-Folgen in der Zwischenablage sind der bekannte Weg, einem anderen Programm beim Einfügen Tasten unterzuschieben. Erlaubt sind Tabulator, Zeilenvorschub und Wagenrücklauf. Ein leerer Text (bei manchen Terminals "Zwischenablage leeren") wird ebenfalls verworfen.
+4. **Höchstens 1 MiB** nach dem Dekodieren; größer wird verworfen, nicht gekürzt.
+5. **Primary Selection:** Der Host bestimmt das Ziel (`c` Zwischenablage, `p`/`s` Primary Selection), unter denselben Regeln und mit derselben Meldung.
+6. **Doppelte Prüfung:** Der Kern prüft Erlaubnis und Regeln, bevor er das Ereignis `clipboard_write` schickt; das Fenster prüft die Regeln noch einmal und schreibt nur für ein Pane, dessen Profil es nach seiner letzten Liste erlaubt. Ein Ereignis, das das Fenster vor der Antwort auf das Öffnen des Panes erreicht, wird verworfen (im Fehlerfall sperren).
+7. **Meldung statt Text:** Jedes angenommene Schreiben sagt die Meldezeile des Fensters mit Host, Zeichenzahl und Ziel; der Text erscheint nirgends. Das Ereignis trägt den Text in einem eigenen Typ, dessen `Debug` nur die Länge zeigt.
+8. **Kein Werkzeug der Steuerschnittstelle:** Das Schreiben löst nicht der Nutzer aus, sondern ein Programm auf dem Host. Eine KI bekommt das Ereignis nicht zu sehen.
+
+**Offen:**
+
+- In einem Pane mit tmux-Sitzung ist der Weg noch nicht über einen echten Host geprüft: Ob tmux im Steuermodus die OSC-52-Folge unverändert in `%output` weitergibt, hängt an seiner Einstellung `set-clipboard`. Der Test über den eigenen `sshd` läuft ohne tmux.
+- Der Parser (`vte` 0.15 mit `std`) sammelt eine OSC-Folge ohne Größengrenze, bevor Mimir sie sieht. Ein Host kann so viel Speicher belegen, gleich ob OSC 52 erlaubt ist; das betrifft alle OSC-Folgen und gehört in einen eigenen Schritt (Grenze in `mimir-term` vor dem Parser).

@@ -238,6 +238,37 @@ impl fmt::Debug for Said {
     }
 }
 
+/// Text a program on a host put into the clipboard (OSC 52). Printing it
+/// shows how long it is and nothing of it: what a host copies may be a
+/// password or a key, and it must reach no log by the way of a message
+/// that is printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClipboardText(String);
+
+impl ClipboardText {
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The text itself, for the one who puts it into the clipboard.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The text itself, handed over to the one who puts it into the
+    /// clipboard.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for ClipboardText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "ClipboardText({} bytes)", self.0.len())
+    }
+}
+
 /// Which coding agent runs in a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -836,6 +867,16 @@ pub enum Event {
     },
     Bell {
         pane: PaneId,
+    },
+    /// The program in a pane on a host put text into the clipboard or,
+    /// with `primary`, into the primary selection (OSC 52). Only for a
+    /// pane whose SSH profile allows it, and only text that keeps the
+    /// rules of `docs/SPEC.md` ("Kopieren"). The window says that it
+    /// happened, never what the text is.
+    ClipboardWrite {
+        pane: PaneId,
+        primary: bool,
+        text: ClipboardText,
     },
     /// For a pane on a host, once it is known: the session there that its
     /// program runs in and that outlives the pane and the connection, or

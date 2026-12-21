@@ -645,3 +645,25 @@ async fn the_core_says_whether_the_shell_of_a_pane_waits_at_its_prompt() {
     drop(events.try_recv());
     core.stop().await;
 }
+
+#[tokio::test]
+async fn a_program_on_this_machine_never_writes_to_the_clipboard() {
+    let (core, mut events) = start();
+
+    // OSC 52 with "hello" for the clipboard and the primary selection.
+    let pane = open(
+        &core,
+        r"printf '\033]52;c;aGVsbG8=\007\033]52;p;aGVsbG8=\007'; printf done",
+    )
+    .await;
+
+    loop {
+        match next(&mut events).await {
+            Event::ClipboardWrite { pane: from, .. } if from == pane => {
+                panic!("a local pane wrote to the clipboard")
+            }
+            Event::PaneExited { pane: from, .. } if from == pane => break,
+            _ => {}
+        }
+    }
+}

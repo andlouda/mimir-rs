@@ -208,7 +208,12 @@ Auswahl, Verlauf und Zwischenablage gehören immer Mimir, nie tmux und nie dem P
 - **Bilder zum SSH-Host:** Ein Bild in der Zwischenablage wird über die bestehende Verbindung nach `~/.cache/mimir/paste/` hochgeladen, der Pfad landet im Prompt. Der Pane-Kopf zeigt Fortschritt und Fehler. In der Go-Version schlug das unbemerkt fehl; hier ist ein stiller Fehler ein Release-Blocker.
 - **Dateien zum SSH-Host:** Eine auf das Pane gezogene Datei wird auf dieselbe Weise hochgeladen, auch ein Screenshot oder ein anderes Bild, das als Datei vorliegt: Das Ziehen braucht keine Zwischenablage. Bei lokalen Panes wird nur der Pfad eingefügt.
 - Beides, Einfügen und Ziehen, ist ein ausdrücklicher Wunsch des Nutzers (19. Dezember 2026): In der Go-Version ging es über SSH nicht verlässlich. Auf dem Entwicklungsrechner fehlt ein Programm, das Bilder in die Zwischenablage legt (`wl-clipboard`); das Ziehen muss dort trotzdem gehen.
-- **Schreiben in die Zwischenablage vom Host (OSC 52):** je Profil schaltbar, Standard aus. Lesen der Zwischenablage durch den Host ist nie erlaubt.
+- **Schreiben in die Zwischenablage vom Host (OSC 52):** je Profil schaltbar, Standard aus. Lesen der Zwischenablage durch den Host ist nie erlaubt. (Festgelegt am 21. Dezember 2026 beim Bau:)
+  - Nur ein Pane eines SSH-Profils mit eingeschaltetem Schalter bekommt ein Gitter, das das Schreiben annimmt; es gilt der Schalter, wie er beim Öffnen des Panes war. Lokale Panes nehmen es nie an. Ein isoliertes Pane folgt seinem Profil: Isolation regelt den Zugriff einer KI, nicht den des Hosts.
+  - Geschrieben wird nur gültiger UTF-8-Text von höchstens 1 MiB (nach dem Dekodieren) und nicht leer. Enthält der Text ein Steuerzeichen außer Tabulator, Zeilenvorschub und Wagenrücklauf (also auch Escape, DEL und C1-Zeichen), wird das ganze Schreiben verworfen, nicht gesäubert: Die Zwischenablage bleibt unverändert. Das prüft der Kern, und das Fenster prüft es noch einmal.
+  - Der Host bestimmt das Ziel: `c` ist die Zwischenablage, `p` und `s` die Primary Selection. Von mehreren Schreiben in einem Stück Ausgabe gilt je Ziel nur das letzte.
+  - Das Fenster schreibt nur für ein Pane, dessen Profil es nach der letzten Liste der Profile erlaubt; ein Ereignis für ein anderes Pane wird verworfen. Ist der Schalter seit dem Öffnen ausgeschaltet worden, gilt das sofort.
+  - Jedes angenommene Schreiben sagt das Fenster in seiner Meldezeile (welcher Host, wie viele Zeichen, welches Ziel), ohne den Text zu zeigen. Der Text steht in keinem Log, keinem Audit-Eintrag und keiner `Debug`-Ausgabe; dort steht höchstens seine Länge.
 
 ### Verlauf mit tmux
 
