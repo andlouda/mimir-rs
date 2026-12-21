@@ -621,6 +621,8 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             folder: FOLDER.to_owned(),
             up: true,
         },
+        Tool::ShowTerminalOverview {},
+        Tool::ShowAgentOverview {},
     ];
     tools.extend(tools_on(pane));
     tools
@@ -642,8 +644,8 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // The lists, the connection to a host and the sessions there name
     // none, nor does `open_link`, nor who waits, the inbox and the side as
     // a whole, nor the text size of the window, nor the tools for folders
-    // but the one that puts a pane into one.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 16);
+    // but the one that puts a pane into one, nor the overview.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 18);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -2020,8 +2022,10 @@ fn the_guide_says_what_an_agent_has_to_know() {
     for name in Tool::NAMES {
         assert!(guide.contains(&format!("`{name}`")), "{name}");
     }
-    // Short, and plain text.
-    assert!(Gate::guide().lines().count() <= 60);
+    // Short, and plain text. The line for the overview (21 December
+    // 2026) made it one longer: the names of level 2 no longer fit in
+    // four lines.
+    assert!(Gate::guide().lines().count() <= 61);
     assert!(Gate::guide().is_ascii());
 }
 
@@ -2724,6 +2728,52 @@ async fn the_inbox_and_the_agent_panel_are_shown_and_hidden_on_level_two_without
         assert_eq!(refused(&answer).0, RefusalCode::Level, "{tool:?}");
     }
     assert_eq!(reading.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn the_overview_is_shown_on_level_two_without_a_question_and_logged() {
+    let tools = [Tool::ShowTerminalOverview {}, Tool::ShowAgentOverview {}];
+
+    let navigating = setup(only(Level::Navigate));
+    for tool in &tools {
+        let answer = call(&navigating, tool.clone()).await;
+        // Done, and nothing of the page in the answer.
+        assert_eq!(answer, ServerMessage::Done { id: ID }, "{tool:?}");
+    }
+    assert_eq!(navigating.window.carried(), tools);
+    assert_eq!(navigating.window.questions(), Vec::<Confirmation>::new());
+    // Each call is in the log, with its level and without a pane.
+    let logged: Vec<(&str, Option<u8>, Option<u64>)> = navigating
+        .log
+        .entries()
+        .iter()
+        .filter(|entry| entry.outcome == AuditOutcome::Done)
+        .map(|entry| (entry.tool, entry.level, entry.pane))
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            ("show_terminal_overview", Some(2), None),
+            ("show_agent_overview", Some(2), None),
+        ]
+    );
+
+    // Without level 2 neither reaches the window, and the refusal is
+    // logged as well.
+    let reading = setup(only(Level::Read));
+    for tool in &tools {
+        let answer = call(&reading, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Level, "{tool:?}");
+    }
+    assert_eq!(reading.window.acted(), Vec::<Asked>::new());
+    let refused_names: Vec<&str> = reading
+        .log
+        .entries()
+        .iter()
+        .map(|entry| entry.tool)
+        .collect();
+    assert!(refused_names.contains(&"show_terminal_overview"));
+    assert!(refused_names.contains(&"show_agent_overview"));
 }
 
 #[tokio::test]

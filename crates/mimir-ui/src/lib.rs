@@ -11,6 +11,7 @@ pub mod hooks_page;
 pub mod inbox;
 pub mod layout;
 pub mod markdown;
+pub mod overview_page;
 pub mod page;
 pub mod pane_folders;
 pub mod pane_names;

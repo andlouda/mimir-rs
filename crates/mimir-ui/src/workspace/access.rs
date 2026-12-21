@@ -33,6 +33,7 @@ use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Window};
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
 use crate::ai_page::as_data;
+use crate::overview_page::OverviewView;
 use crate::pane_names;
 use crate::split::Edge;
 use crate::theme;
@@ -1028,6 +1029,16 @@ impl Workspace {
             }
             Tool::ShowInbox {} => {
                 self.show_inbox_for_client(window, cx);
+                let _ = reply.send(Ok(Carried::Done));
+            }
+            // The page comes forward without the keyboard; nothing of it
+            // goes to the client.
+            Tool::ShowTerminalOverview {} => {
+                self.show_overview_for_client(OverviewView::Terminals, window, cx);
+                let _ = reply.send(Ok(Carried::Done));
+            }
+            Tool::ShowAgentOverview {} => {
+                self.show_overview_for_client(OverviewView::Agents, window, cx);
                 let _ = reply.send(Ok(Carried::Done));
             }
             Tool::ShowAgentPanel { pane } => {

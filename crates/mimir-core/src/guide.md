@@ -12,7 +12,8 @@ each on its own: a higher level does not include a lower one.
 2. Navigate: `open_pane`, `focus_pane`, `minimize_pane`, `restore_pane`,
    `zoom_pane`, `show_agent_panel`, `hide_agent_panel`, `show_inbox`,
    `open_reference`, `open_link`, `detach_pane`, `set_text_size`,
-   `create_folder`, `move_to_folder`, `move_folder`, `remove_folder`. On.
+   `create_folder`, `move_to_folder`, `move_folder`, `remove_folder`,
+   `show_terminal_overview`, `show_agent_overview`. On.
 3. Write: `write_text`; `send_key` for arrow-key dialogs. Off by default.
 4. Run: `run_command`, `send_enter`, `close_pane`, `connect_profile`,
    `open_host_session`, `end_host_session`, `name_pane`, `rename_folder`,

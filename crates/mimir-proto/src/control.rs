@@ -404,6 +404,13 @@ pub enum Tool {
     RenameFolder { folder: String, name: String },
     /// Moves a folder one place up (`up`) or down among the folders.
     MoveFolder { folder: String, up: bool },
+    /// Brings out the page "Overview" with the view of the terminals: a
+    /// row for each pane. The keyboard stays where it is, and a page that
+    /// is open stays; the overview comes when the user leaves it. Nothing
+    /// of the page goes to the client.
+    ShowTerminalOverview {},
+    /// The same with the view of the agents: a row for each agent found.
+    ShowAgentOverview {},
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -413,7 +420,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 33] = [
+    pub const NAMES: [&'static str; 35] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -447,6 +454,8 @@ impl Tool {
         "remove_folder",
         "rename_folder",
         "move_folder",
+        "show_terminal_overview",
+        "show_agent_overview",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -485,6 +494,8 @@ impl Tool {
             Tool::RemoveFolder { .. } => "remove_folder",
             Tool::RenameFolder { .. } => "rename_folder",
             Tool::MoveFolder { .. } => "move_folder",
+            Tool::ShowTerminalOverview {} => "show_terminal_overview",
+            Tool::ShowAgentOverview {} => "show_agent_overview",
         }
     }
 
@@ -511,7 +522,8 @@ impl Tool {
     ///
     /// `ReadInbox` reads who waits, like `ListPanes` reads which panes
     /// there are. Showing or hiding the inbox and the agent panel only
-    /// arranges the window: `Level::Navigate`, and so does the text size.
+    /// arranges the window: `Level::Navigate`, and so does the text size,
+    /// and so does bringing out the overview of terminals or agents.
     ///
     /// `NamePane` needs `Level::Run`: only there is each call put to the
     /// user, and a name decides which pane the user means before every
@@ -544,7 +556,9 @@ impl Tool {
             | Tool::CreateFolder { .. }
             | Tool::MoveToFolder { .. }
             | Tool::RemoveFolder { .. }
-            | Tool::MoveFolder { .. } => Level::Navigate,
+            | Tool::MoveFolder { .. }
+            | Tool::ShowTerminalOverview {}
+            | Tool::ShowAgentOverview {} => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -580,7 +594,9 @@ impl Tool {
             | Tool::CreateFolder { .. }
             | Tool::RemoveFolder { .. }
             | Tool::RenameFolder { .. }
-            | Tool::MoveFolder { .. } => None,
+            | Tool::MoveFolder { .. }
+            | Tool::ShowTerminalOverview {}
+            | Tool::ShowAgentOverview {} => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }

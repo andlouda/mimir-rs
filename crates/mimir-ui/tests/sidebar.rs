@@ -1674,6 +1674,40 @@ fn the_way_to_the_log_stands_under_ai_and_before_the_settings(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_way_to_the_overview_stands_first_across_the_foot_and_asks_for_its_page(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, overview());
+
+    let whole = foot(cx);
+    let entry_bounds = cx
+        .debug_bounds("sidebar-overview")
+        .expect("the entry for the overview was painted");
+    let ssh = cx.debug_bounds("sidebar-ssh").expect("the entry for SSH");
+    // First in the foot, a row of its own across it, SSH under it.
+    assert!(near(entry_bounds.top(), whole.top()));
+    assert!(near(entry_bounds.left(), whole.left()));
+    assert!(near(entry_bounds.right(), whole.right()));
+    assert!(near(entry_bounds.bottom(), ssh.top()));
+    assert_eq!(entry_bounds.size.height, px(ROW_HEIGHT));
+    let name = entry_part(cx, "name", "sidebar-overview").expect("the word");
+    assert!(inside(name, entry_bounds), "{name:?} in {entry_bounds:?}");
+
+    click(cx, entry_bounds);
+    assert_eq!(*events.borrow(), [SidebarEvent::OverviewRequested]);
+    assert_eq!(open_page(&sidebar, cx), None);
+
+    // Open, its entry carries the bar.
+    show_page(&sidebar, cx, Some(PageKind::Overview));
+    let bar = open_mark(cx).expect("the overview is open");
+    assert!(inside(bar, entry_bounds), "{bar:?} in {entry_bounds:?}");
+
+    // In the narrowest sidebar it stays, first.
+    set_width(&sidebar, cx, SIDEBAR_MIN_WIDTH);
+    assert_eq!(read_order(cx).first(), Some(&"sidebar-overview"));
+}
+
+#[gpui::test]
 fn the_way_to_the_hooks_stands_beside_ai_and_asks_for_their_page(cx: &mut TestAppContext) {
     let (sidebar, cx, events) = open(cx, overview());
 
@@ -2625,7 +2659,7 @@ fn the_answer_comes_into_view_under_a_session_at_the_end_of_the_room(cx: &mut Te
     let answer_row = line_row(cx, 83);
     let lamp = lamp_row(cx);
     let below = cx
-        .debug_bounds("sidebar-ssh")
+        .debug_bounds("sidebar-overview")
         .expect("the first row under the list");
     assert!(
         answer_row.top() >= lamp.bottom() - px(1.) && answer_row.bottom() <= below.top() + px(1.),
@@ -3246,7 +3280,7 @@ fn the_list_scrolls_to_a_profile_the_cursor_comes_to(cx: &mut TestAppContext) {
     let last = profile_row(cx, 1);
     let lamp = lamp_row(cx);
     let below = cx
-        .debug_bounds("sidebar-ssh")
+        .debug_bounds("sidebar-overview")
         .expect("the first row under the list");
     assert!(
         last.top() >= lamp.bottom() - px(1.) && last.bottom() <= below.top() + px(1.),
@@ -3341,8 +3375,11 @@ fn with_the_sidebar_at_its_smallest_such_a_line_still_paints_inside_it(cx: &mut 
 }
 
 // The foot: the way to the pages of the program. At the usual width of the
-// sidebar two entries stand in a row, and hairlines divide them:
+// sidebar the overview has a row of its own, then two entries stand in a
+// row, and hairlines divide them:
 //
+//   -----------------------
+//   Overview
 //   -----------+-----------
 //   SSH        | Vault
 //   -----------+-----------
@@ -3353,14 +3390,19 @@ fn with_the_sidebar_at_its_smallest_such_a_line_still_paints_inside_it(cx: &mut 
 // Every entry is as high as a row of the list and draws the hairline over
 // itself inside that row, and the one at its left where it stands in the
 // right column. In a sidebar too narrow for the words of two entries in a
-// row, the five stand one under the other. The interface of these tests is
+// row, five stand one under the other. The interface of these tests is
 // in English; what holds for German words is read from the plan of the
 // foot.
 
 /// The pages in the order the foot shows them, each with the name of its
 /// entry in the frame and with what a click on that entry asks for.
-fn pages() -> [(PageKind, &'static str, SidebarEvent); 6] {
+fn pages() -> [(PageKind, &'static str, SidebarEvent); 7] {
     [
+        (
+            PageKind::Overview,
+            "sidebar-overview",
+            SidebarEvent::OverviewRequested,
+        ),
         (PageKind::Ssh, "sidebar-ssh", SidebarEvent::SshRequested),
         (
             PageKind::Vault,
@@ -3387,13 +3429,13 @@ fn pages() -> [(PageKind, &'static str, SidebarEvent); 6] {
 }
 
 /// The names of the entries in the order of `pages`.
-fn names() -> [&'static str; 6] {
+fn names() -> [&'static str; 7] {
     pages().map(|(_, selector, _)| selector)
 }
 
 /// The names of the entries the foot shows right now, in the order of
-/// `pages`. Where the entries stand one under the other the hooks have no
-/// row: the foot is never higher than five rows.
+/// `pages`. Where the entries stand one under the other the hooks and the
+/// log have no row: the foot is never higher than five rows.
 fn shown_names(cx: &mut VisualTestContext) -> Vec<&'static str> {
     names()
         .into_iter()
@@ -3645,6 +3687,7 @@ fn the_words_of_the_foot_exist_in_german_and_english() {
     let german = FootTexts::in_language("de");
     let english = FootTexts::in_language("en");
     let words = [
+        ("sidebar.overview", "Übersicht", "Overview"),
         ("sidebar.ssh", "SSH", "SSH"),
         ("sidebar.vault", "Tresor", "Vault"),
         ("sidebar.ai", "KI", "AI"),
@@ -3684,6 +3727,8 @@ fn the_keys_in_the_foot_are_those_of_the_list_of_shortcuts() {
     // What each page is opened with: what the list of shortcuts calls that,
     // and the keys as a user reads them.
     let keys = [
+        // No key opens the overview.
+        (PageKind::Overview, None),
         (
             PageKind::Ssh,
             Some(("keys.open_ssh", "Ctrl+Shift+S", "Strg+Umschalt+S")),
@@ -3900,33 +3945,37 @@ fn at_its_usual_width_the_foot_shows_the_pages_two_in_a_row_in_their_order(
     let room = room(cx);
     let whole = foot(cx);
     let found = entries(cx);
-    let [ssh, vault, ai, hooks, log, settings] = found[..] else {
-        panic!("six entries at the usual width: {found:?}");
+    let [overview, ssh, vault, ai, hooks, log, settings] = found[..] else {
+        panic!("seven entries at the usual width: {found:?}");
     };
 
     // The foot ends the sidebar, and is as wide as it but for the hairline
-    // at its edge. It is three rows high, its hairlines included.
+    // at its edge. It is four rows high, its hairlines included.
     assert!(near(whole.bottom(), room.bottom()));
     assert!(near(whole.left(), room.left()));
     assert!(near(whole.right(), room.right() - px(GAP)));
-    assert!(near(whole.size.height, px(3. * ROW_HEIGHT)), "{whole:?}");
-    for own in [ssh, vault, ai, hooks, log, settings] {
+    assert!(near(whole.size.height, px(4. * ROW_HEIGHT)), "{whole:?}");
+    for own in [overview, ssh, vault, ai, hooks, log, settings] {
         assert_eq!(own.size.height, px(ROW_HEIGHT));
         assert!(inside(own, whole), "{own:?} in {whole:?}");
     }
 
-    // The first row: SSH, and beside it the vault.
-    assert!(near(ssh.top(), whole.top()));
+    // The first row: the overview, across the foot.
+    assert!(near(overview.top(), whole.top()));
+    assert!(near(overview.left(), whole.left()));
+    assert!(near(overview.right(), whole.right()));
+    // The second: SSH, and beside it the vault.
+    assert!(near(ssh.top(), overview.bottom()));
     assert!(near(ssh.left(), whole.left()));
     assert!(near(vault.top(), ssh.top()));
     assert!(near(vault.left(), ssh.right()));
     assert!(near(vault.right(), whole.right()));
-    // The second: AI under SSH, the hooks under the vault.
+    // The third: AI under SSH, the hooks under the vault.
     assert!(near(ai.top(), ssh.bottom()));
     assert!(near(hooks.top(), ai.top()));
     assert!(near(ai.left(), ssh.left()) && near(ai.right(), ssh.right()));
     assert!(near(hooks.left(), vault.left()) && near(hooks.right(), vault.right()));
-    // The third: the log under AI, the settings beside it.
+    // The fourth: the log under AI, the settings beside it.
     assert!(near(log.top(), ai.bottom()));
     assert!(near(settings.top(), log.top()));
     assert!(near(log.left(), ai.left()) && near(log.right(), ai.right()));
@@ -3936,6 +3985,7 @@ fn at_its_usual_width_the_foot_shows_the_pages_two_in_a_row_in_their_order(
     // Hairlines divide them: one over every entry, the first of which is
     // the hairline under the list, and one before each entry of the right
     // column. They are inside the rows; no entry is lower for them.
+    assert_hairlines(cx, "sidebar-overview", false);
     assert_hairlines(cx, "sidebar-ssh", false);
     assert_hairlines(cx, "sidebar-vault", true);
     assert_hairlines(cx, "sidebar-ai", false);
@@ -3967,10 +4017,11 @@ fn in_a_sidebar_too_narrow_for_two_in_a_row_the_pages_stand_one_under_the_other(
 
     // Rows as high as those of the list that touch each other, in the
     // order given, each across the foot. That is the foot at its highest:
-    // five rows, as it was. The hooks have no row of their own here; the
-    // page about AI leads to them.
+    // five rows, as it was. The hooks and the log have no row of their own
+    // here; the page about AI leads to both, and a key opens the log.
     assert_eq!(found.len(), 5, "{found:?}");
     assert!(cx.debug_bounds("sidebar-hooks").is_none());
+    assert!(cx.debug_bounds("sidebar-audit").is_none());
     assert!(near(found[0].top(), whole.top()));
     for pair in found.windows(2) {
         assert!(near(pair[0].bottom(), pair[1].top()), "{pair:?}");
@@ -3987,10 +4038,10 @@ fn in_a_sidebar_too_narrow_for_two_in_a_row_the_pages_stand_one_under_the_other(
     assert_eq!(
         read_order(cx),
         [
+            "sidebar-overview",
             "sidebar-ssh",
             "sidebar-vault",
             "sidebar-ai",
-            "sidebar-audit",
             "sidebar-settings"
         ]
     );
@@ -4022,11 +4073,11 @@ fn the_foot_is_never_higher_than_five_rows_and_lower_where_two_stand_in_a_row(
         );
     }
 
-    // At the usual width it is three rows, and the list has the two it
+    // At the usual width it is four rows, and the list has the one it
     // gave up.
     set_width(&sidebar, cx, SIDEBAR_WIDTH);
     let whole = foot(cx);
-    assert!(near(whole.size.height, px(3. * ROW_HEIGHT)), "{whole:?}");
+    assert!(near(whole.size.height, px(4. * ROW_HEIGHT)), "{whole:?}");
 }
 
 #[gpui::test]

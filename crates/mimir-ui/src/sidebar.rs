@@ -136,14 +136,17 @@
 //!
 //! # The foot: the way to the pages
 //!
-//! Under the list stand the places of the program: the pages "SSH",
-//! "Vault", "AI", "Log" and "Settings". They are no lines of the list and
+//! Under the list stand the places of the program: the pages "Overview",
+//! "SSH", "Vault", "AI", "Hooks", "Log" and "Settings". They are no lines
+//! of the list and
 //! do not look like any. The foot is a field divided by hairlines, the way
 //! the room of the panes is divided: each part of it stands for something
 //! that takes that room.
 //!
 //! ```text
-//! ├──────────┬───────────┤   the hairline under the list
+//! ├──────────────────────┤   the hairline under the list
+//! │ Overview             │   the way in: a row of its own across the foot
+//! ├──────────┬───────────┤
 //! │▌SSH      │ Vault     │   the page that is open: a bar down its entry
 //! ├──────────┼───────────┤
 //! │ AI     2 │ Hooks     │   two AI clients are connected
@@ -162,7 +165,12 @@
 //!   hairline between the columns stands in the middle and gives way to
 //!   the side with the longer words. In a sidebar too narrow for that the
 //!   entries stand one under the other, and only a word that has no room
-//!   in a row of its own is cut, with the sign of a cut.
+//!   in a row of its own is cut, with the sign of a cut. There the hooks
+//!   and the log have no row, so that the foot stays at five rows: the
+//!   page about AI leads to both, and a key opens the log.
+//! - **The overview comes first**, in a row of its own: it is the way in
+//!   to all panes and agents, and the foot is never higher than five rows
+//!   with it.
 //! - **The open page has a shape.** Its entry has a bar down its left
 //!   edge, in the colour of text. Colour comes second: the entry is picked
 //!   out and its word is bright, as the line of the active pane is. The
@@ -944,6 +952,8 @@ pub enum SidebarEvent {
     PaneChosen(PaneId),
     /// The user wants to see who waits.
     InboxRequested,
+    /// The user wants the overview of the terminals and the agents.
+    OverviewRequested,
     /// The user wants the page with the settings.
     SettingsRequested,
     /// The user wants the page about AI.
@@ -996,6 +1006,8 @@ struct FolderNaming {
 /// A page of the program that the foot of the sidebar leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageKind {
+    /// The overview of the terminals and the agents.
+    Overview,
     /// The SSH profiles.
     Ssh,
     /// The vault of secrets.
@@ -1012,7 +1024,8 @@ pub enum PageKind {
 
 impl PageKind {
     /// Every page, in the order the foot shows them.
-    pub const ALL: [PageKind; 6] = [
+    pub const ALL: [PageKind; 7] = [
+        PageKind::Overview,
         PageKind::Ssh,
         PageKind::Vault,
         PageKind::Ai,
@@ -1029,6 +1042,7 @@ impl PageKind {
     /// What the page is called in the names for tests.
     const fn tag(self) -> &'static str {
         match self {
+            PageKind::Overview => "overview",
             PageKind::Ssh => "ssh",
             PageKind::Vault => "vault",
             PageKind::Ai => "ai",
@@ -1041,6 +1055,7 @@ impl PageKind {
     /// The name of its entry in the foot, for tests and for the frame.
     const fn selector(self) -> &'static str {
         match self {
+            PageKind::Overview => "sidebar-overview",
             PageKind::Ssh => "sidebar-ssh",
             PageKind::Vault => "sidebar-vault",
             PageKind::Ai => "sidebar-ai",
@@ -1053,6 +1068,7 @@ impl PageKind {
     /// The translation key of what its entry says.
     const fn name_key(self) -> &'static str {
         match self {
+            PageKind::Overview => "sidebar.overview",
             PageKind::Ssh => "sidebar.ssh",
             PageKind::Vault => "sidebar.vault",
             PageKind::Ai => "sidebar.ai",
@@ -1065,6 +1081,7 @@ impl PageKind {
     /// What a click on its entry asks of the owner.
     fn event(self) -> SidebarEvent {
         match self {
+            PageKind::Overview => SidebarEvent::OverviewRequested,
             PageKind::Ssh => SidebarEvent::SshRequested,
             PageKind::Vault => SidebarEvent::VaultRequested,
             PageKind::Ai => SidebarEvent::AiRequested,
@@ -1083,8 +1100,9 @@ impl PageKind {
             PageKind::Vault => "keys.open_vault",
             PageKind::Audit => "keys.open_audit",
             PageKind::Settings => "keys.open_settings",
-            // No key opens the page about AI, nor the one with the hooks.
-            PageKind::Ai | PageKind::Hooks => return None,
+            // No key opens the page about AI, nor the one with the hooks,
+            // nor the overview.
+            PageKind::Overview | PageKind::Ai | PageKind::Hooks => return None,
         };
         shortcuts::all()
             .iter()
@@ -1099,8 +1117,8 @@ impl PageKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FootTexts {
     /// By the place of the page in [`PageKind::ALL`], like the keys.
-    names: [String; 6],
-    keys: [Option<String>; 6],
+    names: [String; 7],
+    keys: [Option<String>; 7],
     connected: String,
 }
 
@@ -1204,7 +1222,8 @@ pub fn foot_plan(width: f32, texts: &FootTexts, ai_clients: usize) -> FootPlan {
         whole(PageKind::Audit) <= left && whole(PageKind::Settings) <= room - GAP - left
     });
     let cell = |page: PageKind| match (left, page) {
-        (None, _) => room,
+        // The overview has a row of its own across the foot.
+        (None, _) | (_, PageKind::Overview) => room,
         (Some(_), PageKind::Audit | PageKind::Settings) if !last => room,
         (Some(left), PageKind::Ssh | PageKind::Ai | PageKind::Audit) => left,
         (Some(left), PageKind::Vault | PageKind::Hooks | PageKind::Settings) => room - GAP - left,
@@ -1236,7 +1255,8 @@ fn whole_width(texts: &FootTexts, page: PageKind, ai_clients: usize) -> f32 {
     let word = cells(texts.name(page)) * CELL;
     let behind = match page {
         PageKind::Ai => PAD + count_width(ai_clients),
-        PageKind::Ssh
+        PageKind::Overview
+        | PageKind::Ssh
         | PageKind::Vault
         | PageKind::Hooks
         | PageKind::Audit
@@ -2258,7 +2278,7 @@ impl Sidebar {
     fn foot(&self, scale: f32, cx: &mut Context<Self>) -> Div {
         let texts = FootTexts::shown();
         let plan = foot_plan(self.width / scale, &texts, self.ai_clients);
-        let [ssh, vault, ai, hooks, audit, settings] =
+        let [overview, ssh, vault, ai, hooks, audit, settings] =
             PageKind::ALL.map(|page| self.page_entry(page, &texts, plan, cx));
         let foot = div()
             .debug_selector(|| "sidebar-foot".into())
@@ -2267,11 +2287,14 @@ impl Sidebar {
             .flex_col();
         match plan.left {
             // One under the other, each as wide as the sidebar: five rows,
-            // which is all the foot may take. The hooks have no row of
-            // their own there; the page about AI leads to them.
-            None => foot.children([ssh, vault, ai, audit, settings]),
+            // which is all the foot may take. The hooks and the log have no
+            // row of their own there; the page about AI leads to both, and
+            // a key opens the log.
+            None => foot.children([overview, ssh, vault, ai, settings]),
             Some(left) => {
+                // The way in comes first, across the foot.
                 let foot = foot
+                    .child(overview)
                     .child(foot_row(left, ssh, vault))
                     .child(foot_row(left, ai, hooks));
                 if plan.last {
@@ -2346,7 +2369,8 @@ impl Sidebar {
                     .justify_between()
                     .children(ai_count(self.ai_clients, word))
             }
-            PageKind::Ssh
+            PageKind::Overview
+            | PageKind::Ssh
             | PageKind::Vault
             | PageKind::Hooks
             | PageKind::Audit

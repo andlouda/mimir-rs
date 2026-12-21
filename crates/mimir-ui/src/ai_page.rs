@@ -461,6 +461,9 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::ShowAgentPanel { pane: 0 },
         Tool::HideAgentPanel {},
         Tool::ShowInbox {},
+        // The page "Overview" in either view: it only arranges the window.
+        Tool::ShowTerminalOverview {},
+        Tool::ShowAgentOverview {},
         // A pane let go ends nothing: navigating, like minimising.
         Tool::DetachPane { pane: 0 },
         Tool::OpenReference {
@@ -596,6 +599,8 @@ fn tool_words(name: &str) -> String {
         "show_agent_panel" => t!("ai.tool_show_agent_panel").into_owned(),
         "hide_agent_panel" => t!("ai.tool_hide_agent_panel").into_owned(),
         "show_inbox" => t!("ai.tool_show_inbox").into_owned(),
+        "show_terminal_overview" => t!("ai.tool_show_terminal_overview").into_owned(),
+        "show_agent_overview" => t!("ai.tool_show_agent_overview").into_owned(),
         "set_text_size" => t!("ai.tool_set_text_size").into_owned(),
         "focus_pane" => t!("ai.tool_focus_pane").into_owned(),
         "open_pane" => t!("ai.tool_open_pane").into_owned(),

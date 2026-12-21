@@ -374,6 +374,8 @@ fn each_level_names_the_tools_it_covers() {
             "show_agent_panel",
             "hide_agent_panel",
             "show_inbox",
+            "show_terminal_overview",
+            "show_agent_overview",
             "detach_pane",
             "open_reference",
             "open_link",
@@ -1981,6 +1983,13 @@ fn the_tools_for_the_inbox_and_the_agent_panel_say_what_they_do_and_what_they_le
     assert!(show.contains("keyboard stays"), "{show}");
     let german = mimir_ui::text("ai.tool_show_inbox", "de");
     assert!(german.contains("Tastatur bleibt"), "{german}");
+    // So does the overview, in either view.
+    for name in ["show_terminal_overview", "show_agent_overview"] {
+        let shown = words(name);
+        assert!(shown.contains("keyboard stays"), "{shown}");
+        let german = mimir_ui::text(&format!("ai.tool_{name}"), "de");
+        assert!(german.contains("Tastatur bleibt"), "{german}");
+    }
     let panel = words("show_agent_panel");
     assert!(panel.contains("focus_pane"), "{panel}");
     let hide = words("hide_agent_panel");

@@ -67,6 +67,8 @@ fn place(tool: &Tool) -> usize {
         Tool::RemoveFolder { .. } => 30,
         Tool::RenameFolder { .. } => 31,
         Tool::MoveFolder { .. } => 32,
+        Tool::ShowTerminalOverview {} => 33,
+        Tool::ShowAgentOverview {} => 34,
     }
 }
 
@@ -234,6 +236,14 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 up: true,
             },
             r#"{"type":"move_folder","folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa","up":true}"#,
+        ),
+        (
+            Tool::ShowTerminalOverview {},
+            r#"{"type":"show_terminal_overview"}"#,
+        ),
+        (
+            Tool::ShowAgentOverview {},
+            r#"{"type":"show_agent_overview"}"#,
         ),
     ]
 }
@@ -559,6 +569,10 @@ fn the_level_of_every_tool() {
             },
             Level::Navigate,
         ),
+        // The overview only arranges the window, as the inbox does: it
+        // reads nothing for the client.
+        (Tool::ShowTerminalOverview {}, Level::Navigate),
+        (Tool::ShowAgentOverview {}, Level::Navigate),
     ];
 
     // No variant is missing from the table.
@@ -616,7 +630,10 @@ fn the_pane_a_tool_touches() {
             | Tool::CreateFolder { .. }
             | Tool::RemoveFolder { .. }
             | Tool::RenameFolder { .. }
-            | Tool::MoveFolder { .. } => {
+            | Tool::MoveFolder { .. }
+            // The overview is the whole window's, as the inbox is.
+            | Tool::ShowTerminalOverview {}
+            | Tool::ShowAgentOverview {} => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -1499,6 +1516,27 @@ fn the_tools_for_the_inbox_and_the_agent_panel_take_nothing_more() {
     ] {
         refused::<Tool>(wrong);
     }
+}
+
+#[test]
+fn the_tools_for_the_overview_take_nothing_more() {
+    // They show a page and nothing else: no view, no pane, no data asked.
+    for wrong in [
+        r#"{"type":"show_terminal_overview","pane":1}"#,
+        r#"{"type":"show_terminal_overview","focus":true}"#,
+        r#"{"type":"show_terminal_overview","view":"agents"}"#,
+        r#"{"type":"show_agent_overview","pane":1}"#,
+        r#"{"type":"show_agent_overview","rows":true}"#,
+        r#"{"type":"show_overview"}"#,
+    ] {
+        refused::<Tool>(wrong);
+    }
+    assert_eq!(
+        serde_json::from_str::<Tool>(r#"{"type":"show_agent_overview"}"#).unwrap(),
+        Tool::ShowAgentOverview {}
+    );
+    assert_eq!(Tool::ShowTerminalOverview {}.level(), Level::Navigate);
+    assert_eq!(Tool::ShowAgentOverview {}.pane(), None);
 }
 
 #[test]

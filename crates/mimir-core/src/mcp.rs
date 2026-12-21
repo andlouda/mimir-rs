@@ -1150,7 +1150,7 @@ fn with_message(sentence: &str, message: &str) -> String {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 33] {
+fn samples() -> [Tool; 35] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1232,6 +1232,8 @@ fn samples() -> [Tool; 33] {
             folder: String::new(),
             up: true,
         },
+        Tool::ShowTerminalOverview {},
+        Tool::ShowAgentOverview {},
     ]
 }
 
@@ -1306,6 +1308,8 @@ fn title(tool: &Tool) -> &'static str {
         Tool::RemoveFolder { .. } => "Remove a folder, leaving its panes open",
         Tool::RenameFolder { .. } => "Rename a folder",
         Tool::MoveFolder { .. } => "Move a folder up or down",
+        Tool::ShowTerminalOverview {} => "Show the overview of the terminals",
+        Tool::ShowAgentOverview {} => "Show the overview of the agents",
     }
 }
 
@@ -1479,6 +1483,17 @@ fn description(tool: &Tool) -> String {
             "Moves a folder one place up (up true) or down (up false) among the folders of \
              Mimir's sidebar"
         }
+        Tool::ShowTerminalOverview {} => {
+            "Brings out Mimir's page \"Overview\" with a row for each terminal, for the user to \
+             look at; the keyboard stays where it is, and a page the user has open stays until \
+             they leave it. It returns nothing of the page: what you may know of the panes is \
+             what list_panes says"
+        }
+        Tool::ShowAgentOverview {} => {
+            "Brings out Mimir's page \"Overview\" with a row for each agent, for the user to \
+             look at; the keyboard stays where it is, and a page the user has open stays until \
+             they leave it. It returns nothing of the page: who waits is what read_inbox says"
+        }
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1523,9 +1538,11 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         | Tool::ReadAgent { .. }
         | Tool::ReadInbox {} => (true, false, true),
         // Showing what is shown already changes nothing.
-        Tool::ShowInbox {} | Tool::ShowAgentPanel { .. } | Tool::HideAgentPanel {} => {
-            (false, false, true)
-        }
+        Tool::ShowInbox {}
+        | Tool::ShowAgentPanel { .. }
+        | Tool::HideAgentPanel {}
+        | Tool::ShowTerminalOverview {}
+        | Tool::ShowAgentOverview {} => (false, false, true),
         // The same size a second time changes nothing.
         Tool::SetTextSize { .. } => (false, false, true),
         // Each call opens the address once more in the browser.
@@ -1683,7 +1700,9 @@ fn input_schema(tool: &Tool) -> Value {
         Tool::ListProfiles {}
         | Tool::ReadInbox {}
         | Tool::ShowInbox {}
-        | Tool::HideAgentPanel {} => object_schema(json!({}), &[]),
+        | Tool::HideAgentPanel {}
+        | Tool::ShowTerminalOverview {}
+        | Tool::ShowAgentOverview {} => object_schema(json!({}), &[]),
         Tool::OpenReference { .. } => object_schema(
             json!({
                 "pane": pane,
@@ -1879,7 +1898,9 @@ fn output_schema(tool: &Tool) -> Value {
         | Tool::SetTextSize { .. }
         | Tool::RemoveFolder { .. }
         | Tool::RenameFolder { .. }
-        | Tool::MoveFolder { .. } => {
+        | Tool::MoveFolder { .. }
+        | Tool::ShowTerminalOverview {}
+        | Tool::ShowAgentOverview {} => {
             object_schema(json!({"done": {"const": tool.name()}}), &["done"])
         }
         Tool::ListFolders {} => {
@@ -2071,7 +2092,9 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             | Tool::SetTextSize { .. }
             | Tool::RemoveFolder { .. }
             | Tool::RenameFolder { .. }
-            | Tool::MoveFolder { .. },
+            | Tool::MoveFolder { .. }
+            | Tool::ShowTerminalOverview {}
+            | Tool::ShowAgentOverview {},
             ServerMessage::Done { .. },
         ) => {
             let structured = json!({"done": tool.name()});

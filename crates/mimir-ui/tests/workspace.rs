@@ -7935,6 +7935,7 @@ fn the_sidebar_is_told_which_page_is_open_and_when_the_panes_are_back(cx: &mut T
 
     // Each way to a page marks that page and no other.
     for (event, page) in [
+        (SidebarEvent::OverviewRequested, PageKind::Overview),
         (SidebarEvent::SshRequested, PageKind::Ssh),
         (SidebarEvent::VaultRequested, PageKind::Vault),
         (SidebarEvent::AiRequested, PageKind::Ai),
@@ -12421,4 +12422,159 @@ fn a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one(cx: &mut Test
         }
     )
     .is_err());
+}
+
+// The page "Overview": every terminal and every agent in one table.
+
+/// The page "Overview", if it is shown.
+fn overview_page(setup: &mut Setup) -> Option<Entity<mimir_ui::overview_page::OverviewPage>> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.overview_page().cloned())
+}
+
+/// The view the overview shows, if it is shown.
+fn overview_view(setup: &mut Setup) -> Option<mimir_ui::overview_page::OverviewView> {
+    let page = overview_page(setup)?;
+    Some(page.read_with(setup.cx, |page, _| page.view()))
+}
+
+fn overview_has_keyboard(setup: &mut Setup) -> bool {
+    let Some(page) = overview_page(setup) else {
+        return false;
+    };
+    setup
+        .cx
+        .update(|window, cx| gpui::Focusable::focus_handle(&page, cx).contains_focused(window, cx))
+}
+
+#[gpui::test]
+fn the_overview_is_shown_for_a_client_and_the_keyboard_stays_where_it_is(cx: &mut TestAppContext) {
+    use mimir_ui::overview_page::OverviewView;
+    let mut setup = open_two(cx);
+    *setup.core.states.borrow_mut() = vec![waiting_in(1, Some("/home/u/a"))];
+    a_round(&mut setup);
+
+    assert_eq!(
+        carry(&mut setup, Tool::ShowTerminalOverview {}),
+        Ok(Carried::Done)
+    );
+
+    // The page is there, in the view asked for, with a row for each pane;
+    // the keyboard is not in it, and the pane that had it is the active
+    // one still.
+    assert_eq!(overview_view(&mut setup), Some(OverviewView::Terminals));
+    assert!(setup.cx.debug_bounds("overview-page").is_some());
+    assert!(setup.cx.debug_bounds("overview-row-1").is_some());
+    assert!(setup.cx.debug_bounds("overview-row-2").is_some());
+    assert!(!overview_has_keyboard(&mut setup));
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    // The other tool changes the view, and nothing else.
+    assert_eq!(
+        carry(&mut setup, Tool::ShowAgentOverview {}),
+        Ok(Carried::Done)
+    );
+    assert_eq!(overview_view(&mut setup), Some(OverviewView::Agents));
+    assert!(!overview_has_keyboard(&mut setup));
+    let agents = overview_page(&mut setup)
+        .expect("shown")
+        .read_with(setup.cx, |page, _| page.rows().agents.len());
+    assert_eq!(agents, 1);
+
+    // Escape takes the user back to the panes, as from any page.
+    setup.cx.simulate_keystrokes("escape");
+    assert!(overview_page(&mut setup).is_none());
+    assert_eq!(setup.active(), Some(PaneId(2)));
+}
+
+#[gpui::test]
+fn the_overview_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppContext) {
+    use mimir_ui::overview_page::OverviewView;
+    let mut setup = open_two(cx);
+    setup.cx.simulate_keystrokes("ctrl-,");
+    assert!(settings_shown(&mut setup));
+
+    assert_eq!(
+        carry(&mut setup, Tool::ShowAgentOverview {}),
+        Ok(Carried::Done)
+    );
+
+    // The page stays, with the keyboard; the overview waits behind it.
+    assert!(settings_shown(&mut setup));
+    assert!(overview_page(&mut setup).is_none());
+
+    setup.cx.simulate_keystrokes("escape");
+    assert!(!settings_shown(&mut setup));
+    assert_eq!(overview_view(&mut setup), Some(OverviewView::Agents));
+    assert!(!overview_has_keyboard(&mut setup));
+}
+
+#[gpui::test]
+fn the_overview_from_the_sidebar_has_the_keyboard_and_a_row_leads_to_its_pane(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::overview_page::OverviewPageEvent;
+    let mut setup = open_two(cx);
+    assert_eq!(
+        carry(&mut setup, Tool::MinimizePane { pane: 1 }),
+        Ok(Carried::Done)
+    );
+    choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
+    assert!(overview_page(&mut setup).is_some());
+    assert!(overview_has_keyboard(&mut setup));
+    // The minimised pane is listed, and says so.
+    let marks = overview_page(&mut setup)
+        .expect("shown")
+        .read_with(setup.cx, |page, _| {
+            page.rows()
+                .terminals
+                .iter()
+                .find(|row| row.pane == PaneId(1))
+                .map(|row| row.marks.clone())
+        });
+    assert_eq!(
+        marks,
+        Some(vec![mimir_ui::overview_page::PaneMark::Minimized])
+    );
+
+    let page = overview_page(&mut setup).expect("shown");
+    page.update(setup.cx, |_, cx| {
+        cx.emit(OverviewPageEvent::Chosen(PaneId(1)))
+    });
+    setup.cx.run_until_parked();
+
+    // The pane is back and has the keyboard; the page is gone.
+    assert!(overview_page(&mut setup).is_none());
+    assert_eq!(minimised(&mut setup), Vec::<u64>::new());
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(1, b"x")));
+}
+
+#[gpui::test]
+fn an_isolated_pane_is_listed_in_the_overview_and_marked(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    // Pane 2 has the keyboard; the user isolates it.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
+
+    let marks = overview_page(&mut setup)
+        .expect("shown")
+        .read_with(setup.cx, |page, _| {
+            page.rows()
+                .terminals
+                .iter()
+                .map(|row| (row.pane.0, row.marks.clone()))
+                .collect::<Vec<_>>()
+        });
+    assert_eq!(
+        marks,
+        [
+            (1, Vec::new()),
+            (2, vec![mimir_ui::overview_page::PaneMark::Isolated])
+        ]
+    );
 }

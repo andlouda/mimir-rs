@@ -41,6 +41,7 @@ use crate::distinct::{self, Facts};
 use crate::hooks_page::{self, HooksPage, HooksPageEvent, HooksSetup};
 use crate::inbox::{self, Inbox};
 use crate::layout::{self, Layout};
+use crate::overview_page::{self, OverviewPage, OverviewView};
 use crate::pane_folders::{Folder, PaneFolders};
 use crate::pane_names::{self, PaneNames, SessionKey};
 use crate::settings_page::{
@@ -63,6 +64,7 @@ mod access;
 mod agent;
 mod branch;
 mod host_clipboard;
+mod overview;
 mod tmux_offer;
 
 pub use agent::{
@@ -178,6 +180,7 @@ pub fn init(cx: &mut App) {
     ai_page::init(cx);
     audit_page::init(cx);
     hooks_page::init(cx);
+    overview_page::init(cx);
     ssh_page::init(cx);
     vault_page::init(cx);
     agent_panel::init(cx);
@@ -580,6 +583,12 @@ pub struct Workspace {
     /// The page with the hooks of Claude Code while it is shown. It reads
     /// the files anew each time it is opened.
     hooks: Option<(Entity<HooksPage>, Subscription)>,
+    /// The page "Overview" while it is shown in the place of the panes. It
+    /// is built anew from what the window holds whenever the sidebar is.
+    overview: Option<(Entity<OverviewPage>, Subscription)>,
+    /// The view of the overview an AI client asked for while another page
+    /// was open: the overview comes when the user leaves that page.
+    overview_pending: Option<OverviewView>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -775,6 +784,8 @@ impl Workspace {
             audit_shown: false,
             vault: None,
             hooks: None,
+            overview: None,
+            overview_pending: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_ways: None,
@@ -993,6 +1004,11 @@ impl Workspace {
     /// panes.
     pub fn hooks_page(&self) -> Option<&Entity<HooksPage>> {
         self.hooks.as_ref().map(|(page, _)| page)
+    }
+
+    /// The page "Overview", while it is shown in the place of the panes.
+    pub fn overview_page(&self) -> Option<&Entity<OverviewPage>> {
+        self.overview.as_ref().map(|(page, _)| page)
     }
 
     /// Whether the page with the log is shown in the place of the panes.
@@ -2392,6 +2408,10 @@ impl Workspace {
             self.ai = None;
             self.vault = None;
             self.hooks = None;
+            self.overview = None;
+            // The user chose a pane: an overview a client asked for while
+            // a page was open does not come any more.
+            self.overview_pending = None;
             self.ssh_shown = false;
             self.audit_shown = false;
             // Another pane than the zoomed one is to be seen.
@@ -2412,6 +2432,7 @@ impl Workspace {
         self.ai = None;
         self.vault = None;
         self.hooks = None;
+        self.overview = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.settings.is_none() {
@@ -2449,6 +2470,7 @@ impl Workspace {
         self.settings = None;
         self.vault = None;
         self.hooks = None;
+        self.overview = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.ai.is_none() {
@@ -2495,16 +2517,21 @@ impl Workspace {
     /// Goes back from a page to the panes; the pane that had the keyboard
     /// has it again.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An overview a client asked for while this page was open comes
+        // now; activating the pane below would forget it.
+        let pending = self.overview_pending.take();
         let ssh = std::mem::take(&mut self.ssh_shown);
         let audit = std::mem::take(&mut self.audit_shown);
         let vault = self.vault.take().is_some();
         let hooks = self.hooks.take().is_some();
+        let overview = self.overview.take().is_some();
         if self.settings.take().is_none()
             && self.ai.take().is_none()
             && !ssh
             && !audit
             && !vault
             && !hooks
+            && !overview
         {
             return;
         }
@@ -2513,7 +2540,11 @@ impl Workspace {
             Some(active) => self.activate(active, window, cx),
             None => self.focus_handle.focus(window, cx),
         }
-        self.tell_open_page(cx);
+        match pending {
+            // Not the overview itself: it was what the user just left.
+            Some(view) if !overview => self.show_overview(view, false, window, cx),
+            _ => self.tell_open_page(cx),
+        }
         cx.notify();
     }
 
@@ -2528,6 +2559,8 @@ impl Workspace {
             Some(PageKind::Vault)
         } else if self.hooks.is_some() {
             Some(PageKind::Hooks)
+        } else if self.overview.is_some() {
+            Some(PageKind::Overview)
         } else if self.ssh_shown {
             Some(PageKind::Ssh)
         } else if self.audit_shown {
@@ -2561,6 +2594,7 @@ impl Workspace {
         self.settings = None;
         self.ai = None;
         self.vault = None;
+        self.overview = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.hooks.is_none() {
@@ -2594,6 +2628,7 @@ impl Workspace {
         self.settings = None;
         self.ai = None;
         self.hooks = None;
+        self.overview = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.vault.is_none() {
@@ -2770,6 +2805,7 @@ impl Workspace {
         self.ai = None;
         self.vault = None;
         self.hooks = None;
+        self.overview = None;
         self.ssh_shown = false;
         if self.audit.is_none() {
             let state = self.audit_state.clone();
@@ -2810,6 +2846,7 @@ impl Workspace {
         self.ai = None;
         self.vault = None;
         self.hooks = None;
+        self.overview = None;
         self.audit_shown = false;
         if self.ssh.is_none() {
             let page = cx.new(SshPage::new);
@@ -3913,6 +3950,8 @@ impl Workspace {
         });
         // A pane that got the keyboard has taken the place of a page.
         self.tell_open_page(cx);
+        // The overview shows the same panes.
+        self.update_overview(cx);
     }
 
     fn handle_sidebar_event(
@@ -3928,6 +3967,10 @@ impl Workspace {
             }
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
             SidebarEvent::InboxRequested => self.show_inbox(window, cx),
+            SidebarEvent::OverviewRequested => {
+                let view = self.overview_view(cx);
+                self.show_overview(view, true, window, cx);
+            }
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::HooksRequested => self.show_hooks(window, cx),
@@ -4651,6 +4694,7 @@ impl Workspace {
             || self.ai.is_some()
             || self.vault.is_some()
             || self.hooks.is_some()
+            || self.overview.is_some()
             || self.ssh_shown
             || self.audit_shown
     }
@@ -5021,6 +5065,13 @@ impl Workspace {
     ) {
         if self.drag.is_some() && event.keystroke.key == "escape" {
             self.cancel_drag(cx);
+            cx.stop_propagation();
+            return;
+        }
+        // An overview a client brought out has not the keyboard, and so
+        // not its Escape: the window takes it, and the user is back.
+        if event.keystroke.key == "escape" && self.overview_without_keyboard(window, cx) {
+            self.close_settings(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -5587,6 +5638,8 @@ impl Render for Workspace {
         } else if let Some((page, _)) = &self.vault {
             Some(page.clone().into_any_element())
         } else if let Some((page, _)) = &self.hooks {
+            Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.overview {
             Some(page.clone().into_any_element())
         } else if self.ssh_shown {
             kept(&self.ssh)

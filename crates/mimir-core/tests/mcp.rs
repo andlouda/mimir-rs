@@ -754,6 +754,12 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 up: false,
             },
         ),
+        (
+            "show_terminal_overview",
+            json!({}),
+            Tool::ShowTerminalOverview {},
+        ),
+        ("show_agent_overview", json!({}), Tool::ShowAgentOverview {}),
     ]
 }
 
@@ -1556,7 +1562,11 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
                 assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
-            "show_inbox" | "hide_agent_panel" | "set_text_size" => {
+            "show_inbox"
+            | "hide_agent_panel"
+            | "set_text_size"
+            | "show_terminal_overview"
+            | "show_agent_overview" => {
                 // The side or the window as a whole: no pane is named.
                 assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
@@ -3739,6 +3749,37 @@ fn the_inbox_and_the_agent_panel_are_shown_and_hidden_on_level_two() {
         tools["hide_agent_panel"]["inputSchema"]["properties"],
         json!({})
     );
+}
+
+#[test]
+fn the_overview_is_shown_on_level_two_and_tells_nothing() {
+    let tools = listed_tools();
+    for name in ["show_terminal_overview", "show_agent_overview"] {
+        let tool = &tools[name];
+        let description = tool["description"].as_str().unwrap();
+        for part in [
+            "level 2",
+            "the keyboard stays where it is",
+            "returns nothing",
+        ] {
+            assert!(description.contains(part), "{name}: {part}: {description}");
+        }
+        // Showing what is shown changes nothing, and nothing is read.
+        assert_eq!(tool["annotations"]["idempotentHint"], true, "{name}");
+        assert_eq!(tool["annotations"]["destructiveHint"], false, "{name}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
+        assert_eq!(tool["inputSchema"]["properties"], json!({}), "{name}");
+        // The answer is that it is done, and no more.
+        assert_eq!(tool["outputSchema"]["required"], json!(["done"]), "{name}");
+    }
+    let terminals = tools["show_terminal_overview"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(terminals.contains("list_panes"), "{terminals}");
+    let agents = tools["show_agent_overview"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(agents.contains("read_inbox"), "{agents}");
 }
 
 // The tool for the text size.

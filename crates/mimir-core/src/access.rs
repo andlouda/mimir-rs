@@ -1397,7 +1397,9 @@ impl Gate {
             | Tool::MoveToFolder { .. }
             | Tool::RemoveFolder { .. }
             | Tool::RenameFolder { .. }
-            | Tool::MoveFolder { .. } => Expected::Done,
+            | Tool::MoveFolder { .. }
+            | Tool::ShowTerminalOverview {}
+            | Tool::ShowAgentOverview {} => Expected::Done,
         };
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
         match (expected, carried) {

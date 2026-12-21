@@ -1,0 +1,1224 @@
+//! The page "Overview", shown in the place of the panes: every terminal and
+//! every agent of the window in one table (docs/SPEC.md, "Übersicht der
+//! Terminals und der Agenten").
+//!
+//! # What the page is for
+//!
+//! The sidebar lists the panes where they stand, under their folders and
+//! hosts, in a column that is narrow. The overview lays the same panes out
+//! across the room of the panes, one row each, so that what tells them
+//! apart can be read side by side: where they run, what runs in them, and
+//! what their agents do. Two views share the page and are switched in its
+//! band: **Terminals** (a row for each pane) and **Agents** (a row for each
+//! agent Mimir found).
+//!
+//! - **It shows what it is given.** The owner builds the rows from what it
+//!   holds ([`overview_rows`], a pure function with its own tests) and
+//!   hands them over ([`OverviewPage::set_rows`]); the page reads nothing.
+//! - **A row is the way to its pane.** A click or Enter on a row asks the
+//!   owner for that pane ([`OverviewPageEvent::Chosen`]); the owner brings
+//!   it back if it is minimised and leaves the page.
+//! - **Never two rows alike.** The label of a pane is what the sidebar
+//!   shows, told apart from the others in the same way ([`crate::distinct`]).
+//! - **Isolated panes are listed**, as everywhere in the window, and
+//!   marked: the page is the user's own view and goes to no client.
+//!
+//! # The look
+//!
+//! ```text
+//! +----------------------------------------------------------------------+
+//! | Overview          [Terminals] [Agents]           [Back to the panes] |
+//! +-----------------------------------------------------+----------------+
+//! | No. Pane            Host   Directory  Program tmux  | What the       |
+//! | 1   Claude Code     pi5    ~/mimir    claude  yes   | overview shows |
+//! | 2   bash · ~        pi5    ~          bash    no    | ...            |
+//! +-----------------------------------------------------+----------------+
+//! ```
+//!
+//! Built like the other pages ([`crate::page`]): the band with the name, the
+//! two views and the way back; the table from the first row on, with the
+//! names of its columns faint above it; the notes in a rail beside it, or
+//! under it in a window too narrow for both. The chosen view is filled and
+//! has a bar under its word: it is told by that shape, not by the shade
+//! alone. The state of an agent has the mark of the sidebar (ring, disc,
+//! tick); only an agent that waits for the user is amber.
+//!
+//! # The keyboard
+//!
+//! The page has the keyboard when the user opened it. Up and down move the
+//! row cursor, whose frame is in the colour of text; Enter goes to its pane;
+//! Tab takes the keyboard to the two views, where left and right or Enter
+//! switch them, and back; Escape leaves the page.
+
+use gpui::{
+    actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
+    KeyBinding, MouseButton, MouseDownEvent, ScrollHandle, Stateful, Window,
+};
+use mimir_proto::PaneId;
+use rust_i18n::t;
+
+use crate::ai_page::as_data;
+use crate::distinct::{self, Facts};
+use crate::page::{self, Tone};
+use crate::sidebar::{format_duration, Manager, ToolCall, FOLDER_MARK};
+use crate::theme::{
+    m, AgentKind, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED,
+    TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+};
+
+actions!(
+    overview_page,
+    [
+        /// Leaves the page for the panes.
+        Close,
+        /// Takes the keyboard from the rows to the views, or back.
+        FocusNext,
+        /// The same the other way round; with two places it is the same.
+        FocusPrevious,
+        /// Moves the row cursor down.
+        Next,
+        /// Moves the row cursor up.
+        Previous,
+        /// Goes to the pane of the row with the cursor.
+        Choose,
+        /// Shows the other view, while the views have the keyboard.
+        SwitchView,
+    ]
+);
+
+const KEY_CONTEXT: &str = "OverviewPage";
+/// The context of the two views while they have the keyboard: only there
+/// do left, right and Enter switch the view.
+const SWITCH_CONTEXT: &str = "OverviewSwitch";
+/// How high the bar under the chosen view is, and how far it stands from
+/// the lower edge of its button: as on the settings page.
+const CHOSEN_BAR: f32 = 2.;
+/// Between two columns: two cells.
+const COLUMN_GAP: f32 = INDENT;
+/// How wide the notes get where they follow the table.
+const NOTES_WIDTH: f32 = INDENT * 33.;
+/// What a cell shows where there is nothing to say. A sign, the same in
+/// every language.
+const NOTHING: &str = "\u{2013}";
+
+// The widths of the columns, in steps of the terminal's cell (half an
+// indent). The label of the pane takes the room the others leave.
+const NUMBER_WIDTH: f32 = INDENT * 1.5;
+const LABEL_LEAST: f32 = INDENT * 8.;
+const HOST_WIDTH: f32 = INDENT * 6.;
+const DIRECTORY_WIDTH: f32 = INDENT * 9.;
+const PROGRAM_WIDTH: f32 = INDENT * 5.;
+const TMUX_WIDTH: f32 = INDENT * 2.5;
+const FOLDER_WIDTH: f32 = INDENT * 6.;
+const STATE_WIDTH: f32 = INDENT * 7.;
+const PROJECT_WIDTH: f32 = INDENT * 7.;
+const AGENT_STATE_WIDTH: f32 = INDENT * 8.;
+const SUBAGENTS_WIDTH: f32 = INDENT * 3.;
+const WAITS_WIDTH: f32 = INDENT * 9.;
+const SINCE_WIDTH: f32 = INDENT * 7.;
+const SOURCE_WIDTH: f32 = INDENT * 6.;
+
+/// Registers the key bindings of the page. They apply only while the page
+/// has the keyboard, so the keys stay input for a pane elsewhere.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+        KeyBinding::new("down", Next, Some(KEY_CONTEXT)),
+        KeyBinding::new("up", Previous, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", Choose, Some(KEY_CONTEXT)),
+        KeyBinding::new("left", SwitchView, Some(SWITCH_CONTEXT)),
+        KeyBinding::new("right", SwitchView, Some(SWITCH_CONTEXT)),
+        KeyBinding::new("enter", SwitchView, Some(SWITCH_CONTEXT)),
+        KeyBinding::new("space", SwitchView, Some(SWITCH_CONTEXT)),
+    ]);
+}
+
+/// The two views of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverviewView {
+    /// A row for each pane.
+    #[default]
+    Terminals,
+    /// A row for each agent Mimir found in a pane.
+    Agents,
+}
+
+impl OverviewView {
+    /// Both, in the order the band shows them.
+    pub const ALL: [OverviewView; 2] = [OverviewView::Terminals, OverviewView::Agents];
+
+    /// The other one.
+    pub const fn other(self) -> Self {
+        match self {
+            OverviewView::Terminals => OverviewView::Agents,
+            OverviewView::Agents => OverviewView::Terminals,
+        }
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            OverviewView::Terminals => "terminals",
+            OverviewView::Agents => "agents",
+        }
+    }
+
+    fn word(self) -> String {
+        match self {
+            OverviewView::Terminals => t!("overview.view_terminals").into_owned(),
+            OverviewView::Agents => t!("overview.view_agents").into_owned(),
+        }
+    }
+}
+
+/// How the program of a pane that stays has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// It ended, in whatever way.
+    Ended,
+    /// Its host cannot be reached any more.
+    Unreachable,
+}
+
+/// What the owner knows of an agent, for its row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentFacts {
+    pub kind: AgentKind,
+    /// `None` where its state is not known.
+    pub state: Option<AgentState>,
+    /// Where the agent works, as the host said.
+    pub directory: Option<String>,
+    /// How many subagents it runs and what it waits for.
+    pub manager: Manager,
+    /// The tool call that runs, as the sidebar computes it.
+    pub tool: Option<ToolCall>,
+    /// The state comes from the hooks, not from the session file.
+    pub from_hooks: bool,
+}
+
+/// What the owner knows of a pane, in the order of the sidebar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneFacts {
+    pub pane: PaneId,
+    /// What tells the pane apart: its label as the sidebar has it before
+    /// it is told apart from the others, its directory (in the `~` form of
+    /// the core), its host and its session.
+    pub facts: Facts,
+    /// The program in its foreground, if the host said.
+    pub program: Option<String>,
+    /// Whether it is held in a tmux session.
+    pub tmux: bool,
+    /// The name of its folder, if it is in one.
+    pub folder: Option<String>,
+    pub minimized: bool,
+    pub isolated: bool,
+    pub ending: Option<Ending>,
+    pub agent: Option<AgentFacts>,
+}
+
+/// What a pane is in, besides running: the words of its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneMark {
+    Minimized,
+    Isolated,
+    Ended,
+    Unreachable,
+}
+
+impl PaneMark {
+    fn word(self) -> String {
+        match self {
+            PaneMark::Minimized => t!("overview.state_minimized").into_owned(),
+            PaneMark::Isolated => t!("overview.state_isolated").into_owned(),
+            PaneMark::Ended => t!("overview.state_ended").into_owned(),
+            PaneMark::Unreachable => t!("overview.state_unreachable").into_owned(),
+        }
+    }
+}
+
+/// A row of the view "Terminals".
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalRow {
+    pub pane: PaneId,
+    /// Its place in the sidebar, from 1: what Ctrl+Shift+digit reaches for
+    /// the first nine.
+    pub number: usize,
+    /// What the sidebar calls it: never the same as another row.
+    pub label: String,
+    pub host: String,
+    pub directory: Option<String>,
+    pub program: Option<String>,
+    pub tmux: bool,
+    pub folder: Option<String>,
+    /// Minimised, isolated, ended or not reachable; none for a pane that
+    /// simply runs.
+    pub marks: Vec<PaneMark>,
+}
+
+/// Where an agent works, as its row says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Project {
+    /// The folder its pane is in.
+    Folder(String),
+    /// The last part of its directory.
+    Directory(String),
+}
+
+/// Where the state of an agent comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Hooks,
+    SessionFile,
+}
+
+/// A row of the view "Agents".
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentLine {
+    pub pane: PaneId,
+    pub number: usize,
+    /// The label of its pane, as in the view "Terminals".
+    pub label: String,
+    pub project: Option<Project>,
+    pub kind: AgentKind,
+    pub state: Option<AgentState>,
+    pub manager: Manager,
+    pub tool: Option<ToolCall>,
+    pub source: Source,
+    pub isolated: bool,
+    pub minimized: bool,
+}
+
+/// What the page shows, in both views.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OverviewRows {
+    pub terminals: Vec<TerminalRow>,
+    pub agents: Vec<AgentLine>,
+}
+
+/// The rows of both views from what the owner knows of its panes, given
+/// in the order of the sidebar. The labels are told apart as the sidebar
+/// tells them apart: over all panes, in the order of their numbers.
+pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
+    let mut by_pane: Vec<usize> = (0..panes.len()).collect();
+    by_pane.sort_by_key(|&index| panes[index].pane);
+    let facts: Vec<Facts> = by_pane
+        .iter()
+        .map(|&index| panes[index].facts.clone())
+        .collect();
+    let mut labels = vec![String::new(); panes.len()];
+    for (&index, label) in by_pane.iter().zip(distinct::distinct_labels(&facts)) {
+        labels[index] = label;
+    }
+    let mut rows = OverviewRows::default();
+    for (index, (pane, label)) in panes.iter().zip(labels).enumerate() {
+        let number = index + 1;
+        let mut marks = Vec::new();
+        if pane.minimized {
+            marks.push(PaneMark::Minimized);
+        }
+        if pane.isolated {
+            marks.push(PaneMark::Isolated);
+        }
+        match pane.ending {
+            Some(Ending::Ended) => marks.push(PaneMark::Ended),
+            Some(Ending::Unreachable) => marks.push(PaneMark::Unreachable),
+            None => {}
+        }
+        if let Some(agent) = &pane.agent {
+            let directory = agent
+                .directory
+                .as_deref()
+                .or(pane.facts.directory.as_deref())
+                .map(distinct::last_part)
+                .filter(|part| !part.is_empty());
+            let project = match &pane.folder {
+                Some(folder) => Some(Project::Folder(folder.clone())),
+                None => directory.map(Project::Directory),
+            };
+            rows.agents.push(AgentLine {
+                pane: pane.pane,
+                number,
+                label: label.clone(),
+                project,
+                kind: agent.kind,
+                state: agent.state,
+                manager: agent.manager,
+                tool: agent.tool.clone(),
+                source: if agent.from_hooks {
+                    Source::Hooks
+                } else {
+                    Source::SessionFile
+                },
+                isolated: pane.isolated,
+                minimized: pane.minimized,
+            });
+        }
+        rows.terminals.push(TerminalRow {
+            pane: pane.pane,
+            number,
+            label,
+            host: pane.facts.host.clone().unwrap_or_default(),
+            directory: pane.facts.directory.clone(),
+            program: pane.program.clone(),
+            tmux: pane.tmux,
+            folder: pane.folder.clone(),
+            marks,
+        });
+    }
+    rows
+}
+
+/// What the state column of a terminal says: its marks in words, or that
+/// it is open.
+pub fn marks_text(marks: &[PaneMark]) -> String {
+    if marks.is_empty() {
+        return t!("overview.state_open").into_owned();
+    }
+    marks
+        .iter()
+        .map(|mark| mark.word())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The state of an agent in words, as the agent panel says it.
+pub fn agent_state_text(state: Option<AgentState>) -> String {
+    match state {
+        Some(AgentState::Working) => t!("agent_panel.state_working").into_owned(),
+        Some(AgentState::Waiting) => t!("agent_panel.state_waiting").into_owned(),
+        Some(AgentState::Done) => t!("agent_panel.state_done").into_owned(),
+        Some(AgentState::Failed) => t!("overview.state_failed").into_owned(),
+        None => t!("agent_panel.state_unknown").into_owned(),
+    }
+}
+
+/// What an agent waits for, in the words of the sidebar, without the
+/// number of its subagents: that has a column of its own.
+pub fn waits_text(manager: Manager) -> Option<String> {
+    let waits_for = manager.waits_for?;
+    Manager {
+        subagents: 0,
+        waits_for: Some(waits_for),
+    }
+    .words()
+}
+
+/// Since when an agent does what it does: the tool call that runs and how
+/// long it runs, as the sidebar computes it.
+pub fn since_text(tool: Option<&ToolCall>) -> Option<String> {
+    let tool = tool?;
+    let name = as_data(&tool.name);
+    Some(match tool.running_for {
+        Some(running) => {
+            let duration = format_duration(running);
+            t!("overview.since_tool", tool = name, duration = duration).into_owned()
+        }
+        None => name,
+    })
+}
+
+/// Where the state of an agent comes from, in words.
+pub fn source_text(source: Source) -> String {
+    match source {
+        Source::Hooks => t!("overview.source_hooks").into_owned(),
+        Source::SessionFile => t!("overview.source_file").into_owned(),
+    }
+}
+
+/// What the page asks of its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverviewPageEvent {
+    /// The user wants back to the panes.
+    Closed,
+    /// The user wants to work in this pane.
+    Chosen(PaneId),
+    /// The user switched to this view.
+    ViewChosen(OverviewView),
+}
+
+pub struct OverviewPage {
+    view: OverviewView,
+    rows: OverviewRows,
+    /// The pane of the row the cursor is on, in the view that is shown.
+    /// Rows come and go under the user: the cursor stays with its pane.
+    cursor: Option<PaneId>,
+    /// The keyboard on the two views.
+    switch_focus: FocusHandle,
+    scroll: ScrollHandle,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<OverviewPageEvent> for OverviewPage {}
+
+impl OverviewPage {
+    pub fn new(view: OverviewView, rows: OverviewRows, cx: &mut Context<Self>) -> Self {
+        let mut page = Self {
+            view,
+            rows,
+            cursor: None,
+            switch_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+        };
+        page.cursor = page.panes().first().copied();
+        page
+    }
+
+    /// The view that is shown.
+    pub fn view(&self) -> OverviewView {
+        self.view
+    }
+
+    /// The rows of both views.
+    pub fn rows(&self) -> &OverviewRows {
+        &self.rows
+    }
+
+    /// The pane of the row the cursor is on.
+    pub fn cursor(&self) -> Option<PaneId> {
+        self.cursor
+    }
+
+    /// Whether the views have the keyboard.
+    pub fn switch_has_keyboard(&self, window: &Window) -> bool {
+        self.switch_focus.is_focused(window)
+    }
+
+    /// The panes of the rows of the view that is shown, in their order.
+    fn panes(&self) -> Vec<PaneId> {
+        match self.view {
+            OverviewView::Terminals => self.rows.terminals.iter().map(|row| row.pane).collect(),
+            OverviewView::Agents => self.rows.agents.iter().map(|row| row.pane).collect(),
+        }
+    }
+
+    /// Where the cursor is among the rows shown.
+    fn cursor_index(&self) -> Option<usize> {
+        let cursor = self.cursor?;
+        self.panes().iter().position(|pane| *pane == cursor)
+    }
+
+    /// Puts the cursor on a row that is there: where it was if its pane is
+    /// still listed, else on the first row.
+    fn settle_cursor(&mut self) {
+        let panes = self.panes();
+        if !self.cursor.is_some_and(|cursor| panes.contains(&cursor)) {
+            self.cursor = panes.first().copied();
+        }
+    }
+
+    /// Replaces the rows. Nothing changes where nothing is new.
+    pub fn set_rows(&mut self, rows: OverviewRows, cx: &mut Context<Self>) {
+        if self.rows == rows {
+            return;
+        }
+        self.rows = rows;
+        self.settle_cursor();
+        cx.notify();
+    }
+
+    /// Shows this view, as the owner asks. It is not told back.
+    pub fn set_view(&mut self, view: OverviewView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
+            self.settle_cursor();
+            self.scroll.scroll_to_item(0);
+            cx.notify();
+        }
+    }
+
+    /// The user chose a view.
+    fn choose_view(&mut self, view: OverviewView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.set_view(view, cx);
+            cx.emit(OverviewPageEvent::ViewChosen(view));
+        }
+    }
+
+    fn switch_view(&mut self, _: &SwitchView, _window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_view(self.view.other(), cx);
+    }
+
+    fn move_cursor(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let panes = self.panes();
+        let to = match (self.cursor_index(), forward) {
+            (None, _) => 0,
+            (Some(at), true) => at + 1,
+            (Some(at), false) => match at.checked_sub(1) {
+                Some(before) => before,
+                None => return,
+            },
+        };
+        if let Some(pane) = panes.get(to) {
+            self.cursor = Some(*pane);
+            // The head row is the first child of the table.
+            self.scroll.scroll_to_item(to + 1);
+            cx.notify();
+        }
+    }
+
+    fn next(&mut self, _: &Next, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_cursor(true, cx);
+    }
+
+    fn previous(&mut self, _: &Previous, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_cursor(false, cx);
+    }
+
+    fn choose(&mut self, _: &Choose, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.cursor.filter(|pane| self.panes().contains(pane)) {
+            cx.emit(OverviewPageEvent::Chosen(pane));
+        }
+    }
+
+    fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(OverviewPageEvent::Closed);
+    }
+
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_focus(window, cx);
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_focus(window, cx);
+    }
+
+    /// Tab: from the rows to the views, and back.
+    fn switch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switch_focus.is_focused(window) {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.switch_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The two views in the band, a button each. The chosen one is filled
+    /// and has a bar under its word.
+    fn views(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let focused = self.switch_focus.is_focused(window);
+        let mut views = div()
+            .debug_selector(|| "overview-views".into())
+            .track_focus(&self.switch_focus)
+            .key_context(SWITCH_CONTEXT)
+            .on_action(cx.listener(Self::switch_view))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(m(PAD_SMALL));
+        for view in OverviewView::ALL {
+            let tag = view.tag();
+            let chosen = view == self.view;
+            let button = div()
+                .id(("overview-view", view as usize))
+                .debug_selector(move || format!("overview-view-{tag}"))
+                .relative()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.choose_view(view, cx)),
+                );
+            let tone = if chosen { Tone::Primary } else { Tone::Plain };
+            let button = page::button_look(button, tone, focused && chosen)
+                .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+                .child(view.word())
+                .when(chosen, |button| button.child(chosen_bar(tag)));
+            views = views.child(button);
+        }
+        views
+    }
+
+    /// The way back to the panes, the last thing in the band.
+    fn back(cx: &mut Context<Self>) -> Stateful<Div> {
+        let back = div()
+            .id("overview-back")
+            .debug_selector(|| "overview-back".into())
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, cx| {
+                    // Where the keyboard goes from here is up to the owner.
+                    window.prevent_default();
+                    cx.emit(OverviewPageEvent::Closed);
+                }),
+            )
+            .child(t!("overview.back").into_owned());
+        page::button_look(back, Tone::Plain, false)
+    }
+
+    /// A row of the table: the way to its pane. The row with the cursor
+    /// has its frame in the colour of text while the page has the
+    /// keyboard.
+    fn row(
+        &self,
+        index: usize,
+        pane: PaneId,
+        on_cursor: bool,
+        cells: Vec<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let number = pane.0;
+        div()
+            .id(("overview-row", index))
+            .debug_selector(move || format!("overview-row-{number}"))
+            .h(m(ROW_HEIGHT))
+            .flex_none()
+            .px(m(PAD - 1.))
+            .flex()
+            .items_center()
+            .gap(m(COLUMN_GAP))
+            .overflow_hidden()
+            .border_1()
+            .border_color(page::outline(on_cursor))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The keyboard goes to the pane, not to the page on the
+                    // way.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if event.click_count <= 1 {
+                        this.cursor = Some(pane);
+                        cx.emit(OverviewPageEvent::Chosen(pane));
+                    }
+                }),
+            )
+            .children(cells)
+    }
+
+    /// The names of the columns above the table.
+    /// A column without a width is the label's.
+    fn head(names: Vec<(Option<f32>, String)>) -> Div {
+        let mut head = div()
+            .debug_selector(|| "overview-head".into())
+            .h(m(ROW_HEIGHT))
+            .flex_none()
+            .px(m(PAD))
+            .flex()
+            .items_center()
+            .gap(m(COLUMN_GAP))
+            .border_b_1()
+            .border_color(rgb(LINE));
+        for (width, name) in names {
+            let cell = match width {
+                Some(width) => page::cell(width),
+                None => label_cell(),
+            };
+            head = head.child(cell.child(page::column_head(name)));
+        }
+        head
+    }
+
+    /// The table of the terminals.
+    fn terminals(&self, focused: bool, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let cursor = self.cursor;
+        let rows = self.rows.terminals.clone();
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let number = row.pane.0;
+                let isolated = row.marks.contains(&PaneMark::Isolated);
+                let state = div()
+                    .debug_selector(move || format!("overview-state-{number}"))
+                    .truncate()
+                    .text_color(rgb(if row.marks.is_empty() {
+                        TEXT_FAINT
+                    } else {
+                        TEXT
+                    }))
+                    .child(marks_text(&row.marks));
+                let cells = vec![
+                    number_cell(row.number),
+                    label_cell()
+                        .debug_selector(move || format!("overview-label-{number}"))
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .when(isolated, |cell| cell.font_weight(gpui::FontWeight::BOLD))
+                        .child(as_data(&row.label)),
+                    text_cell(HOST_WIDTH, Some(as_data(&row.host))),
+                    text_cell(DIRECTORY_WIDTH, row.directory.as_deref().map(as_data)),
+                    text_cell(PROGRAM_WIDTH, row.program.as_deref().map(as_data)),
+                    text_cell(
+                        TMUX_WIDTH,
+                        Some(if row.tmux {
+                            t!("overview.tmux_yes").into_owned()
+                        } else {
+                            t!("overview.tmux_no").into_owned()
+                        }),
+                    ),
+                    text_cell(
+                        FOLDER_WIDTH,
+                        row.folder
+                            .as_deref()
+                            .map(|folder| format!("{FOLDER_MARK} {}", as_data(folder))),
+                    ),
+                    page::cell(STATE_WIDTH).child(state),
+                ];
+                let on_cursor = focused && cursor == Some(row.pane);
+                self.row(index, row.pane, on_cursor, cells, cx)
+            })
+            .collect()
+    }
+
+    /// The table of the agents.
+    fn agents(&self, focused: bool, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let cursor = self.cursor;
+        let rows = self.rows.agents.clone();
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let number = row.pane.0;
+                // The mark of the state, and its colour where it lights a
+                // lamp: amber only for an agent that waits for the user.
+                let (mark, colour) = match row.state {
+                    Some(state) => (state.mark(), state.text()),
+                    None => (NOTHING, TEXT_FAINT),
+                };
+                let state = div()
+                    .debug_selector(move || format!("overview-agent-state-{number}"))
+                    .flex()
+                    .items_center()
+                    .gap(m(PAD_SMALL))
+                    .overflow_hidden()
+                    .child(div().flex_none().text_color(rgb(colour)).child(mark))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(TEXT))
+                            .child(agent_state_text(row.state)),
+                    );
+                let project = row.project.as_ref().map(|project| match project {
+                    Project::Folder(name) => format!("{FOLDER_MARK} {}", as_data(name)),
+                    Project::Directory(directory) => as_data(directory),
+                });
+                // The label of an isolated pane says so already, as it
+                // does in the sidebar; the weight of its words marks it too.
+                let label = as_data(&row.label);
+                let subagents =
+                    (row.manager.subagents > 0).then(|| row.manager.subagents.to_string());
+                let cells = vec![
+                    number_cell(row.number),
+                    label_cell()
+                        .debug_selector(move || format!("overview-label-{number}"))
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .when(row.isolated, |cell| {
+                            cell.font_weight(gpui::FontWeight::BOLD)
+                        })
+                        .child(label),
+                    text_cell(PROJECT_WIDTH, project),
+                    page::cell(AGENT_STATE_WIDTH).child(state),
+                    text_cell(SUBAGENTS_WIDTH, subagents)
+                        .debug_selector(move || format!("overview-subagents-{number}")),
+                    text_cell(WAITS_WIDTH, waits_text(row.manager))
+                        .debug_selector(move || format!("overview-waits-{number}")),
+                    text_cell(SINCE_WIDTH, since_text(row.tool.as_ref())),
+                    text_cell(SOURCE_WIDTH, Some(source_text(row.source)))
+                        .debug_selector(move || format!("overview-source-{number}")),
+                ];
+                let on_cursor = focused && cursor == Some(row.pane);
+                self.row(index, row.pane, on_cursor, cells, cx)
+            })
+            .collect()
+    }
+
+    /// The notes: what the page shows, where the state of an agent comes
+    /// from, and the keys.
+    fn notes() -> Div {
+        let note = |title: &str, text: &str, selector: &'static str| {
+            div()
+                .debug_selector(move || selector.into())
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(m(PAD_SMALL))
+                .child(page::note_title(t!(title).into_owned()))
+                .child(page::note(t!(text).into_owned()))
+        };
+        div()
+            .debug_selector(|| "overview-notes".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(m(2. * PAD))
+            .child(note(
+                "overview.note_what_title",
+                "overview.note_what",
+                "overview-note-what",
+            ))
+            .child(note(
+                "overview.note_source_title",
+                "overview.note_source",
+                "overview-note-source",
+            ))
+            .child(note(
+                "overview.note_keys_title",
+                "overview.note_keys",
+                "overview-note-keys",
+            ))
+    }
+}
+
+/// The mark of the chosen view: a bar under its word, inside its frame.
+fn chosen_bar(tag: &'static str) -> Div {
+    div()
+        .debug_selector(move || format!("overview-view-chosen-{tag}"))
+        .absolute()
+        .left(m(PAD_SMALL))
+        .right(m(PAD_SMALL))
+        .bottom(m(CHOSEN_BAR))
+        .h(m(CHOSEN_BAR))
+        .bg(rgb(TEXT))
+}
+
+/// The cell of the label: the room the other columns leave.
+fn label_cell() -> Div {
+    div().flex_1().min_w(m(LABEL_LEAST))
+}
+
+/// The cell of the number of a row.
+fn number_cell(number: usize) -> Div {
+    page::cell(NUMBER_WIDTH)
+        .text_color(rgb(TEXT_MUTED))
+        .child(number.to_string())
+}
+
+/// A cell with a text, cut with the sign of a cut where it is too long;
+/// faint with a dash where there is nothing to say.
+fn text_cell(width: f32, text: Option<String>) -> Div {
+    let cell = page::cell(width).truncate();
+    match text {
+        Some(text) => cell.text_color(rgb(TEXT_MUTED)).child(text),
+        None => cell.text_color(rgb(TEXT_FAINT)).child(NOTHING),
+    }
+}
+
+impl Focusable for OverviewPage {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for OverviewPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = page::is_wide(window);
+        let focused = self.focus_handle.is_focused(window);
+        let band = page::band()
+            .debug_selector(|| "overview-band".into())
+            .child(page::band_title(t!("overview.title").into_owned()))
+            .child(self.views(window, cx))
+            .child(Self::back(cx));
+        let (head, rows, empty) = match self.view {
+            OverviewView::Terminals => (
+                Self::head(vec![
+                    (
+                        Some(NUMBER_WIDTH),
+                        t!("overview.column_number").into_owned(),
+                    ),
+                    (None, t!("overview.column_pane").into_owned()),
+                    (Some(HOST_WIDTH), t!("overview.column_host").into_owned()),
+                    (
+                        Some(DIRECTORY_WIDTH),
+                        t!("overview.column_directory").into_owned(),
+                    ),
+                    (
+                        Some(PROGRAM_WIDTH),
+                        t!("overview.column_program").into_owned(),
+                    ),
+                    (Some(TMUX_WIDTH), t!("overview.column_tmux").into_owned()),
+                    (
+                        Some(FOLDER_WIDTH),
+                        t!("overview.column_folder").into_owned(),
+                    ),
+                    (Some(STATE_WIDTH), t!("overview.column_state").into_owned()),
+                ]),
+                self.terminals(focused, cx),
+                t!("overview.no_panes").into_owned(),
+            ),
+            OverviewView::Agents => (
+                Self::head(vec![
+                    (
+                        Some(NUMBER_WIDTH),
+                        t!("overview.column_number").into_owned(),
+                    ),
+                    (None, t!("overview.column_pane").into_owned()),
+                    (
+                        Some(PROJECT_WIDTH),
+                        t!("overview.column_project").into_owned(),
+                    ),
+                    (
+                        Some(AGENT_STATE_WIDTH),
+                        t!("overview.column_state").into_owned(),
+                    ),
+                    (
+                        Some(SUBAGENTS_WIDTH),
+                        t!("overview.column_subagents").into_owned(),
+                    ),
+                    (
+                        Some(WAITS_WIDTH),
+                        t!("overview.column_waits_for").into_owned(),
+                    ),
+                    (Some(SINCE_WIDTH), t!("overview.column_since").into_owned()),
+                    (
+                        Some(SOURCE_WIDTH),
+                        t!("overview.column_source").into_owned(),
+                    ),
+                ]),
+                self.agents(focused, cx),
+                t!("overview.no_agents").into_owned(),
+            ),
+        };
+        let is_empty = rows.is_empty();
+        // The table: the names of the columns, then a row each. The rows
+        // are children of the part that scrolls, so that the cursor can be
+        // brought into view by its place.
+        let mut table = div()
+            .id("overview-main")
+            .debug_selector(|| "overview-main".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .max_w(page::main_width())
+            .px(m(PAD))
+            .pb(m(2. * PAD))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(head)
+            .children(rows);
+        if is_empty {
+            table = table.child(
+                page::note(empty)
+                    .debug_selector(|| "overview-empty".into())
+                    .px(m(PAD))
+                    .py(m(PAD)),
+            );
+        }
+        if !wide {
+            table = table
+                .child(page::rule().mt(m(2. * PAD)))
+                .child(Self::notes().mt(m(PAD)).max_w(m(NOTES_WIDTH)));
+        }
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(table)
+            .children(wide.then(|| {
+                page::rail()
+                    .debug_selector(|| "overview-rail".into())
+                    .child(Self::notes())
+            }));
+        div()
+            .id("overview-page")
+            .debug_selector(|| "overview-page".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::next))
+            .on_action(cx.listener(Self::previous))
+            .on_action(cx.listener(Self::choose))
+            .font_family(MONO_FONT)
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
+            .text_color(rgb(TEXT_MUTED))
+            .child(band)
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use mimir_proto::WaitsFor;
+
+    fn shell(pane: u64, label: &str, directory: Option<&str>) -> PaneFacts {
+        PaneFacts {
+            pane: PaneId(pane),
+            facts: Facts {
+                label: label.to_owned(),
+                fixed: false,
+                directory: directory.map(str::to_owned),
+                host: Some("pi5".to_owned()),
+                session: None,
+                pane,
+            },
+            program: Some("bash".to_owned()),
+            tmux: false,
+            folder: None,
+            minimized: false,
+            isolated: false,
+            ending: None,
+            agent: None,
+        }
+    }
+
+    fn claude(from_hooks: bool) -> AgentFacts {
+        AgentFacts {
+            kind: AgentKind::ClaudeCode,
+            state: Some(AgentState::Working),
+            directory: Some("/home/u/mimir-rs".to_owned()),
+            manager: Manager::default(),
+            tool: None,
+            from_hooks,
+        }
+    }
+
+    #[test]
+    fn two_equal_panes_get_two_rows_that_do_not_look_alike() {
+        let panes = [
+            shell(1, "bash · t3", Some("~/a/t3")),
+            shell(2, "bash · t3", Some("~/b/t3")),
+        ];
+        let rows = overview_rows(&panes);
+        assert_eq!(rows.terminals.len(), 2);
+        assert_ne!(rows.terminals[0].label, rows.terminals[1].label);
+        // Numbered in the order given: that of the sidebar.
+        assert_eq!(rows.terminals[0].number, 1);
+        assert_eq!(rows.terminals[1].number, 2);
+        // Told apart as the sidebar tells them apart.
+        let facts: Vec<Facts> = panes.iter().map(|pane| pane.facts.clone()).collect();
+        let labels: Vec<String> = rows.terminals.iter().map(|row| row.label.clone()).collect();
+        assert_eq!(labels, distinct::distinct_labels(&facts));
+        // Without an agent there is no row among the agents.
+        assert!(rows.agents.is_empty());
+    }
+
+    #[test]
+    fn the_labels_are_told_apart_in_the_order_of_the_panes_whatever_the_order_of_the_rows() {
+        // The sidebar order puts pane 3 (in a folder) first; the labels are
+        // still those the sidebar computes over the panes by number.
+        let mut first = shell(3, "Shell", None);
+        first.folder = Some("ops".to_owned());
+        let panes = [first, shell(1, "Shell", None)];
+        let rows = overview_rows(&panes);
+        assert_eq!(rows.terminals[0].pane, PaneId(3));
+        assert_eq!(rows.terminals[0].label, "Shell #3");
+        assert_eq!(rows.terminals[1].label, "Shell #1");
+    }
+
+    #[test]
+    fn a_row_says_its_host_directory_program_tmux_and_folder() {
+        let mut pane = shell(4, "vim · src", Some("~/src"));
+        pane.program = Some("vim".to_owned());
+        pane.tmux = true;
+        pane.folder = Some("mimir".to_owned());
+        let rows = overview_rows(&[pane]);
+        let row = &rows.terminals[0];
+        assert_eq!(row.host, "pi5");
+        assert_eq!(row.directory.as_deref(), Some("~/src"));
+        assert_eq!(row.program.as_deref(), Some("vim"));
+        assert!(row.tmux);
+        assert_eq!(row.folder.as_deref(), Some("mimir"));
+        assert!(row.marks.is_empty());
+        assert_eq!(marks_text(&row.marks), "open");
+    }
+
+    #[test]
+    fn minimised_isolated_and_ended_panes_are_listed_and_marked() {
+        let mut minimised = shell(1, "one", None);
+        minimised.minimized = true;
+        let mut isolated = shell(2, "two", None);
+        isolated.isolated = true;
+        isolated.agent = Some(claude(true));
+        let mut ended = shell(3, "three", None);
+        ended.ending = Some(Ending::Ended);
+        let mut lost = shell(4, "four", None);
+        lost.ending = Some(Ending::Unreachable);
+        lost.minimized = true;
+        let rows = overview_rows(&[minimised, isolated, ended, lost]);
+        let marks: Vec<Vec<PaneMark>> =
+            rows.terminals.iter().map(|row| row.marks.clone()).collect();
+        assert_eq!(
+            marks,
+            [
+                vec![PaneMark::Minimized],
+                vec![PaneMark::Isolated],
+                vec![PaneMark::Ended],
+                vec![PaneMark::Minimized, PaneMark::Unreachable],
+            ]
+        );
+        assert_eq!(marks_text(&marks[3]), "minimised, not reachable");
+        // The agent of an isolated pane is listed, and marked.
+        assert_eq!(rows.agents.len(), 1);
+        assert!(rows.agents[0].isolated);
+        assert_eq!(rows.agents[0].pane, PaneId(2));
+    }
+
+    #[test]
+    fn an_agent_from_the_hooks_with_subagents_says_what_it_waits_for() {
+        let mut pane = shell(5, "Claude Code", Some("~/mimir-rs"));
+        let mut agent = claude(true);
+        agent.manager = Manager {
+            subagents: 3,
+            waits_for: Some(WaitsFor::Subagents),
+        };
+        agent.tool = Some(ToolCall {
+            name: "Agent".to_owned(),
+            running_for: Some(Duration::from_secs(75)),
+        });
+        pane.agent = Some(agent);
+        let rows = overview_rows(&[pane]);
+        let line = &rows.agents[0];
+        assert_eq!(line.number, 1);
+        assert_eq!(line.label, "Claude Code");
+        assert_eq!(line.source, Source::Hooks);
+        assert_eq!(line.manager.subagents, 3);
+        // The directory of the agent, its last part: no folder.
+        assert_eq!(
+            line.project,
+            Some(Project::Directory("mimir-rs".to_owned()))
+        );
+        assert_eq!(
+            waits_text(line.manager).as_deref(),
+            Some("waits for subagents")
+        );
+        let since = since_text(line.tool.as_ref()).expect("a tool runs");
+        assert!(since.starts_with("Agent"), "{since}");
+        assert!(since.contains(&crate::sidebar::format_duration(Duration::from_secs(75))));
+        assert_eq!(source_text(line.source), "hooks");
+        assert_eq!(agent_state_text(line.state), "working");
+    }
+
+    #[test]
+    fn an_agent_from_the_session_file_in_a_folder_names_the_folder() {
+        let mut pane = shell(6, "Claude Code", Some("~/x"));
+        pane.folder = Some("ops".to_owned());
+        let mut agent = claude(false);
+        agent.state = None;
+        agent.directory = None;
+        pane.agent = Some(agent);
+        let rows = overview_rows(&[pane]);
+        let line = &rows.agents[0];
+        assert_eq!(line.source, Source::SessionFile);
+        assert_eq!(line.project, Some(Project::Folder("ops".to_owned())));
+        assert_eq!(waits_text(line.manager), None);
+        assert_eq!(since_text(line.tool.as_ref()), None);
+        assert_eq!(source_text(line.source), "session file");
+        assert_eq!(agent_state_text(line.state), "state unknown");
+    }
+
+    #[test]
+    fn without_a_directory_of_its_own_an_agent_takes_that_of_its_pane() {
+        let mut pane = shell(7, "Claude Code", Some("~/proj/web"));
+        let mut agent = claude(true);
+        agent.directory = None;
+        pane.agent = Some(agent);
+        let rows = overview_rows(&[pane]);
+        assert_eq!(
+            rows.agents[0].project,
+            Some(Project::Directory("web".to_owned()))
+        );
+    }
+}
