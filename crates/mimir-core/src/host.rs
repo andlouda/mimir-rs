@@ -72,6 +72,29 @@ pub struct Capabilities {
     pub processes: bool,
 }
 
+/// What a host says of the sessions on Mimir's own tmux server there
+/// ([`Host::session_details`]). Data from the host, read strictly (see
+/// `sessions_on_host::parse_session_details`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionDetails {
+    /// The clock of the host when it answered, in seconds since 1970.
+    /// `None` where there is nothing to tell (no tmux server there).
+    pub now: Option<u64>,
+    /// The sessions in the order the host named them, each once.
+    pub sessions: Vec<SessionDetail>,
+}
+
+/// One session in [`SessionDetails`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDetail {
+    /// Its name, one tmux takes.
+    pub name: String,
+    /// When it was made, by the clock of the host, in seconds since 1970.
+    pub created: Option<u64>,
+    /// The first process of its first pane.
+    pub first: Option<u32>,
+}
+
 /// What to start, and how.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSpec {
@@ -257,6 +280,13 @@ pub trait Host: Send + Sync + 'static {
     /// Ends a session by its name, whether a pane shows it or not. A
     /// session that is not there is gone already: that is no failure.
     fn end_session<'a>(&'a self, name: &'a str) -> Answer<'a, Result<(), HostError>>;
+
+    /// The sessions on the host with when each was made and the first
+    /// process of each, and the clock of the host. A host without a tmux
+    /// server of Mimir's has none to tell of; that is no failure.
+    fn session_details(&self) -> Answer<'_, Result<SessionDetails, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say more about its sessions")) })
+    }
 
     /// Puts a file on the host.
     fn upload<'a>(&'a self, _from: &'a Path, _to: &'a str) -> Answer<'a, Result<(), HostError>> {

@@ -31,8 +31,8 @@ use mimir_proto::{
     Event, Exit, GitAt, GitHead, HookSenderKind, HostFileAfter, HostHookEntry, HostHooks,
     HostHooksChange, HostHooksForward, HostHooksPlan, HostSession, HostSettingsFile, KeptSecret,
     KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneAgent, PaneBranch, PaneForeground, PaneId,
-    ReadScope, Request, Response, Said, SecretSlot, SecretText, UploadSource, VaultProof,
-    VaultStatus, VaultWay, VaultWayKind,
+    ReadScope, Request, Response, Said, SecretSlot, SecretText, SessionOnHost, UploadSource,
+    VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
@@ -78,8 +78,18 @@ struct FakeCore {
     upload_hangs: Cell<bool>,
     /// The sessions of a profile the core finds on its host.
     on_host: RefCell<Vec<String>>,
-    /// How often the core was asked for the sessions on a host.
+    /// How often the core was asked for the sessions on a host, by name
+    /// or described.
     host_questions: Cell<usize>,
+    /// What the core can say of some of the sessions on the host: what
+    /// runs in them and since when. A session not in here is described by
+    /// its name alone.
+    about: RefCell<Vec<SessionOnHost>>,
+    /// Whether the connection to the host has ended: then the core lists
+    /// nothing and says that it is gone.
+    host_gone: Cell<bool>,
+    /// How often the core was asked whether a connection to a host stands.
+    connection_questions: Cell<usize>,
     /// Why a session on a host cannot be ended, if it cannot.
     ending_fails: RefCell<Option<String>>,
     /// Whether the answer to a pane on a host never comes.
@@ -202,6 +212,11 @@ impl FakeCore {
                     request,
                     Request::Resize { .. }
                         | Request::ListSessionsOnHost { .. }
+                        | Request::DescribeSessionsOnHost { .. }
+                        // Nor whether the connection to a host stands,
+                        // asked on a clock while a host without a pane is
+                        // listed (counted in `connection_questions`).
+                        | Request::HostConnected { .. }
                         // Nor those about the sessions of this machine
                         // without a pane, for the same reason (counted in
                         // `here_questions`).
@@ -433,8 +448,46 @@ impl CoreClient for FakeCore {
             Request::ListSessionsOnHost { .. } => {
                 self.host_questions.set(self.host_questions.get() + 1);
                 Response::SessionsOnHost {
-                    connected: true,
-                    sessions: self.on_host.borrow().clone(),
+                    connected: !self.host_gone.get(),
+                    sessions: if self.host_gone.get() {
+                        Vec::new()
+                    } else {
+                        self.on_host.borrow().clone()
+                    },
+                }
+            }
+            Request::DescribeSessionsOnHost { .. } => {
+                self.host_questions.set(self.host_questions.get() + 1);
+                let about = self.about.borrow();
+                let sessions = if self.host_gone.get() {
+                    Vec::new()
+                } else {
+                    self.on_host
+                        .borrow()
+                        .iter()
+                        .map(|name| {
+                            about
+                                .iter()
+                                .find(|known| known.session == *name)
+                                .cloned()
+                                .unwrap_or(SessionOnHost {
+                                    session: name.clone(),
+                                    program: None,
+                                    age_seconds: None,
+                                })
+                        })
+                        .collect()
+                };
+                Response::SessionsOnHostDescribed {
+                    connected: !self.host_gone.get(),
+                    sessions,
+                }
+            }
+            Request::HostConnected { .. } => {
+                self.connection_questions
+                    .set(self.connection_questions.get() + 1);
+                Response::HostConnection {
+                    connected: !self.host_gone.get(),
                 }
             }
             Request::ListSessionsWithoutPane {} => {
@@ -13905,4 +13958,383 @@ fn a_session_that_has_a_name_keeps_it_when_a_client_opens_it_under_another(
         kept_name(directory.path(), &key).as_deref(),
         Some("nightly")
     );
+}
+
+// A host whose last pane has gone ("Keine verlorenen Sitzungen").
+
+/// The build box with the pane in `SESSION_ON_HOST` and `WITHOUT_PANE`
+/// beside it; then the pane goes, and its session runs on (the pane was
+/// let go, or its way to the session was cut): no pane of the host is
+/// left.
+fn build_box_without_a_pane(setup: &mut Setup) {
+    build_box_with_a_session_without_a_pane(setup);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    setup.core.take();
+}
+
+/// The hosts the sidebar lists, by what it calls them.
+fn listed_hosts(setup: &mut Setup) -> Vec<String> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview();
+        overview
+            .hosts
+            .iter()
+            .map(|host| host.host.clone())
+            .collect()
+    })
+}
+
+/// What the line of a session without a pane says in the sidebar now.
+fn session_text_of(setup: &mut Setup, profile: &str, session: &str) -> String {
+    let row = mimir_ui::sidebar::SessionRow {
+        profile: profile.to_owned(),
+        session: session.to_owned(),
+    };
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).session_text(&row)
+    })
+}
+
+/// Lets the clock of the window run on by so much.
+fn wait(setup: &mut Setup, time: std::time::Duration) {
+    setup.cx.executor().advance_clock(time);
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_host_whose_last_pane_goes_keeps_its_sessions_without_a_pane_while_it_is_connected(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_with_a_session_without_a_pane(&mut setup);
+    let asked_before = setup.core.host_questions.get();
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    // The host is asked again over the connection that stands, and its
+    // group stays with both sessions: the one that had no pane and the one
+    // whose pane went.
+    assert!(setup.core.host_questions.get() > asked_before);
+    let listed = without_pane(&mut setup);
+    let host = listed
+        .iter()
+        .find(|(host, _)| host == "Build box")
+        .expect("the host is still listed");
+    assert_eq!(host.1, [SESSION_ON_HOST, WITHOUT_PANE]);
+    // The way to a new pane on the host stays where it is.
+    assert!(profiles_without_a_pane(&mut setup).contains(&"Build box".to_owned()));
+    // Nothing went wrong.
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_session_without_a_pane_says_what_runs_in_it_and_since_when(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.about.borrow_mut() = vec![SessionOnHost {
+        session: WITHOUT_PANE.to_owned(),
+        program: Some("claude".to_owned()),
+        // Five minutes short of four hours.
+        age_seconds: Some(4 * 3_600 - 300),
+    }];
+    build_box_without_a_pane(&mut setup);
+
+    let said = session_text_of(&mut setup, &build_box().id, WITHOUT_PANE);
+    assert!(said.contains("claude"), "{said}");
+    assert!(said.contains("3 h"), "{said}");
+    // Of the other session the host said nothing more.
+    assert_eq!(
+        session_text_of(&mut setup, &build_box().id, SESSION_ON_HOST),
+        "no pane"
+    );
+
+    // The age counts on with the clock of the window; the host is not
+    // asked again for it.
+    let asked = setup.core.host_questions.get();
+    wait(&mut setup, std::time::Duration::from_secs(600));
+    let said = session_text_of(&mut setup, &build_box().id, WITHOUT_PANE);
+    assert!(said.contains("4 h"), "{said}");
+    assert_eq!(setup.core.host_questions.get(), asked);
+
+    // A client is told the names, nothing of what runs there.
+    let carried = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: build_box().id,
+        },
+    );
+    assert!(!format!("{carried:?}").contains("claude"), "{carried:?}");
+}
+
+#[gpui::test]
+fn a_host_without_a_pane_goes_when_its_connection_ends_and_the_user_is_told_the_way_back(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_without_a_pane(&mut setup);
+    assert!(listed_hosts(&mut setup).contains(&"Build box".to_owned()));
+
+    // The connection ends after its while without a user.
+    setup.core.host_gone.set(true);
+    wait(
+        &mut setup,
+        workspace::HOSTS_WITHOUT_PANE_EVERY + std::time::Duration::from_millis(50),
+    );
+
+    // The window asked whether it stands, not for the sessions (which
+    // would use the connection), and lets the host go.
+    assert!(setup.core.connection_questions.get() >= 1);
+    assert!(!listed_hosts(&mut setup).contains(&"Build box".to_owned()));
+    // The user is told what ran there and how to see it again: the
+    // profile in the sidebar connects.
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("Build box"), "{said}");
+    assert!(said.contains('2'), "{said}");
+    assert!(!says_a_failure(&mut setup));
+    assert!(profiles_without_a_pane(&mut setup).contains(&"Build box".to_owned()));
+
+    // Nothing is asked any more once no such host is listed.
+    let asked = setup.core.connection_questions.get();
+    wait(&mut setup, workspace::HOSTS_WITHOUT_PANE_EVERY * 3);
+    assert_eq!(setup.core.connection_questions.get(), asked);
+}
+
+#[gpui::test]
+fn a_host_with_a_pane_is_not_asked_after_its_connection_on_a_clock(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_with_a_session_without_a_pane(&mut setup);
+
+    wait(&mut setup, workspace::HOSTS_WITHOUT_PANE_EVERY * 3);
+
+    assert_eq!(setup.core.connection_questions.get(), 0);
+}
+
+#[gpui::test]
+fn a_host_found_gone_when_its_last_pane_goes_is_not_listed_and_the_user_is_told_the_way_back(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_with_a_session_without_a_pane(&mut setup);
+    // The pane was the connection's last user, and the connection went
+    // with it before the host could be asked.
+    setup.core.host_gone.set(true);
+
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+
+    assert!(!listed_hosts(&mut setup).contains(&"Build box".to_owned()));
+    assert!(profiles_without_a_pane(&mut setup).contains(&"Build box".to_owned()));
+    // The session that ran there without a pane is not forgotten unsaid.
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("Build box"), "{said}");
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_session_on_a_host_without_a_pane_opens_under_its_host(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    build_box_without_a_pane(&mut setup);
+
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::SessionOpenRequested {
+            profile: build_box().id,
+            session: WITHOUT_PANE.to_owned(),
+        },
+    );
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: Some(WITHOUT_PANE.to_owned()),
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(4);
+
+    // The new pane stands under the host by its name, not under a host
+    // without one.
+    let hosts = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview();
+        overview
+            .hosts
+            .iter()
+            .map(|host| {
+                let panes: Vec<u64> = host
+                    .directories
+                    .iter()
+                    .flat_map(|directory| directory.rows.iter().map(|row| row.pane.0))
+                    .collect();
+                (host.host.clone(), panes)
+            })
+            .collect::<Vec<_>>()
+    });
+    let build = hosts
+        .iter()
+        .find(|(host, _)| host == "Build box")
+        .expect("the host is listed");
+    assert_eq!(build.1, [4]);
+    assert!(hosts.iter().all(|(host, _)| !host.is_empty()), "{hosts:?}");
+}
+
+#[gpui::test]
+fn a_client_reaches_the_sessions_of_a_host_without_a_pane_while_it_is_connected(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_without_a_pane(&mut setup);
+
+    let listed = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: build_box().id,
+        },
+    );
+    assert_eq!(
+        listed,
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec![SESSION_ON_HOST.to_owned(), WITHOUT_PANE.to_owned()],
+        })
+    );
+
+    let ended = carry(
+        &mut setup,
+        Tool::EndHostSession {
+            profile: build_box().id,
+            session: SESSION_ON_HOST.to_owned(),
+        },
+    );
+    assert_eq!(ended, Ok(Carried::Changed(Change::SessionEnded {})));
+    assert_eq!(
+        setup.core.take(),
+        [Request::EndHostSession {
+            profile: build_box().id,
+            session: SESSION_ON_HOST.to_owned(),
+        }]
+    );
+
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(
+                Ask::CarryOut(
+                    Tool::OpenHostSession {
+                        profile: build_box().id,
+                        session: WITHOUT_PANE.to_owned(),
+                        name: None,
+                    },
+                    reply,
+                ),
+                window,
+                cx,
+            )
+        });
+    setup.cx.run_until_parked();
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenSshPane {
+            profile: build_box().id,
+            session: Some(WITHOUT_PANE.to_owned()),
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(4);
+    assert_eq!(
+        answer.try_recv().expect("answered"),
+        Ok(Carried::Opened { pane: 4 })
+    );
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("Build box"), "{said}");
+
+    // Without the connection a client hears that nothing is known.
+    setup.core.host_gone.set(true);
+    let listed = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: build_box().id,
+        },
+    );
+    assert_eq!(
+        listed,
+        Ok(Carried::HostSessions {
+            connected: false,
+            sessions: Vec::new(),
+        })
+    );
+}
+
+#[gpui::test]
+fn a_session_whose_pane_was_isolated_stays_hidden_from_clients_after_the_pane_goes(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    build_box_with_a_session_without_a_pane(&mut setup);
+    // Pane 3 shows SESSION_ON_HOST and has the keyboard: the user isolates
+    // it, and then it goes while its session runs on.
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.event(Event::PaneClosed { pane: PaneId(3) });
+    setup.core.take();
+
+    // The user sees it under the host.
+    let listed = without_pane(&mut setup);
+    let host = listed
+        .iter()
+        .find(|(host, _)| host == "Build box")
+        .expect("the host is still listed");
+    assert!(host.1.contains(&SESSION_ON_HOST.to_owned()));
+
+    // No client hears of it or reaches it.
+    let carried = carry(
+        &mut setup,
+        Tool::ListHostSessions {
+            profile: build_box().id,
+        },
+    );
+    assert_eq!(
+        carried,
+        Ok(Carried::HostSessions {
+            connected: true,
+            sessions: vec![WITHOUT_PANE.to_owned()],
+        })
+    );
+    for end in [false, true] {
+        let (profile, session) = (build_box().id, SESSION_ON_HOST.to_owned());
+        let tool = if end {
+            Tool::EndHostSession { profile, session }
+        } else {
+            Tool::OpenHostSession {
+                profile,
+                session,
+                name: None,
+            }
+        };
+        let carried = carry(&mut setup, tool);
+        assert_eq!(
+            carried.map_err(|refusal| refusal.code),
+            Err(RefusalCode::Invalid),
+        );
+    }
+    assert_eq!(setup.core.take(), []);
+
+    // The next run keeps it from clients as well.
+    let layout = setup
+        .workspace
+        .read_with(setup.cx, |workspace, cx| workspace.layout_snapshot(cx));
+    assert!(layout.isolated.contains(&SESSION_ON_HOST.to_owned()));
+
+    // A pane the user opens for it is isolated from the start.
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::SessionOpenRequested {
+            profile: build_box().id,
+            session: SESSION_ON_HOST.to_owned(),
+        },
+    );
+    setup.announce(4);
+    let isolated = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.isolated_panes());
+    assert!(isolated.contains(&PaneId(4)), "{isolated:?}");
 }

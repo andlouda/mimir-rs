@@ -2784,6 +2784,81 @@ async fn names_that_cannot_be_sessions_of_the_profile_are_not_passed_on_as_such(
     assert!(!format!("{answer:?}").contains(SHOWN));
 }
 
+#[tokio::test]
+async fn a_client_hears_the_names_of_the_sessions_on_a_host_and_nothing_more() {
+    // Whether the host has a pane open or not is the window's to know; the
+    // gate passes on the names, and the answer has no place for what runs
+    // in a session or since when.
+    let setup = setup(ALL);
+
+    let answer = call(
+        &setup,
+        Tool::ListHostSessions {
+            profile: PROFILE.to_owned(),
+        },
+    )
+    .await;
+
+    let sent = serde_json::to_value(&answer).unwrap();
+    let fields: BTreeSet<&str> = sent
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        BTreeSet::from(["type", "id", "connected", "sessions"]),
+        "{sent}"
+    );
+    assert_eq!(sent["sessions"], serde_json::json!([SESSION]));
+    // The call is in the log, with the profile it named.
+    let listed: Vec<AuditEntry> = setup
+        .log
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.tool == "list_host_sessions")
+        .collect();
+    assert!(!listed.is_empty());
+    assert!(listed
+        .iter()
+        .all(|entry| entry.profile.as_deref() == Some(PROFILE) && entry.level == Some(1)));
+    assert!(listed
+        .iter()
+        .any(|entry| entry.outcome == AuditOutcome::Done));
+}
+
+#[tokio::test]
+async fn ending_a_session_on_a_host_is_logged_with_its_profile_whatever_the_window_answers() {
+    let end = || Tool::EndHostSession {
+        profile: PROFILE.to_owned(),
+        session: SESSION.to_owned(),
+    };
+    // The window may find no connection to the host (its last pane is
+    // gone and so is the connection): the client hears why, the call is in
+    // the log all the same.
+    let setup = setup(ALL);
+    setup.window.user_says(true);
+    setup.window.answers(Err(Refusal {
+        code: RefusalCode::Busy,
+        message: "there is no connection to the host of this profile".to_owned(),
+    }));
+
+    let answer = call(&setup, end()).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Busy);
+    let entries: Vec<AuditEntry> = setup
+        .log
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.tool == "end_host_session")
+        .collect();
+    assert!(!entries.is_empty());
+    assert!(entries
+        .iter()
+        .all(|entry| entry.profile.as_deref() == Some(PROFILE) && entry.level == Some(4)));
+}
+
 // The tool for the agent of a pane.
 
 #[tokio::test]

@@ -30,8 +30,8 @@ use tokio::time::timeout;
 
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
-    FileInfo, HomePath, HooksState, Host, HostError, Session, SessionSpec, MAX_DIRECTORY_BYTES,
-    MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
+    FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
+    MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
@@ -41,6 +41,7 @@ use crate::remote_hooks::{
     HookSender, HookServing, HostSettings, RemoteHookServer, CLAUDE_DIRECTORY,
     MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, REMOTE_DIRECTORY, SETTINGS_FILE,
 };
+use crate::sessions_on_host::parse_session_details;
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
 
 /// Seconds `ssh` waits for a host to answer.
@@ -181,6 +182,14 @@ pub(crate) fn tmux_keeps_sessions(answer: &str) -> bool {
 /// The sessions on Mimir's own tmux server on the host. A server that
 /// does not run has none.
 const SESSIONS: &str = r##"unset TMUX TMUX_PANE; exec tmux -L mimir -f /dev/null list-sessions -F "#{session_name}" 2>/dev/null"##;
+/// The clock of the host in seconds since 1970, then for each pane on
+/// Mimir's own tmux server on the host the name of its session, when the
+/// session was made and the first process of the pane, `|` between them.
+/// Only names tmux checked and numbers: no field that a program on the
+/// host chooses (such as the command of a pane, which may hold a line
+/// break). No tmux server there: tmux says no, and there is nothing to
+/// tell of.
+const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; date +%s || exit 45; exec tmux -L mimir -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}" 2>/dev/null"##;
 /// Ends the session `$1` on that server, this one and no other whose name
 /// starts like it.
 const END_SESSION: &str =
@@ -1124,6 +1133,19 @@ impl SshHost {
         self.control(0, "check").await
     }
 
+    /// Whether the first shared connection seems to stand, asked without
+    /// touching it: its socket is there. `ssh -O check` is a client of the
+    /// connection and starts its while (`ControlPersist`) anew, so asking
+    /// it on a clock would keep a connection nobody uses open for ever
+    /// (seen in the test `a_connection_nobody_uses_ends_while_mimir_asks_whether_it_stands`).
+    /// A socket left behind by a connection that was killed counts as
+    /// standing until something uses it and fails; nothing logs in on that.
+    pub fn seems_connected(&self) -> bool {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::symlink_metadata(self.socket_of(0))
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
+    }
+
     /// The shared connections this host may have by now: the first, and
     /// every one a place was taken on.
     fn carriers(&self) -> usize {
@@ -1859,6 +1881,24 @@ impl Host for SshHost {
                 .collect();
             sessions.sort();
             sessions
+        })
+    }
+
+    /// Asked over the shared connection only, like every question beside
+    /// the sessions: without it the host is not reached.
+    fn session_details(&self) -> Answer<'_, Result<SessionDetails, HostError>> {
+        Box::pin(async move {
+            match self.side(SESSION_DETAILS, &[], None).await {
+                // What the host printed is data, read strictly.
+                Ok(answer) => parse_session_details(&answer)
+                    .ok_or_else(|| invalid("the host told of its sessions in no form Mimir reads")),
+                Err(HostError::Failed(code)) if host_lacks(code) => {
+                    Err(HostError::NotSupported("say more about its sessions"))
+                }
+                // tmux says no when its server is not there: no session.
+                Err(HostError::Failed(code)) if code != SSH_FAILED => Ok(SessionDetails::default()),
+                Err(other) => Err(other),
+            }
         })
     }
 

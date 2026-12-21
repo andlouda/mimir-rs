@@ -67,6 +67,7 @@ mod agent;
 mod branch;
 mod host_clipboard;
 mod host_hooks;
+mod hosts_without_pane;
 mod overview;
 mod shown;
 mod tmux_offer;
@@ -78,6 +79,7 @@ pub use agent::{
 
 pub use access::{time_left_text, Ask, QUESTION_LINES, QUESTION_SHARE};
 pub use branch::BRANCHES_EVERY;
+pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 
 actions!(
     workspace,
@@ -717,6 +719,17 @@ pub struct Workspace {
     /// Asks the core where in Git the panes work, for as long as the
     /// window is there.
     _branches_watch: Option<Task<()>>,
+    /// What each host said last of its sessions: what runs in them and
+    /// since when, by the id of the profile. For the sidebar alone.
+    host_details: HashMap<String, hosts_without_pane::Described>,
+    /// Tells the sidebar the ages of the sessions anew, and asks whether
+    /// the connections of hosts without a pane stand, while there is
+    /// anything of that to do (`hosts_watching`).
+    _hosts_watch: Option<Task<()>>,
+    hosts_watching: bool,
+    /// The sessions whose pane was isolated when it went. No AI client is
+    /// told of them, and a pane that shows one again is isolated.
+    isolated_without_pane: HashSet<String>,
     /// The hooks of the SSH hosts: what the core said, what was read on a
     /// host, plans and the offer in a pane.
     host_hooks: host_hooks::HostHooksState,
@@ -849,6 +862,10 @@ impl Workspace {
             branches: HashMap::new(),
             foregrounds: HashMap::new(),
             _branches_watch: None,
+            host_details: HashMap::new(),
+            _hosts_watch: None,
+            hosts_watching: false,
+            isolated_without_pane: HashSet::new(),
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -2185,13 +2202,16 @@ impl Workspace {
                 match response {
                     Response::PaneOpened { pane } => {
                         if let Some(name) = name {
-                            // A pane that was isolated in the last run is
-                            // isolated from the moment it is known, before
-                            // anybody can ask for it.
-                            let was_isolated = this
-                                .saved
-                                .as_ref()
-                                .is_some_and(|saved| saved.isolated.contains(&name));
+                            // A pane that was isolated in the last run, or
+                            // whose session's pane was isolated when it
+                            // went, is isolated from the moment it is
+                            // known, before anybody can ask for it.
+                            let isolated_here = this.isolated_without_pane.remove(&name);
+                            let was_isolated = isolated_here
+                                || this
+                                    .saved
+                                    .as_ref()
+                                    .is_some_and(|saved| saved.isolated.contains(&name));
                             this.sessions.insert(pane, name);
                             if was_isolated {
                                 this.set_isolated(pane, true, cx);
@@ -2335,6 +2355,13 @@ impl Workspace {
         if self.panes.remove(&id).is_none() {
             return;
         }
+        // The session of an isolated pane may run on without it: it stays
+        // kept from clients, and comes back isolated.
+        if self.isolated.contains(&id) {
+            if let Some(session) = self.sessions.get(&id) {
+                self.isolated_without_pane.insert(session.clone());
+            }
+        }
         // A pane in a session on this machine may leave it behind, let go
         // or lost: this machine says which of its sessions have no pane.
         let local_session = !self.pane_hosts.contains_key(&id)
@@ -2395,12 +2422,10 @@ impl Workspace {
         // A pane of a host that goes may leave its session behind, or have
         // taken it along: the host says which.
         if let Some(profile) = self.pane_profiles.remove(&id) {
-            if self.pane_profiles.values().any(|other| *other == profile) {
-                self.look_at_host(profile, window, cx);
-            } else {
-                // No pane of the profile is left to list anything under.
-                self.host_sessions.remove(&profile);
-            }
+            // Also when no pane of the profile is left: the host stays
+            // listed with its sessions without a pane for as long as its
+            // connection stands, and the core answers over that alone.
+            self.look_at_host(profile, window, cx);
             // The connection may be gone with it: the core says.
             self.ask_host_hooks(cx);
         }
@@ -3398,13 +3423,16 @@ impl Workspace {
                 this.opening.remove(&name);
                 match response {
                     Response::PaneOpened { pane } => {
-                        // A pane that was isolated in the last run is
-                        // isolated from the moment it is known, before
+                        // A pane that was isolated in the last run, or
+                        // whose session's pane was isolated when it went,
+                        // is isolated from the moment it is known, before
                         // anybody can ask for it.
-                        let was_isolated = this
-                            .saved
-                            .as_ref()
-                            .is_some_and(|saved| saved.isolated.contains(&name));
+                        let isolated_here = this.isolated_without_pane.remove(&name);
+                        let was_isolated = isolated_here
+                            || this
+                                .saved
+                                .as_ref()
+                                .is_some_and(|saved| saved.isolated.contains(&name));
                         if asked.is_some() {
                             // The user sees that a client did this.
                             this.note = Some(
@@ -3675,11 +3703,22 @@ impl Workspace {
                 .iter()
                 .filter_map(|entry| self.sessions.get(&entry.pane).cloned())
                 .collect(),
-            isolated: self
-                .isolated_panes()
-                .iter()
-                .filter_map(|pane| self.sessions.get(pane).cloned())
-                .collect(),
+            isolated: {
+                let mut isolated: Vec<String> = self
+                    .isolated_panes()
+                    .iter()
+                    .filter_map(|pane| self.sessions.get(pane).cloned())
+                    .collect();
+                // And the sessions whose pane went while it was isolated.
+                let mut without_pane: Vec<&String> = self.isolated_without_pane.iter().collect();
+                without_pane.sort();
+                for session in without_pane {
+                    if !isolated.contains(session) {
+                        isolated.push(session.clone());
+                    }
+                }
+                isolated
+            },
             sidebar_width: self.sidebar.read(cx).width(),
             sidebar_shown: self.sidebar_shown,
         }
@@ -3850,7 +3889,7 @@ impl Workspace {
                 in_folder.insert(pane);
             }
         }
-        let hosts = self
+        let mut hosts: HostPanes = self
             .panes_by_host()
             .into_iter()
             .enumerate()
@@ -3867,6 +3906,16 @@ impl Workspace {
                 listed.then_some((host, panes))
             })
             .collect();
+        // A host whose last pane has gone stands after those with panes,
+        // for as long as its connection stands and it has sessions
+        // without a pane.
+        for profile in self.hosts_without_pane() {
+            let host = self.host_label(&profile);
+            let known = hosts.iter().any(|(name, _)| *name == host);
+            if !known && !self.sessions_without_pane(&host).is_empty() {
+                hosts.push((host, Vec::new()));
+            }
+        }
         (folders, hosts)
     }
 
@@ -4046,6 +4095,8 @@ impl Workspace {
         self.update_overview(cx);
         // The hosts the panes are on, with their hooks.
         self.tell_host_hooks(cx);
+        // What runs in the sessions without a pane, and since when.
+        self.tell_session_about(cx);
     }
 
     fn handle_sidebar_event(
@@ -4112,11 +4163,12 @@ impl Workspace {
     /// core found there for the profiles of the host's panes, without the
     /// sessions that have a pane or are getting one.
     fn sessions_without_pane(&self, host: &str) -> Vec<SessionRow> {
+        // The profiles whose host is called so: by their panes, or by what
+        // the user calls the profile where none is left.
         let mut profiles: Vec<&String> = self
-            .pane_profiles
-            .iter()
-            .filter(|(pane, _)| self.pane_hosts.get(pane).is_some_and(|name| name == host))
-            .map(|(_, profile)| profile)
+            .host_sessions
+            .keys()
+            .filter(|profile| self.host_label(profile) == host)
             .collect();
         profiles.sort_unstable();
         profiles.dedup();
@@ -4231,25 +4283,15 @@ impl Workspace {
     /// answers over the connection that stands and makes none; without one
     /// nothing is known about the host, and nothing is listed.
     fn look_at_host(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
-        let response = self.client.send(Request::ListSessionsOnHost {
+        // Described for the sidebar: what runs in each session and since
+        // when. Clients are told names only, from `ListSessionsOnHost`.
+        let response = self.client.send(Request::DescribeSessionsOnHost {
             profile: profile.clone(),
         });
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
-                match response {
-                    Response::SessionsOnHost {
-                        connected: true,
-                        sessions,
-                    } => {
-                        this.host_sessions.insert(profile, sessions);
-                    }
-                    _ => {
-                        this.host_sessions.remove(&profile);
-                    }
-                }
-                this.update_sidebar(cx);
-                cx.notify();
+                this.host_described(profile, response, cx);
             });
         })
         .detach();
@@ -4268,13 +4310,9 @@ impl Workspace {
         if shown || !self.opening.insert(session.clone()) {
             return;
         }
-        // What the sidebar calls the host: the panes of the profile say.
-        let label = self
-            .pane_profiles
-            .iter()
-            .find(|(_, known)| **known == profile)
-            .and_then(|(pane, _)| self.pane_hosts.get(pane).cloned())
-            .unwrap_or_default();
+        // What the sidebar calls the host: the panes of the profile say,
+        // and the profile where none of them is left.
+        let label = self.host_label(&profile);
         let left = mimir_proto::HostSession { profile, session };
         self.take_up(left, label, window, cx);
         self.update_sidebar(cx);
@@ -4331,6 +4369,7 @@ impl Workspace {
     fn client_may_reach(&self, session: &str) -> bool {
         !self.sessions.values().any(|shown| shown == session)
             && !self.opening.contains(session)
+            && !self.isolated_without_pane.contains(session)
             && !self
                 .saved
                 .as_ref()

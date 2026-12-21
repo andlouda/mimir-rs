@@ -339,6 +339,22 @@ pub struct SessionRow {
     pub session: String,
 }
 
+/// What the host could say of a session that runs without a pane, as the
+/// owner hands it to the sidebar ([`Sidebar::set_session_about`]). It does
+/// not change what the line of the session stands for: that is the
+/// [`SessionRow`] alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionAbout {
+    /// The id of the SSH profile of the session, as in [`SessionRow`].
+    pub profile: String,
+    pub session: String,
+    /// What runs in front in the session; plain and short, as the core
+    /// checked it.
+    pub program: Option<String>,
+    /// How long the session has been there, as the owner counts it now.
+    pub age: Option<Duration>,
+}
+
 /// The panes in one directory of a host.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DirectoryGroup {
@@ -587,6 +603,40 @@ fn end_of(name: &str, characters: usize) -> &str {
         .nth(skipped)
         .map_or(name.len(), |(start, _)| start);
     &name[start..]
+}
+
+/// How long a session has been there, coarsely: minutes under an hour
+/// (never fewer than one), hours under a day, days after that: `5 min`,
+/// `3 h`, `2 d`. Rounded down. The units are the same in every language,
+/// like those of [`format_duration`].
+pub fn session_age_text(age: Duration) -> String {
+    const HOUR: u64 = 60 * 60;
+    const DAY: u64 = 24 * HOUR;
+    let seconds = age.as_secs();
+    if seconds < HOUR {
+        format!("{} min", (seconds / 60).max(1))
+    } else if seconds < DAY {
+        format!("{} h", seconds / HOUR)
+    } else {
+        format!("{} d", seconds / DAY)
+    }
+}
+
+/// What the line of a session without a pane says before the end of its
+/// name: that it runs without a pane, and what runs in it and since when
+/// as far as the host could say.
+pub fn session_line_text(program: Option<&str>, age: Option<Duration>) -> String {
+    match (program, age.map(session_age_text)) {
+        (Some(program), Some(age)) => t!(
+            "sidebar.without_pane_program_since",
+            program = program,
+            age = age
+        )
+        .into_owned(),
+        (Some(program), None) => t!("sidebar.without_pane_program", program = program).into_owned(),
+        (None, Some(age)) => t!("sidebar.without_pane_since", age = age).into_owned(),
+        (None, None) => t!("sidebar.without_pane").into_owned(),
+    }
 }
 
 /// A duration in its two largest units: `7 s`, `3 min 05 s`, `1 h 02 min`.
@@ -1535,6 +1585,9 @@ pub struct Sidebar {
     /// the list, as the core said last. A host that is not in it says
     /// nothing about its hooks.
     host_hooks: BTreeMap<String, crate::hooks_page::HooksTag>,
+    /// What the hosts said of their sessions without a pane, as the owner
+    /// handed it over last.
+    session_about: Vec<SessionAbout>,
     /// The lines as the last frame painted them, child by child of the
     /// list. With the bounds the scroll handle kept of the same frame they
     /// say what is where on the screen: what a drag is read against.
@@ -1569,6 +1622,7 @@ impl Sidebar {
             naming: None,
             width: SIDEBAR_WIDTH,
             host_hooks: BTreeMap::new(),
+            session_about: Vec::new(),
             painted: Vec::new(),
             row_drag: None,
             edge_scroll: None,
@@ -1599,6 +1653,34 @@ impl Sidebar {
     }
 
     /// Replaces everything that is shown. What is folded stays folded.
+    /// Tells the sidebar what runs in the sessions without a pane and
+    /// since when, as far as their hosts could say. The owner hands it over
+    /// again whenever it changes, with the ages as they are then.
+    pub fn set_session_about(&mut self, about: Vec<SessionAbout>, cx: &mut Context<Self>) {
+        if self.session_about != about {
+            self.session_about = about;
+            cx.notify();
+        }
+    }
+
+    /// What the sidebar was told of the sessions without a pane.
+    pub fn session_about(&self) -> &[SessionAbout] {
+        &self.session_about
+    }
+
+    /// What the line of a session without a pane says before the end of
+    /// its name ([`session_line_text`]).
+    pub fn session_text(&self, session: &SessionRow) -> String {
+        let about = self
+            .session_about
+            .iter()
+            .find(|about| about.profile == session.profile && about.session == session.session);
+        session_line_text(
+            about.and_then(|about| about.program.as_deref()),
+            about.and_then(|about| about.age),
+        )
+    }
+
     pub fn set_overview(&mut self, overview: Overview, cx: &mut Context<Self>) {
         // The owner hands the overview over every second; most of the time
         // nothing in it is new.
@@ -3543,13 +3625,16 @@ impl Sidebar {
                                     .text_color(rgb(TEXT))
                                     .child(WITHOUT_PANE_MARK),
                             )
-                            // The words are the same in every such line:
+                            // The words, and what runs there since when:
                             // where the room is short, they give way.
                             .child(
                                 div()
+                                    .debug_selector(move || {
+                                        format!("sidebar-line-{index}-session-text")
+                                    })
                                     .min_w_0()
                                     .truncate()
-                                    .child(t!("sidebar.without_pane").into_owned()),
+                                    .child(self.session_text(&session)),
                             ),
                     )
                     // The end of the name tells the sessions apart and is

@@ -24,7 +24,8 @@ use mimir_proto::ssh::{
     AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshJump, SshProfile,
 };
 use mimir_proto::{
-    ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, UploadSource,
+    ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, SessionOnHost,
+    UploadSource,
 };
 use tokio::time::timeout;
 
@@ -4592,5 +4593,268 @@ async fn what_a_shell_prints_after_the_login_is_never_taken_for_a_failed_connect
     );
     assert_eq!(said, None, "nothing is said about a connection that stood");
     assert_eq!(exit, Exit::Code(255));
+}
+
+// Sessions on a host that no pane shows, after the last pane of the host
+// has gone ("Keine verlorenen Sitzungen").
+
+/// A session of this name whose program prints a line and then is `sleep`
+/// and nothing else: what runs in front of it is known for sure. It ends
+/// by itself after ten minutes, in case the test is cut off.
+fn sleeping_in(name: &str) -> SessionSpec {
+    SessionSpec {
+        session: Some(name.to_owned()),
+        command: Some(words(&[
+            "/bin/sh",
+            "-c",
+            "printf 'process %s here' $$; exec sleep 600",
+        ])),
+        directory: None,
+        size: SIZE,
+        scrollback: 1000,
+    }
+}
+
+/// Makes such a session on the "host" behind the core's back, lets go of
+/// it, and gives back the number of its first process.
+async fn sleeping_behind(host: &SshHost, name: &str) -> u32 {
+    let mut session = host.open(sleeping_in(name)).expect("the session starts");
+    let process = printed_process(&output_until(&mut session, " here").await);
+    session.leave();
+    process
+}
+
+/// Waits until the session of this name is no longer on the host.
+async fn session_gone(host: &SshHost, name: &str) {
+    let gone = async {
+        while host.sessions().await.iter().any(|there| there == name) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(PATIENCE, gone).await.expect("the session is gone");
+}
+
+/// Seconds since 1970 on this machine, which is the "host" as well.
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[tokio::test]
+async fn the_host_says_since_when_its_sessions_are_there_and_what_runs_first_in_them() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let host = server.host();
+    connect(&host).await;
+    // Before the tmux server of the host runs there is nothing to say, and
+    // asking starts nothing.
+    let none = host.session_details().await.expect("an answer");
+    assert_eq!(none.sessions, []);
+    assert_eq!(host.sessions().await, Vec::<String>::new());
+
+    let before = now_seconds();
+    let process = sleeping_behind(&host, "mimir-t-7").await;
+    let other = sleeping_behind(&host, "mimir-t-8").await;
+    let after = now_seconds();
+
+    let details = host.session_details().await.expect("an answer");
+    let now = details.now.expect("the clock of the host");
+    assert!(now >= before && now <= after + 60, "{now} {before} {after}");
+    let names: Vec<&str> = details
+        .sessions
+        .iter()
+        .map(|detail| detail.name.as_str())
+        .collect();
+    assert_eq!(names, ["mimir-t-7", "mimir-t-8"]);
+    let first = &details.sessions[0];
+    assert_eq!(first.first, Some(process));
+    let created = first.created.expect("when it was made");
+    assert!(
+        created >= before.saturating_sub(1) && created <= now,
+        "{created}"
+    );
+    assert_eq!(details.sessions[1].first, Some(other));
+    assert_eq!(server.logins(), 1);
+
+    for name in ["mimir-t-7", "mimir-t-8"] {
+        host.end_session(name).await.unwrap();
+    }
+}
+
+/// The sessions of a profile on its host as the core describes them for
+/// the sidebar.
+async fn described(core: &Core, profile: &SshProfile) -> (bool, Vec<SessionOnHost>) {
+    let request = Request::DescribeSessionsOnHost {
+        profile: profile.id.clone(),
+    };
+    match timeout(PATIENCE, core.request(request)).await {
+        Ok(Response::SessionsOnHostDescribed {
+            connected,
+            sessions,
+        }) => (connected, sessions),
+        other => panic!("no description of the sessions on the host: {other:?}"),
+    }
+}
+
+/// Whether the core says that the connection to the host of a profile
+/// stands.
+async fn connection_stands(core: &Core, profile: &SshProfile) -> bool {
+    let request = Request::HostConnected {
+        profile: profile.id.clone(),
+    };
+    match timeout(PATIENCE, core.request(request)).await {
+        Ok(Response::HostConnection { connected }) => connected,
+        other => panic!("no word about the connection: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_host_whose_last_pane_went_still_has_its_sessions_listed_while_the_connection_stands() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+
+    // Nothing is known about a host nobody has reached, and asking reaches
+    // nobody.
+    assert_eq!(described(&core, &profile).await, (false, vec![]));
+    assert!(!connection_stands(&core, &profile).await);
+    assert_eq!(server.logins(), 0);
+
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (shown, _) = kept_in(&mut events, pane).await.expect("kept");
+    // A session of the profile that no pane shows, and two that are not
+    // the profile's: they are never described.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let orphan = format!("mimir-{}-feedfeedfeed", &profile.id[..8]);
+    let before = now_seconds();
+    sleeping_behind(&host, &orphan).await;
+    sleeping_behind(&host, "mimir-ffffffff-000000000000").await;
+    sleeping_behind(&host, "somebody-elses").await;
+
+    // The last pane of the host goes, and its session with it.
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    session_gone(&host, &shown).await;
+
+    // The connection stands for a while after its last user: the session
+    // without a pane is listed, with what runs in it and since when.
+    assert!(connection_stands(&core, &profile).await);
+    let (connected, sessions) = described(&core, &profile).await;
+    assert!(connected);
+    let names: Vec<&str> = sessions.iter().map(|one| one.session.as_str()).collect();
+    assert_eq!(names, [orphan.as_str()], "{sessions:?}");
+    assert_eq!(sessions[0].program.as_deref(), Some("sleep"));
+    let age = sessions[0].age_seconds.expect("since when");
+    assert!(age <= now_seconds() - before + 60, "{age}");
+    assert!(!format!("{sessions:?}").contains(&shown));
+    // The names alone, as clients hear them, say the same.
+    assert_eq!(on_host(&core, &profile).await, (true, vec![orphan.clone()]));
+
+    // It can be ended over that connection, by its name.
+    assert_eq!(
+        end_on_host(&core, &profile.id, &orphan).await,
+        Response::Done
+    );
+    assert_eq!(described(&core, &profile).await, (true, vec![]));
+    // And nobody logged in again for any of it.
+    assert_eq!(server.logins(), 1);
+
+    // Without the connection nothing is listed, and nobody is asked.
+    host.disconnect().await;
+    assert!(!connection_stands(&core, &profile).await);
+    assert_eq!(described(&core, &profile).await, (false, vec![]));
+    assert_eq!(server.logins(), 1);
+    connect(&host).await;
+    for name in ["mimir-ffffffff-000000000000", "somebody-elses"] {
+        host.end_session(name).await.unwrap();
+    }
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_pane_taken_up_on_a_host_without_panes_finds_the_program_of_its_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    if !tmux_is_installed() {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    let (shown, _) = kept_in(&mut events, pane).await.expect("kept");
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    let orphan = format!("mimir-{}-beefbeefbeef", &profile.id[..8]);
+    sleeping_behind(&host, &orphan).await;
+    assert_eq!(
+        core.request(Request::ClosePane { pane }).await,
+        Response::Done
+    );
+    session_gone(&host, &shown).await;
+
+    // No pane of the host is open; the session gets one over the
+    // connection that stands, without a second login.
+    let Response::PaneOpened { pane: again } = take_up(&core, &profile.id, &orphan).await else {
+        panic!("no pane");
+    };
+    assert_eq!(
+        kept_in(&mut events, again).await,
+        Some((orphan.clone(), true))
+    );
+    assert_eq!(server.logins(), 1);
+    // A session a pane shows is still on the host, and still described:
+    // which of them have no pane is the window's to tell.
+    let (_, sessions) = described(&core, &profile).await;
+    assert!(sessions.iter().any(|one| one.session == orphan));
+
+    assert_eq!(
+        end_on_host(&core, &profile.id, &orphan).await,
+        Response::Done
+    );
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_connection_nobody_uses_ends_while_mimir_asks_whether_it_stands() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    // The terminal the connection was made in ends; nobody uses it after.
+    connect(&host).await;
+
+    // Asked again and again whether it stands, the way the window asks
+    // while it lists the sessions of a host without a pane, the connection
+    // still ends after its while (60 seconds), and not much later.
+    let started = std::time::Instant::now();
+    let mut stood_for = None;
+    while started.elapsed() < Duration::from_secs(100) {
+        if !host.seems_connected() {
+            stood_for = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    let stood_for = stood_for.expect("the connection ended by itself");
+    assert!(stood_for >= Duration::from_secs(50), "{stood_for:?}");
     assert_eq!(server.logins(), 1);
 }

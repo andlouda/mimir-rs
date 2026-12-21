@@ -32,6 +32,7 @@ use crate::secrets::{
     KeyQuestion, Secret, SecretError, SecretId, SecretSource, Vault, VaultState, WayKind,
     RELYING_PARTY,
 };
+use crate::sessions_on_host;
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
@@ -892,6 +893,48 @@ impl State {
                         },
                     };
                     let _ = reply.send(listed);
+                });
+                return;
+            }
+            Request::DescribeSessionsOnHost { profile } => {
+                // As `ListSessionsOnHost`: only over the connection that
+                // stands, and only for the window. No tool of the control
+                // interface leads here.
+                let host = self
+                    .ssh_hosts
+                    .get(&profile)
+                    .map(|(_, host)| Arc::clone(host));
+                tokio::spawn(async move {
+                    let described = match host {
+                        Some(host) if host.connected().await => Response::SessionsOnHostDescribed {
+                            connected: true,
+                            sessions: sessions_on_host::describe(&*host, &profile).await,
+                        },
+                        _ => Response::SessionsOnHostDescribed {
+                            connected: false,
+                            sessions: Vec::new(),
+                        },
+                    };
+                    let _ = reply.send(described);
+                });
+                return;
+            }
+            Request::HostConnected { profile } => {
+                // Only the socket of the connection is looked at, not the
+                // connection or the host: `ssh -O check` would start the
+                // while of the connection anew, so a connection nobody
+                // uses ends after its while as it would without the
+                // question.
+                let host = self
+                    .ssh_hosts
+                    .get(&profile)
+                    .map(|(_, host)| Arc::clone(host));
+                tokio::spawn(async move {
+                    let connected = match host {
+                        Some(host) => host.seems_connected(),
+                        None => false,
+                    };
+                    let _ = reply.send(Response::HostConnection { connected });
                 });
                 return;
             }

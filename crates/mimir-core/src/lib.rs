@@ -26,6 +26,7 @@ pub mod pty;
 pub mod reading;
 pub mod remote_hooks;
 pub mod secrets;
+mod sessions_on_host;
 pub mod ssh;
 pub mod ssh_profile;
 pub mod store;

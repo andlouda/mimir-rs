@@ -87,6 +87,8 @@ impl Request {
             | Request::EndSession { .. }
             | Request::ListHostSessions {}
             | Request::ListSessionsOnHost { .. }
+            | Request::DescribeSessionsOnHost { .. }
+            | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
             | Request::Host {}
             | Request::ListProfiles {}
@@ -597,6 +599,27 @@ pub struct HostSession {
     pub session: String,
 }
 
+/// A session on the host of a profile as the window lists it in the
+/// sidebar: its name, and what the host could say of it. Only the window
+/// asks for this ([`Request::DescribeSessionsOnHost`]); no tool of the
+/// control interface hands any of it to a client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOnHost {
+    /// The name of the session on Mimir's tmux server of the host.
+    pub session: String,
+    /// What runs in front in the session, found as the program in front
+    /// of a pane is: at most 32 characters of ASCII letters, digits, `.`,
+    /// `_`, `+` and `-`. `None` where the host could not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// How long the session has been there, in seconds, by the clock of
+    /// the host. `None` where the host could not say, or said something
+    /// that cannot be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_seconds: Option<u64>,
+}
+
 /// What a host can do. Asked, not assumed: the interface hides what a host
 /// cannot do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -924,6 +947,23 @@ pub enum Request {
         /// The id of the profile.
         profile: String,
     },
+    /// The same sessions, each with what runs in it and since when, for
+    /// the sidebar of the window; the answer is
+    /// `Response::SessionsOnHostDescribed`. Only over the connection that
+    /// stands, like `ListSessionsOnHost`. No tool of the control interface
+    /// leads here.
+    DescribeSessionsOnHost {
+        /// The id of the profile.
+        profile: String,
+    },
+    /// Whether the shared connection to the host of an SSH profile stands;
+    /// the answer is `Response::HostConnection`. Only the socket of the
+    /// connection on this machine is asked, never the host: asking keeps
+    /// nothing open.
+    HostConnected {
+        /// The id of the profile.
+        profile: String,
+    },
     /// Ends a session of an SSH profile on its host, and the program in
     /// it. Only over the connection that stands.
     EndHostSession {
@@ -1203,6 +1243,18 @@ pub enum Response {
         /// is empty and says nothing about the host.
         connected: bool,
         sessions: Vec<String>,
+    },
+    /// The sessions of a profile on its host with what the host could say
+    /// of each, sorted by their names.
+    SessionsOnHostDescribed {
+        /// Whether the connection to the host stands. Without it the list
+        /// is empty and says nothing about the host.
+        connected: bool,
+        sessions: Vec<SessionOnHost>,
+    },
+    /// Whether the shared connection to a host stands.
+    HostConnection {
+        connected: bool,
     },
     Host {
         name: String,

@@ -1825,3 +1825,83 @@ fn an_agent_says_how_many_subagents_it_runs_and_what_it_waits_for() {
         );
     }
 }
+
+#[test]
+fn the_sessions_on_a_host_are_described_for_the_window_alone() {
+    use mimir_proto::SessionOnHost;
+    const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+    const SESSION: &str = "mimir-01234567-0123456789ab";
+
+    assert_eq!(
+        request(json!({"type": "describe_sessions_on_host", "profile": PROFILE})),
+        Request::DescribeSessionsOnHost {
+            profile: PROFILE.into()
+        }
+    );
+    assert_eq!(
+        request(json!({"type": "host_connected", "profile": PROFILE})),
+        Request::HostConnected {
+            profile: PROFILE.into()
+        }
+    );
+    // Neither names a pane.
+    assert_eq!(
+        Request::DescribeSessionsOnHost {
+            profile: PROFILE.into()
+        }
+        .pane(),
+        None
+    );
+    assert_eq!(
+        Request::HostConnected {
+            profile: PROFILE.into()
+        }
+        .pane(),
+        None
+    );
+
+    let described = Response::SessionsOnHostDescribed {
+        connected: true,
+        sessions: vec![
+            SessionOnHost {
+                session: SESSION.into(),
+                program: Some("claude".into()),
+                age_seconds: Some(10_800),
+            },
+            // What the host could not say is left out.
+            SessionOnHost {
+                session: "mimir-01234567-feedfeedfeed".into(),
+                program: None,
+                age_seconds: None,
+            },
+        ],
+    };
+    let sent = json!({
+        "type": "sessions_on_host_described",
+        "connected": true,
+        "sessions": [
+            {"session": SESSION, "program": "claude", "age_seconds": 10800},
+            {"session": "mimir-01234567-feedfeedfeed"}
+        ]
+    });
+    assert_eq!(as_json(&described), sent);
+    assert_eq!(serde_json::from_value::<Response>(sent).unwrap(), described);
+    assert_eq!(
+        as_json(&Response::HostConnection { connected: false }),
+        json!({"type": "host_connection", "connected": false})
+    );
+
+    // A session that says more than this is no such session, and an age is
+    // a number that is not negative.
+    for odd in [
+        json!({"session": SESSION, "directory": "/srv"}),
+        json!({"session": SESSION, "age_seconds": -1}),
+        json!({"session": SESSION, "age_seconds": "3 h"}),
+        json!({"program": "claude"}),
+    ] {
+        assert!(
+            serde_json::from_value::<SessionOnHost>(odd.clone()).is_err(),
+            "{odd}"
+        );
+    }
+}

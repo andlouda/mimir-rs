@@ -19,10 +19,11 @@ use gpui::{
 };
 use mimir_proto::{PaneId, WaitsFor};
 use mimir_ui::sidebar::{
-    self, foot_plan, format_duration, lamp_text, lamp_text_in, session_tail, visible_lines,
-    waiting_count, without_pane_text, AgentRow, DirectoryGroup, DropTarget, Folded, FolderGroup,
-    FootTexts, HostGroup, Line, Manager, Overview, PageKind, ProfileRow, SessionRow, Sidebar,
-    SidebarEvent, Tally, Target, ToolCall, PROFILE_MARK,
+    self, foot_plan, format_duration, lamp_text, lamp_text_in, session_age_text, session_line_text,
+    session_tail, visible_lines, waiting_count, without_pane_text, AgentRow, DirectoryGroup,
+    DropTarget, Folded, FolderGroup, FootTexts, HostGroup, Line, Manager, Overview, PageKind,
+    ProfileRow, SessionAbout, SessionRow, Sidebar, SidebarEvent, Tally, Target, ToolCall,
+    PROFILE_MARK,
 };
 use mimir_ui::theme::{
     AgentKind, AgentState, FAILED, GAP, LINE, PAD, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
@@ -5698,4 +5699,136 @@ fn ssh_rows_with_tags_are_dragged_by_their_tags_and_onto_sessions_and_profiles(
         release_at(cx, vm.center());
     }
     assert_eq!(folder_events(&events).len(), 3);
+}
+
+// What runs in a session without a pane, and since when.
+
+#[test]
+fn the_age_of_a_session_is_told_coarsely() {
+    let age = |seconds: u64| session_age_text(Duration::from_secs(seconds));
+
+    // Under an hour in minutes, never none.
+    assert_eq!(age(0), "1 min");
+    assert_eq!(age(59), "1 min");
+    assert_eq!(age(150), "2 min");
+    assert_eq!(age(3_599), "59 min");
+    // Under a day in hours.
+    assert_eq!(age(3_600), "1 h");
+    assert_eq!(age(3 * 3_600 + 1_799), "3 h");
+    assert_eq!(age(86_399), "23 h");
+    // Then in days, however many.
+    assert_eq!(age(86_400), "1 d");
+    assert_eq!(age(2 * 86_400 + 80_000), "2 d");
+    assert_eq!(age(400 * 86_400), "400 d");
+}
+
+#[test]
+fn the_line_of_a_session_says_what_the_host_could_tell_of_it() {
+    let three_hours = Some(Duration::from_secs(3 * 3_600));
+
+    // What runs first: in a narrow sidebar the end of the line is cut, and
+    // the mark before the line already says that no pane shows it.
+    assert_eq!(
+        session_line_text(Some("claude"), three_hours),
+        "claude \u{b7} for 3 h \u{b7} no pane"
+    );
+    assert_eq!(
+        session_line_text(Some("claude"), None),
+        "claude \u{b7} no pane"
+    );
+    assert_eq!(
+        session_line_text(None, three_hours),
+        "for 3 h \u{b7} no pane"
+    );
+    // Nothing known: the words as before.
+    assert_eq!(session_line_text(None, None), "no pane");
+}
+
+#[test]
+fn the_texts_about_what_runs_without_a_pane_exist_in_german_and_english() {
+    let text = mimir_ui::text;
+
+    assert_eq!(
+        text("sidebar.without_pane_program_since", "de"),
+        "%{program} \u{b7} seit %{age} \u{b7} ohne Pane"
+    );
+    assert_eq!(
+        text("sidebar.without_pane_program_since", "en"),
+        "%{program} \u{b7} for %{age} \u{b7} no pane"
+    );
+    assert_eq!(
+        text("sidebar.without_pane_program", "de"),
+        "%{program} \u{b7} ohne Pane"
+    );
+    assert_eq!(
+        text("sidebar.without_pane_program", "en"),
+        "%{program} \u{b7} no pane"
+    );
+    assert_eq!(
+        text("sidebar.without_pane_since", "de"),
+        "seit %{age} \u{b7} ohne Pane"
+    );
+    assert_eq!(
+        text("sidebar.without_pane_since", "en"),
+        "for %{age} \u{b7} no pane"
+    );
+}
+
+#[gpui::test]
+fn a_session_without_a_pane_shows_its_program_and_its_age(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, with_sessions());
+    let about = SessionAbout {
+        profile: PROFILE.into(),
+        session: FIRST.into(),
+        program: Some("claude".into()),
+        age: Some(Duration::from_secs(3 * 3_600)),
+    };
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.set_session_about(vec![about.clone()], cx)
+    });
+
+    let text_of = |cx: &mut VisualTestContext, row: SessionRow| {
+        sidebar.read_with(cx, |sidebar, _| sidebar.session_text(&row))
+    };
+    assert_eq!(
+        text_of(cx, session(FIRST)),
+        "claude \u{b7} for 3 h \u{b7} no pane"
+    );
+    // A session the host said nothing more of has the words as before.
+    assert_eq!(text_of(cx, session(SECOND)), "no pane");
+    // The same name under another profile is another session.
+    let elsewhere = SessionRow {
+        profile: "89abcdef".into(),
+        session: FIRST.into(),
+    };
+    assert_eq!(text_of(cx, elsewhere), "no pane");
+    // What the sidebar is told of a session does not change what the line
+    // stands for: the line is still the session.
+    let lines = sidebar.read_with(cx, |sidebar, _| sidebar.lines());
+    assert_eq!(lines[9].target(), Target::Session(session(FIRST)));
+    assert_eq!(
+        sidebar.read_with(cx, |sidebar, _| sidebar.session_about().to_vec()),
+        [about]
+    );
+    // The line is painted with what it says.
+    assert!(named(cx, "sidebar-line-9-session-text".to_owned()).is_some());
+}
+
+#[gpui::test]
+fn a_host_without_panes_says_how_many_sessions_run_there_folded_or_not(cx: &mut TestAppContext) {
+    // The last pane of "build" is gone; its sessions run on.
+    let mut overview = with_sessions();
+    overview.hosts[1].directories = Vec::new();
+    let (sidebar, cx, _events) = open(cx, overview);
+    assert_eq!(
+        shown(&sidebar, cx)[6..],
+        ["build", "  session 89ab", "  session c3f0"]
+    );
+    let host_line = line_row(cx, 6);
+    assert!(count_at(cx, 6, 2).is_some());
+
+    click(cx, host_line);
+    assert_eq!(shown(&sidebar, cx)[6..], ["build [folded]"]);
+    let count = count_at(cx, 6, 2).expect("the folded host still says so");
+    assert!(inside(count, host_line));
 }
