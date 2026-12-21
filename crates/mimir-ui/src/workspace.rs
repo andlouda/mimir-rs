@@ -58,7 +58,7 @@ pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
 };
 
-pub use access::Ask;
+pub use access::{Ask, QUESTION_LINES, QUESTION_SHARE};
 
 actions!(
     workspace,
@@ -4859,7 +4859,7 @@ impl Render for Workspace {
                     .child(mark)
             }))
             .child(beside)
-            .children(self.question_bar(cx))
+            .children(self.question_bar(window, cx))
             .children(self.tmux_offer_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {
                 // The colour of a failure is for failures. Anything else is

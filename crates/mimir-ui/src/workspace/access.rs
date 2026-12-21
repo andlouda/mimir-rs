@@ -28,7 +28,7 @@ use mimir_term::{encode_key, KeyModifiers};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
-use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
+use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Window};
 
 use super::{AllowAi, RefuseAi, Workspace};
 use crate::agent_panel::cleaned;
@@ -172,6 +172,11 @@ impl Responder {
 
 /// The most characters of a client's text the question shows.
 const SHOWN_KEYS: usize = 300;
+
+/// The most of the window's height the bar with a question takes.
+pub const QUESTION_SHARE: f32 = 0.9;
+/// How many lines of the question the answers always leave in view.
+pub const QUESTION_LINES: f32 = 2.;
 
 /// The text a client wants to send, with every key in it named, so that
 /// no line break and no escape sequence reaches the screen as itself.
@@ -427,6 +432,24 @@ impl Workspace {
         }
     }
 
+    /// The words of the beginning the standing question offers a permission
+    /// for, as far as the user kept them; empty where it offers none.
+    fn question_beginning(&self) -> String {
+        let Some(first) = self.questions.front() else {
+            return String::new();
+        };
+        let words = self.question_word_count();
+        if first.answer.offer() != Offer::Command || words == 0 {
+            return String::new();
+        }
+        first
+            .question
+            .check
+            .as_ref()
+            .map(|check| check.words[..words.min(check.words.len())].join(" "))
+            .unwrap_or_default()
+    }
+
     /// What the window asks the user right now, in words; `None` if it
     /// asks nothing.
     pub fn question(&self) -> Option<String> {
@@ -519,6 +542,14 @@ impl Workspace {
         if let Some(check) = &first.question.check {
             text.push_str(&check_words(check));
         }
+        // The beginning a permission would be for is said here, in the text
+        // that scrolls, and not on the buttons: a long beginning on a
+        // button could leave the question no room.
+        let beginning = self.question_beginning();
+        if !beginning.is_empty() {
+            text.push(' ');
+            text.push_str(&t!("question.beginning", words = beginning.as_str()));
+        }
         // Said where the answer is offered: what "for this pane" is.
         if matches!(first.answer.offer(), Offer::Tool | Offer::Command) {
             text.push(' ');
@@ -551,14 +582,26 @@ impl Workspace {
         self.answer_question(Verdict::Refuse, cx);
     }
 
-    /// The bar with the question and its two answers.
-    pub(super) fn question_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// The bar with the question and its answers.
+    ///
+    /// The user has to be able to read the whole question before a yes, in
+    /// any window and at any text size: the text stands above the answers,
+    /// which wrap into further rows; the bar is at most
+    /// [`QUESTION_SHARE`] of the window high, and the text scrolls in it to
+    /// its last character. The answers get no more room than leaves
+    /// [`QUESTION_LINES`] lines to the text, and scroll themselves beyond
+    /// that. The buttons carry fixed words only: what a client brings into
+    /// the question is in the text.
+    pub(super) fn question_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let text = self.question()?;
+        let first = self.questions.front()?;
+        let id = first.id;
         let answer = |name: &'static str, label: String| {
             div()
                 .id(name)
                 .debug_selector(move || name.into())
                 .flex_none()
+                .max_w_full()
                 .px(theme::m(theme::PAD))
                 .border_1()
                 .border_color(rgb(theme::LINE))
@@ -569,7 +612,7 @@ impl Workspace {
         // Only the answers the question offers have a button. The
         // question never takes the keyboard: a click or Ctrl+Shift+Y (once)
         // and Ctrl+Shift+N (no) answer it.
-        let offer = self.questions.front()?.answer.offer();
+        let offer = first.answer.offer();
         let button = |name: &'static str, label: String, verdict: Verdict| {
             answer(name, label).on_mouse_down(
                 MouseButton::Left,
@@ -594,25 +637,19 @@ impl Workspace {
             )
         });
         // A simple command: the beginning the permission is for, which a
-        // click shortens by a word.
+        // click shortens by a word. The text of the question names it.
         let words = self.question_word_count();
-        let beginning = self
-            .questions
-            .front()
-            .and_then(|first| first.question.check.as_ref())
-            .map(|check| check.words[..words.min(check.words.len())].join(" "))
-            .unwrap_or_default();
         let command_pane = (offer == Offer::Command && words > 0).then(|| {
             button(
                 "ai-question-pane",
-                t!("question.allow_command_pane", words = beginning.as_str()).into_owned(),
+                t!("question.allow_command_pane").into_owned(),
                 Verdict::CommandForPane(words),
             )
         });
         let command_always = (offer == Offer::Command && words > 0).then(|| {
             button(
                 "ai-question-always",
-                t!("question.allow_command_always", words = beginning.as_str()).into_owned(),
+                t!("question.allow_command_always").into_owned(),
                 Verdict::CommandAlways(words),
             )
         });
@@ -630,13 +667,54 @@ impl Workspace {
             };
             button("ai-question-always", label.into_owned(), Verdict::Always)
         });
+        // The heights, from the size of the window and the text size, at
+        // every frame: the bar, and what of it the answers may have.
+        let rem = window.rem_size();
+        let room = window.viewport_size().height * QUESTION_SHARE;
+        let kept_for_text = theme::m(theme::PROSE_LINE * QUESTION_LINES).to_pixels(rem);
+        // Padding above and below, the gap between text and answers, and
+        // the line along the top.
+        let frame = theme::m(theme::PAD_SMALL * 3.).to_pixels(rem) + px(1.);
+        let answers_room = (room - kept_for_text - frame).max(px(0.));
+        // Each question has its own place to scroll: a new one starts at its
+        // beginning.
+        let question = div()
+            .id(("ai-question-text", id))
+            .debug_selector(|| "ai-question-text".into())
+            .min_h_0()
+            .flex_shrink(1.)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .debug_selector(|| "ai-question-words".into())
+                    .w_full()
+                    .child(text),
+            );
+        let answers = div()
+            .id(("ai-question-answers", id))
+            .debug_selector(|| "ai-question-answers".into())
+            .flex_shrink_0()
+            .max_h(answers_room)
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(theme::m(theme::PAD_SMALL))
+            .child(refuse)
+            .children(always)
+            .children(for_pane)
+            .children(shorten)
+            .children(command_always)
+            .children(command_pane)
+            .child(allow);
         Some(
             div()
                 .debug_selector(|| "ai-question".into())
                 .flex_shrink_0()
+                .max_h(room)
                 .flex()
-                .items_start()
-                .gap(theme::m(theme::PAD))
+                .flex_col()
+                .gap(theme::m(theme::PAD_SMALL))
                 .px(theme::m(theme::PAD))
                 .py(theme::m(theme::PAD_SMALL))
                 .border_t_1()
@@ -646,14 +724,8 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(div().flex_1().min_w_0().child(text))
-                .child(refuse)
-                .children(always)
-                .children(for_pane)
-                .children(shorten)
-                .children(command_always)
-                .children(command_pane)
-                .child(allow),
+                .child(question)
+                .child(answers),
         )
     }
 
