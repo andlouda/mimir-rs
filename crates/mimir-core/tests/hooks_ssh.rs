@@ -290,6 +290,9 @@ impl Setup {
             data: Some(server.path("data")),
             ssh: Some(server.client()),
             hooks: Some(hooks),
+            // The record of the agents, as the program has it ("Aufzeichnung
+            // der Agenten"); beside the logs, never in them.
+            record: Some(server.path("record")),
             ..CoreOptions::default()
         });
         Some(Self {
@@ -1685,4 +1688,227 @@ async fn the_setup_with_checking_and_its_removal_give_every_file_back_byte_for_b
         .unwrap()
         .contains("mimir-hook"));
     timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+// The record of the agents (docs/SPEC.md, "Aufzeichnung der Agenten"): the
+// recording entries on the host send over the forwarded socket of this
+// device; the core keeps what the level of the profile lets it keep.
+
+/// The command of Mimir's recording entry for an event in the settings
+/// file of the host, as Mimir wrote it.
+fn record_command_on(home: &Path, event: &str) -> String {
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    written["hooks"][event]
+        .as_array()
+        .expect("the event")
+        .iter()
+        .flat_map(|group| group["hooks"].as_array().cloned().unwrap_or_default())
+        .find(remote_hooks::is_mimirs_record)
+        .and_then(|handler| handler["command"].as_str().map(str::to_owned))
+        .expect("the recording entry")
+}
+
+/// Runs a recording entry on the host as Claude Code does: the event on
+/// its input, the mark and the socket of the pane in its environment.
+async fn record_on_host(host: &SshHost, command: &str, mark: &str, socket: &str, event: Value) {
+    let words = [
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        r#"printf '%s' "$1" | MIMIR_PANE_MARK="$2" MIMIR_HOOK_SOCKET="$3" /bin/sh -c "$4""#
+            .to_owned(),
+        "record".to_owned(),
+        event.to_string(),
+        mark.to_owned(),
+        socket.to_owned(),
+        command.to_owned(),
+    ];
+    let said = host.run(&words).await.expect("the hook ends with 0");
+    assert!(said.is_empty(), "the hook printed {said:?}");
+}
+
+impl Setup {
+    /// The record of a pane, as the window or a client gets it.
+    async fn record(&self, pane: PaneId, for_client: bool) -> Vec<mimir_proto::RecordEntry> {
+        let asked = Request::ReadRecord {
+            scope: mimir_proto::RecordScope::Pane { pane },
+            most: 1000,
+            for_client,
+        };
+        match self.request(asked).await {
+            Response::Record { entries, .. } => entries,
+            other => panic!("no record: {other:?}"),
+        }
+    }
+
+    /// Waits until the record of a pane has `count` entries.
+    async fn record_until(&self, pane: PaneId, count: usize) -> Vec<mimir_proto::RecordEntry> {
+        for _ in 0..100 {
+            let entries = self.record(pane, false).await;
+            if entries.len() >= count {
+                return entries;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the record of pane {pane} never had {count} entries");
+    }
+}
+
+async fn recording_over_ssh(tmux: bool) {
+    if !has_sender() || !has_checker() {
+        eprintln!("skipped: no sender or no reader (python3, perl with JSON::PP)");
+        return;
+    }
+    let Some(mut setup) = Setup::start(tmux) else {
+        return;
+    };
+    let profile = setup.store("recorded", tmux, false).await;
+    assert_eq!(profile.hooks_record, mimir_proto::RecordLevel::Actions);
+    let _first = setup.open(&profile).await;
+    let home = setup.server.home();
+    let file = home.join(".claude").join("settings.json");
+    let before = std::fs::read(&file).ok();
+
+    // Part of the recommended setup, and named in the plan.
+    let plan = setup.set_up(&profile).await;
+    assert_eq!(plan.recording, Some(mimir_proto::RecordLevel::Actions));
+    let hooks: Value = serde_json::from_str(plan.hooks_after.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        remote_hooks::recorded_level(&hooks),
+        Some(mimir_proto::RecordLevel::Actions)
+    );
+    assert!(hooks.get("UserPromptSubmit").is_none_or(|groups| groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|group| !group["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(&remote_hooks::record_prefix()))));
+
+    let pane = setup.open(&profile).await;
+    let (mark, socket) = setup.environment_of(pane).await;
+    let host = setup.side(&profile);
+    let post = record_command_on(&home, "PostToolUse");
+    record_on_host(
+        &host,
+        &post,
+        &mark,
+        &socket,
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "make deploy"},
+            "tool_response": {"stdout": "output-never-kept"},
+            "tool_use_id": "toolu_9",
+            "duration_ms": 42,
+        }),
+    )
+    .await;
+    let entries = setup.record_until(pane, 1).await;
+    let entry = &entries[0];
+    assert_eq!(entry.event, "PostToolUse");
+    assert_eq!(entry.subject.as_deref(), Some("make deploy"));
+    assert_eq!(entry.duration_ms, Some(42));
+    assert!(entry.from_host, "a host proves nothing");
+    assert_eq!(entry.profile.as_deref(), Some(profile.id.as_str()));
+    // A prompt sent by a host at the level of what was done is not kept,
+    // even when the host sends it by hand.
+    let line = serde_json::json!({
+        "v": 1,
+        "mark": mark,
+        "record": {"event": "UserPromptSubmit", "text": "forged-prompt"},
+    });
+    let sender = sender_of(&host).await;
+    send_raw(
+        &host,
+        &sender,
+        Path::new(&socket),
+        &line.to_string(),
+        1,
+        true,
+    )
+    .await;
+    // A line for a mark of no pane of this host is dropped.
+    let stranger = serde_json::json!({
+        "v": 1,
+        "mark": "fedcba9876543210fedcba9876543210",
+        "record": {"event": "PostToolUse", "tool_name": "Bash", "subject": "forged-command"},
+    });
+    send_raw(
+        &host,
+        &sender,
+        Path::new(&socket),
+        &stranger.to_string(),
+        1,
+        true,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let entries = setup.record(pane, false).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let all = |path: &Path| {
+        fn walk(path: &Path, into: &mut Vec<u8>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, into);
+                } else if let Ok(bytes) = std::fs::read(&path) {
+                    into.extend_from_slice(&bytes);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        walk(path, &mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let kept = all(&setup.server.path("record"));
+    for never in ["forged-prompt", "forged-command", "output-never-kept"] {
+        assert!(!kept.contains(never), "{never}");
+    }
+    // Nothing of it in the logs.
+    assert!(!setup.all_logs().contains("make deploy"));
+
+    // Isolated: recorded, never told to a client.
+    setup
+        .request(Request::SealRecord {
+            pane,
+            isolated: true,
+        })
+        .await;
+    assert!(setup.record(pane, true).await.is_empty());
+
+    // Deleted: gone from the disk.
+    let deleted = setup
+        .request(Request::DeleteRecord {
+            scope: mimir_proto::RecordScope::Host {
+                profile: Some(profile.id.clone()),
+            },
+        })
+        .await;
+    assert!(
+        matches!(deleted, Response::RecordDeleted { .. }),
+        "{deleted:?}"
+    );
+    assert!(!all(&setup.server.path("record")).contains("make deploy"));
+
+    // Removed: the file on the host is what it was, byte for byte.
+    let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+    assert_eq!(setup.apply(&plan).await, Response::Done);
+    assert_eq!(std::fs::read(&file).ok(), before);
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+#[tokio::test]
+async fn recording_over_ssh_keeps_what_the_level_of_the_profile_lets_it_without_tmux() {
+    recording_over_ssh(false).await;
+}
+
+#[tokio::test]
+async fn recording_over_ssh_keeps_what_the_level_of_the_profile_lets_it_in_tmux() {
+    recording_over_ssh(true).await;
 }

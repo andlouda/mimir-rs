@@ -332,6 +332,11 @@ impl Executor for Window {
                 name: FOLDER_NAME.to_owned(),
                 panes: vec![1, 2, 3],
             }]),
+            Tool::ReadRecord { pane, .. } => Carried::Record {
+                pane: *pane,
+                entries: Vec::new(),
+                complete: true,
+            },
             Tool::CreateFolder { .. } => Carried::FolderCreated {
                 folder: FOLDER.to_owned(),
             },
@@ -537,6 +542,7 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             since: None,
         },
         agent_of(pane),
+        Tool::ReadRecord { pane, limit: None },
         Tool::FocusPane { pane },
         Tool::OpenPane {
             beside: Some(pane),

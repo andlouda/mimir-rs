@@ -393,6 +393,12 @@ impl Workspace {
             // the program the user set for the web; Mimir connects to
             // nothing itself.
             AgentPanelEvent::LinkChosen(url) => cx.open_url(url),
+            // The record of what the agent of the active pane did.
+            AgentPanelEvent::RecordRequested => {
+                if let Some(pane) = self.active {
+                    self.show_pane_record(pane, window, cx);
+                }
+            }
         }
     }
 

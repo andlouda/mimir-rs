@@ -166,6 +166,18 @@ pub fn answer(
                 .collect();
             ControlResponse::Ui(UiResponse::SidebarRows { lines, panes })
         }
+        UiRequest::ShowRecord { pane, profile } => {
+            workspace.show_record_for_test(*pane, profile.clone(), window, cx);
+            ControlResponse::Core(Response::Done)
+        }
+        UiRequest::RecordShown {} => ControlResponse::Ui(workspace.record_shown(cx)),
+        UiRequest::PressOnRecordPage { control } => {
+            if workspace.press_on_record_for_test(control, window, cx) {
+                ControlResponse::Core(Response::Done)
+            } else {
+                error(ErrorCode::Invalid, "no such action on the page Verlauf")
+            }
+        }
         UiRequest::ReadClipboard { primary } => {
             let item = if *primary {
                 cx.read_from_primary()

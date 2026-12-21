@@ -1296,6 +1296,7 @@ impl Workspace {
                 since,
             } => self.read_for(pane, what, (lines, since), reply, window, cx),
             Tool::ReadAgent { pane } => self.agent_for(pane, reply, window, cx),
+            Tool::ReadRecord { pane, limit } => self.record_for(pane, limit, reply, window, cx),
             Tool::ReadInbox {} => {
                 let _ = reply.send(Ok(Carried::Inbox(self.waiting_for_client())));
             }
@@ -1563,6 +1564,58 @@ impl Workspace {
             let response = response.await;
             let _ = this.update(cx, |this, _| {
                 let _ = reply.send(this.told_of_agent(pane, response));
+            });
+        })
+        .detach();
+    }
+
+    /// `Tool::ReadRecord`: asks the core for what a client may read of the
+    /// record of the agents of the pane (nothing of a time it was
+    /// isolated, nor before it) and answers the gate with it.
+    fn record_for(
+        &mut self,
+        pane: u64,
+        limit: Option<u32>,
+        reply: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = PaneId(pane);
+        if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
+            let _ = reply.send(Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)));
+            return;
+        }
+        let response = self.client.send(Request::ReadRecord {
+            scope: mimir_proto::RecordScope::Pane { pane: id },
+            most: limit.unwrap_or(mimir_proto::control::DEFAULT_RECORD_ENTRIES),
+            for_client: true,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, _| {
+                // The user may have isolated or closed the pane while it
+                // was read: then what was read stays here.
+                let answer = if !this.panes.contains_key(&id) || this.isolated.contains(&id) {
+                    Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE))
+                } else {
+                    match response {
+                        Response::Record {
+                            entries, complete, ..
+                        } => Ok(Carried::Record {
+                            pane,
+                            entries: entries
+                                .into_iter()
+                                .map(mimir_proto::control::RecordInfo::from)
+                                .collect(),
+                            complete,
+                        }),
+                        _ => Err(refusal(
+                            RefusalCode::Busy,
+                            "The core could not read the record of the pane.",
+                        )),
+                    }
+                };
+                let _ = reply.send(answer);
             });
         })
         .detach();

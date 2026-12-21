@@ -122,7 +122,7 @@ use mimir_proto::ssh::{
     SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
     SshShell, SSH_PORT,
 };
-use mimir_proto::SecretText;
+use mimir_proto::{RecordLevel, SecretText};
 use rust_i18n::t;
 
 use crate::page::{self, Tone};
@@ -516,6 +516,11 @@ enum Switch {
     Hooks,
     /// The hooks of this host also check ("Hooks prüfen (PreToolUse)").
     HooksCheck,
+    /// Record what the agents on this host do ("Aufzeichnung der Agenten"):
+    /// on by default, at the level of what was done.
+    Record,
+    /// Record their prompts and answers as well; only with `Record`.
+    RecordPrompts,
 }
 
 impl Switch {
@@ -528,6 +533,8 @@ impl Switch {
             Switch::ClipboardWrite => "ssh-switch-clipboard",
             Switch::Hooks => "ssh-switch-hooks",
             Switch::HooksCheck => "ssh-switch-hooks-check",
+            Switch::Record => "ssh-switch-record",
+            Switch::RecordPrompts => "ssh-switch-record-prompts",
         }
     }
 
@@ -540,6 +547,8 @@ impl Switch {
             Switch::ClipboardWrite => t!("ssh.clipboard_write").into_owned(),
             Switch::Hooks => t!("ssh.hooks").into_owned(),
             Switch::HooksCheck => t!("ssh.hooks_check").into_owned(),
+            Switch::Record => t!("ssh.record").into_owned(),
+            Switch::RecordPrompts => t!("ssh.record_prompts").into_owned(),
         }
     }
 }
@@ -865,6 +874,8 @@ struct Draft {
     hooks_check: bool,
     /// What the profile is for; `None` until the user chooses.
     purpose: Option<SshPurpose>,
+    /// How much of what the agents on the host do is recorded.
+    hooks_record: mimir_proto::RecordLevel,
 }
 
 impl Draft {
@@ -888,6 +899,7 @@ impl Draft {
             hooks_declined: profile.hooks_declined,
             hooks_check: profile.hooks_check,
             purpose: profile.purpose,
+            hooks_record: profile.hooks_record,
         }
     }
 
@@ -1397,6 +1409,7 @@ impl SshPage {
             // A server checks nothing: it has no hooks.
             hooks_check: draft.hooks_check && draft.purpose != Some(SshPurpose::Server),
             purpose: draft.purpose,
+            hooks_record: draft.hooks_record,
         })
     }
 
@@ -1711,6 +1724,14 @@ impl SshPage {
             Switch::ClipboardWrite => draft.clipboard_write,
             Switch::Hooks => draft.reports_hooks(),
             Switch::HooksCheck => draft.reports_hooks() && draft.hooks_check,
+            // A server records nothing: it has no hooks.
+            Switch::Record => {
+                draft.hooks_record != RecordLevel::Off && draft.purpose != Some(SshPurpose::Server)
+            }
+            Switch::RecordPrompts => {
+                draft.hooks_record == RecordLevel::Prompts
+                    && draft.purpose != Some(SshPurpose::Server)
+            }
         }
     }
 
@@ -1725,8 +1746,12 @@ impl SshPage {
             Switch::AgentHost => purpose.is_none(),
             Switch::Hooks => purpose != Some(SshPurpose::Server),
             Switch::Jump | Switch::Tmux | Switch::ClipboardWrite => true,
+            // A server has no hooks, so nothing to record either.
+            Switch::Record => purpose != Some(SshPurpose::Server),
             // Checking needs the hooks that report: it uses their way.
             Switch::HooksCheck => self.is_on(Switch::Hooks),
+            // Prompts are recorded only where what was done is.
+            Switch::RecordPrompts => self.is_on(Switch::Record),
         }
     }
 
@@ -1771,6 +1796,21 @@ impl SshPage {
                 if draft.hooks {
                     draft.hooks_check = !draft.hooks_check;
                 }
+            }
+            // What is shown as off is off: without the record, no prompts.
+            Switch::Record => {
+                draft.hooks_record = if draft.hooks_record == RecordLevel::Off {
+                    RecordLevel::Actions
+                } else {
+                    RecordLevel::Off
+                };
+            }
+            Switch::RecordPrompts => {
+                draft.hooks_record = match draft.hooks_record {
+                    RecordLevel::Actions => RecordLevel::Prompts,
+                    RecordLevel::Prompts => RecordLevel::Actions,
+                    RecordLevel::Off => RecordLevel::Off,
+                };
             }
         }
         editor.refused = false;
@@ -3086,6 +3126,17 @@ impl SshPage {
             t!("ssh.hooks_check_needs_hooks").into_owned()
         };
         self.switch_block(blocks, Switch::HooksCheck, Some(help), window, cx);
+        // The record of the agents ("Aufzeichnung der Agenten"): what was
+        // done by default, prompts and answers only with the warning in
+        // plain words beside the switch.
+        let help = t!("ssh.record_help").into_owned();
+        self.switch_block(blocks, Switch::Record, Some(help), window, cx);
+        let help = if draft.hooks_record == RecordLevel::Off {
+            t!("ssh.record_prompts_needs_record").into_owned()
+        } else {
+            t!("ssh.record_prompts_warning").into_owned()
+        };
+        self.switch_block(blocks, Switch::RecordPrompts, Some(help), window, cx);
     }
 
     /// The start of a group of the editor: its name on a rule.

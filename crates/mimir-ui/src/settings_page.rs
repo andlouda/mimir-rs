@@ -224,6 +224,9 @@ pub enum PlaceKind {
     /// Mimir's own settings file for Claude Code, with the hooks the user
     /// set up on the page "Hooks", and its backup.
     ClaudeSettings,
+    /// The record of what the agents did ("Aufzeichnung der Agenten"):
+    /// unencrypted, for the user alone, on this device only.
+    Record,
 }
 
 /// The key of the text that says what is kept at a place.
@@ -244,6 +247,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::OldProfiles => "settings.place_old_profiles",
         PlaceKind::Vault => "settings.place_vault",
         PlaceKind::ClaudeSettings => "settings.place_claude",
+        PlaceKind::Record => "settings.place_record",
     }
 }
 

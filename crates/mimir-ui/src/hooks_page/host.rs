@@ -52,6 +52,9 @@ pub struct HostView {
     /// How the checking hook of the host stands, as the core said last;
     /// `None` before it said ("Hooks prüfen (PreToolUse)").
     pub checking: Option<HostChecking>,
+    /// The level of the record of the agents on this host, as its profile
+    /// says ("Aufzeichnung der Agenten").
+    pub record: mimir_proto::RecordLevel,
 }
 
 impl HostView {
@@ -65,6 +68,7 @@ impl HostView {
             busy: false,
             outcome: None,
             checking: None,
+            record: mimir_proto::RecordLevel::default(),
         }
     }
 
@@ -482,6 +486,10 @@ impl HooksPage {
                 ),
             );
         }
+        // Report, check and record in one place, with the choice of the
+        // level of the record and the way to it.
+        self.three_switches_row(index, host, stops, blocks);
+        self.record_blocks(Some(index), host.record, stops, blocks, cx);
         self.host_file_blocks(index, host, stops, blocks);
         self.host_action_blocks(index, host, stops, blocks, cx);
         if let Some(plan) = &host.plan {

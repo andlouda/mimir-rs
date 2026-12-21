@@ -132,6 +132,10 @@ fn main() -> ExitCode {
         .map(|config| config.join("mimir").join("ssh_profiles.json"));
     // The vault of secrets: beside the entries, never among them.
     core_options.vault = vault_path(variable);
+    // The record of what the agents did: beside the entries and the vault,
+    // never among them, and on this device only.
+    core_options.record = mimir_core::record::record_path(variable);
+    let record_directory = core_options.record.clone();
     // The hardware key at a USB port, as a way into the vault. A run that
     // a test drives gets none unless the test asks for it.
     if options.reaches_hardware_key() {
@@ -319,6 +323,7 @@ fn main() -> ExitCode {
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);
+    place(PlaceKind::Record, record_directory);
     place(PlaceKind::ClaudeSettings, claude_settings.clone());
     if settings.persistence == Persistence::Tmux {
         let user = std::fs::metadata("/proc/self").map(|own| own.uid()).ok();
@@ -547,6 +552,9 @@ fn control_handler(
             let touched = match &request {
                 ControlRequest::Core(request) => request.pane(),
                 ControlRequest::Ui(UiRequest::PaneGeometry { pane }) => Some(*pane),
+                ControlRequest::Ui(UiRequest::ShowRecord {
+                    pane: Some(pane), ..
+                }) => Some(*pane),
                 ControlRequest::Ui(_) => None,
             };
             let isolated = touched.is_some_and(|pane| {
@@ -808,6 +816,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }))
     });
     let at_the_window = keeping.clone().map(|keeping| (keeping, changed.clone()));
+    // The core hears of every isolation, also of panes isolated as they
+    // come back: the record of their agents is kept from clients from
+    // then on, and everything before it ("Aufzeichnung der Agenten").
+    let sealer = core.clone();
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
@@ -983,6 +995,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             let access = access.clone();
             let refresh = refresh.clone();
             let audit_refresh = audit_refresh.clone();
+            let sealer = sealer.clone();
             cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
@@ -991,6 +1004,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         if let Some(access) = &access {
                             access.gate.set_isolated(pane.0, *isolated);
                         }
+                        // `send` queues the request at once; nobody needs
+                        // its answer.
+                        drop(sealer.send(Request::SealRecord {
+                            pane: *pane,
+                            isolated: *isolated,
+                        }));
                     }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows

@@ -71,6 +71,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ShowAgentOverview {} => 34,
         Tool::WaitFor { .. } => 35,
         Tool::CurrentAccess {} => 36,
+        Tool::ReadRecord { .. } => 37,
     }
 }
 
@@ -260,6 +261,13 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             r#"{"type":"wait_for","pane":3,"until":"waiting","timeout_ms":5000}"#,
         ),
         (Tool::CurrentAccess {}, r#"{"type":"current_access"}"#),
+        (
+            Tool::ReadRecord {
+                pane: 3,
+                limit: None,
+            },
+            r#"{"type":"read_record","pane":3}"#,
+        ),
     ]
 }
 
@@ -674,6 +682,13 @@ fn the_level_of_every_tool() {
         ),
         // What the client itself may do is read like the list of panes.
         (Tool::CurrentAccess {}, Level::Read),
+        (
+            Tool::ReadRecord {
+                pane: 3,
+                limit: None,
+            },
+            Level::Read,
+        ),
     ];
 
     // No variant is missing from the table.

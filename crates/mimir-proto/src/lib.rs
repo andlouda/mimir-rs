@@ -77,7 +77,19 @@ impl Request {
             | Request::PaneRemote { pane }
             | Request::ShellWaits { pane }
             | Request::TmuxOffer { pane }
-            | Request::InstallTmux { pane } => Some(*pane),
+            | Request::InstallTmux { pane }
+            | Request::SealRecord { pane, .. }
+            | Request::ReadRecord {
+                scope: RecordScope::Pane { pane },
+                ..
+            }
+            | Request::DeleteRecord {
+                scope: RecordScope::Pane { pane },
+            } => Some(*pane),
+            Request::ReadRecord { .. }
+            | Request::DeleteRecord { .. }
+            | Request::RecordStatus {}
+            | Request::SetLocalRecordLevel { .. } => None,
             Request::OpenPane { .. }
             | Request::Agents {}
             | Request::PaneBranches {}
@@ -880,6 +892,16 @@ pub struct HostHooksPlan {
     pub permissions_before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions_after: Option<String>,
+    /// The setup also records what the agents do, at this level: its
+    /// entries are part of what is written ("Aufzeichnung der Agenten").
+    /// Left out where it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<RecordLevel>,
+    /// The profile asks for the record, but the host has neither perl with
+    /// `JSON::PP` nor python3: the setup writes no entries for it. Left
+    /// out when it is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recording_impossible: bool,
 }
 
 /// How the checking hook of a host stands ("Hooks prüfen (PreToolUse)").
@@ -929,6 +951,160 @@ pub struct PaneChecks {
     /// The rule of the question that stands now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking: Option<String>,
+}
+
+/// How much of what the agents did Mimir records ("Aufzeichnung der
+/// Agenten" in `docs/SPEC.md`): per SSH profile and for this machine.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordLevel {
+    /// Nothing is recorded, and the setup writes no entries for it.
+    Off,
+    /// What was done: tools with their command or path, outcome, times,
+    /// subagents, sessions, permission asks, verdicts of the check. The
+    /// default wherever Mimir's hooks are set up.
+    #[default]
+    Actions,
+    /// Also the prompts and the last answers, as far as the hooks carry
+    /// them. Only on the user's deliberate choice.
+    Prompts,
+}
+
+impl RecordLevel {
+    /// The levels from the lowest.
+    pub const ALL: [RecordLevel; 3] =
+        [RecordLevel::Off, RecordLevel::Actions, RecordLevel::Prompts];
+
+    /// Whether this is the default, which a profile leaves out of its
+    /// message.
+    pub fn is_default(&self) -> bool {
+        *self == RecordLevel::default()
+    }
+
+    /// The level as it stands on the wire and in files.
+    pub fn word(self) -> &'static str {
+        match self {
+            RecordLevel::Off => "off",
+            RecordLevel::Actions => "actions",
+            RecordLevel::Prompts => "prompts",
+        }
+    }
+
+    /// The level of this word, written exactly so.
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.word() == word)
+    }
+}
+
+/// Whose record: one pane's, or one host's (`None`: this machine; else the
+/// id of an SSH profile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "of", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RecordScope {
+    Pane {
+        pane: PaneId,
+    },
+    Host {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// Every record there is (only for deleting).
+    All {},
+}
+
+/// One entry of the record of what an agent did, as it is kept and as the
+/// window gets it. The texts in it come from an agent and, for a pane on an
+/// SSH host, from that host: data, never instructions.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RecordEntry {
+    /// Milliseconds since the Unix epoch, when Mimir took it.
+    pub time: u64,
+    pub pane: u64,
+    /// The SSH profile of the host the pane is on; `None` on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The event of Claude Code (`PostToolUse`, …), or `Check` for a
+    /// verdict of Mimir's checking hook.
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The command of Bash, the path of a file tool, the pattern of a
+    /// search, the address of a fetch: what the call was about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// For a tool: whether it succeeded (`PostToolUse`) or failed
+    /// (`PostToolUseFailure`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// For `Check`: `deny` or `ask`, and the rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The prompt or the last answer, only at `RecordLevel::Prompts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// It came from an SSH host: unproven, a process there could forge it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_host: bool,
+    /// A private key was taken out of a text before it was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+}
+
+impl std::fmt::Debug for RecordEntry {
+    /// Says which entry, not what it holds: commands and texts of agents do
+    /// not belong where `Debug` output ends up.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecordEntry")
+            .field("time", &self.time)
+            .field("pane", &self.pane)
+            .field("event", &self.event)
+            .field("tool", &self.tool)
+            .field("subject_bytes", &self.subject.as_ref().map(String::len))
+            .field("text_bytes", &self.text.as_ref().map(String::len))
+            .field("from_host", &self.from_host)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where the record is kept and how it stands, for the pages of the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordStatus {
+    /// The directory; `None` if the core keeps no record (no place for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// The level for the panes on this machine.
+    pub local: RecordLevel,
+    /// Bytes on disk now, and the limits.
+    pub bytes: u64,
+    pub max_bytes: u64,
+    pub max_pane_bytes: u64,
+    pub max_age_days: u32,
+    /// Always false in this build: the record lies unencrypted.
+    pub encrypted: bool,
+    /// Entries dropped since the start: beyond a limit, or of a level that
+    /// was not switched on.
+    pub dropped: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1212,6 +1388,31 @@ pub enum Request {
     /// `Response::Checks`. A question of the window: no tool of the control
     /// interface asks it ("Hooks prüfen (PreToolUse)").
     ListChecks {},
+    /// The record of what the agents did ("Aufzeichnung der Agenten"), of a
+    /// pane or a host, the newest `most` entries at most, the newest last.
+    /// With `for_client` only what a client may be told: nothing of a time
+    /// the pane was isolated, nor before. Answer: `Response::Record`.
+    ReadRecord {
+        scope: RecordScope,
+        most: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        for_client: bool,
+    },
+    /// Removes the record of a pane, a host or all of it, for good: the
+    /// files go. The window asks this on the user's action alone; the
+    /// entry in the audit log comes first. Answer: `Response::RecordDeleted`.
+    DeleteRecord { scope: RecordScope },
+    /// The window isolated a pane (`isolated`) or lifted its isolation: the
+    /// core marks up to when the record of the pane is kept from clients.
+    /// Answer: `Response::Done`.
+    SealRecord { pane: PaneId, isolated: bool },
+    /// Where the record is and how it stands. Answer:
+    /// `Response::RecordStatus`.
+    RecordStatus {},
+    /// The level for the panes on this machine, as the user set it. Kept as
+    /// an entry; the entry in the audit log comes first. Answer:
+    /// `Response::RecordStatus`.
+    SetLocalRecordLevel { level: RecordLevel },
 }
 
 /// Why a request was not carried out.
@@ -1430,6 +1631,24 @@ pub enum Response {
         hosts: Vec<HostChecking>,
         panes: Vec<PaneChecks>,
     },
+    /// The answer to `Request::ReadRecord`: the entries, the newest last.
+    /// `complete` is false if older ones were left out. `damaged`: lines
+    /// that are no entries; `other`: lines of another kind (a later
+    /// recording of the terminal), passed over.
+    Record {
+        entries: Vec<RecordEntry>,
+        complete: bool,
+        damaged: u32,
+        other: u32,
+    },
+    /// The answer to `Request::DeleteRecord`: how many files went.
+    RecordDeleted {
+        files: u32,
+    },
+    /// The answer to `Request::RecordStatus`.
+    RecordStatus {
+        status: RecordStatus,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1561,6 +1780,45 @@ pub enum UiRequest {
     /// Fixed words, ids and numbers only, never a name or a title. An
     /// isolated pane is not in it.
     SidebarRows {},
+    /// Test only: shows the page "Verlauf" with the record of a pane, or
+    /// without one of the host of a profile (`None`: this machine), as the
+    /// agent panel and the page "Hooks" lead there.
+    ShowRecord {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// What the page "Verlauf" shows, in counts and fixed words only: no
+    /// command, no path, nothing an agent said.
+    RecordShown {},
+    /// Test only: what a click on an action of the page "Verlauf" does:
+    /// `again`, `copy`, `delete`, `confirm_delete` or `cancel_delete`.
+    PressOnRecordPage { control: String },
+}
+
+/// What the page "Verlauf" shows, for the test interface: counts and fixed
+/// words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordShownInfo {
+    /// Whose record: `pane`, `host` or `local`.
+    pub of: String,
+    /// The entries the page has, and the rows it shows.
+    pub entries: u32,
+    pub rows: u32,
+    /// Of the entries: tool calls, verdicts of the check, and those a host
+    /// reported.
+    pub tools: u32,
+    pub checks: u32,
+    pub from_host: u32,
+    /// The question whether to delete stands.
+    pub delete_asked: bool,
+    /// How many files the last deletion removed, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<u32>,
+    /// The core could not read the record.
+    pub unavailable: bool,
 }
 
 /// The pages a test may show with [`UiRequest::ShowPage`].
@@ -1679,6 +1937,10 @@ pub enum UiResponse {
     SidebarRows {
         lines: Vec<SidebarLine>,
         panes: Vec<SidebarPane>,
+    },
+    /// What the page "Verlauf" shows; `None` while it is not open.
+    RecordShown {
+        record: Option<RecordShownInfo>,
     },
 }
 

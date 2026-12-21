@@ -142,6 +142,8 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
         checking: false,
         permissions_before: None,
         permissions_after: None,
+        recording: None,
+        recording_impossible: false,
     };
     let form = json!({
         "profile": "p",

@@ -248,6 +248,7 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         hooks_declined: profile.hooks_declined,
         hooks_check: profile.checks_tool_calls(),
         purpose: profile.purpose,
+        hooks_record: profile.hooks_record,
     })
 }
 
@@ -449,6 +450,7 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         // The Go version knew no kinds, and a guess would either open a
         // server to AI clients or isolate the panes of an agent host.
         purpose: None,
+        hooks_record: Default::default(),
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {

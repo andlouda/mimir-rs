@@ -357,6 +357,7 @@ fn each_level_names_the_tools_it_covers() {
             "read_pane",
             "read_agent",
             "read_inbox",
+            "read_record",
             "wait_for",
             "current_access",
             "list_folders",

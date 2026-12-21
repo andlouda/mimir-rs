@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 use mimir_proto::control::RefusalCode;
 use mimir_proto::{
     HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
-    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile,
+    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, RecordLevel,
 };
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
@@ -306,6 +306,140 @@ pub fn add_checking(hooks: &Value, checker: &HookSender) -> Result<Value, EditEr
 /// names.
 pub fn remove_checking(hooks: &Value) -> Value {
     claude_hooks::remove_handlers(hooks, is_mimirs_check)
+}
+
+/// The recording hook in Python ("Aufzeichnung der Agenten" in
+/// `docs/SPEC.md`), started isolated (`-I`), with the level as its one
+/// argument (`actions` or `prompts`). It reads the event of Claude Code (at
+/// most 8 MiB) and sends one line `{"v":1,"mark":…,"record":{…}}` to the
+/// socket in `MIMIR_HOOK_SOCKET`: the event (only those of the level), the
+/// tool, what the call was about ([`crate::record::SUBJECT_FIELDS`], at most
+/// 1024 characters), ids, `source`, `reason` and `duration_ms` where they
+/// have the form the core takes, and only at `prompts` the prompt or the
+/// last answer (at most 4096 characters). Never the output of a tool, the
+/// environment or the content of a file. Without the socket and the mark it
+/// sends nothing; it never prints, always ends with 0, within two seconds.
+/// No single quote and no exclamation mark: one word in single quotes for
+/// any shell.
+const RECORD_PYTHON: &str = r#"import json, os, re, signal, socket, sys; sys.excepthook = lambda k, v, b: os._exit(0); signal.signal(signal.SIGALRM, lambda n, f: os._exit(0)); signal.alarm(2); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); m = os.environ.get("MIMIR_PANE_MARK", ""); (p and re.fullmatch("[0-9a-f]{32}", m)) or os._exit(0); L = sys.argv[1:2] == ["prompts"]; S = {"Bash": "command", "Read": "file_path", "Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path", "Glob": "pattern", "Grep": "pattern", "WebFetch": "url", "WebSearch": "query", "Task": "description", "Agent": "description"}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or os._exit(0); e = json.loads(d); type(e) is dict or os._exit(0); n = e.get("hook_event_name"); (n in ("SessionStart", "SessionEnd", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "SubagentStart", "SubagentStop") or (L and n in ("UserPromptSubmit", "Stop"))) or os._exit(0); f = lambda v, x: v if type(v) is str and re.fullmatch(x, v) else None; s = lambda v, k: v[:k] if type(v) is str and v else None; r = {"event": n}; t = f(e.get("tool_name"), "[A-Za-z0-9_.-]{1,48}"); t and r.update(tool_name=t); i = e.get("tool_input"); v = s(i.get(S.get(t, "")), 1024) if type(i) is dict else None; v and r.update(subject=v); W = {"tool_use_id": "[A-Za-z0-9_-]{1,64}", "agent_id": "[A-Za-z0-9_-]{1,64}", "agent_type": "[A-Za-z0-9_.:-]{1,64}", "session_id": "[A-Za-z0-9-]{1,64}", "source": "[a-z_]{1,32}", "reason": "[a-z_]{1,32}"}; [r.update({k: e[k]}) for k in W if f(e.get(k), W[k])]; u = e.get("duration_ms"); type(u) is int and 0 <= u <= 1000000000000 and r.update(duration_ms=u); x = s(e.get("prompt") if n == "UserPromptSubmit" else e.get("last_assistant_message") if n in ("Stop", "SubagentStop") else None, 4096); L and x and r.update(text=x); l = (json.dumps({"v": 1, "mark": m, "record": r}, ensure_ascii=False) + "\n").encode(); len(l) <= 32768 or os._exit(0); c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(1.5); c.connect(p); c.sendall(l); c.shutdown(socket.SHUT_WR); c.recv(1)"#;
+
+/// The same in perl, with its core modules `IO::Socket::UNIX` and
+/// `JSON::PP`: the same checker as for the checking hook.
+const RECORD_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; $SIG{ALRM} = sub { exit 0 }; alarm 2; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my $m = $ENV{MIMIR_PANE_MARK} // q{}; exit 0 unless length $p and $m =~ /\A[0-9a-f]{32}\z/; my $L = (($ARGV[0] // q{}) eq q{prompts}); my %S = (Bash => q{command}, Read => q{file_path}, Edit => q{file_path}, Write => q{file_path}, MultiEdit => q{file_path}, NotebookEdit => q{notebook_path}, Glob => q{pattern}, Grep => q{pattern}, WebFetch => q{url}, WebSearch => q{query}, Task => q{description}, Agent => q{description}); my %W = (tool_use_id => qr/\A[A-Za-z0-9_-]{1,64}\z/, agent_id => qr/\A[A-Za-z0-9_-]{1,64}\z/, agent_type => qr/\A[A-Za-z0-9_.:-]{1,64}\z/, session_id => qr/\A[A-Za-z0-9-]{1,64}\z/, source => qr/\A[a-z_]{1,32}\z/, reason => qr/\A[a-z_]{1,32}\z/); my %A = map { $_ => 1 } qw(SessionStart SessionEnd PostToolUse PostToolUseFailure PermissionRequest SubagentStart SubagentStop); my %P = map { $_ => 1 } qw(UserPromptSubmit Stop); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $got = read(STDIN, $in, 65536, length $in); last unless $got; } exit 0 if length($in) > 8388608; my $e = JSON::PP->new->utf8->decode($in); exit 0 unless ref($e) eq q{HASH}; my $n = $e->{hook_event_name}; exit 0 unless defined $n and not ref $n and ($A{$n} or ($L and $P{$n})); my $s = sub { my ($v, $k) = @_; (defined $v and not ref $v and length $v) ? substr($v, 0, $k) : undef }; my %r = (event => $n); my $t = $e->{tool_name}; if (defined $t and not ref $t and $t =~ /\A[A-Za-z0-9_.-]{1,48}\z/) { $r{tool_name} = $t; my $i = $e->{tool_input}; if (exists $S{$t} and ref($i) eq q{HASH}) { my $v = $s->($i->{$S{$t}}, 1024); $r{subject} = $v if defined $v; } } for my $k (keys %W) { my $v = $e->{$k}; $r{$k} = $v if defined $v and not ref $v and $v =~ $W{$k}; } my $u = $e->{duration_ms}; $r{duration_ms} = 0 + $u if defined $u and not ref $u and $u =~ /\A[0-9]{1,13}\z/ and $u <= 1000000000000; if ($L) { my $x = $n eq q{UserPromptSubmit} ? $e->{prompt} : ($n eq q{Stop} or $n eq q{SubagentStop}) ? $e->{last_assistant_message} : undef; $x = $s->($x, 4096); $r{text} = $x if defined $x; } my $l = JSON::PP->new->utf8->canonical->encode({v => 1, mark => $m, record => \%r}) . qq{\n}; exit 0 if length($l) > 32768; my $c = IO::Socket::UNIX->new(Peer => $p, Timeout => 1) or exit 0; print {$c} $l; shutdown($c, 1); my $b; sysread($c, $b, 1); 1; }; exit 0;"#;
+
+/// What every command of Mimir's recording hook on a host starts with, as
+/// [`check_prefix`] for the checking one.
+pub fn record_prefix() -> String {
+    format!("/bin/sh -c {} mimir-record ", shell_word(CHECK_SHELL))
+}
+
+/// The command of the recording hook on a host with this reader (perl with
+/// `JSON::PP`, or python3) at this level. `None` at `RecordLevel::Off` and
+/// for a reader whose path is not plain.
+pub fn record_command(reader: &HookSender, level: RecordLevel) -> Option<String> {
+    if level == RecordLevel::Off || !plain_program_path(&reader.path) {
+        return None;
+    }
+    let run = match reader.kind {
+        HookSenderKind::Perl => format!(
+            "{} -e {} {}",
+            reader.path,
+            shell_word(RECORD_PERL),
+            level.word()
+        ),
+        HookSenderKind::Python3 => format!(
+            "{} -I -c {} {}",
+            reader.path,
+            shell_word(RECORD_PYTHON),
+            level.word()
+        ),
+    };
+    Some(format!("{}{run}", record_prefix()))
+}
+
+/// Whether a handler is Mimir's recording hook on a host, whatever reader
+/// and level it names.
+pub fn is_mimirs_record(handler: &Value) -> bool {
+    let prefix = record_prefix();
+    handler.get("type").and_then(Value::as_str) == Some("command")
+        && handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| command.starts_with(&prefix))
+}
+
+/// The level of Mimir's recording hook in the hooks of a host: the level
+/// its commands name, if every event of that level has one in a group for
+/// everything; `None` if there is none or it is not whole.
+pub fn recorded_level(hooks: &Value) -> Option<RecordLevel> {
+    [RecordLevel::Prompts, RecordLevel::Actions]
+        .into_iter()
+        .find(|level| {
+            let ending = format!(" {}", level.word());
+            crate::record::events_for(*level).into_iter().all(|event| {
+                hooks
+                    .get(event)
+                    .and_then(Value::as_array)
+                    .is_some_and(|groups| {
+                        groups.iter().any(|group| {
+                            has_matcher(group, None)
+                                && group.get("hooks").and_then(Value::as_array).is_some_and(
+                                    |handlers| {
+                                        handlers.iter().any(|handler| {
+                                            is_mimirs_record(handler)
+                                                && handler
+                                                    .get("command")
+                                                    .and_then(Value::as_str)
+                                                    .is_some_and(|command| {
+                                                        command.ends_with(&ending)
+                                                    })
+                                        })
+                                    },
+                                )
+                        })
+                    })
+            })
+        })
+}
+
+/// The hooks with Mimir's recording hook for this reader at this level:
+/// every recording entry of Mimir's goes first, then each event of the
+/// level gets one in a group of its own at the end. At `RecordLevel::Off`
+/// only the old ones go. Nothing else changes.
+pub fn add_recording(
+    hooks: &Value,
+    reader: &HookSender,
+    level: RecordLevel,
+) -> Result<Value, EditError> {
+    let mut new = remove_recording(hooks);
+    if level == RecordLevel::Off {
+        return Ok(new);
+    }
+    let command = record_command(reader, level).ok_or(EditError::TargetEmpty)?;
+    if new.is_null() {
+        new = Value::Object(Map::new());
+    }
+    for event in crate::record::events_for(level) {
+        new.as_object_mut()
+            .ok_or(EditError::NotEditable)?
+            .entry(event.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or(EditError::NotEditable)?
+            .push(json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": RECOMMENDED_TIMEOUT,
+                }],
+            }));
+    }
+    Ok(new)
+}
+
+/// The hooks without any recording hook of Mimir's.
+pub fn remove_recording(hooks: &Value) -> Value {
+    claude_hooks::remove_handlers(hooks, is_mimirs_record)
 }
 
 /// What every command of Mimir's hooks on a host starts with: by it
@@ -760,6 +894,47 @@ pub fn plan_checked(
     sender: Option<&HookSender>,
     checking: Checking<'_>,
 ) -> Result<Planned, PlanError> {
+    plan_recorded(
+        profile,
+        token,
+        change,
+        settings,
+        sender,
+        checking,
+        Recording::Off,
+    )
+}
+
+/// Whether a setup also records what the agents do ("Aufzeichnung der
+/// Agenten").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recording<'a> {
+    /// No record: a recording entry of Mimir's goes.
+    Off,
+    /// At this level, with this reader on the host (the checker: perl with
+    /// `JSON::PP`, or python3).
+    With(&'a HookSender, RecordLevel),
+    /// The record is wanted, but the host has no reader: the setup goes on
+    /// without it, and the plan says so.
+    NoReader,
+}
+
+/// [`plan_checked`] with the record of the agents: a setup puts Mimir's
+/// recording entries for the level into the file as well (and takes out
+/// those of another level), or takes them out when the record is off or
+/// cannot be; a removal takes out everything of Mimir's, the recording
+/// entries too. Unlike a missing checker, a missing reader does not stop
+/// the setup: the record is on by default, and reporting must still be
+/// possible on such a host.
+pub fn plan_recorded(
+    profile: &str,
+    token: &str,
+    change: HostHooksChange,
+    settings: &HostSettings,
+    sender: Option<&HookSender>,
+    checking: Checking<'_>,
+    recording: Recording<'_>,
+) -> Result<Planned, PlanError> {
     let judged = judge(&settings.file);
     if let Some(read_only) = judged.read_only {
         return Err(PlanError::ReadOnly(read_only));
@@ -797,6 +972,12 @@ pub fn plan_checked(
                 ),
                 Checking::NoChecker => return Err(PlanError::NoChecker),
             };
+            let new = match recording {
+                Recording::With(reader, level) => {
+                    add_recording(&new, reader, level).map_err(|_| PlanError::NotEditable)?
+                }
+                Recording::Off | Recording::NoReader => remove_recording(&new),
+            };
             if claude_hooks::has_errors(&claude_hooks::validate(&new)) {
                 return Err(PlanError::NotEditable);
             }
@@ -813,7 +994,7 @@ pub fn plan_checked(
             }
         }
         HostHooksChange::Remove => {
-            let new = remove_checking(&remove_recommended(&before_hooks));
+            let new = remove_recording(&remove_checking(&remove_recommended(&before_hooks)));
             let permissions = without_rules(&before_permissions);
             let changed = new != before_hooks || permissions != before_permissions;
             match (bytes, &judged.object) {
@@ -891,6 +1072,16 @@ pub fn plan_checked(
             ),
             permissions_before: shown(&before_permissions),
             permissions_after: shown(&after_permissions),
+            recording: match (change, recording) {
+                (HostHooksChange::SetUp, Recording::With(_, level))
+                    if level != RecordLevel::Off =>
+                {
+                    Some(level)
+                }
+                _ => None,
+            },
+            recording_impossible: change == HostHooksChange::SetUp
+                && recording == Recording::NoReader,
         },
         before: match bytes {
             Some(bytes) => Seen::bytes_of(bytes.to_vec()),
@@ -1151,7 +1342,21 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
                 .await;
                 return;
             }
-            take(&line, &shared).await;
+            // A line of the record: for the pane of this host with exactly
+            // the mark it names, as for an event.
+            let (link, profile) = (shared.link.clone(), shared.profile.clone());
+            let find_pane = |mark: PaneMark| async move { link.remote_pane(&profile, mark).await };
+            let recorded = hook_server::take_record(
+                &line,
+                find_pane,
+                crate::record::RecordSite::Host(shared.profile.clone()),
+                &shared.log,
+                &shared.link,
+            )
+            .await;
+            if !recorded {
+                take(&line, &shared).await;
+            }
         }
     }
     let _ = timeout(

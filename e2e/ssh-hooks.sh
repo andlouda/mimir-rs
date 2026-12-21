@@ -13,6 +13,11 @@
 # no decision, each within six seconds), the sidebar counts the denial and
 # says when Mimir made Claude Code ask, no command stands in a file of
 # Mimir, and with Mimir stopped the hook makes Claude Code ask.
+# The record of the agents ("Aufzeichnung der Agenten") comes with the
+# setup: a made-up PostToolUse stands in the record on this machine with its
+# command and never with its output, the denial of the check as well, and
+# no command stands in any log. The page "Verlauf" of the host shows the
+# record, and its delete asks first and then removes the files.
 # Last the hooks are removed through the page, and the settings file on the
 # host must be byte for byte what it was before.
 #
@@ -364,6 +369,13 @@ if event == "PreToolUse":
     # Where the hook of this pane sends, for the run without Mimir.
     with open(os.path.join(os.environ["HOME"], "hook-env"), "w") as kept:
         kept.write(os.environ.get("MIMIR_PANE_MARK", "") + "\n" + os.environ.get("MIMIR_HOOK_SOCKET", "") + "\n")
+if event in ("PostToolUse", "PostToolUseFailure"):
+    # "PostToolUse <tool> <the command in hex>": what the record keeps,
+    # and an output it must never keep.
+    said = bytes.fromhex(sys.argv[3]).decode() if len(sys.argv) > 3 else ""
+    data.update(tool_name=target, tool_input={"command": said, "description": "made-up"},
+                tool_response={"stdout": "e2e-output-never-kept"}, tool_use_id="toolu_e2e",
+                duration_ms=7)
 decision, rule = "none", "-"
 started = time.monotonic()
 ran = 0
@@ -576,8 +588,77 @@ for group in hooks.get("PreToolUse", []):
     for hook in group.get("hooks", []):
         if "mimir-check" in hook.get("command", ""):
             print(hook["command"])' "$W/h/.claude/settings.json" >"$W/check-command"
-  # No command text in any log of Mimir.
-  if grep -rq -e 'id_ed25519' -e 'rm -rf' "$W/home" "$W/xdg" 2>/dev/null; then
+  # The record of the agents ("Aufzeichnung der Agenten"): on by default
+  # with the setup. A made-up tool call is kept with its command and its
+  # time, never with its output; the denial and the questions of the
+  # checking hook are kept as well. The record is the one place where a
+  # command may stand (it is no log); it lies beside the data, for the user
+  # alone.
+  RECORD_DIR="$W/home/.local/share/mimir-rs-record"
+  trigger "PostToolUse Bash $(printf '%s' 'make e2e-record' | od -An -tx1 | tr -d ' \n')"
+  local began=$SECONDS
+  until grep -rqs 'make e2e-record' "$RECORD_DIR" || [ $((SECONDS - began)) -ge 15 ]; do
+    sleep 0.5
+  done
+  if grep -rqs 'make e2e-record' "$RECORD_DIR"; then
+    record PASS "${LABEL}the record keeps the tool call" "after $((SECONDS - began)) s"
+  else
+    record FAIL "${LABEL}the record keeps the tool call" "no 'make e2e-record' below $RECORD_DIR"
+  fi
+  if grep -rqs 'e2e-output-never-kept' "$RECORD_DIR" "$W/home" "$W/xdg"; then
+    record FAIL "${LABEL}no output in the record" "the output of a tool was kept"
+  else
+    record PASS "${LABEL}no output in the record" "command and time only"
+  fi
+  if grep -rqs 'ssh_files' "$RECORD_DIR"; then
+    record PASS "${LABEL}the record keeps the denial" "Check deny ssh_files"
+  else
+    record FAIL "${LABEL}the record keeps the denial" "no verdict of the checking hook in the record"
+  fi
+  if [ "$(stat -c %a "$RECORD_DIR" 2>/dev/null)" = 700 ]; then
+    record PASS "${LABEL}the record is the user's alone" "0700"
+  else
+    record FAIL "${LABEL}the record is the user's alone" "mode $(stat -c %a "$RECORD_DIR" 2>/dev/null)"
+  fi
+  # The page "Verlauf" of the host shows it, and its delete takes a second
+  # step and removes the files.
+  ask "{\"type\":\"show_record\",\"profile\":\"$id\"}" >/dev/null
+  until_look "${LABEL}the page Verlauf" 'a["page"]' "record" 10
+  local shown
+  for _ in $(seq 30); do
+    shown="$(ask '{"type":"record_shown"}')"
+    case "$shown" in *'"tools":0'* | *'"record":null'*) sleep 0.5 ;; *) break ;; esac
+  done
+  if "$PY" -I -c 'import json, sys
+r = json.loads(sys.argv[1])["record"]
+sys.exit(0 if r and r["of"] == "host" and r["tools"] >= 1 and r["checks"] >= 1 and r["from_host"] == r["entries"] else 1)' "$shown"; then
+    record PASS "${LABEL}the page Verlauf shows the record" "$shown"
+  else
+    record FAIL "${LABEL}the page Verlauf shows the record" "$shown"
+  fi
+  pictures record
+  ask '{"type":"press_on_record_page","control":"delete"}' >/dev/null
+  if ask '{"type":"record_shown"}' | grep -q '"delete_asked":true' &&
+    grep -rqs 'make e2e-record' "$RECORD_DIR"; then
+    record PASS "${LABEL}delete asks first" "nothing removed before the yes"
+  else
+    record FAIL "${LABEL}delete asks first" "no question, or removed at once"
+  fi
+  ask '{"type":"press_on_record_page","control":"confirm_delete"}' >/dev/null
+  began=$SECONDS
+  until ! grep -rqs 'make e2e-record' "$RECORD_DIR" || [ $((SECONDS - began)) -ge 10 ]; do
+    sleep 0.5
+  done
+  if grep -rqs 'make e2e-record' "$RECORD_DIR"; then
+    record FAIL "${LABEL}delete removes the record" "the command is still below $RECORD_DIR"
+  else
+    record PASS "${LABEL}delete removes the record" "$(ask '{"type":"record_shown"}')"
+  fi
+  ask '{"type":"show_page","page":"panes"}' >/dev/null
+  # No command text in any log of Mimir; the record of the agents is no
+  # log and is looked at above.
+  if grep -rq --exclude-dir=mimir-rs-record -e 'id_ed25519' -e 'rm -rf' -e 'make e2e-record' \
+    "$W/home" "$W/xdg" 2>/dev/null; then
     record FAIL "${LABEL}no command in a log" "a command stands in a file of Mimir"
   else
     record PASS "${LABEL}no command in a log" "only verdicts and rules"

@@ -26,6 +26,7 @@ pub mod pane_numbers;
 mod profiles;
 pub mod pty;
 pub mod reading;
+pub mod record;
 pub mod remote_hooks;
 pub mod secrets;
 mod sessions_on_host;

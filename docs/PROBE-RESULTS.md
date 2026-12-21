@@ -920,6 +920,37 @@ Für Mimir heißt das: Jedes Pane ist ein Steuermodus-Client. Gefährliche Mitte
 
 **Entscheidung:** so bleiben. Volle Debug-Informationen nur vorübergehend und mit Grund wieder einschalten.
 
+## Probe 14: Quelle für die Aufzeichnung der Agenten: Hooks oder OpenTelemetry (21. Dezember 2026)
+
+**Anlass:** Vorgabe des Eigentümers: "also wenn das claude code mit so OTEL ist und man sich das auch zu mimir senden wuerde? also man kann einstellen ja oder nein aber volle transparenz zu haben was der Agent per SSH gemacht hat ist gewuenscht. 80% der SSH Verbindungen sind nur zu Agents die nur den Sinn haben claude code zu laufen." Später: "Selbst isolierte sollten aufzeichnen weil das isolieren ja eher von Mimir / AI selbst ist. und ansonsten aufzeichnen immer an".
+
+**Frage:** Woraus speist Mimir eine Aufzeichnung dessen, was die Agenten (vor allem auf SSH-Hosts) getan haben: aus der Telemetrie von Claude Code (OpenTelemetry, OTLP) oder aus den Hooks, deren Socket Mimir schon je Gerät über die SSH-Verbindung weiterleitet?
+
+**Befehle:** keine Programme gestartet (schriftliche Probe, kein Netz auf diesem Rechner für den Schreiber). Gelesen hat der Hauptagent am 21. Dezember 2026 zwei Seiten der Dokumentation; Teile davon lagen nur als Zusammenfassung vor, das ist unten gekennzeichnet:
+
+- https://code.claude.com/docs/en/monitoring-usage
+- https://code.claude.com/docs/en/hooks
+
+**Beobachtung (Dokumentation, nicht ausprobiert):**
+
+- Telemetrie wird mit `CLAUDE_CODE_ENABLE_TELEMETRY=1` eingeschaltet, dazu `OTEL_METRICS_EXPORTER` (`otlp`, `prometheus`, `console`, `none`), `OTEL_LOGS_EXPORTER` (`otlp`, `console`, `none`), `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc`, `http/json`, `http/protobuf`) und `OTEL_EXPORTER_OTLP_ENDPOINT`. Der Endpunkt ist in jedem Beispiel eine Adresse mit `http://` oder `https://`; zu Unix-Sockets schweigt die Seite. Kopfzeilen gehen über `OTEL_EXPORTER_OTLP_HEADERS`. Abstände: Metriken alle 60 000 ms, Ereignisse (Logs) alle 5000 ms.
+- Metriken (nur als Zusammenfassung gelesen): `claude_code.session.count`, `lines_of_code.count`, `pull_request.count`, `commit.count`, `cost.usage` (USD), `token.usage` (Art `input`, `output`, `cacheRead`, `cacheCreation`), `code_edit_tool.decision`, `active_time.total`.
+- Ereignisse `claude_code.*` (nur als Zusammenfassung gelesen): unter anderem `user_prompt`, `tool_result`, `api_request`, `api_error`, `tool_decision`, `api_refusal`, `permission_mode_changed`, `auth`, `mcp_server_connection`, `hook_execution_start` und `hook_execution_complete`, `compaction`, `subagent_completed`.
+- Inhalte sind ab Werk aus: `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS` (Befehle von Bash, Eingaben der Tools), `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` und `OTEL_LOG_ASSISTANT_RESPONSES`. `session.id` und `user.account_uuid` stehen ab Werk in den Metriken.
+- Die `.claude/settings.json` eines Repositorys kann die Variablen des Exporters nicht setzen; verwaltete Einstellungen können sie erzwingen. `OTEL_*` wird nicht an Unterprozesse weitergegeben.
+- Hooks (Seite hooks; Felder der einzelnen Ereignisse nur als Zusammenfassung gelesen): Ereignisse `SessionStart`, `Setup`, `UserPromptSubmit`, `UserPromptExpansion`, `PreSkillShellCommand`, `PreToolUse`, `PermissionRequest`, `PermissionDenied`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `Notification`, `MessageDisplay`, `SubagentStart`, `SubagentStop`, `TaskCreated`, `TaskCompleted`, `Stop`, `StopFailure`, `Interrupt`, `TeammateIdle`, `InstructionsLoaded`, `ConfigChange`, `CwdChanged`, `DirectoryAdded`, `FileChanged`, `WorktreeCreate`, `WorktreeRemove`, `PreCompact`, `PostCompact`, `PreModelSwitch`, `PostModelSwitch`, `Elicitation`, `ElicitationResult`, `SessionEnd`. `PostToolUse` trägt `tool_name`, `tool_input`, `tool_response`, `tool_use_id` und `duration_ms`; `UserPromptSubmit` trägt `prompt`; `SubagentStart` `agent_id` und `agent_type`; `SubagentStop` `agent_id`, `agent_type`, `agent_transcript_path` und `last_assistant_message`; `SessionStart` `source`; `SessionEnd` `reason`; `PermissionRequest` `tool_name` und `tool_input`; `PermissionDenied` `tool_name`, `tool_input`, `tool_use_id` und `reason`.
+
+**Abwägung:**
+
+- **Der Weg vom Host.** OTLP braucht einen Endpunkt über TCP oder HTTP. Von einem SSH-Host aus hieße das: entweder ein Port auf der Loopback-Schnittstelle des Hosts, der über die Verbindung zurückgeleitet wird (`ssh -R 127.0.0.1:<Port>:…`), oder ein neuer offener Port. Auf einen Port der Loopback-Schnittstelle kann **jeder lokale Nutzer des Hosts** schreiben (anders als auf den Unix-Socket in `~/.mimir-rs`, Verzeichnis 0700, Socket 0600) und so Einträge für Mimirs Panes fälschen oder die Aufzeichnung fluten; Kopfzeilen mit einem Geheimnis (`OTEL_EXPORTER_OTLP_HEADERS`) lägen in der Umgebung des Agenten, die jeder Prozess des Nutzers lesen kann. Dazu kommt ein Empfänger für OTLP (HTTP und Protobuf oder gRPC) in Mimir: ein lauschender Dienst und neue Bibliotheken, also mehr Angriffsfläche und eine neue Abhängigkeit. Die Hooks dagegen laufen schon heute über einen Unix-Socket je Profil und Gerät, nur für den Nutzer, über seine eigene SSH-Verbindung, ohne Port und ohne neuen Dienst ("Hooks über SSH").
+- **Was die Telemetrie zusätzlich brächte:** Token, Kosten und Fehler der API (`api_request`, `api_error`, `cost.usage`, `token.usage`). Alles, was die Aufzeichnung zeigen soll (welches Tool, welcher Befehl oder Pfad, Ergebnis, Dauer, Unteragenten, Beginn und Ende der Sitzung, Freigaben), tragen die Hooks auch, und Inhalte nur auf ausdrücklichen Wunsch (`prompt`, `last_assistant_message`). Für die Befehle bräuchte die Telemetrie ohnehin `OTEL_LOG_TOOL_DETAILS=1`, also eine Änderung an der Umgebung jedes Agenten.
+- **Zuordnung zum Pane:** Hooks erben `MIMIR_PANE_MARK` und `MIMIR_HOOK_SOCKET` aus dem Pane; Mimir ordnet jede Zeile genau einem Pane zu (lokal über die Prozesse bewiesen, über SSH über Verbindung und Kennung). Telemetrie trägt `session.id`, aber keine Kennung des Panes; die Zuordnung wäre wieder ein Raten über Verzeichnisse.
+- **Einrichtung:** Die Hooks richtet Mimir schon in einem Schritt ein und entfernt sie Byte für Byte; dieselbe Einrichtung nimmt die Einträge für die Aufzeichnung mit. Für Telemetrie müsste Mimir Umgebungsvariablen in jede Sitzung auf dem Host bringen (Pane-Umgebung) oder in verwaltete Einstellungen (root, nicht Mimirs Sache).
+
+**Entscheidung:** Die Schlussfolgerung des Hauptagenten wird bestätigt. Die Aufzeichnung wird auf dem Socket der Hooks gebaut (weitergeleiteter Unix-Socket je Gerät, nur die Verbindung dieses Nutzers), ohne lauschenden TCP-Port. OpenTelemetry wird nicht gebaut; die Möglichkeiten dafür (Token und Kosten, nur lokal oder mit Port auf dem Host) stehen in `docs/BLOCKED.md` unter "OpenTelemetry als zusätzliche Quelle: wartet auf den Eigentümer". Gebautes in `docs/SPEC.md`, "Aufzeichnung der Agenten".
+
+**Nicht geprüft:** ob `PostToolUse` `duration_ms` in jeder Version trägt (Mimir nimmt es, wenn es da ist), ob ein OTLP-Exporter von Claude Code einen Unix-Socket als Endpunkt annimmt (die Dokumentation schweigt; selbst wenn, bliebe der Empfänger in Mimir), und alles an einem echten Claude Code.
+
 ## Noch ausstehende Proben
 
 | Nr. | Frage | Fertig, wenn |

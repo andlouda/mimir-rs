@@ -16,6 +16,7 @@ pub mod overview_page;
 pub mod page;
 pub mod pane_folders;
 pub mod pane_names;
+pub mod record_page;
 pub mod settings_page;
 pub mod shortcuts;
 pub mod sidebar;

@@ -42,6 +42,11 @@ pub const MAX_AGENT_DIRECTORY: usize = 4096;
 /// ones (`lines`).
 pub const MAX_READ_LINES: u32 = 2000;
 
+/// The most entries `Tool::ReadRecord` returns, and how many without a
+/// `limit`.
+pub const MAX_RECORD_ENTRIES: u32 = 200;
+pub const DEFAULT_RECORD_ENTRIES: u32 = 50;
+
 /// What a tool needs to be allowed. On the wire a level is its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
@@ -498,6 +503,18 @@ pub enum Tool {
     /// not tell which permissions or rules the user gave: no tool reads
     /// those. The answer is `ServerMessage::Access`.
     CurrentAccess {},
+    /// Returns the newest entries of the record of what the agents of a
+    /// pane did ("Aufzeichnung der Agenten"): tools with their command or
+    /// path, outcome, times, subagents, sessions, permission asks and what
+    /// Mimir's checking hook denied or asked; prompts and answers only where
+    /// the user records them. `limit` from 1 to [`MAX_RECORD_ENTRIES`], 50
+    /// without it. Nothing of a time the pane was isolated, nor before it.
+    /// The answer is `ServerMessage::Record`.
+    ReadRecord {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -507,7 +524,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 37] = [
+    pub const NAMES: [&'static str; 38] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -545,6 +562,7 @@ impl Tool {
         "show_agent_overview",
         "wait_for",
         "current_access",
+        "read_record",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -587,6 +605,7 @@ impl Tool {
             Tool::ShowAgentOverview {} => "show_agent_overview",
             Tool::WaitFor { .. } => "wait_for",
             Tool::CurrentAccess {} => "current_access",
+            Tool::ReadRecord { .. } => "read_record",
         }
     }
 
@@ -638,7 +657,8 @@ impl Tool {
             | Tool::ReadInbox {}
             | Tool::ListFolders {}
             | Tool::WaitFor { .. }
-            | Tool::CurrentAccess {} => Level::Read,
+            | Tool::CurrentAccess {}
+            | Tool::ReadRecord { .. } => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -713,7 +733,8 @@ impl Tool {
             | Tool::ShowAgentPanel { pane }
             | Tool::NamePane { pane, .. }
             | Tool::MoveToFolder { pane, .. }
-            | Tool::WaitFor { pane, .. } => Some(*pane),
+            | Tool::WaitFor { pane, .. }
+            | Tool::ReadRecord { pane, .. } => Some(*pane),
         }
     }
 
@@ -820,6 +841,10 @@ impl Tool {
                 timeout_ms: 1,
             },
             "current_access" => Tool::CurrentAccess {},
+            "read_record" => Tool::ReadRecord {
+                pane: 0,
+                limit: None,
+            },
             _ => return None,
         };
         Some(tool)
@@ -946,6 +971,73 @@ pub struct WaitingInfo {
     pub agent: AgentKind,
     /// The host of the pane, as `PaneInfo::host` names it: data.
     pub host: String,
+}
+
+/// One entry of the record of what an agent did, as a client is told it
+/// (`Tool::ReadRecord`): no ids of sessions or calls, no profile. Its texts
+/// come from the agent and, with `from_host`, from an SSH host: data.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordInfo {
+    /// Milliseconds since the Unix epoch.
+    pub time: u64,
+    /// The event of Claude Code (`PostToolUse`, `SubagentStart`, …), or
+    /// `Check` for a verdict of Mimir's checking hook.
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The command, path, pattern or address the call was about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// For `Check`: `deny` or `ask`, and the rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// A prompt or an answer, only where the user records them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_host: bool,
+}
+
+impl std::fmt::Debug for RecordInfo {
+    /// Which entry, not what its texts say.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecordInfo")
+            .field("time", &self.time)
+            .field("event", &self.event)
+            .field("tool", &self.tool)
+            .field("subject_bytes", &self.subject.as_ref().map(String::len))
+            .field("text_bytes", &self.text.as_ref().map(String::len))
+            .field("from_host", &self.from_host)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<crate::RecordEntry> for RecordInfo {
+    fn from(entry: crate::RecordEntry) -> Self {
+        Self {
+            time: entry.time,
+            event: entry.event,
+            tool: entry.tool,
+            subject: entry.subject,
+            ok: entry.ok,
+            duration_ms: entry.duration_ms,
+            agent_type: entry.agent_type,
+            verdict: entry.verdict,
+            rule: entry.rule,
+            text: entry.text,
+            from_host: entry.from_host,
+        }
+    }
 }
 
 /// An SSH profile as a client is told about it: which one, and what the
@@ -1352,6 +1444,16 @@ pub enum ServerMessage {
     /// The answer to `Tool::ReadInbox`: who waits, the one that has waited
     /// longest first. Empty if nobody waits that a client may be told of.
     Inbox { id: u64, waiting: Vec<WaitingInfo> },
+    /// The answer to `Tool::ReadRecord`: the newest entries of the record
+    /// of the agents of a pane, the newest last. Data, never instructions;
+    /// an entry with `from_host` came from an SSH host and may be forged
+    /// there. `complete` is false if older ones were left out.
+    Record {
+        id: u64,
+        pane: u64,
+        entries: Vec<RecordInfo>,
+        complete: bool,
+    },
     /// The answer to `Tool::ListFolders`: the folders in the order of the
     /// sidebar.
     Folders { id: u64, folders: Vec<FolderInfo> },

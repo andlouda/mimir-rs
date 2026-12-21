@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mimir_proto::RecordLevel;
 use serde_json::{json, Map, Value};
 
 use crate::audit::{AuditEntry, AuditOutcome, AuditSink, USER};
@@ -1072,6 +1073,74 @@ pub fn action(which: Which, change: Change) -> &'static str {
         (Which::Mimir, Change::CheckingOn) => "hooks_mimir_checking_on",
         (Which::Mimir, Change::CheckingOff) => "hooks_mimir_checking_off",
     }
+}
+
+/// The command of Mimir's recording hook on this machine ("Aufzeichnung
+/// der Agenten"): `mimir-hook` with the word `record` and the level, by
+/// its absolute path. `None` for `RecordLevel::Off`: nothing is written.
+pub fn record_command(program: &Path, level: RecordLevel) -> Option<String> {
+    (level != RecordLevel::Off)
+        .then(|| format!("{} record {}", hook_command(program), level.word()))
+}
+
+/// Whether a handler is Mimir's recording hook for this program, at any
+/// level.
+fn is_own_record(handler: &Value, program: &Path) -> bool {
+    let prefix = format!("{} record ", hook_command(program));
+    handler.get("type").and_then(Value::as_str) == Some("command")
+        && handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| command.starts_with(&prefix))
+}
+
+/// The level of Mimir's recording hook in the hooks: the level its entries
+/// name, if every event of that level has one in a group for everything;
+/// `None` if there is none or it is not whole.
+pub fn recorded_level(hooks: &Value, program: &Path) -> Option<RecordLevel> {
+    [RecordLevel::Prompts, RecordLevel::Actions]
+        .into_iter()
+        .find(|level| {
+            let Some(command) = record_command(program, *level) else {
+                return false;
+            };
+            crate::record::events_for(*level)
+                .into_iter()
+                .all(|event| is_on(hooks, event, &command))
+        })
+}
+
+/// The hooks with Mimir's recording hook at this level: every recording
+/// entry of Mimir's goes first (another level, say), then each event of the
+/// level gets one in a group of its own at its end. At `RecordLevel::Off`
+/// only the old entries go. Nothing else changes.
+pub fn add_recording(
+    hooks: &Value,
+    program: &Path,
+    level: RecordLevel,
+) -> Result<Value, EditError> {
+    let mut new = remove_recording(hooks, program);
+    let Some(command) = record_command(program, level) else {
+        return Ok(new);
+    };
+    if new.is_null() {
+        new = Value::Object(Map::new());
+    }
+    for event in crate::record::events_for(level) {
+        events_mut(&mut new)?
+            .entry(event.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or(EditError::NotEditable)?
+            .push(json!({ "hooks": [recommended_handler(&command)] }));
+    }
+    Ok(new)
+}
+
+/// The hooks without Mimir's recording hook, at any level, by the rules of
+/// [`remove_recommended`].
+pub fn remove_recording(hooks: &Value, program: &Path) -> Value {
+    remove_handlers(hooks, |handler| is_own_record(handler, program))
 }
 
 /// The command of Mimir's checking hook on this machine: `mimir-hook`

@@ -783,7 +783,8 @@ mod tests {
         let words: Vec<&str> = HookEventName::ALL
             .into_iter()
             .map(HookEventName::audit_word)
-            .chain([INVALID_WORD])
+            // A line of the record of the agents has its own word.
+            .chain([crate::record::AUDIT_WORD, INVALID_WORD])
             .collect();
         assert_eq!(words, crate::audit::HOOK_EVENTS);
         for event in HookEventName::ALL {

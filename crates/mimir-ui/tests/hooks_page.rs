@@ -93,6 +93,14 @@ impl Home {
     }
 }
 
+/// The hooks with Mimir's recording entries at the default level, as the
+/// recommended setup writes them since the record of the agents
+/// ("Aufzeichnung der Agenten").
+fn recorded(home: &Home, hooks: Value) -> Value {
+    claude_hooks::add_recording(&hooks, &home.program(), mimir_proto::RecordLevel::default())
+        .unwrap()
+}
+
 fn put(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
@@ -228,7 +236,12 @@ fn set_up_writes_exactly_the_recommended_set_with_a_backup_and_one_entry(cx: &mu
 
     click(cx, "hooks-user-set-up");
 
-    let expected = add_recommended(&Value::Null, &home.command()).unwrap();
+    // The record of the agents comes along at its default level
+    // ("Aufzeichnung der Agenten", 21 December 2026).
+    let expected = recorded(
+        &home,
+        add_recommended(&Value::Null, &home.command()).unwrap(),
+    );
     assert_eq!(
         parsed(&home.user_file()),
         json!({"model": "opus", "hooks": expected})
@@ -265,7 +278,10 @@ fn set_up_makes_mimirs_own_file_for_its_owner_alone(cx: &mut TestAppContext) {
     click(cx, "hooks-mimir-set-up");
 
     let file = home.mimir_file();
-    let expected = add_recommended(&Value::Null, &home.command()).unwrap();
+    let expected = recorded(
+        &home,
+        add_recommended(&Value::Null, &home.command()).unwrap(),
+    );
     assert_eq!(parsed(&file), json!({ "hooks": expected }));
     assert_eq!(mode(&file), 0o600);
     assert_eq!(mode(file.parent().unwrap()), 0o700);
@@ -662,6 +678,11 @@ fn every_control(
     let mut order: Vec<String> = [
         "hooks-again",
         "hooks-back",
+        // The level of the record of this machine and the way to it.
+        "hooks-record-local-off",
+        "hooks-record-local-actions",
+        "hooks-record-local-prompts",
+        "hooks-record-local-view",
         "hooks-mimir-copy",
         "hooks-mimir-set-up",
         "hooks-mimir-remove",
@@ -775,7 +796,8 @@ fn enter_and_space_do_what_a_click_does(cx: &mut TestAppContext) {
 
     // Copy the command, with Space.
     cx.focus(&page);
-    cx.simulate_keystrokes("tab tab tab");
+    // The band and the four controls of the record of this machine first.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
     assert!(outlined(cx, "hooks-mimir-copy"));
     cx.simulate_keystrokes("space");
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
@@ -812,7 +834,9 @@ fn the_form_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
     // The band, Copy, the three recommended actions of each file (set up,
     // remove, checking) and Add of Mimir's file stand before it, and the
     // first row's two actions.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab tab tab");
+    // (And since the record of the agents the four controls of the record
+    // of this machine.)
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab tab");
     assert_eq!(
         ringed(cx, std::slice::from_ref(&edit)),
         std::slice::from_ref(&edit)
@@ -900,6 +924,8 @@ fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
         checking: false,
         permissions_before: None,
         permissions_after: None,
+        recording: None,
+        recording_impossible: false,
     }
 }
 
@@ -1378,15 +1404,29 @@ fn tab_reaches_every_control_of_a_host_with_the_frame_and_enter_presses_it(
 
     // The band, then the first host's actions, then the second host's
     // Read again and the answers to its plan, then this machine.
+    // (Since the record of the agents each host and this machine have the
+    // level of their record and the way to it first.)
     let order: Vec<String> = [
         "hooks-again",
         "hooks-back",
+        "hooks-host-0-record-off",
+        "hooks-host-0-record-actions",
+        "hooks-host-0-record-prompts",
+        "hooks-host-0-record-view",
         "hooks-host-0-set-up",
         "hooks-host-0-remove",
         "hooks-host-0-read",
+        "hooks-host-1-record-off",
+        "hooks-host-1-record-actions",
+        "hooks-host-1-record-prompts",
+        "hooks-host-1-record-view",
         "hooks-host-1-read",
         "hooks-host-1-confirm",
         "hooks-host-1-cancel",
+        "hooks-record-local-off",
+        "hooks-record-local-actions",
+        "hooks-record-local-prompts",
+        "hooks-record-local-view",
         "hooks-mimir-copy",
     ]
     .map(String::from)
@@ -1402,7 +1442,7 @@ fn tab_reaches_every_control_of_a_host_with_the_frame_and_enter_presses_it(
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
 
     // Back to Read again of the first host, and Enter reads it.
-    for _ in 0..4 {
+    for _ in 0..12 {
         cx.simulate_keystrokes("shift-tab");
     }
     assert_eq!(ringed(cx, &order), ["hooks-host-0-read"]);
@@ -1475,6 +1515,156 @@ fn the_entries_of_a_host_stay_whole_in_a_narrow_window(cx: &mut TestAppContext) 
                 "{selector} ends at {:?} in a page {width} px wide",
                 found.right()
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The record of the agents ("Aufzeichnung der Agenten"): report, check and
+// record of a host in one place, the level of each host and of this
+// machine, the warning before prompts, and the way to the record.
+
+#[gpui::test]
+fn the_level_of_the_record_is_chosen_per_host_and_prompts_only_after_the_warning(
+    cx: &mut TestAppContext,
+) {
+    let home = Home::new();
+    let (page, cx, events) = open(cx, home.setup());
+    with_hosts(&page, cx, vec![vm(HostHooksForward::Up)]);
+
+    // Report, check and record in one row; what was done by default.
+    assert!(shown(cx, "hooks-host-0-three"));
+    let host = page.read_with(cx, |page, _| page.hosts()[0].clone());
+    let three = hooks_page::three_switches_text(&host);
+    assert!(three.contains("Report: on"), "{three}");
+    assert!(three.contains("record: What was done"), "{three}");
+    assert!(shown(cx, "hooks-host-0-record-level"));
+
+    // Off goes to the owner at once.
+    click(cx, "hooks-host-0-record-off");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::RecordLevelChosen {
+            profile: Some("p-vm".into()),
+            level: mimir_proto::RecordLevel::Off,
+        }]
+    );
+    events.borrow_mut().clear();
+
+    // Prompts: first the warning; No leaves everything as it was.
+    click(cx, "hooks-host-0-record-prompts");
+    assert!(events.borrow().is_empty());
+    assert!(shown(cx, "hooks-host-0-record-warning"));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.record_pending()),
+        Some(Some(0))
+    );
+    click(cx, "hooks-host-0-record-cancel");
+    assert!(!shown(cx, "hooks-host-0-record-warning"));
+    assert!(events.borrow().is_empty());
+    // And the yes asks the owner for it.
+    click(cx, "hooks-host-0-record-prompts");
+    click(cx, "hooks-host-0-record-confirm");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::RecordLevelChosen {
+            profile: Some("p-vm".into()),
+            level: mimir_proto::RecordLevel::Prompts,
+        }]
+    );
+    events.borrow_mut().clear();
+
+    // The way to the record of the host, and to that of this machine.
+    click(cx, "hooks-host-0-record-view");
+    click(cx, "hooks-record-local-view");
+    assert_eq!(
+        *events.borrow(),
+        [
+            HooksPageEvent::RecordRequested {
+                profile: Some("p-vm".into())
+            },
+            HooksPageEvent::RecordRequested { profile: None },
+        ]
+    );
+    assert!(home.logged().is_empty(), "the page itself writes nothing");
+}
+
+#[gpui::test]
+fn this_machine_shows_its_level_and_says_when_prompts_are_recorded(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, events) = open(cx, home.setup());
+    assert!(shown(cx, "hooks-record-local-level"));
+    assert!(!shown(cx, "hooks-record-local-prompts-on"));
+    // The core said so: the page shows it, and its note.
+    page.update(cx, |page, cx| {
+        page.set_record_level(mimir_proto::RecordLevel::Prompts, cx)
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "hooks-record-local-prompts-on"));
+    // Prompts once more is no question: it is so already.
+    click(cx, "hooks-record-local-prompts");
+    assert!(!shown(cx, "hooks-record-local-warning"));
+    click(cx, "hooks-record-local-actions");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::RecordLevelChosen {
+            profile: None,
+            level: mimir_proto::RecordLevel::Actions,
+        }]
+    );
+    for key in [
+        "hooks.record_title",
+        "hooks.record_off",
+        "hooks.record_actions",
+        "hooks.record_prompts",
+        "hooks.record_view",
+        "hooks.record_view_local",
+        "hooks.record_confirm",
+        "hooks.record_cancel",
+        "hooks.record_warning",
+        "hooks.record_prompts_on",
+        "hooks.record_host_note",
+        "hooks.three_title",
+        "hooks.three",
+        "hooks.three_on",
+        "hooks.three_off",
+        "hooks.three_unreachable",
+    ] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.is_empty() && text != key, "{key} in {locale}");
+        }
+    }
+    assert!(mimir_ui::text("hooks.record_warning", "de").contains("unverschlüsselt"));
+}
+
+/// The controls of the record wrap in a narrow window at the text sizes 14
+/// and 20 and never stand past its edge.
+#[gpui::test]
+fn the_controls_of_the_record_fit_a_narrow_window_at_14_and_20(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    with_hosts(&page, cx, vec![vm(HostHooksForward::Up)]);
+    for pixels in [14, 20] {
+        let text_size = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        cx.update(|window, _| mimir_ui::theme::apply_text_size(text_size, window));
+        for width in [640., 1920.] {
+            cx.simulate_resize(size(px(width), px(4000.)));
+            cx.run_until_parked();
+            for control in [
+                "hooks-host-0-record-off",
+                "hooks-host-0-record-actions",
+                "hooks-host-0-record-prompts",
+                "hooks-host-0-record-view",
+                "hooks-record-local-prompts",
+                "hooks-record-local-view",
+            ] {
+                let bounds = bounds_if_any(cx, control).unwrap_or_else(|| panic!("no {control}"));
+                assert!(
+                    bounds.right() <= px(width) + px(0.5),
+                    "{control} at {pixels} px in {width}"
+                );
+            }
         }
     }
 }

@@ -489,6 +489,10 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hooks_host_recommended_off" => "audit.tool_hooks_host_recommended_off",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
+        "record_deleted" => "audit.tool_record_deleted",
+        "record_local_off" => "audit.tool_record_local_off",
+        "record_local_actions" => "audit.tool_record_local_actions",
+        "record_local_prompts" => "audit.tool_record_local_prompts",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

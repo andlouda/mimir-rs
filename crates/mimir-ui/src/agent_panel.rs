@@ -258,6 +258,8 @@ pub enum AgentPanelEvent {
     /// The user chose a link. The panel opens nothing itself: its owner
     /// does, and only this event leads to it.
     LinkChosen(String),
+    /// The user wants the record of what the agent did ("Verlauf").
+    RecordRequested,
 }
 
 /// A text of the agent or of the user as the panel takes it in. A line
@@ -1593,8 +1595,26 @@ impl AgentPanel {
         let close = page::button_look(close, Tone::Plain, on_close)
             .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .child(t!("agent_panel.close").into_owned());
+        // The way to the record of what the agent did, beside the way out.
+        let record = div()
+            .id("agent-panel-record")
+            .debug_selector(|| "agent-panel-record".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if event.click_count <= 1 {
+                        cx.emit(AgentPanelEvent::RecordRequested);
+                    }
+                }),
+            );
+        let record = page::button_look(record, Tone::Plain, false)
+            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+            .child(t!("agent_panel.record").into_owned());
         page::band()
             .child(page::band_label(title).debug_selector(|| "agent-panel-agent".into()))
+            .child(record)
             .child(close)
     }
 

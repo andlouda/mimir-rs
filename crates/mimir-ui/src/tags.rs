@@ -213,6 +213,12 @@ pub fn check_words(checks: Option<&PaneChecks>) -> Option<(String, TagLook)> {
     })
 }
 
+/// The quiet tag of a pane whose record keeps the prompts and answers of
+/// its agent ("Aufzeichnung der Agenten").
+pub fn prompts_tag() -> Tag {
+    Tag::quiet(t!("tag.prompts_recorded").into_owned())
+}
+
 /// The tags of a pane with what the checking hook decided for its agent,
 /// right after the tag of the agent, so that it is among the first to fit.
 pub fn with_check_tag(mut tags: Vec<Tag>, checks: Option<&PaneChecks>) -> Vec<Tag> {

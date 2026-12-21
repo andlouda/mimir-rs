@@ -1010,6 +1010,7 @@ fn bare() -> SshProfile {
         hooks_check: false,
         // The Go version knew no kinds: never a guess.
         purpose: None,
+        hooks_record: Default::default(),
     }
 }
 

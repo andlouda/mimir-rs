@@ -57,6 +57,7 @@ use crate::core::CoreLink;
 use crate::guard::{self, Call, CheckLine, CheckRate, Verdict};
 use crate::hooks;
 use crate::pane_mark::PaneMark;
+use crate::record::{self, RecordLine, RecordSite};
 use crate::store::Store;
 
 /// Hooks served at once. A further one is closed at once: its agent goes
@@ -237,6 +238,9 @@ impl Checker {
         link: &CoreLink,
     ) -> Verdict {
         let tool = call.tool;
+        // What was judged, for the record of the agents of the pane: the
+        // core keeps a denial or a question there if the record is on.
+        let judged = call.clone();
         let room = self
             .rate
             .lock()
@@ -264,6 +268,12 @@ impl Checker {
         record_check(log, tool, &verdict, pane, profile).await;
         if let Some(pane) = pane {
             link.checked(pane, verdict).await;
+            let site = match profile {
+                Some(profile) => RecordSite::Host(profile.to_owned()),
+                None => RecordSite::Local,
+            };
+            link.record_check(site, pane, judged, verdict, now_ms())
+                .await;
         }
         verdict
     }
@@ -425,10 +435,76 @@ async fn connection(
                 let _ = timeout(WRITE_PATIENCE, stream.write_all(answer.as_bytes())).await;
                 return;
             }
-            take(&line, sender, &shared).await;
+            // A line of the record: its pane is proven like that of an
+            // event; the core decides by its level what is kept.
+            let link = shared.link.clone();
+            let find_pane = |mark: PaneMark| async move { proven_pane(sender, mark, &link).await };
+            let recorded = take_record(
+                &line,
+                find_pane,
+                RecordSite::Local,
+                &shared.log,
+                &shared.link,
+            )
+            .await;
+            if !recorded {
+                take(&line, sender, &shared).await;
+            }
         }
     }
     let _ = timeout(WRITE_PATIENCE, stream.write_all(ACK)).await;
+}
+
+/// Takes a line of the record of the agents (`crate::record`): `false` if
+/// the line is none, so that it is read as an event. A line that has the
+/// member `record` but not its form is dropped with an entry `hook_record`
+/// refused for `protocol`. Otherwise its pane is found by `find_pane` for
+/// the mark it names, the log gets an entry with the pane (or
+/// `unknown_pane`), and the core gets the record for that pane. Nothing of
+/// what it says goes into the log.
+pub(crate) async fn take_record<F, P>(
+    line: &[u8],
+    find_pane: F,
+    site: RecordSite,
+    log: &Arc<AuditLog>,
+    link: &CoreLink,
+) -> bool
+where
+    F: FnOnce(PaneMark) -> P,
+    P: std::future::Future<Output = Option<PaneId>>,
+{
+    let profile = match &site {
+        RecordSite::Local => None,
+        RecordSite::Host(profile) => Some(profile.clone()),
+    };
+    match record::read_record_line(line) {
+        RecordLine::NotARecord => false,
+        RecordLine::Unreadable => {
+            record(
+                log,
+                record::AUDIT_WORD,
+                None,
+                Some(RefusalCode::Protocol),
+                profile.as_deref(),
+            )
+            .await;
+            true
+        }
+        RecordLine::Record {
+            mark,
+            record: taken,
+        } => {
+            let at_ms = now_ms();
+            let pane = find_pane(mark).await;
+            let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
+            let word = crate::record::AUDIT_WORD;
+            let logged = record(log, word, pane, refusal, profile.as_deref()).await;
+            if let (true, Some(pane)) = (logged, pane) {
+                link.record(site, pane, *taken, at_ms).await;
+            }
+            true
+        }
+    }
 }
 
 /// The pane of this machine a line with this mark from this sender is

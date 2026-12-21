@@ -152,6 +152,8 @@ impl Workspace {
             "hooks"
         } else if self.overview.is_some() {
             "overview"
+        } else if self.record.is_some() {
+            "record"
         } else if self.ssh_shown {
             "ssh"
         } else if self.audit_shown {

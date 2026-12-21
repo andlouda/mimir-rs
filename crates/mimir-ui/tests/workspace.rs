@@ -249,6 +249,10 @@ impl FakeCore {
                         | Request::HostHooksFile { .. }
                         // Nor what this machine can do, asked with them.
                         | Request::Host {}
+                        // Nor how the record of the agents stands, asked
+                        // when the page "Hooks" opens ("Aufzeichnung der
+                        // Agenten").
+                        | Request::RecordStatus {}
                 )
             })
             .collect()
@@ -13565,6 +13569,8 @@ fn build_box_plan() -> HostHooksPlan {
         checking: false,
         permissions_before: None,
         permissions_after: None,
+        recording: None,
+        recording_impossible: false,
     }
 }
 

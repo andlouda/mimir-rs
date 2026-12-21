@@ -18,12 +18,12 @@ use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::ssh::{ConnectFailure, SshAuth, SshJump, SshProfile, SshShell};
-use mimir_proto::{Exit, HostHooksForward, HostHooksProblem};
+use mimir_proto::{Exit, HostHooksForward, HostHooksProblem, RecordLevel};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
@@ -228,6 +228,16 @@ const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PAT
 /// `python3` with `json`, looked for as the sender is. One line, `perl
 /// <path>` or `python3 <path>`, or nothing.
 const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import json, socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+/// The index of a level of the record in `RecordLevel::ALL`, as a host
+/// keeps it.
+fn level_index(level: RecordLevel) -> u8 {
+    match level {
+        RecordLevel::Off => 0,
+        RecordLevel::Actions => 1,
+        RecordLevel::Prompts => 2,
+    }
+}
+
 /// Makes the directory `$1` below the home for the sockets, for the user
 /// alone, and takes away an old socket `$2` in it, which `sshd` cannot
 /// replace. The directory must be no link (46), a directory (47), the
@@ -457,6 +467,9 @@ pub struct SshHost {
     hooks_on: AtomicBool,
     /// The switch of the profile: the hooks of this host also check.
     check_on: AtomicBool,
+    /// The level of the record of the agents of this host, as the profile
+    /// says (`RecordLevel` as its index in `RecordLevel::ALL`).
+    record_on: AtomicU8,
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
@@ -607,6 +620,7 @@ impl SshHost {
         }
         let hooks_on = AtomicBool::new(profile.hooks);
         let check_on = AtomicBool::new(profile.hooks_check);
+        let record_on = AtomicU8::new(level_index(profile.records()));
         Ok(Self {
             profile,
             client,
@@ -620,6 +634,7 @@ impl SshHost {
             turn: Arc::new(Mutex::new(())),
             hooks_on,
             check_on,
+            record_on,
             serving: None,
             hook_turn: Mutex::new(()),
             forwarding: std::sync::Mutex::new(Forwarding::default()),
@@ -653,6 +668,23 @@ impl SshHost {
     /// Whether the profile asks for the hooks of this host to check too.
     pub(crate) fn check_wanted(&self) -> bool {
         self.check_on.load(Ordering::SeqCst)
+    }
+
+    /// Sets the level of the record of the agents of this host, as the
+    /// profile now says: what the next plan writes and what the core keeps
+    /// of what comes ("Aufzeichnung der Agenten").
+    pub(crate) fn switch_record(&self, level: RecordLevel) {
+        self.record_on.store(level_index(level), Ordering::SeqCst);
+    }
+
+    /// The level of the record the profile asks for.
+    pub(crate) fn record_wanted(&self) -> RecordLevel {
+        let index = usize::from(self.record_on.load(Ordering::SeqCst));
+        // Nothing else is ever stored; if it were, nothing is recorded.
+        RecordLevel::ALL
+            .get(index)
+            .copied()
+            .unwrap_or(RecordLevel::Off)
     }
 
     /// Takes over what an older host of the same profile forwarded for the

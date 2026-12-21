@@ -46,6 +46,7 @@ use crate::layout::{self, Layout};
 use crate::overview_page::{self, OverviewPage, OverviewView};
 use crate::pane_folders::{Folder, PaneFolders};
 use crate::pane_names::{self, PaneNames, SessionKey};
+use crate::record_page::{self, RecordPage};
 use crate::settings_page::{
     self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept,
 };
@@ -69,6 +70,7 @@ mod host_clipboard;
 mod host_hooks;
 mod hosts_without_pane;
 mod overview;
+mod record;
 mod shown;
 mod simple_commands;
 mod tmux_offer;
@@ -190,6 +192,7 @@ pub fn init(cx: &mut App) {
     settings_page::init(cx);
     ai_page::init(cx);
     audit_page::init(cx);
+    record_page::init(cx);
     hooks_page::init(cx);
     overview_page::init(cx);
     ssh_page::init(cx);
@@ -597,6 +600,11 @@ pub struct Workspace {
     /// once opened, so that a filter set there stays.
     audit: Option<(Entity<AuditPage>, Subscription)>,
     audit_shown: bool,
+    /// The page "Verlauf" with the record of the agents of a pane or a
+    /// host, while it stands in the place of the panes.
+    record: Option<(Entity<RecordPage>, Subscription)>,
+    /// The level of the record of this machine, as the core said it last.
+    record_local: mimir_proto::RecordLevel,
     /// The page with the vault while it is shown. It is not kept behind
     /// the panes: what was typed into it goes with it.
     vault: Option<(Entity<VaultPage>, Subscription)>,
@@ -848,6 +856,8 @@ impl Workspace {
             ssh_shown: false,
             audit: None,
             audit_shown: false,
+            record: None,
+            record_local: mimir_proto::RecordLevel::default(),
             vault: None,
             hooks: None,
             overview: None,
@@ -2615,6 +2625,7 @@ impl Workspace {
             self.vault = None;
             self.hooks = None;
             self.overview = None;
+            self.record = None;
             // The user chose a pane: an overview a client asked for while
             // a page was open does not come any more.
             self.overview_pending = None;
@@ -2639,6 +2650,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.overview = None;
+        self.record = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.settings.is_none() {
@@ -2677,6 +2689,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.overview = None;
+        self.record = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.ai.is_none() {
@@ -2731,6 +2744,7 @@ impl Workspace {
         let vault = self.vault.take().is_some();
         let hooks = self.hooks.take().is_some();
         let overview = self.overview.take().is_some();
+        let record = self.record.take().is_some();
         if self.settings.take().is_none()
             && self.ai.take().is_none()
             && !ssh
@@ -2738,6 +2752,7 @@ impl Workspace {
             && !vault
             && !hooks
             && !overview
+            && !record
         {
             return;
         }
@@ -2801,6 +2816,7 @@ impl Workspace {
         self.ai = None;
         self.vault = None;
         self.overview = None;
+        self.record = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.hooks.is_none() {
@@ -2827,9 +2843,19 @@ impl Workspace {
                         this.apply_host_hooks(profile.clone(), plan.clone(), window, cx)
                     }
                     HooksPageEvent::HostPlanDropped { profile } => this.drop_host_plan(profile, cx),
+                    HooksPageEvent::RecordLevelChosen { profile, level } => {
+                        this.choose_record_level(profile.clone(), *level, cx)
+                    }
+                    HooksPageEvent::RecordRequested { profile } => {
+                        this.show_host_record(profile.clone(), window, cx)
+                    }
                 },
             );
+            let level = self.record_local;
+            page.update(cx, |page, cx| page.set_record_level(level, cx));
             self.hooks = Some((page, events));
+            // The level of the record of this machine is the core's.
+            self.ask_record_status(cx);
             self.tell_open_page(cx);
             // The SSH hosts: what the window knows now, and what the core
             // says now.
@@ -2851,6 +2877,7 @@ impl Workspace {
         self.ai = None;
         self.hooks = None;
         self.overview = None;
+        self.record = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.vault.is_none() {
@@ -3028,6 +3055,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.overview = None;
+        self.record = None;
         self.ssh_shown = false;
         if self.audit.is_none() {
             let state = self.audit_state.clone();
@@ -3069,6 +3097,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.overview = None;
+        self.record = None;
         self.audit_shown = false;
         if self.ssh.is_none() {
             let page = cx.new(SshPage::new);
@@ -5024,6 +5053,7 @@ impl Workspace {
             || self.vault.is_some()
             || self.hooks.is_some()
             || self.overview.is_some()
+            || self.record.is_some()
             || self.ssh_shown
             || self.audit_shown
     }
@@ -5294,6 +5324,11 @@ impl Workspace {
             .filter(|_| self.names.contains_key(&pane))
             .map(String::as_str);
         let mut wanted = self.pane_tags(pane, host);
+        // That the record keeps the prompts of this agent, quietly, before
+        // the load of the host.
+        if self.records_prompts(pane) {
+            wanted.push(tags::prompts_tag());
+        }
         wanted.extend(self.loads.get(&pane).and_then(tags::load_tag));
         tags::fitting(&wanted, room)
     }
@@ -6018,6 +6053,8 @@ impl Render for Workspace {
         } else if let Some((page, _)) = &self.hooks {
             Some(page.clone().into_any_element())
         } else if let Some((page, _)) = &self.overview {
+            Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.record {
             Some(page.clone().into_any_element())
         } else if self.ssh_shown {
             kept(&self.ssh)

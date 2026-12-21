@@ -113,7 +113,7 @@ pub const PANE_ACTIONS: [&str; 2] = ["simple_commands_on", "simple_commands_off"
 /// that was none.
 pub const HOOK: &str = "hook";
 pub const HOOK_CLIENT: &str = "claude-code";
-pub const HOOK_EVENTS: [&str; 13] = [
+pub const HOOK_EVENTS: [&str; 14] = [
     "hook_session_start",
     "hook_session_end",
     "hook_user_prompt_submit",
@@ -126,6 +126,7 @@ pub const HOOK_EVENTS: [&str; 13] = [
     "hook_subagent_start",
     "hook_subagent_stop",
     "hook_pre_compact",
+    "hook_record",
     "hook_invalid",
 ];
 /// The words of the entries the window writes when the user changed the
@@ -157,6 +158,16 @@ pub const CHECK_ACTIONS: [&str; 4] = [
     "hooks_user_checking_off",
     "hooks_mimir_checking_on",
     "hooks_mimir_checking_off",
+];
+/// The words of the entries for what the user did with the record of the
+/// agents (`crate::record`): deleted it (with the pane or the profile, or
+/// neither for all of it) or set the level for this machine. Like
+/// [`USER_ACTIONS`], they belong to the role [`USER`] alone.
+pub const RECORD_ACTIONS: [&str; 4] = [
+    "record_deleted",
+    "record_local_off",
+    "record_local_actions",
+    "record_local_prompts",
 ];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
@@ -764,6 +775,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
             || CHECK_ACTIONS.contains(&tool)
+            || RECORD_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {

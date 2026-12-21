@@ -103,6 +103,7 @@ fn lab() -> SshProfile {
         hooks_check: false,
         // Left as an old profile has it: the kinds have tests of their own.
         purpose: None,
+        hooks_record: Default::default(),
     }
 }
 
@@ -2114,6 +2115,10 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     assert!(draft(&page, cx).hooks_check);
     cx.simulate_keystrokes("space");
     assert!(!draft(&page, cx).hooks_check);
+    // Then the two switches of the record (since the record of the
+    // agents): what was done, and prompts with it; they have a test of
+    // their own.
+    cx.simulate_keystrokes("tab tab");
 
     // Then the shell. From this last stop of the main part Tab goes round
     // to the band, which is read first: Save, Cancel, the way back, and on
@@ -2604,5 +2609,53 @@ fn the_choice_of_the_kind_fits_the_page_at_both_text_sizes(cx: &mut TestAppConte
         );
         click(cx, "ssh-cancel");
         cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_record_of_a_host_is_on_by_default_and_prompts_need_the_record(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+
+    click(cx, "ssh-edit-0");
+    // What was done, by default, with what it means beside it.
+    assert!(shown(cx, "ssh-switch-record"));
+    assert!(shown(cx, "ssh-switch-record-prompts"));
+    assert_eq!(
+        draft(&page, cx).hooks_record,
+        mimir_proto::RecordLevel::Actions
+    );
+    // Prompts and answers: on and off again.
+    click(cx, "ssh-switch-record-prompts");
+    assert_eq!(
+        draft(&page, cx).hooks_record,
+        mimir_proto::RecordLevel::Prompts
+    );
+    // Without the record there are no prompts either.
+    click(cx, "ssh-switch-record");
+    assert_eq!(draft(&page, cx).hooks_record, mimir_proto::RecordLevel::Off);
+    click(cx, "ssh-switch-record-prompts");
+    assert_eq!(draft(&page, cx).hooks_record, mimir_proto::RecordLevel::Off);
+    click(cx, "ssh-switch-record");
+    click(cx, "ssh-switch-record-prompts");
+    click(cx, "ssh-save");
+    let requests = saved(&events);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].profile.hooks_record,
+        mimir_proto::RecordLevel::Prompts
+    );
+    // The warning stands in both languages.
+    for locale in ["de", "en"] {
+        for key in [
+            "ssh.record",
+            "ssh.record_help",
+            "ssh.record_prompts",
+            "ssh.record_prompts_warning",
+            "ssh.record_prompts_needs_record",
+        ] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.is_empty() && text != key, "{key} in {locale}");
+        }
     }
 }

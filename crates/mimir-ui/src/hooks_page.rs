@@ -84,11 +84,13 @@ use rust_i18n::t;
 use serde_json::Value;
 
 mod host;
+mod record;
 
 pub use host::{
     file_after_text, forward_text, host_file_text, host_outcome_text, host_state_text,
     host_tag_text, plan_socket_text, problem_text, sender_text, HooksTag, HostOutcome, HostView,
 };
+pub use record::{record_level_text, three_switches_text};
 
 use crate::page::{self, Tone};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -263,6 +265,16 @@ pub enum HooksPageEvent {
     HostApplyRequested { profile: String, plan: String },
     /// The user does not want the plan for this profile.
     HostPlanDropped { profile: String },
+    /// The user chose the level of the record of the agents
+    /// ("Aufzeichnung der Agenten") of the host of this profile, or with
+    /// `None` of this machine. Prompts only after the yes to the warning.
+    RecordLevelChosen {
+        profile: Option<String>,
+        level: mimir_proto::RecordLevel,
+    },
+    /// The user wants to see the record of the host of this profile, or
+    /// with `None` of this machine.
+    RecordRequested { profile: Option<String> },
 }
 
 /// What the page says after an action on a file.
@@ -388,6 +400,13 @@ enum Stop {
     HostRead(usize),
     HostConfirm(usize),
     HostCancel(usize),
+    /// The level of the record of a host (by its place) or, with `None`,
+    /// of this machine; the yes and the no to the warning before prompts
+    /// are recorded; and the way to the record.
+    RecordLevel(Option<usize>, mimir_proto::RecordLevel),
+    RecordConfirm(Option<usize>),
+    RecordCancel(Option<usize>),
+    RecordView(Option<usize>),
 }
 
 /// The controls of the frame being built, in the order they are read,
@@ -496,6 +515,12 @@ pub struct HooksPage {
     hosts: Vec<HostView>,
     /// What the sections of the hosts showed in the last frame, by place.
     shown_hosts: Vec<host::ShownHost>,
+    /// The level of the record of the agents on this machine, as the core
+    /// said it: the recommended setup writes its entries along.
+    record_level: mimir_proto::RecordLevel,
+    /// Where the warning before recording prompts stands: a host by its
+    /// place, or with `None` this machine.
+    record_pending: Option<Option<usize>>,
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
@@ -580,6 +605,8 @@ impl HooksPage {
             last_at: None,
             hosts: Vec::new(),
             shown_hosts: Vec::new(),
+            record_level: mimir_proto::RecordLevel::default(),
+            record_pending: None,
         }
     }
 
@@ -659,6 +686,10 @@ impl HooksPage {
             Stop::HostRead(_) => "host_read",
             Stop::HostConfirm(_) => "host_confirm",
             Stop::HostCancel(_) => "host_cancel",
+            Stop::RecordLevel(..) => "record_level",
+            Stop::RecordConfirm(_) => "record_confirm",
+            Stop::RecordCancel(_) => "record_cancel",
+            Stop::RecordView(_) => "record_view",
             _ => "other",
         })
     }
@@ -678,6 +709,20 @@ impl HooksPage {
             file.outcome = Some(outcome);
         }
         cx.notify();
+    }
+
+    /// The level of the record of the agents on this machine, as the core
+    /// says it: what the next recommended setup writes along.
+    pub fn set_record_level(&mut self, level: mimir_proto::RecordLevel, cx: &mut Context<Self>) {
+        if self.record_level != level {
+            self.record_level = level;
+            cx.notify();
+        }
+    }
+
+    /// The level of the record the next recommended setup writes.
+    pub fn record_level(&self) -> mimir_proto::RecordLevel {
+        self.record_level
     }
 
     /// Sets up Mimir's recommended hooks in a file, and writes it.
@@ -702,19 +747,27 @@ impl HooksPage {
             self.tell(which, Outcome::SaveFirst, cx);
             return;
         }
+        // The record of the agents comes and goes with the recommended
+        // hooks, at the level of this machine ("Aufzeichnung der Agenten").
+        let program = self.setup.hook_program.clone();
+        let level = self.record_level;
         let (changed, change) = if on {
             (
-                claude_hooks::add_recommended(&file.loaded.hooks, &command),
+                claude_hooks::add_recommended(&file.loaded.hooks, &command).and_then(|hooks| {
+                    match &program {
+                        Some(program) => claude_hooks::add_recording(&hooks, program, level),
+                        None => Ok(hooks),
+                    }
+                }),
                 Change::RecommendedOn,
             )
         } else {
-            (
-                Ok(claude_hooks::remove_recommended(
-                    &file.loaded.hooks,
-                    &command,
-                )),
-                Change::RecommendedOff,
-            )
+            let hooks = claude_hooks::remove_recommended(&file.loaded.hooks, &command);
+            let hooks = match &program {
+                Some(program) => claude_hooks::remove_recording(&hooks, program),
+                None => hooks,
+            };
+            (Ok(hooks), Change::RecommendedOff)
         };
         match changed {
             Ok(hooks) => self.write(which, &hooks, change, cx),
@@ -1145,6 +1198,10 @@ impl HooksPage {
             | Stop::HostRead(_)
             | Stop::HostConfirm(_)
             | Stop::HostCancel(_) => self.host_pressed(stop, cx),
+            Stop::RecordLevel(..)
+            | Stop::RecordConfirm(_)
+            | Stop::RecordCancel(_)
+            | Stop::RecordView(_) => self.record_pressed(stop, cx),
             // A field takes the keyboard by its own click.
             Stop::Matcher | Stop::Target | Stop::Timeout => {}
         }
@@ -2131,6 +2188,7 @@ impl Render for HooksPage {
         // The SSH hosts first: that is where agents mostly run.
         self.host_blocks(&mut stops, &mut blocks, cx);
         stops.push(&mut blocks, false, self.program_row());
+        self.local_record_blocks(&mut stops, &mut blocks, cx);
         for index in 0..self.files.len() {
             self.file_blocks(index, &mut stops, &mut blocks, cx);
         }

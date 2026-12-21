@@ -188,8 +188,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat,
-    RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo, MAX_AGENT_DIRECTORY,
-    MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
+    RecordInfo, RefusalCode, ServerMessage, Tool, ToolAccess, WaitUntil, WaitingInfo,
+    MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::{AgentState, PaneAgent};
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
@@ -370,6 +370,7 @@ pub const SERVER_PROFILE: &str = "This profile is a server for maintenance: Mimi
      host for no client, and no answer, rule or mode changes that. The user connects there \
      in Mimir's window.";
 const BAD_WAIT: &str = "A wait takes timeout_ms from 1 to 240000 (four minutes).";
+const BAD_RECORD_LIMIT: &str = "A read of the record takes limit from 1 to 200.";
 const TOO_MANY_WAITS: &str = "Too many waits run at once; let one end before the next.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
      tell; write the text with write_text and send Enter with send_enter instead.";
@@ -808,6 +809,14 @@ pub enum Carried {
     Folders(Vec<FolderInfo>),
     /// The id of the folder that was made.
     FolderCreated { folder: String },
+    /// The newest entries of the record of the agents of a pane, as a
+    /// client may get them: the core has left out everything of a time the
+    /// pane was isolated, and before it. Data.
+    Record {
+        pane: u64,
+        entries: Vec<RecordInfo>,
+        complete: bool,
+    },
 }
 
 impl fmt::Debug for Carried {
@@ -865,6 +874,17 @@ impl fmt::Debug for Carried {
                 .field("count", &folders.len())
                 .finish(),
             Carried::FolderCreated { .. } => formatter.write_str("FolderCreated"),
+            // How many, not what they say.
+            Carried::Record {
+                pane,
+                entries,
+                complete,
+            } => formatter
+                .debug_struct("Record")
+                .field("pane", pane)
+                .field("count", &entries.len())
+                .field("complete", complete)
+                .finish(),
         }
     }
 }
@@ -1813,6 +1833,7 @@ impl Gate {
             Tool::ListProfiles {} => Expected::Profiles,
             Tool::ListHostSessions { profile } => Expected::HostSessions(profile.clone()),
             Tool::ReadAgent { pane } => Expected::Agent(*pane),
+            Tool::ReadRecord { pane, .. } => Expected::Record(*pane),
             Tool::ReadInbox {} => Expected::Inbox,
             Tool::ListFolders {} => Expected::Folders,
             Tool::CreateFolder { .. } => Expected::FolderCreated,
@@ -1959,6 +1980,40 @@ impl Gate {
                 if is_profile_id(&folder) =>
             {
                 Ok(ServerMessage::FolderCreated { id, folder })
+            }
+            // Only of the pane that was asked about, and not more than a
+            // client may get.
+            (
+                Expected::Record(asked),
+                Carried::Record {
+                    pane,
+                    entries,
+                    complete,
+                },
+            ) if pane == asked && entries.len() <= MAX_RECORD_ENTRIES as usize => {
+                // The user may have isolated the pane while it was read:
+                // then what was read stays here.
+                if self.is_isolated(pane) {
+                    return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
+                }
+                // No private key goes to a client: the core has blacked
+                // them out before it kept an entry; this is the second
+                // layer.
+                let entries = entries
+                    .into_iter()
+                    .map(|mut entry| {
+                        for text in [&mut entry.subject, &mut entry.text].into_iter().flatten() {
+                            *text = command::hide_private_keys(text).0;
+                        }
+                        entry
+                    })
+                    .collect();
+                Ok(ServerMessage::Record {
+                    id,
+                    pane,
+                    entries,
+                    complete,
+                })
             }
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
@@ -2781,6 +2836,8 @@ enum Expected {
     Folders,
     /// The id of a new folder.
     FolderCreated,
+    /// The record of the agents of this pane.
+    Record(u64),
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -2900,6 +2957,9 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             ..
         } => SINCE_FOR_LAST_OUTPUT,
         Tool::WaitFor { timeout_ms, .. } if !(1..=MAX_WAIT_MS).contains(timeout_ms) => BAD_WAIT,
+        Tool::ReadRecord {
+            limit: Some(limit), ..
+        } if !(1..=MAX_RECORD_ENTRIES).contains(limit) => BAD_RECORD_LIMIT,
         // The one rule for a name, the same as for a name the user types,
         // also for a pane opened on a host under a name.
         Tool::NamePane { name, .. }

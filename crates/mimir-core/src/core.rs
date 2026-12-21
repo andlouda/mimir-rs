@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
-use crate::guard::{Decision, Verdict};
+use crate::guard::{Call, Decision, Verdict};
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookEvent, HookEventName, HookState};
@@ -28,6 +28,7 @@ use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
 use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
+use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::secrets::{
     KeyQuestion, Secret, SecretError, SecretId, SecretSource, Vault, VaultState, WayKind,
@@ -39,7 +40,7 @@ use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
 use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
-    PaneChecks,
+    PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
@@ -108,6 +109,10 @@ pub struct CoreOptions {
     /// pane on this machine. Without it no hook reaches the core, and what
     /// agents do is read from their session files alone.
     pub hooks: Option<HookListener>,
+    /// The directory of the record of what the agents did ("Aufzeichnung
+    /// der Agenten", [`crate::record`]), beside the data and never in it.
+    /// Without it nothing is recorded, and the window is told so.
+    pub record: Option<PathBuf>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -130,6 +135,7 @@ impl fmt::Debug for CoreOptions {
             .field("agent_patience", &self.agent_patience)
             .field("hardware_key", &self.hardware_key.is_some())
             .field("hooks", &self.hooks.as_ref().map(HookListener::path))
+            .field("record", &self.record)
             .finish()
     }
 }
@@ -176,6 +182,7 @@ impl Default for CoreOptions {
             agent_patience: AGENT_PATIENCE,
             hardware_key: None,
             hooks: None,
+            record: None,
         }
     }
 }
@@ -259,6 +266,23 @@ enum Envelope {
         pane: PaneId,
         verdict: Verdict,
     },
+    /// A line of the record of the agents was proven for this pane and is
+    /// in the log of hooks: the core keeps what its level lets it keep.
+    Record {
+        site: RecordSite,
+        pane: PaneId,
+        record: Box<AgentRecord>,
+        at_ms: u64,
+    },
+    /// The checking hook judged a call for this pane: a denial or a
+    /// question goes into the record of the pane if it is on.
+    RecordCheck {
+        site: RecordSite,
+        pane: PaneId,
+        call: Box<Call>,
+        verdict: Verdict,
+        at_ms: u64,
+    },
     /// A plan for the hooks of a host was made: the core keeps it under its
     /// token until the user says yes or another plan replaces it.
     PlanMade {
@@ -323,6 +347,50 @@ impl CoreLink {
     pub(crate) async fn checked(&self, pane: PaneId, verdict: Verdict) {
         if let Some(core) = self.0.upgrade() {
             let _ = core.send(Envelope::Checked { pane, verdict }).await;
+        }
+    }
+
+    /// Hands the core a line of the record of the agents, proven for a
+    /// pane.
+    pub(crate) async fn record(
+        &self,
+        site: RecordSite,
+        pane: PaneId,
+        record: AgentRecord,
+        at_ms: u64,
+    ) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core
+                .send(Envelope::Record {
+                    site,
+                    pane,
+                    record: Box::new(record),
+                    at_ms,
+                })
+                .await;
+        }
+    }
+
+    /// Hands the core what the checking hook judged for a pane, for its
+    /// record.
+    pub(crate) async fn record_check(
+        &self,
+        site: RecordSite,
+        pane: PaneId,
+        call: Call,
+        verdict: Verdict,
+        at_ms: u64,
+    ) {
+        if let Some(core) = self.0.upgrade() {
+            let _ = core
+                .send(Envelope::RecordCheck {
+                    site,
+                    pane,
+                    call: Box::new(call),
+                    verdict,
+                    at_ms,
+                })
+                .await;
         }
     }
 
@@ -412,6 +480,22 @@ impl Core {
                 store: store.clone(),
             })
         });
+        // The record of what the agents did, in its own place; tidied once
+        // at the start, away from the core. Its level for this machine is
+        // an entry of the store, "what was done" where there is none.
+        let record_store = options
+            .record
+            .as_deref()
+            .and_then(|directory| RecordStore::open(directory).ok())
+            .map(Arc::new);
+        if let Some(record_store) = &record_store {
+            let record_store = Arc::clone(record_store);
+            tokio::task::spawn_blocking(move || record_store.tidy(crate::hook_server::now_ms()));
+        }
+        let record_local = store
+            .as_deref()
+            .map_or(RecordLevel::default(), record::local_level_in);
+        let hook_log = hook_listener.as_ref().map(HookListener::log);
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
             tokio::spawn(crate::hook_server::serve(listener, link, store.clone()))
@@ -472,6 +556,12 @@ impl Core {
             agent_askers: None,
             agents_unwanted: HashSet::new(),
             numbers,
+            record_store,
+            record_local,
+            record_rate: RecordRate::default(),
+            record_dropped: 0,
+            data_store: store,
+            hook_log,
         };
         tokio::spawn(run(state, receiver));
         (Self { envelopes }, events_receiver)
@@ -517,6 +607,37 @@ impl Core {
         if self.envelopes.send(Envelope::Stop(done)).await.is_ok() {
             let _ = finished.await;
         }
+    }
+}
+
+/// How the record of the agents stands: its place, the level of this
+/// machine, its size (read away from the core) and its limits.
+async fn record_status(
+    store: Option<Arc<RecordStore>>,
+    local: RecordLevel,
+    dropped: u64,
+) -> RecordStatus {
+    let limits = store
+        .as_ref()
+        .map_or_else(record::RecordLimits::default, |store| store.limits());
+    let place = store
+        .as_ref()
+        .map(|store| store.directory().to_string_lossy().into_owned());
+    let bytes = match store {
+        Some(store) => tokio::task::spawn_blocking(move || store.bytes())
+            .await
+            .unwrap_or(0),
+        None => 0,
+    };
+    RecordStatus {
+        place,
+        local,
+        bytes,
+        max_bytes: limits.store_bytes,
+        max_pane_bytes: limits.file_bytes.saturating_mul(2),
+        max_age_days: u32::try_from(limits.age_ms / (24 * 60 * 60 * 1000)).unwrap_or(u32::MAX),
+        encrypted: false,
+        dropped,
     }
 }
 
@@ -621,6 +742,21 @@ struct State {
     /// Where the number of the next pane comes from: never one given
     /// before on this device, also not in an earlier run.
     numbers: PaneNumbers,
+    /// The record of what the agents did, if the core has a place for it.
+    record_store: Option<Arc<RecordStore>>,
+    /// The level of the record for the panes on this machine.
+    record_local: RecordLevel,
+    /// How many entries of each pane came in the current second.
+    record_rate: RecordRate,
+    /// Entries dropped since the start: beyond the rate, or kept by no
+    /// level.
+    record_dropped: u64,
+    /// The store of the entries, for the level of the record of this
+    /// machine.
+    data_store: Option<Arc<crate::store::Store>>,
+    /// The log of hooks: what the user did with the record is written
+    /// there first.
+    hook_log: Option<Arc<AuditLog>>,
 }
 
 async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
@@ -661,6 +797,30 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
             }) => state.remote_hook_event(&profile, pane, &mark, &event, at_ms),
             Some(Envelope::SessionMark { pane, mark }) => state.session_mark(pane, mark),
             Some(Envelope::Checked { pane, verdict }) => state.checked(pane, verdict),
+            Some(Envelope::Record {
+                site,
+                pane,
+                record,
+                at_ms,
+            }) => {
+                let level = state.record_level(&site);
+                let entry = record.entry(level, pane.0, &site, at_ms);
+                state.keep_record(pane, entry, at_ms);
+            }
+            Some(Envelope::RecordCheck {
+                site,
+                pane,
+                call,
+                verdict,
+                at_ms,
+            }) => {
+                let level = state.record_level(&site);
+                let entry = record::check_entry(&call, &verdict, level, pane.0, &site, at_ms);
+                // A verdict without a decision is no entry, and no drop.
+                if entry.is_some() {
+                    state.keep_record(pane, entry, at_ms);
+                }
+            }
             Some(Envelope::PlanMade { planned, reply }) => {
                 let response = Response::HostHooksPlan {
                     plan: Box::new(planned.plan.clone()),
@@ -1107,6 +1267,7 @@ impl State {
                         // Whether the hooks also check is what the next
                         // plan writes and what the window is told.
                         host.switch_check(profile.hooks_check);
+                        host.switch_record(profile.records());
                         if profile.hooks && !host.hooks_wanted() {
                             host.switch_hooks(true);
                             tokio::spawn(async move {
@@ -1548,6 +1709,14 @@ impl State {
                 });
                 return;
             }
+            request @ (Request::ReadRecord { .. }
+            | Request::DeleteRecord { .. }
+            | Request::SealRecord { .. }
+            | Request::RecordStatus {}
+            | Request::SetLocalRecordLevel { .. }) => {
+                self.record_request(request, reply);
+                return;
+            }
             Request::ListPanes {} => {
                 let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 // Ids are given in the order of opening.
@@ -1929,6 +2098,217 @@ impl State {
             self.hook_states.insert(pane, kept);
         }
         self.check_asked_over(pane, event);
+    }
+
+    /// The level of the record for panes of this site: the setting of this
+    /// machine, or the level of the profile of the host as the host was
+    /// told it. A host the core does not know records nothing.
+    fn record_level(&self, site: &RecordSite) -> RecordLevel {
+        match site {
+            RecordSite::Local => self.record_local,
+            RecordSite::Host(profile) => self
+                .ssh_hosts
+                .get(profile)
+                .map_or(RecordLevel::Off, |(_, host)| host.record_wanted()),
+        }
+    }
+
+    /// Keeps an entry of the record of a pane, away from the core, within
+    /// the rate of a pane. `None` (a level that keeps nothing of it) and
+    /// what is beyond the rate are counted as dropped.
+    fn keep_record(&mut self, pane: PaneId, entry: Option<RecordEntry>, at_ms: u64) {
+        let Some(store) = self.record_store.clone() else {
+            return;
+        };
+        let Some(entry) = entry else {
+            self.record_dropped += 1;
+            return;
+        };
+        if !self.record_rate.take(pane.0, std::time::Instant::now()) {
+            self.record_dropped += 1;
+            return;
+        }
+        tokio::task::spawn_blocking(move || {
+            // What cannot be written is lost: the agent goes on, and the
+            // window shows the place and its size.
+            let _ = store.append(&entry, at_ms);
+        });
+    }
+
+    /// The answers about the record of the agents.
+    fn record_request(&mut self, request: Request, reply: oneshot::Sender<Response>) {
+        let store = self.record_store.clone();
+        match request {
+            Request::ReadRecord {
+                scope,
+                most,
+                for_client,
+            } => {
+                let Some(store) = store else {
+                    let _ = reply.send(Response::Record {
+                        entries: Vec::new(),
+                        complete: true,
+                        damaged: 0,
+                        other: 0,
+                    });
+                    return;
+                };
+                if for_client && !matches!(scope, RecordScope::Pane { .. }) {
+                    let _ = reply.send(error(ErrorCode::Invalid, "a client reads one pane"));
+                    return;
+                }
+                tokio::spawn(async move {
+                    let now = crate::hook_server::now_ms();
+                    let read = tokio::task::spawn_blocking(move || match (&scope, for_client) {
+                        (RecordScope::Pane { pane }, true) => {
+                            store.read_for_client(pane.0, now, most as usize)
+                        }
+                        _ => store.read(&scope, now, most as usize),
+                    })
+                    .await;
+                    let response = match read {
+                        Ok(Ok(read)) => Response::Record {
+                            entries: read.entries,
+                            complete: read.complete,
+                            damaged: read.damaged,
+                            other: read.other,
+                        },
+                        Ok(Err(failure)) => error(ErrorCode::Unavailable, failure.to_string()),
+                        Err(_) => error(ErrorCode::Unavailable, "the record could not be read"),
+                    };
+                    let _ = reply.send(response);
+                });
+            }
+            Request::DeleteRecord { scope } => {
+                let (Some(store), Some(log)) = (store, self.hook_log.clone()) else {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "there is no record, or the log cannot be written: nothing was deleted",
+                    ));
+                    return;
+                };
+                let (pane, profile) = match &scope {
+                    RecordScope::Pane { pane } => (Some(pane.0), None),
+                    RecordScope::Host { profile } => (None, profile.clone()),
+                    RecordScope::All {} => (None, None),
+                };
+                if profile
+                    .as_deref()
+                    .is_some_and(|id| !record::is_profile_id(id))
+                {
+                    let _ = reply.send(error(ErrorCode::Invalid, "the profile is no id"));
+                    return;
+                }
+                let entry = AuditEntry {
+                    time: crate::hook_server::now_ms(),
+                    role: USER,
+                    client: crate::access::WINDOW.to_owned(),
+                    tool: "record_deleted",
+                    level: None,
+                    pane,
+                    profile,
+                    key: None,
+                    size: None,
+                    address: None,
+                    allowed_by: None,
+                    named: false,
+                    outcome: AuditOutcome::Done,
+                };
+                tokio::spawn(async move {
+                    let deleted = tokio::task::spawn_blocking(move || {
+                        // Nothing goes that the log does not know of.
+                        log.record(&entry).map_err(|_| {
+                            "the log cannot be written: nothing was deleted".to_owned()
+                        })?;
+                        store.delete(&scope).map_err(|failure| failure.to_string())
+                    })
+                    .await;
+                    let response = match deleted {
+                        Ok(Ok(files)) => Response::RecordDeleted { files },
+                        Ok(Err(failure)) => error(ErrorCode::Unavailable, failure),
+                        Err(_) => error(ErrorCode::Unavailable, "the record could not be deleted"),
+                    };
+                    let _ = reply.send(response);
+                });
+            }
+            Request::SealRecord { pane, isolated } => {
+                let Some(store) = store else {
+                    let _ = reply.send(Response::Done);
+                    return;
+                };
+                tokio::spawn(async move {
+                    let now = crate::hook_server::now_ms();
+                    let sealed =
+                        tokio::task::spawn_blocking(move || store.seal(pane.0, isolated, now))
+                            .await;
+                    let response = match sealed {
+                        Ok(Ok(())) => Response::Done,
+                        Ok(Err(failure)) => error(ErrorCode::Unavailable, failure.to_string()),
+                        Err(_) => error(ErrorCode::Unavailable, "the seal could not be written"),
+                    };
+                    let _ = reply.send(response);
+                });
+            }
+            Request::RecordStatus {} => {
+                let (local, dropped) = (self.record_local, self.record_dropped);
+                tokio::spawn(async move {
+                    let status = record_status(store, local, dropped).await;
+                    let _ = reply.send(Response::RecordStatus { status });
+                });
+            }
+            Request::SetLocalRecordLevel { level } => {
+                // A rare action of the user's: two small writes, the log
+                // first, then the entry; the level counts only once both
+                // are on disk.
+                let (Some(data), Some(log)) = (self.data_store.clone(), self.hook_log.clone())
+                else {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "there is no place for the setting, or the log cannot be written",
+                    ));
+                    return;
+                };
+                let entry = AuditEntry {
+                    time: crate::hook_server::now_ms(),
+                    role: USER,
+                    client: crate::access::WINDOW.to_owned(),
+                    tool: match level {
+                        RecordLevel::Off => "record_local_off",
+                        RecordLevel::Actions => "record_local_actions",
+                        RecordLevel::Prompts => "record_local_prompts",
+                    },
+                    level: None,
+                    pane: None,
+                    profile: None,
+                    key: None,
+                    size: None,
+                    address: None,
+                    allowed_by: None,
+                    named: false,
+                    outcome: AuditOutcome::Done,
+                };
+                if log.record(&entry).is_err() {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the log cannot be written: the level stays as it was",
+                    ));
+                    return;
+                }
+                if let Err(failure) = record::set_local_level_in(&data, level) {
+                    let _ = reply.send(error(ErrorCode::Unavailable, failure.to_string()));
+                    return;
+                }
+                self.record_local = level;
+                let dropped = self.record_dropped;
+                tokio::spawn(async move {
+                    let status = record_status(store, level, dropped).await;
+                    let _ = reply.send(Response::RecordStatus { status });
+                });
+            }
+            _ => {
+                let _ = reply.send(error(ErrorCode::Invalid, "not a request about the record"));
+            }
+        }
     }
 
     /// What the checking hook decided for the agent of a pane: counted, and
@@ -2372,6 +2752,7 @@ impl State {
                     stop_hooks(&host);
                 }
                 host.switch_check(profile.hooks_check);
+                host.switch_record(profile.records());
                 if let Some((known, _)) = self.ssh_hosts.get_mut(&profile.id) {
                     *known = profile;
                 }
@@ -2531,13 +2912,31 @@ async fn make_plan(
         Some(Some(checker)) => remote_hooks::Checking::With(checker),
         Some(None) => remote_hooks::Checking::NoChecker,
     };
-    remote_hooks::plan_checked(
+    // The record of the agents comes with the setup at the level of the
+    // profile ("Aufzeichnung der Agenten"), read by the same reader as the
+    // checking hook. Asked again only where checking did not ask.
+    let level = host.record_wanted();
+    let reader = if change == HostHooksChange::SetUp && level != RecordLevel::Off {
+        match &checker {
+            Some(found) => Some(found.clone()),
+            None => Some(host.hook_checker().await.ok().flatten()),
+        }
+    } else {
+        None
+    };
+    let recording = match &reader {
+        None => remote_hooks::Recording::Off,
+        Some(Some(reader)) => remote_hooks::Recording::With(reader, level),
+        Some(None) => remote_hooks::Recording::NoReader,
+    };
+    remote_hooks::plan_recorded(
         profile,
         &token,
         change,
         &settings,
         sender.as_ref(),
         checking,
+        recording,
     )
     .map_err(|refused| error(ErrorCode::Invalid, refused.to_string()))
 }
@@ -2667,6 +3066,7 @@ fn same_way(known: &SshProfile, profile: &SshProfile) -> bool {
         hooks: false,
         hooks_declined: false,
         hooks_check: false,
+        hooks_record: Default::default(),
         ..profile.clone()
     };
     plain(known) == plain(profile)

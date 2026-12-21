@@ -802,6 +802,26 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
         assert!(!source.contains("PaneChecks"), "{name}");
         assert!(!source.contains("hooks_check"), "{name}");
         assert!(!source.contains("save_checking"), "{name}");
+        // Nor the record of the agents: a client reads it with
+        // `read_record` and nothing else; no tool switches it, sets its
+        // level, lifts a seal or deletes it ("Aufzeichnung der Agenten").
+        for word in [
+            "SetLocalRecordLevel",
+            "DeleteRecord",
+            "SealRecord",
+            "RecordStatus",
+            "hooks_record",
+            "set_local_level",
+            "add_recording",
+            "remove_recording",
+        ] {
+            assert!(!source.contains(word), "{name}: {word}");
+        }
+    }
+    for name in mimir_proto::control::Tool::NAMES {
+        for word in ["delete", "seal", "level", "record_level"] {
+            assert!(!name.contains(word), "{name}");
+        }
     }
     for name in mimir_proto::control::Tool::NAMES {
         assert!(!name.contains("check"), "{name}");

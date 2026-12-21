@@ -3,7 +3,9 @@
 //!
 //! With the word `check` it is the checking hook of `PreToolUse` instead
 //! ([`check`]): it asks Mimir about a tool call and hands Claude Code the
-//! verdict. Everything below is about the reporting hook.
+//! verdict. With the word `record` and a level it is the recording hook
+//! ([`record`]): it tells Mimir what a call was about, for the record of
+//! the agents. Everything below is about the reporting hook.
 //!
 //! Claude Code starts it for an event of its session (a prompt, a tool call,
 //! a question to the user, the end of a turn) and hands it the event as a
@@ -61,6 +63,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 mod check;
+mod record;
 
 /// The variable with the path of the socket of Mimir.
 const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
@@ -100,6 +103,14 @@ fn main() -> ExitCode {
         .is_some_and(|word| word == "check")
     {
         check::main();
+        return ExitCode::SUCCESS;
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|word| word == "record")
+    {
+        let level = std::env::args().nth(2);
+        record::main(level.as_deref());
         return ExitCode::SUCCESS;
     }
     let (done, finished) = mpsc::channel::<()>();

@@ -520,6 +520,13 @@ impl Workspace {
             view.outcome = state.outcome.clone();
         }
         view.checking = self.host_hooks.checks.get(&view.hooks.profile).cloned();
+        if let Some(profile) = self
+            .profiles
+            .iter()
+            .find(|known| known.id == view.hooks.profile)
+        {
+            view.record = profile.records();
+        }
         view
     }
 

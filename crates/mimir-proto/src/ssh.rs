@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::RecordLevel;
+
 /// The port of SSH.
 pub const SSH_PORT: u16 = 22;
 
@@ -125,6 +127,12 @@ pub struct SshProfile {
     /// out of the message then, so that such a profile reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<SshPurpose>,
+    /// How much of what the agents on this host do Mimir records, once its
+    /// hooks are set up ("Aufzeichnung der Agenten"): what was done by
+    /// default. Left out of the message at the default, so that a profile
+    /// without it reads as before and records what was done.
+    #[serde(default, skip_serializing_if = "RecordLevel::is_default")]
+    pub hooks_record: RecordLevel,
 }
 
 impl Default for SshProfile {
@@ -151,6 +159,7 @@ impl Default for SshProfile {
             hooks_declined: false,
             hooks_check: false,
             purpose: None,
+            hooks_record: RecordLevel::default(),
         }
     }
 }
@@ -183,6 +192,17 @@ impl SshProfile {
     /// hooks; as the switch says otherwise.
     pub fn checks_tool_calls(&self) -> bool {
         self.hooks_check && !self.is_server()
+    }
+
+    /// How much of what the agents on the host do Mimir records
+    /// ("Aufzeichnung der Agenten"): nothing on a server, which has no
+    /// hooks; the level of the profile otherwise.
+    pub fn records(&self) -> RecordLevel {
+        if self.is_server() {
+            RecordLevel::Off
+        } else {
+            self.hooks_record
+        }
     }
 
     /// What to call the profile in one line: its name, or `user@host` for a
