@@ -65,6 +65,8 @@ fn done(time: u64) -> AuditEntry {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     }
 }
 
@@ -106,6 +108,8 @@ fn read_done(time: u64) -> ReadEntry {
         allowed_by: None,
         named: false,
         check: None,
+        local_port: None,
+        remote_port: None,
     }
 }
 
@@ -264,6 +268,8 @@ fn a_refused_hello_is_one_line_with_exactly_this_text() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
 
     setup.log.record(&hello).unwrap();
@@ -294,6 +300,8 @@ fn level_and_pane_are_left_out_when_there_is_none() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
     let without_both = AuditEntry {
         role: "test",
@@ -428,6 +436,8 @@ fn what_is_read_back_is_what_was_written() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
     let refused = AuditEntry {
         time: u64::MAX,
@@ -443,6 +453,8 @@ fn what_is_read_back_is_what_was_written() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
     let hello = AuditEntry {
         time: START,
@@ -458,6 +470,8 @@ fn what_is_read_back_is_what_was_written() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
 
     for entry in [&allowed, &refused, &hello] {
@@ -483,6 +497,8 @@ fn what_is_read_back_is_what_was_written() {
                     allowed_by: None,
                     named: false,
                     check: None,
+                    local_port: None,
+                    remote_port: None,
                 },
                 ReadEntry {
                     time: u64::MAX,
@@ -499,6 +515,8 @@ fn what_is_read_back_is_what_was_written() {
                     allowed_by: None,
                     named: false,
                     check: None,
+                    local_port: None,
+                    remote_port: None,
                 },
                 ReadEntry {
                     time: START,
@@ -515,6 +533,8 @@ fn what_is_read_back_is_what_was_written() {
                     allowed_by: None,
                     named: false,
                     check: None,
+                    local_port: None,
+                    remote_port: None,
                 },
             ],
             damaged: 0,
@@ -2233,6 +2253,8 @@ fn hooked(tool: &'static str) -> AuditEntry {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     }
 }
 
@@ -2515,6 +2537,23 @@ fn login_given(time: u64) -> AuditEntry {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
+    }
+}
+
+// The ports of a port forward (`docs/SPEC.md`, "Port-Weiterleitung").
+
+/// A call that opened a forward from port 3000 here to port 5173 there.
+fn forwarded(time: u64) -> AuditEntry {
+    AuditEntry {
+        tool: "add_forward",
+        level: Some(4),
+        pane: None,
+        profile: Some(PROFILE.to_owned()),
+        local_port: Some(3000),
+        remote_port: Some(5173),
+        ..done(time)
     }
 }
 
@@ -2619,4 +2658,120 @@ fn an_entry_of_a_login_has_its_own_words_and_nothing_beside_them() {
         assert!(setup.log.record(&by_client).is_err(), "{tool}");
     }
     assert!(setup.log.recent(10).unwrap().entries.is_empty());
+}
+
+#[test]
+fn a_forward_is_written_with_its_profile_and_ports_and_read_back() {
+    let setup = setup();
+    let ended = AuditEntry {
+        tool: "remove_forward",
+        level: Some(2),
+        remote_port: None,
+        ..forwarded(START + 1)
+    };
+
+    setup.log.record(&forwarded(START)).unwrap();
+    setup.log.record(&ended).unwrap();
+    setup.log.record(&done(START + 2)).unwrap();
+
+    let written = text(&setup.root.join(CURRENT));
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\
+             \"tool\":\"add_forward\",\"level\":4,\"profile\":\"{PROFILE}\",\
+             \"local_port\":3000,\"remote_port\":5173,\"outcome\":\"done\"}}"
+        )
+    );
+    assert_eq!(
+        lines[1],
+        format!(
+            "{{\"time\":{},\"role\":\"mcp\",\"client\":\"claude-code\",\
+             \"tool\":\"remove_forward\",\"level\":2,\"profile\":\"{PROFILE}\",\
+             \"local_port\":3000,\"outcome\":\"done\"}}",
+            START + 1
+        )
+    );
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.damaged, 0);
+    assert_eq!(recent.entries[0].local_port, Some(3000));
+    assert_eq!(recent.entries[0].remote_port, Some(5173));
+    assert_eq!(recent.entries[1].local_port, Some(3000));
+    assert_eq!(recent.entries[1].remote_port, None);
+    // An entry that names no port has none when it is read.
+    assert_eq!(recent.entries[2].local_port, None);
+    assert_eq!(recent.entries[2].remote_port, None);
+}
+
+#[test]
+fn a_port_stands_only_beside_a_forward_and_only_as_a_port_it_may_be() {
+    let refused = [
+        // Beside another tool.
+        AuditEntry {
+            local_port: Some(3000),
+            ..done(START)
+        },
+        AuditEntry {
+            remote_port: Some(3000),
+            ..connected(START)
+        },
+        // Below 1024 here, 0 there.
+        AuditEntry {
+            local_port: Some(80),
+            ..forwarded(START)
+        },
+        AuditEntry {
+            remote_port: Some(0),
+            ..forwarded(START)
+        },
+        // Ending a forward names no port on the host.
+        AuditEntry {
+            tool: "remove_forward",
+            level: Some(2),
+            ..forwarded(START)
+        },
+        // Not for an entry of the user or of a hook.
+        AuditEntry {
+            role: "user",
+            client: "window".to_owned(),
+            tool: "developer_mode_on",
+            level: None,
+            profile: None,
+            ..forwarded(START)
+        },
+    ];
+    for entry in refused {
+        let setup = setup();
+        assert!(setup.log.record(&entry).is_err(), "{entry:?}");
+        let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
+        assert_eq!(written, "", "{entry:?}");
+    }
+    // A line someone wrote with a port beside another tool, or a port that
+    // is none, is damaged and not read.
+    let setup = setup();
+    setup.log.record(&done(START)).unwrap();
+    let lines = [
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"c\",\"tool\":\"read_pane\",\
+             \"level\":1,\"pane\":3,\"local_port\":3000,\"outcome\":\"done\"}}\n"
+        ),
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"c\",\"tool\":\"add_forward\",\
+             \"level\":4,\"local_port\":70000,\"outcome\":\"done\"}}\n"
+        ),
+        format!(
+            "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"c\",\"tool\":\"add_forward\",\
+             \"level\":4,\"local_port\":\"3000\",\"outcome\":\"done\"}}\n"
+        ),
+    ];
+    let current = setup.root.join(CURRENT);
+    let mut written = text(&current);
+    for line in &lines {
+        written.push_str(line);
+    }
+    std::fs::write(&current, written).unwrap();
+    let recent = setup.log.recent(10).unwrap();
+    assert_eq!(recent.entries.len(), 1);
+    assert_eq!(recent.damaged, lines.len());
 }

@@ -67,6 +67,8 @@ fn entry(
         allowed_by: None,
         named: false,
         outcome,
+        local_port: None,
+        remote_port: None,
     }
 }
 
@@ -3205,4 +3207,35 @@ fn an_entry_written_before_a_question_the_user_did_not_confirm_reads_asked() {
     // Neither refused nor carried out: the filters count it with neither.
     assert!(!passes(&rows[0], AuditFilter::Refused, ""));
     assert!(!passes(&rows[0], AuditFilter::Done, ""));
+}
+
+#[test]
+fn a_row_of_a_port_forward_says_both_ports_and_the_profile() {
+    let opened = LogRow {
+        profile: Some("Build box".to_owned()),
+        local_port: Some(3000),
+        remote_port: Some(5173),
+        ..entry(
+            1_766_160_001_000,
+            "claude-code",
+            "add_forward",
+            None,
+            Some(4),
+            LogOutcome::Done,
+        )
+    };
+    let ended = LogRow {
+        tool: "remove_forward".to_owned(),
+        level: Some(2),
+        remote_port: None,
+        ..opened.clone()
+    };
+
+    let row = mimir_ui::audit_page::line_of(&opened, None);
+    assert_eq!(row.tool, "add_forward 127.0.0.1:3000 \u{2192} 5173");
+    assert_eq!(row.pane.as_deref(), Some("profile Build box"));
+    assert_eq!(
+        mimir_ui::audit_page::line_of(&ended, None).tool,
+        "remove_forward 127.0.0.1:3000"
+    );
 }

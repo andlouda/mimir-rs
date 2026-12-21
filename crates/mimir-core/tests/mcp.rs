@@ -333,6 +333,10 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             entries: vec![recorded()],
             complete: false,
         },
+        Tool::ListForwards {} => ServerMessage::Forwards {
+            id,
+            forwards: vec![dev_server()],
+        },
         _ => ServerMessage::Done { id, changed: None },
     })
 }
@@ -861,7 +865,38 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 limit: Some(20),
             },
         ),
+        ("list_forwards", json!({}), Tool::ListForwards {}),
+        (
+            "add_forward",
+            json!({"profile": "0123456789abcdef0123456789abcdef", "local_port": 3000,
+                   "remote_port": 3000}),
+            Tool::AddForward {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+                local_port: 3000,
+                remote_host: None,
+                remote_port: 3000,
+            },
+        ),
+        (
+            "remove_forward",
+            json!({"profile": "0123456789abcdef0123456789abcdef", "local_port": 3000}),
+            Tool::RemoveForward {
+                profile: "0123456789abcdef0123456789abcdef".into(),
+                local_port: 3000,
+            },
+        ),
     ]
+}
+
+/// The forward the obliging Mimir lists: the development server of an
+/// agent on the host of the profile.
+fn dev_server() -> mimir_proto::PortForward {
+    mimir_proto::PortForward {
+        profile: "0123456789abcdef0123456789abcdef".into(),
+        local_port: 3000,
+        remote_host: "localhost".into(),
+        remote_port: 3000,
+    }
 }
 
 /// The entries of `tools/list`, by name.
@@ -1325,6 +1360,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 | "wait_for"
                 | "current_access"
                 | "read_record"
+                | "list_forwards"
         );
         let destroys = matches!(
             *name,
@@ -1345,6 +1381,8 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 // The browser of the user is beyond Mimir.
                 | "open_reference"
                 | "open_link"
+                // A forwarded port leads to the host.
+                | "add_forward"
         );
         assert_eq!(hints["openWorldHint"], reaches_out, "{name}");
         assert!(hints["idempotentHint"].is_boolean(), "{name}");
@@ -1812,6 +1850,25 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             "end_host_session" => {
                 // No pane is left to name.
                 assert_eq!(structured, &json!({"done": "end_host_session"}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "add_forward" | "remove_forward" => {
+                // A forward is a profile's: no pane is named.
+                assert_eq!(structured, &json!({"done": name}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "list_forwards" => {
+                assert_eq!(
+                    structured["forwards"],
+                    json!([{
+                        "profile": "0123456789abcdef0123456789abcdef",
+                        "local_port": 3000,
+                        "remote_host": "localhost",
+                        "remote_port": 3000,
+                    }])
+                );
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("127.0.0.1"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "list_host_sessions" => {
@@ -4692,4 +4749,44 @@ fn where_simple_commands_run_unasked_is_told_and_no_tool_takes_it() {
         let input = tool["inputSchema"].to_string();
         assert!(!input.contains("simple"), "{name}: {input}");
     }
+}
+
+#[test]
+fn opening_a_port_is_described_as_reaching_a_host_and_asked_every_time() {
+    let tools = listed_tools();
+    let add = tools["add_forward"]["description"].as_str().unwrap();
+    // Where it listens, where it leads, and who decides.
+    assert!(add.contains("127.0.0.1"), "{add}");
+    assert!(add.contains("localhost"), "{add}");
+    assert!(add.contains("level 4"), "{add}");
+    assert!(add.contains("every time"), "{add}");
+    assert!(add.contains("connection"), "{add}");
+    assert_eq!(tools["add_forward"]["annotations"]["openWorldHint"], true);
+    // The ports are ports: the schema says from where to where.
+    let schema = &tools["add_forward"]["inputSchema"];
+    assert_eq!(schema["properties"]["local_port"]["minimum"], 1024);
+    assert_eq!(schema["properties"]["local_port"]["maximum"], 65535);
+    assert_eq!(schema["properties"]["remote_port"]["minimum"], 1);
+    assert_eq!(schema["properties"]["remote_port"]["maximum"], 65535);
+    assert_eq!(
+        schema["required"],
+        json!(["profile", "local_port", "remote_port"])
+    );
+    assert!(schema["properties"].get("bind").is_none());
+    // No address to listen on can be given.
+    let refused = run(&[tool_call(
+        1,
+        "add_forward",
+        json!({"profile": "0123456789abcdef0123456789abcdef", "local_port": 3000,
+               "remote_port": 3000, "bind": "0.0.0.0"}),
+    )]);
+    let (code, _) = error_of(refused.only());
+    assert_eq!(code, INVALID_PARAMS);
+    assert_eq!(refused.connections, 0);
+
+    let remove = tools["remove_forward"]["description"].as_str().unwrap();
+    assert!(remove.contains("level 2"), "{remove}");
+    let list = tools["list_forwards"]["description"].as_str().unwrap();
+    assert!(list.contains("level 1"), "{list}");
+    assert_eq!(tools["list_forwards"]["annotations"]["readOnlyHint"], true);
 }

@@ -340,6 +340,7 @@ impl Executor for Window {
             Tool::CreateFolder { .. } => Carried::FolderCreated {
                 folder: FOLDER.to_owned(),
             },
+            Tool::ListForwards {} => Carried::Forwards(vec![dev_server()]),
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -654,6 +655,13 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         },
         // What the client may do: no pane, nothing of the window.
         Tool::CurrentAccess {},
+        // The port forwards of the profiles: no pane either.
+        Tool::ListForwards {},
+        add_forward(3000),
+        Tool::RemoveForward {
+            profile: PROFILE.to_owned(),
+            local_port: 3000,
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -676,9 +684,9 @@ fn the_calls_of_these_tests_cover_every_tool() {
     // none, nor does `open_link`, nor who waits, the inbox and the side as
     // a whole, nor the text size of the window, nor the tools for folders
     // but the one that puts a pane into one, nor the overview, nor what a
-    // client may do. The wait names a pane but stands with the others: it
-    // reaches no window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 20);
+    // client may do, nor the port forwards. The wait names a pane but
+    // stands with the others: it reaches no window.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 23);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -755,6 +763,8 @@ fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
             address: None,
             allowed_by: None,
             named: false,
+            local_port: None,
+            remote_port: None,
         }]
     );
 }
@@ -940,6 +950,8 @@ fn every_hello_is_one_entry_in_the_log() {
                 address: None,
                 allowed_by: None,
                 named: false,
+                local_port: None,
+                remote_port: None,
             },
             AuditEntry {
                 time: 2_000,
@@ -955,6 +967,8 @@ fn every_hello_is_one_entry_in_the_log() {
                 address: None,
                 allowed_by: None,
                 named: false,
+                local_port: None,
+                remote_port: None,
             },
         ]
     );
@@ -1473,8 +1487,8 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
     // And a command, which is a chain here, a name for a pane and a name
-    // for a folder.
-    assert_eq!(expected.len(), 10);
+    // for a folder, and a port forward opened to a host.
+    assert_eq!(expected.len(), 11);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -1580,6 +1594,8 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
 
     call(&setup, key_on(3, NamedKey::ShiftTab)).await;
@@ -1838,6 +1854,8 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
 
     // A call that is carried out: allowed, then done.
@@ -3147,6 +3165,8 @@ async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
     let entries = setup.log.entries();
     assert_eq!(
@@ -3425,6 +3445,8 @@ async fn the_text_size_is_set_on_level_two_without_a_question_and_the_log_names_
         allowed_by: None,
         named: false,
         outcome,
+        local_port: None,
+        remote_port: None,
     };
 
     let navigating = setup(only(Level::Navigate));
@@ -4659,4 +4681,304 @@ fn the_guide_says_that_a_server_is_the_users_alone() {
         guide.contains("A profile whose `purpose` is `server` is the user's own: every tool for it is refused."),
         "{guide}"
     );
+}
+
+// Port forwards (`docs/SPEC.md`, "Port-Weiterleitung").
+
+/// The development server of an agent on the host of the profile, as the
+/// window lists its forward.
+fn dev_server() -> mimir_proto::PortForward {
+    mimir_proto::PortForward {
+        profile: PROFILE.to_owned(),
+        local_port: 3000,
+        remote_host: "localhost".to_owned(),
+        remote_port: 3000,
+    }
+}
+
+/// A forward of the profile from this port here to port 3000 there.
+fn add_forward(local_port: u16) -> Tool {
+    Tool::AddForward {
+        profile: PROFILE.to_owned(),
+        local_port,
+        remote_host: None,
+        remote_port: 3000,
+    }
+}
+
+#[tokio::test]
+async fn opening_a_port_asks_the_user_every_time_with_once_or_no() {
+    use mimir_core::access::{asks_every_time, offer_for, reaches_machine, Offer};
+    let setup = setup(ALL);
+    let tool = add_forward(3000);
+
+    // It reaches another machine: once or no, and nothing that lasts.
+    assert!(reaches_machine(&tool));
+    assert!(asks_every_time(&tool));
+    assert_eq!(offer_for(&tool), Offer::Once);
+
+    let first = call(&setup, tool.clone()).await;
+    let again = call(&setup, add_forward(3001)).await;
+
+    assert!(matches!(first, ServerMessage::Done { id: ID, .. }), "{first:?}");
+    assert!(matches!(again, ServerMessage::Done { id: ID, .. }), "{again:?}");
+    // Each one was put to the user, with the profile and both ports in it.
+    assert_eq!(
+        setup.window.questions(),
+        [question(tool.clone()), question(add_forward(3001))]
+    );
+    assert_eq!(setup.window.carried(), [tool, add_forward(3001)]);
+}
+
+#[tokio::test]
+async fn a_port_the_user_does_not_allow_is_not_opened() {
+    let setup = setup(ALL);
+    setup.window.user_says(false);
+
+    let answer = call(&setup, add_forward(3000)).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed);
+    assert_eq!(setup.window.carried(), Vec::<Tool>::new());
+}
+
+#[tokio::test]
+async fn no_mode_and_no_rule_opens_a_port_without_the_users_yes() {
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(mimir_core::store::Store::open(data.path()).expect("a store"));
+    setup.gate.use_store(store, data.path().to_owned());
+    // The developer mode with its switch SSH frees connections, never a
+    // port that listens here.
+    setup.gate.set_developer(mimir_core::access::DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    });
+    // A rule for the tool is not taken, and not kept either.
+    let kept = setup
+        .gate
+        .add_rule(&mimir_core::access::Allows::Tool("add_forward".to_owned()));
+    assert!(!kept);
+    assert!(setup.gate.rules().is_empty());
+    setup.window.user_says(false);
+
+    let answer = call(&setup, add_forward(3000)).await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed);
+    assert_eq!(setup.window.questions().len(), 1);
+    assert_eq!(setup.window.carried(), Vec::<Tool>::new());
+}
+
+#[tokio::test]
+async fn ending_a_forward_and_listing_them_ask_nobody() {
+    let setup = setup(ALL);
+    let end = Tool::RemoveForward {
+        profile: PROFILE.to_owned(),
+        local_port: 3000,
+    };
+
+    let listed = call(&setup, Tool::ListForwards {}).await;
+    let ended = call(&setup, end.clone()).await;
+
+    assert_eq!(
+        listed,
+        ServerMessage::Forwards {
+            id: ID,
+            forwards: vec![dev_server()],
+        }
+    );
+    assert!(matches!(ended, ServerMessage::Done { id: ID, .. }), "{ended:?}");
+    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+    assert_eq!(setup.window.carried(), [Tool::ListForwards {}, end]);
+    // Each on its own level: listing reads, ending only closes.
+    for (tool, level) in [
+        (Tool::ListForwards {}, Level::Read),
+        (
+            Tool::RemoveForward {
+                profile: PROFILE.to_owned(),
+                local_port: 3000,
+            },
+            Level::Navigate,
+        ),
+        (add_forward(3000), Level::Run),
+    ] {
+        let without = setup_without(level);
+        let answer = call(&without, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Level, "{tool:?}");
+    }
+}
+
+/// A gate with every level on but this one.
+fn setup_without(level: Level) -> Setup {
+    setup(all_but(level))
+}
+
+#[tokio::test]
+async fn a_forward_with_a_port_or_host_it_may_not_have_reaches_neither_user_nor_window() {
+    let setup = setup(ALL);
+    let with = |local_port: u16, remote_host: Option<&str>, remote_port: u16| Tool::AddForward {
+        profile: PROFILE.to_owned(),
+        local_port,
+        remote_host: remote_host.map(str::to_owned),
+        remote_port,
+    };
+    for tool in [
+        // Below 1024 only root listens; 0 is no port.
+        with(0, None, 3000),
+        with(80, None, 3000),
+        with(1023, None, 3000),
+        with(3000, None, 0),
+        // Nothing ssh or a shell would read as something else.
+        with(3000, Some("-oProxyCommand=sh"), 3000),
+        with(3000, Some("a b"), 3000),
+        with(3000, Some("host:22"), 3000),
+        with(3000, Some("::1"), 3000),
+        with(3000, Some(""), 3000),
+        // A profile is named by its id.
+        Tool::AddForward {
+            profile: "Build box".to_owned(),
+            local_port: 3000,
+            remote_host: None,
+            remote_port: 3000,
+        },
+        Tool::RemoveForward {
+            profile: "../../etc/passwd".to_owned(),
+            local_port: 3000,
+        },
+        Tool::RemoveForward {
+            profile: PROFILE.to_owned(),
+            local_port: 22,
+        },
+    ] {
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{tool:?}");
+    }
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+}
+
+#[tokio::test]
+async fn the_log_names_the_profile_and_the_ports_of_a_forward_and_never_the_host() {
+    let setup = setup(ALL);
+    let tool = Tool::AddForward {
+        profile: PROFILE.to_owned(),
+        local_port: 8080,
+        remote_host: Some("secret-db.internal".to_owned()),
+        remote_port: 5432,
+    };
+
+    call(&setup, tool).await;
+    call(
+        &setup,
+        Tool::RemoveForward {
+            profile: PROFILE.to_owned(),
+            local_port: 8080,
+        },
+    )
+    .await;
+    // A port that is refused is not written where a port stands.
+    call(&setup, add_forward(80)).await;
+
+    let entries = setup.log.entries();
+    let adds: Vec<&AuditEntry> = entries.iter().filter(|e| e.tool == "add_forward").collect();
+    let removes: Vec<&AuditEntry> = entries
+        .iter()
+        .filter(|e| e.tool == "remove_forward")
+        .collect();
+    // Allowed and done for the first, refused for the one with port 80.
+    assert_eq!(adds.len(), 3);
+    for entry in &adds[..2] {
+        assert_eq!(entry.profile.as_deref(), Some(PROFILE));
+        assert_eq!(entry.local_port, Some(8080));
+        assert_eq!(entry.remote_port, Some(5432));
+        assert_eq!(entry.level, Some(4));
+    }
+    assert_eq!(adds[2].outcome, AuditOutcome::Refused(RefusalCode::Invalid));
+    assert_eq!(adds[2].local_port, None);
+    assert_eq!(adds[2].remote_port, Some(3000));
+    assert_eq!(removes.len(), 2);
+    for entry in &removes {
+        assert_eq!(entry.profile.as_deref(), Some(PROFILE));
+        assert_eq!(entry.local_port, Some(8080));
+        assert_eq!(entry.remote_port, None);
+        assert_eq!(entry.level, Some(2));
+    }
+    // The other tools carry no port.
+    assert!(entries
+        .iter()
+        .filter(|e| !e.tool.contains("forward"))
+        .all(|e| e.local_port.is_none() && e.remote_port.is_none()));
+    assert!(!format!("{entries:?}").contains("secret-db"));
+}
+
+#[tokio::test]
+async fn a_list_of_forwards_that_does_not_fit_is_not_passed_on() {
+    let setup = setup(ALL);
+    let mut wide = dev_server();
+    wide.local_port = 80;
+    let mut odd = dev_server();
+    odd.remote_host = "a b".to_owned();
+    let mut nameless = dev_server();
+    nameless.profile = "Build box".to_owned();
+    for wrong in [wide, odd, nameless] {
+        setup
+            .window
+            .answers(Ok(Carried::Forwards(vec![dev_server(), wrong.clone()])));
+        let answer = call(&setup, Tool::ListForwards {}).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Busy, "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn no_port_is_forwarded_to_a_server_and_its_forwards_are_not_listed() {
+    for tool in [
+        add_forward(3000),
+        Tool::RemoveForward {
+            profile: PROFILE.to_owned(),
+            local_port: 3000,
+        },
+    ] {
+        let setup = setup(ALL);
+        let _data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::Server));
+        setup.window.user_says(true);
+
+        let answer = call(&setup, tool.clone()).await;
+
+        assert_eq!(refused(&answer).0, RefusalCode::Barred, "{tool:?}");
+        assert_eq!(setup.window.acted(), [], "{tool:?}");
+        let entries = setup.log.entries();
+        assert_eq!(
+            entries.last().map(|entry| entry.outcome),
+            Some(AuditOutcome::Refused(RefusalCode::Barred)),
+            "{tool:?}"
+        );
+    }
+    // A forward the user made to a server is the user's: a client is not
+    // told of it.
+    let setup = setup(ALL);
+    let _data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::Server));
+    let listed = call(&setup, Tool::ListForwards {}).await;
+    assert_eq!(
+        listed,
+        ServerMessage::Forwards {
+            id: ID,
+            forwards: Vec::new(),
+        }
+    );
+    // An agent host's forwards are listed as they are.
+    let setup = setup_agent_host();
+    let listed = call(&setup.0, Tool::ListForwards {}).await;
+    assert_eq!(
+        listed,
+        ServerMessage::Forwards {
+            id: ID,
+            forwards: vec![dev_server()],
+        }
+    );
+}
+
+/// A gate whose store knows the profile as an agent host.
+fn setup_agent_host() -> (Setup, tempfile::TempDir) {
+    let setup = setup(ALL);
+    let data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::AgentHost));
+    (setup, data)
 }

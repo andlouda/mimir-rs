@@ -677,6 +677,8 @@ fn the_audit_log_keeps_the_switching_and_what_it_let_through() {
         allowed_by: None,
         named: false,
         outcome: AuditOutcome::Done,
+        local_port: None,
+        remote_port: None,
     };
     log.record(&switch("simple_commands_on")).unwrap();
     log.record(&AuditEntry {

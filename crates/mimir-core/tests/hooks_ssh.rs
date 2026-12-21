@@ -282,13 +282,25 @@ struct Setup {
 
 impl Setup {
     fn start(tmux: bool) -> Option<Self> {
+        Self::start_with_ssh_config(tmux, None)
+    }
+
+    /// The same, with these lines as the ssh configuration of the client
+    /// in the place of an empty one: the user's own, as it were.
+    fn start_with_ssh_config(tmux: bool, ssh_config: Option<String>) -> Option<Self> {
         let server = Server::start(tmux)?;
         let socket = server.path("run").join("hook.sock");
         let hooks = HookListener::bind(&socket, &server.path("audit")).expect("a socket for hooks");
+        let mut client = server.client();
+        if let Some(lines) = ssh_config {
+            let file = server.path("ssh_config");
+            std::fs::write(&file, lines).unwrap();
+            client.config = Some(file);
+        }
         let (core, events) = Core::start(CoreOptions {
             shell: "/bin/sh".into(),
             data: Some(server.path("data")),
-            ssh: Some(server.client()),
+            ssh: Some(client),
             hooks: Some(hooks),
             // The record of the agents, as the program has it ("Aufzeichnung
             // der Agenten"); beside the logs, never in them.
@@ -1911,4 +1923,81 @@ async fn recording_over_ssh_keeps_what_the_level_of_the_profile_lets_it_without_
 #[tokio::test]
 async fn recording_over_ssh_keeps_what_the_level_of_the_profile_lets_it_in_tmux() {
     recording_over_ssh(true).await;
+}
+
+// The user's own forwards (`docs/BLOCKED.md`, "Port-Weiterleitung", item
+// 14): `ssh -O forward|cancel` sends every `LocalForward` the configuration
+// it reads names for the host. The forward of the socket of the hooks
+// reads none, so it neither sends nor ends one of the user's.
+
+/// A TCP service on this machine that sends back what it gets.
+fn echo_service() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut back = stream;
+                let Ok(mut from) = back.try_clone() else {
+                    return;
+                };
+                let _ = std::io::copy(&mut from, &mut back);
+            });
+        }
+    });
+    port
+}
+
+/// What comes back from this port of this machine; `None` if nothing
+/// takes the connection.
+fn echoed_at(port: u16, word: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    stream.write_all(word.as_bytes()).ok()?;
+    let mut back = vec![0; word.len()];
+    stream.read_exact(&mut back).ok()?;
+    String::from_utf8(back).ok()
+}
+
+#[tokio::test]
+async fn the_forward_of_the_hooks_neither_sends_nor_ends_the_users_own_forwards() {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    // One forward of the user's that the connection makes, and one whose
+    // port something else has: the connection goes on without it, but a
+    // request that sent it again would fail as a whole.
+    let users = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let own = users.local_addr().unwrap().port();
+    drop(users);
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = busy.local_addr().unwrap().port();
+    let service = echo_service();
+    let config = format!(
+        "Host *\n    LocalForward 127.0.0.1:{own} 127.0.0.1:{service}\n    \
+         LocalForward 127.0.0.1:{taken} 127.0.0.1:{service}\n"
+    );
+    let Some(mut setup) = Setup::start_with_ssh_config(false, Some(config)) else {
+        return;
+    };
+    let profile = setup.store("work", false, false).await;
+    setup.open(&profile).await;
+    assert_eq!(echoed_at(own, "own").as_deref(), Some("own"));
+
+    setup.set_up(&profile).await;
+
+    // Forwarded, although the configuration names a forward that fails.
+    let hooks = setup.hooks_of(&profile).await;
+    assert_eq!(hooks.forward, HostHooksForward::Up, "{hooks:?}");
+    assert!(is_socket(&setup.socket_of(&profile)));
+
+    // Taken away again, and the user's own forward is still there.
+    let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+    assert_eq!(setup.apply(&plan).await, Response::Done);
+    assert!(!setup.hooks_of(&profile).await.active);
+    assert_eq!(echoed_at(own, "still").as_deref(), Some("still"));
+    drop(busy);
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
 }

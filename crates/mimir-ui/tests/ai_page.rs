@@ -362,7 +362,8 @@ fn each_level_names_the_tools_it_covers() {
             "current_access",
             "list_folders",
             "list_profiles",
-            "list_host_sessions"
+            "list_host_sessions",
+            "list_forwards"
         ]
     );
     // The agent panel and the inbox are arranged like the panes, and the
@@ -387,7 +388,8 @@ fn each_level_names_the_tools_it_covers() {
             "create_folder",
             "move_to_folder",
             "move_folder",
-            "remove_folder"
+            "remove_folder",
+            "remove_forward"
         ]
     );
     // `send_key` stands at both levels it has: the keys that only move
@@ -405,6 +407,7 @@ fn each_level_names_the_tools_it_covers() {
             "connect_profile",
             "open_host_session",
             "end_host_session",
+            "add_forward",
             "write_text",
             "send_key",
             "run_command",
@@ -429,7 +432,7 @@ fn each_level_names_the_tools_it_covers() {
     assert!(mimir_ui::text("ai.tool_name_pane", "de").contains("jedes Mal"));
     let writing = level_tools(Level::Write);
     let running = level_tools(Level::Run);
-    let (plain, with_keys) = (&writing[0], &running[5]);
+    let (plain, with_keys) = (&writing[0], &running[6]);
     // What ends a program on another machine says that it cannot be
     // taken back.
     assert!(
@@ -2056,4 +2059,23 @@ fn the_tool_for_what_a_client_may_do_says_that_it_tells_no_rules() {
     let german = mimir_ui::text("ai.refused_rate_limited", "de");
     assert!(english.contains("too many"), "{english}");
     assert!(german.contains("zu viele"), "{german}");
+}
+
+#[test]
+fn opening_a_port_is_listed_under_running_and_says_where_it_listens() {
+    let running = level_tools(Level::Run);
+    let forward = running
+        .iter()
+        .find(|tool| tool.name == "add_forward")
+        .expect("listed");
+    assert!(forward.words.contains("127.0.0.1"), "{forward:?}");
+    assert!(forward.words.contains("every time"), "{forward:?}");
+    let german = mimir_ui::text("ai.tool_add_forward", "de");
+    assert!(german.contains("127.0.0.1") && german.contains("jedes Mal"), "{german}");
+    for key in ["ai.tool_list_forwards", "ai.tool_remove_forward"] {
+        let english = mimir_ui::text(key, "en");
+        let german = mimir_ui::text(key, "de");
+        assert!(german != key && !german.is_empty(), "{key} is missing");
+        assert_ne!(german, english, "{key}");
+    }
 }

@@ -72,6 +72,9 @@ fn place(tool: &Tool) -> usize {
         Tool::WaitFor { .. } => 35,
         Tool::CurrentAccess {} => 36,
         Tool::ReadRecord { .. } => 37,
+        Tool::ListForwards {} => 38,
+        Tool::AddForward { .. } => 39,
+        Tool::RemoveForward { .. } => 40,
     }
 }
 
@@ -267,6 +270,23 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 limit: None,
             },
             r#"{"type":"read_record","pane":3}"#,
+        ),
+        (Tool::ListForwards {}, r#"{"type":"list_forwards"}"#),
+        (
+            Tool::AddForward {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                local_port: 3000,
+                remote_host: None,
+                remote_port: 3000,
+            },
+            r#"{"type":"add_forward","profile":"0123456789abcdef0123456789abcdef","local_port":3000,"remote_port":3000}"#,
+        ),
+        (
+            Tool::RemoveForward {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                local_port: 3000,
+            },
+            r#"{"type":"remove_forward","profile":"0123456789abcdef0123456789abcdef","local_port":3000}"#,
         ),
     ]
 }
@@ -689,6 +709,25 @@ fn the_level_of_every_tool() {
             },
             Level::Read,
         ),
+        // Which ports are forwarded is a look. Opening one listens on this
+        // machine for a host: asked every time. Ending one only closes.
+        (Tool::ListForwards {}, Level::Read),
+        (
+            Tool::AddForward {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                local_port: 3000,
+                remote_host: Some("127.0.0.1".to_owned()),
+                remote_port: 3000,
+            },
+            Level::Run,
+        ),
+        (
+            Tool::RemoveForward {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+                local_port: 3000,
+            },
+            Level::Navigate,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -751,7 +790,11 @@ fn the_pane_a_tool_touches() {
             | Tool::ShowTerminalOverview {}
             | Tool::ShowAgentOverview {}
             // What a client may do is its own, not a pane's.
-            | Tool::CurrentAccess {} => {
+            | Tool::CurrentAccess {}
+            // A forward belongs to a profile, not to a pane.
+            | Tool::ListForwards {}
+            | Tool::AddForward { .. }
+            | Tool::RemoveForward { .. } => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -2143,6 +2186,9 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("write_text", false),
         ("focus_pane", false),
         ("current_access", false),
+        ("list_forwards", false),
+        ("add_forward", true),
+        ("remove_forward", false),
     ] {
         assert_eq!(Tool::plain(name).unwrap().may_ask(), asks, "{name}");
     }
@@ -2182,4 +2228,68 @@ fn a_pane_says_when_simple_commands_run_unasked_in_it() {
     refused::<PaneInfo>(
         r#"{"pane":2,"title":"bash","host":"pi","active":true,"minimized":false,"zoomed":false,"simple_commands_unasked":"yes"}"#,
     );
+}
+
+// The tools for port forwards.
+
+#[test]
+fn a_forward_names_its_profile_its_ports_and_at_most_a_host() {
+    // With a host on the side of the host.
+    pinned(
+        &Tool::AddForward {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            local_port: 8080,
+            remote_host: Some("127.0.0.1".to_owned()),
+            remote_port: 80,
+        },
+        r#"{"type":"add_forward","profile":"0123456789abcdef0123456789abcdef","local_port":8080,"remote_host":"127.0.0.1","remote_port":80}"#,
+    );
+    // No address to listen on here: there is no field for one, whatever it
+    // is called.
+    for wire in [
+        r#"{"type":"add_forward","profile":"p","local_port":3000,"remote_port":3000,"bind":"0.0.0.0"}"#,
+        r#"{"type":"add_forward","profile":"p","local_port":3000,"remote_port":3000,"local_host":"0.0.0.0"}"#,
+        r#"{"type":"add_forward","profile":"p","local_port":3000,"remote_port":3000,"remote":true}"#,
+        r#"{"type":"remove_forward","profile":"p","local_port":3000,"all":true}"#,
+        r#"{"type":"list_forwards","profile":"p"}"#,
+    ] {
+        refused::<Tool>(wire);
+    }
+    // A port is a port: no more than 65535, never negative, never text.
+    for wire in [
+        r#"{"type":"add_forward","profile":"p","local_port":65536,"remote_port":3000}"#,
+        r#"{"type":"add_forward","profile":"p","local_port":-1,"remote_port":3000}"#,
+        r#"{"type":"add_forward","profile":"p","local_port":"3000","remote_port":3000}"#,
+        r#"{"type":"add_forward","profile":"p","local_port":3000}"#,
+        r#"{"type":"add_forward","local_port":3000,"remote_port":3000}"#,
+        r#"{"type":"remove_forward","profile":"p"}"#,
+    ] {
+        refused::<Tool>(wire);
+    }
+}
+
+#[test]
+fn the_list_of_forwards_has_profile_ports_and_host_and_nothing_else() {
+    let answer = ServerMessage::Forwards {
+        id: 4,
+        forwards: vec![mimir_proto::PortForward {
+            profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            local_port: 3000,
+            remote_host: "localhost".to_owned(),
+            remote_port: 3000,
+        }],
+    };
+    pinned(
+        &answer,
+        r#"{"type":"forwards","id":4,"forwards":[{"profile":"0123456789abcdef0123456789abcdef","local_port":3000,"remote_host":"localhost","remote_port":3000}]}"#,
+    );
+    refused::<ServerMessage>(
+        r#"{"type":"forwards","id":4,"forwards":[{"profile":"p","local_port":3000,"remote_host":"localhost","remote_port":3000,"bind":"0.0.0.0"}]}"#,
+    );
+    // The tools name no pane, and only opening one may ask.
+    assert_eq!(Tool::plain("list_forwards").unwrap().pane(), None);
+    assert_eq!(Tool::plain("add_forward").unwrap().pane(), None);
+    assert_eq!(Tool::plain("remove_forward").unwrap().pane(), None);
+    assert!(Tool::plain("add_forward").unwrap().may_ask());
+    assert!(!Tool::plain("remove_forward").unwrap().may_ask());
 }

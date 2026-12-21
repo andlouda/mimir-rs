@@ -26,6 +26,7 @@ use mimir_proto::ssh::{
     AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshField, SshFieldProblem, SshKey,
     SshProblem, SshProfile,
 };
+use mimir_proto::{ForwardProblem, PortForward};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
     Event, Exit, GitAt, GitHead, HookSenderKind, HostFileAfter, HostHookEntry, HostHooks,
@@ -167,6 +168,10 @@ struct FakeCore {
     host_files_asked: Cell<usize>,
     /// The plan the core makes for the hooks of a host.
     host_plan: RefCell<Option<HostHooksPlan>>,
+    /// The port forwards the core lists.
+    forwards: RefCell<Vec<PortForward>>,
+    /// Why the core refuses to open or end a forward, if it does.
+    forward_refusal: Cell<Option<ForwardProblem>>,
 }
 
 impl FakeCore {
@@ -253,6 +258,9 @@ impl FakeCore {
                         // when the page "Hooks" opens ("Aufzeichnung der
                         // Agenten").
                         | Request::RecordStatus {}
+                        // Nor the list of the port forwards, which the page
+                        // "SSH" asks for whenever it is shown.
+                        | Request::ListForwards {}
                 )
             })
             .collect()
@@ -456,6 +464,15 @@ impl CoreClient for FakeCore {
                 },
                 None => Response::Done,
             },
+            Request::ListForwards {} => Response::Forwards {
+                forwards: self.forwards.borrow().clone(),
+            },
+            Request::AddForward { .. } | Request::RemoveForward { .. } => {
+                match self.forward_refusal.get() {
+                    Some(problem) => Response::ForwardRefused { problem },
+                    None => Response::Done,
+                }
+            }
             Request::ListSessionsOnHost { .. } => {
                 self.host_questions.set(self.host_questions.get() + 1);
                 Response::SessionsOnHost {
@@ -7810,6 +7827,8 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             address: None,
             allowed_by: None,
             named: false,
+            local_port: None,
+            remote_port: None,
         }],
         ..Default::default()
     }
@@ -7833,6 +7852,8 @@ fn the_log_names_a_profile_by_what_the_user_calls_it(cx: &mut TestAppContext) {
         address: None,
         allowed_by: None,
         named: false,
+        local_port: None,
+        remote_port: None,
     };
     // The log holds ids: one of a profile that is there, one of a profile
     // that was deleted since.
@@ -15399,6 +15420,17 @@ fn a_client_reaches_no_host_of_a_server_through_the_window(cx: &mut TestAppConte
             profile: mail_server().id,
             session: SESSION_ON_HOST.to_owned(),
         },
+        // No port is forwarded to a server for a client, nor ended.
+        Tool::AddForward {
+            profile: mail_server().id,
+            local_port: 3000,
+            remote_host: None,
+            remote_port: 3000,
+        },
+        Tool::RemoveForward {
+            profile: mail_server().id,
+            local_port: 3000,
+        },
     ] {
         let carried = carry(&mut setup, tool.clone());
         assert_eq!(
@@ -15593,4 +15625,262 @@ fn a_waiting_login_whose_pane_is_closed_leaves_no_word_behind(cx: &mut TestAppCo
     setup.event(Event::PaneClosed { pane: PaneId(3) });
 
     assert_eq!(notice_of(&mut setup), None);
+}
+
+// ---------------------------------------------------------------------------
+// Port forwards (`docs/SPEC.md`, "Port-Weiterleitung"): for a client, and
+// on the page "SSH".
+
+/// The development server of an agent on the build box, forwarded to port
+/// 3000 here.
+fn dev_server() -> PortForward {
+    PortForward {
+        profile: build_box().id,
+        local_port: 3000,
+        remote_host: "localhost".to_owned(),
+        remote_port: 3000,
+    }
+}
+
+fn add_forward(local_port: u16, remote_port: u16) -> Tool {
+    Tool::AddForward {
+        profile: build_box().id,
+        local_port,
+        remote_host: None,
+        remote_port,
+    }
+}
+
+#[gpui::test]
+fn a_client_is_told_the_forwards_the_core_lists(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    setup.core.forwards.borrow_mut().push(dev_server());
+
+    let carried = carry(&mut setup, Tool::ListForwards {});
+
+    assert_eq!(carried, Ok(Carried::Forwards(vec![dev_server()])));
+}
+
+#[gpui::test]
+fn a_client_forwards_a_port_to_localhost_of_the_host_and_the_user_sees_it(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = with_two_profiles(cx);
+
+    let carried = carry(&mut setup, add_forward(8080, 5173));
+
+    assert_eq!(carried, Ok(Carried::Done));
+    // Without a host named, the forward leads to localhost of the host.
+    assert_eq!(
+        setup.core.take(),
+        [Request::AddForward {
+            forward: PortForward {
+                profile: build_box().id,
+                local_port: 8080,
+                remote_host: "localhost".to_owned(),
+                remote_port: 5173,
+            }
+        }]
+    );
+    // The window says that a client did this, where it listens and where
+    // it leads.
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("127.0.0.1:8080"), "{notice}");
+    assert!(notice.contains("Build box"), "{notice}");
+    assert!(!says_a_failure(&mut setup));
+
+    let ended = carry(
+        &mut setup,
+        Tool::RemoveForward {
+            profile: build_box().id,
+            local_port: 8080,
+        },
+    );
+    assert_eq!(ended, Ok(Carried::Done));
+    assert_eq!(
+        setup.core.take(),
+        [Request::RemoveForward {
+            profile: build_box().id,
+            local_port: 8080,
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_forward_the_core_refuses_is_refused_with_its_reason(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    setup
+        .core
+        .forward_refusal
+        .set(Some(ForwardProblem::NotConnected));
+
+    let carried = carry(&mut setup, add_forward(8080, 5173));
+
+    let refusal = carried.expect_err("refused");
+    assert_eq!(refusal.code, RefusalCode::Busy);
+    assert!(refusal.message.contains("connection"), "{}", refusal.message);
+}
+
+#[gpui::test]
+fn a_client_cannot_forward_for_a_profile_that_is_not_there(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    let carried = carry(
+        &mut setup,
+        Tool::AddForward {
+            profile: "000000000000000000000000000000ff".to_owned(),
+            local_port: 8080,
+            remote_host: None,
+            remote_port: 5173,
+        },
+    );
+
+    assert_eq!(
+        carried.map_err(|refusal| refusal.code),
+        Err(RefusalCode::Invalid)
+    );
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn the_question_about_a_forward_names_profile_and_ports_and_warns(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    let _verdict = ask_the_user(
+        &mut setup,
+        7,
+        Tool::AddForward {
+            profile: build_box().id,
+            local_port: 8080,
+            remote_host: Some("127.0.0.1".to_owned()),
+            remote_port: 5173,
+        },
+    );
+
+    let asked = question(&mut setup).expect("the window asks");
+    assert!(asked.contains("Build box"), "{asked}");
+    assert!(asked.contains("127.0.0.1:8080"), "{asked}");
+    assert!(asked.contains("127.0.0.1:5173"), "{asked}");
+    // What it means: every program here reaches the host through it.
+    assert!(asked.contains("every program"), "{asked}");
+    assert!(!asked.contains(&build_box().id), "{asked}");
+    // In German as well.
+    let german = mimir_ui::text("question.add_forward_warning", "de");
+    assert!(german.contains("jedes Programm"), "{german}");
+}
+
+#[gpui::test]
+fn the_page_ssh_lists_every_forward_and_ends_one(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    setup.core.forwards.borrow_mut().push(dev_server());
+
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    let shown = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page exists").read(cx);
+        page.forwards().to_vec()
+    });
+    assert_eq!(shown, [dev_server()]);
+    assert!(setup.cx.debug_bounds("ssh-forward-0").is_some());
+    setup.core.take();
+
+    press(&mut setup, "ssh-forward-end-0");
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::RemoveForward {
+            profile: build_box().id,
+            local_port: 3000,
+        }]
+    );
+}
+
+#[gpui::test]
+fn without_a_forward_the_page_ssh_says_there_is_none(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    assert!(setup.cx.debug_bounds("ssh-forwards-none").is_some());
+    assert!(setup.cx.debug_bounds("ssh-forward-0").is_none());
+}
+
+#[gpui::test]
+fn the_editor_of_a_profile_forwards_a_port_to_localhost_of_its_host(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-edit-0");
+    setup.core.take();
+
+    type_into_ssh_field(&mut setup, "forward-local", "8080");
+    type_into_ssh_field(&mut setup, "forward-remote", "5173");
+    press(&mut setup, "ssh-forward-add");
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::AddForward {
+            forward: PortForward {
+                profile: build_box().id,
+                local_port: 8080,
+                remote_host: "localhost".to_owned(),
+                remote_port: 5173,
+            }
+        }]
+    );
+    // The editor stays, and nothing of the profile was saved.
+    assert_eq!(ssh_rows(&mut setup).0, SshView::Editor);
+}
+
+#[gpui::test]
+fn a_forward_the_core_refuses_in_the_editor_says_why_there(cx: &mut TestAppContext) {
+    let mut setup = with_two_profiles(cx);
+    setup
+        .core
+        .forward_refusal
+        .set(Some(ForwardProblem::NotConnected));
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-edit-0");
+
+    type_into_ssh_field(&mut setup, "forward-local", "8080");
+    type_into_ssh_field(&mut setup, "forward-remote", "5173");
+    press(&mut setup, "ssh-forward-add");
+
+    assert!(setup.cx.debug_bounds("ssh-forward-problem").is_some());
+    // A port here below 1024 is not even sent.
+    setup.core.take();
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        let page = workspace.ssh_page().expect("the page exists").clone();
+        page.update(cx, |page, cx| page.set_forward_ports("80", "5173", cx));
+    });
+    setup.cx.run_until_parked();
+    press(&mut setup, "ssh-forward-add");
+    assert_eq!(setup.core.take(), []);
+    assert!(setup.cx.debug_bounds("ssh-forward-problem").is_some());
+}
+
+#[gpui::test]
+fn a_client_is_not_told_of_the_forwards_of_a_server(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().extend([mail_server(), staging()]);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+    let to_staging = PortForward {
+        profile: staging().id,
+        local_port: 3001,
+        ..dev_server()
+    };
+    // `dev_server` names the id of the mail server here.
+    setup
+        .core
+        .forwards
+        .borrow_mut()
+        .extend([dev_server(), to_staging.clone()]);
+
+    let carried = carry(&mut setup, Tool::ListForwards {});
+
+    assert_eq!(carried, Ok(Carried::Forwards(vec![to_staging])));
 }

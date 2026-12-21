@@ -24,8 +24,8 @@ use mimir_proto::ssh::{
     AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshJump, SshProfile, SshPurpose,
 };
 use mimir_proto::{
-    ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, SessionOnHost,
-    UploadSource,
+    ErrorCode, Event, Exit, ForwardProblem, HostSession, PaneId, PortForward, ReadScope, Request,
+    Response, SessionOnHost, UploadSource,
 };
 use tokio::time::timeout;
 
@@ -4977,4 +4977,497 @@ async fn a_connection_nobody_uses_ends_while_mimir_asks_whether_it_stands() {
     let stood_for = stood_for.expect("the connection ended by itself");
     assert!(stood_for >= Duration::from_secs(50), "{stood_for:?}");
     assert_eq!(server.logins(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Port forwards over the shared connection (`docs/SPEC.md`,
+// "Port-Weiterleitung"). The "host" is this machine: a service the test
+// starts on 127.0.0.1 stands for the development server of an agent there.
+
+/// A TCP service on the "host" (127.0.0.1, a free port) that sends back
+/// whatever a connection sends it. It lives as long as the test program.
+fn echo_service() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut back = stream;
+                let Ok(mut from) = back.try_clone() else {
+                    return;
+                };
+                let _ = std::io::copy(&mut from, &mut back);
+            });
+        }
+    });
+    port
+}
+
+/// A port on this machine that nothing listens on right now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// What comes back when `word` is sent to this port of this machine;
+/// `None` if nothing takes the connection or nothing comes back.
+fn echoed_at(port: u16, word: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    stream.write_all(word.as_bytes()).ok()?;
+    let mut back = vec![0; word.len()];
+    stream.read_exact(&mut back).ok()?;
+    String::from_utf8(back).ok()
+}
+
+/// The addresses something listens on at this TCP port, as the kernel
+/// lists them (`/proc/net/tcp` and `/proc/net/tcp6`, in their hexadecimal
+/// form: 127.0.0.1 is `0100007F`, every address `00000000`).
+fn listening_on(port: u16) -> Vec<String> {
+    let mut found = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let text = std::fs::read_to_string(table).unwrap_or_default();
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (Some(local), Some(state)) = (fields.get(1), fields.get(3)) else {
+                continue;
+            };
+            let Some((address, hex_port)) = local.rsplit_once(':') else {
+                continue;
+            };
+            // 0A is LISTEN.
+            if *state == "0A" && u16::from_str_radix(hex_port, 16) == Ok(port) {
+                found.push(address.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// A forward of the test's profile from this port here to that port of
+/// the "host".
+fn forward_to(server: &Server, local_port: u16, remote_port: u16) -> PortForward {
+    PortForward {
+        profile: server.profile().id,
+        local_port,
+        remote_host: "127.0.0.1".to_owned(),
+        remote_port,
+    }
+}
+
+#[tokio::test]
+async fn a_port_here_is_forwarded_over_the_shared_connection_and_closed_again() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let service = echo_service();
+    let here = free_port();
+    let forward = forward_to(&server, here, service);
+
+    assert_eq!(host.add_forward(&forward).await, Ok(()));
+
+    // It listens on the loopback of this machine and nowhere else.
+    assert_eq!(listening_on(here), ["0100007F"]);
+    assert_eq!(echoed_at(here, "ping").as_deref(), Some("ping"));
+    assert_eq!(host.forwards().await, [forward.clone()]);
+    assert!(host.capabilities().await.forward_ports);
+
+    assert_eq!(host.remove_forward(here).await, Ok(()));
+
+    assert_eq!(echoed_at(here, "ping"), None, "nothing listens any more");
+    assert_eq!(listening_on(here), Vec::<String>::new());
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+    // A forward that is gone is no failure to remove twice, but it is not
+    // there either.
+    assert_eq!(
+        host.remove_forward(here).await,
+        Err(ForwardProblem::NotForwarded)
+    );
+    // All of it over the one connection: nobody logged in again.
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn the_host_on_the_other_side_is_its_localhost_unless_one_is_named() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let service = echo_service();
+    let here = free_port();
+    let forward = PortForward {
+        remote_host: "localhost".to_owned(),
+        ..forward_to(&server, here, service)
+    };
+
+    assert_eq!(host.add_forward(&forward).await, Ok(()));
+
+    assert_eq!(echoed_at(here, "over localhost").as_deref(), Some("over localhost"));
+    assert_eq!(host.forwards().await[0].remote_host, "localhost");
+}
+
+#[tokio::test]
+async fn without_the_connection_no_port_is_forwarded_and_nobody_logs_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    let here = free_port();
+
+    // The key would let it in. It must not try: only a terminal makes a
+    // connection, where the user sees what is asked.
+    let refused = timeout(
+        Duration::from_secs(5),
+        host.add_forward(&forward_to(&server, here, echo_service())),
+    )
+    .await
+    .expect("it answers at once");
+
+    assert_eq!(refused, Err(ForwardProblem::NotConnected));
+    assert_eq!(listening_on(here), Vec::<String>::new());
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+    assert!(!host.capabilities().await.forward_ports);
+    assert_eq!(server.logins(), 0);
+}
+
+#[tokio::test]
+async fn a_forward_with_a_port_or_host_it_may_not_have_is_refused_before_anything_starts() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let here = free_port();
+    let service = echo_service();
+    let with_host = |remote_host: &str| PortForward {
+        remote_host: remote_host.to_owned(),
+        ..forward_to(&server, here, service)
+    };
+
+    let cases = [
+        (forward_to(&server, 22, service), ForwardProblem::LocalPort),
+        (forward_to(&server, 1023, service), ForwardProblem::LocalPort),
+        (forward_to(&server, 0, service), ForwardProblem::LocalPort),
+        (forward_to(&server, here, 0), ForwardProblem::RemotePort),
+        (with_host("-oProxyCommand=touch /tmp/x"), ForwardProblem::RemoteHost),
+        (with_host("a b"), ForwardProblem::RemoteHost),
+        (with_host("host:22"), ForwardProblem::RemoteHost),
+        (with_host("::1"), ForwardProblem::RemoteHost),
+        (with_host(""), ForwardProblem::RemoteHost),
+        (
+            PortForward {
+                profile: "ffffffffffffffffffffffffffffffff".to_owned(),
+                ..forward_to(&server, here, service)
+            },
+            ForwardProblem::UnknownProfile,
+        ),
+    ];
+    for (forward, problem) in cases {
+        assert_eq!(host.add_forward(&forward).await, Err(problem), "{forward:?}");
+    }
+
+    assert_eq!(listening_on(here), Vec::<String>::new());
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn a_port_here_is_forwarded_once_and_a_profile_has_at_most_sixteen() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let service = echo_service();
+    let first = free_port();
+    assert_eq!(host.add_forward(&forward_to(&server, first, service)).await, Ok(()));
+
+    // The same port again, to the same place or another one.
+    assert_eq!(
+        host.add_forward(&forward_to(&server, first, service)).await,
+        Err(ForwardProblem::PortTaken)
+    );
+    assert_eq!(
+        host.add_forward(&forward_to(&server, first, 80)).await,
+        Err(ForwardProblem::PortTaken)
+    );
+
+    // Up to sixteen in all, then no more.
+    let mut ports = vec![first];
+    while ports.len() < mimir_proto::MAX_FORWARDS_PER_PROFILE {
+        let port = free_port();
+        if ports.contains(&port) {
+            continue;
+        }
+        assert_eq!(host.add_forward(&forward_to(&server, port, service)).await, Ok(()));
+        ports.push(port);
+    }
+    let one_more = loop {
+        let port = free_port();
+        if !ports.contains(&port) {
+            break port;
+        }
+    };
+    assert_eq!(
+        host.add_forward(&forward_to(&server, one_more, service)).await,
+        Err(ForwardProblem::TooMany)
+    );
+    assert_eq!(listening_on(one_more), Vec::<String>::new());
+    assert_eq!(host.forwards().await.len(), mimir_proto::MAX_FORWARDS_PER_PROFILE);
+}
+
+#[tokio::test]
+async fn a_port_something_else_listens_on_is_not_taken_over() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    // Somebody else's service on this machine has the port.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+
+    let refused = host
+        .add_forward(&forward_to(&server, port, echo_service()))
+        .await;
+
+    assert_eq!(refused, Err(ForwardProblem::Refused));
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+}
+
+#[tokio::test]
+async fn a_forward_ends_with_its_connection_and_is_listed_no_longer() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let here = free_port();
+    assert_eq!(
+        host.add_forward(&forward_to(&server, here, echo_service())).await,
+        Ok(())
+    );
+
+    host.disconnect().await;
+
+    assert_eq!(echoed_at(here, "ping"), None);
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+    // A new connection does not bring it back by itself: opening a port is
+    // a decision each time.
+    connect(&host).await;
+    assert_eq!(echoed_at(here, "ping"), None);
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+}
+
+#[tokio::test]
+async fn ending_the_forwards_of_a_host_closes_every_one() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let service = echo_service();
+    let (one, two) = (free_port(), free_port());
+    assert_eq!(host.add_forward(&forward_to(&server, one, service)).await, Ok(()));
+    assert_eq!(host.add_forward(&forward_to(&server, two, service)).await, Ok(()));
+
+    host.end_forwards().await;
+
+    assert_eq!(echoed_at(one, "a"), None);
+    assert_eq!(echoed_at(two, "b"), None);
+    assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+    // The connection itself stands: only the forwards ended.
+    assert!(host.connected().await);
+}
+
+async fn forwards_of(core: &Core) -> Vec<PortForward> {
+    match timeout(PATIENCE, core.request(Request::ListForwards {})).await {
+        Ok(Response::Forwards { forwards }) => forwards,
+        other => panic!("no list of the forwards: {other:?}"),
+    }
+}
+
+async fn ask(core: &Core, request: Request) -> Response {
+    timeout(PATIENCE, core.request(request))
+        .await
+        .expect("an answer in time")
+}
+
+#[tokio::test]
+async fn the_core_forwards_only_over_a_connection_a_pane_has_made() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let service = echo_service();
+    let here = free_port();
+    let forward = PortForward {
+        profile: profile.id.clone(),
+        local_port: here,
+        remote_host: "127.0.0.1".to_owned(),
+        remote_port: service,
+    };
+
+    // No pane has reached the host: nothing is forwarded, nobody logs in.
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: forward.clone() }).await,
+        Response::ForwardRefused {
+            problem: ForwardProblem::NotConnected
+        }
+    );
+    assert_eq!(server.logins(), 0);
+    assert_eq!(forwards_of(&core).await, Vec::<PortForward>::new());
+
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: forward.clone() }).await,
+        Response::Done
+    );
+    assert_eq!(echoed_at(here, "through the core").as_deref(), Some("through the core"));
+    assert_eq!(forwards_of(&core).await, [forward.clone()]);
+    // What the core does not take, it says why.
+    let bad = PortForward {
+        local_port: 80,
+        ..forward.clone()
+    };
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: bad }).await,
+        Response::ForwardRefused {
+            problem: ForwardProblem::LocalPort
+        }
+    );
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: forward.clone() }).await,
+        Response::ForwardRefused {
+            problem: ForwardProblem::PortTaken
+        }
+    );
+    let stranger = PortForward {
+        profile: "ffffffffffffffffffffffffffffffff".to_owned(),
+        local_port: free_port(),
+        ..forward.clone()
+    };
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: stranger }).await,
+        Response::ForwardRefused {
+            problem: ForwardProblem::NotConnected
+        }
+    );
+
+    let remove = Request::RemoveForward {
+        profile: profile.id.clone(),
+        local_port: here,
+    };
+    assert_eq!(ask(&core, remove.clone()).await, Response::Done);
+    assert_eq!(echoed_at(here, "ping"), None);
+    assert_eq!(forwards_of(&core).await, Vec::<PortForward>::new());
+    assert_eq!(
+        ask(&core, remove).await,
+        Response::ForwardRefused {
+            problem: ForwardProblem::NotForwarded
+        }
+    );
+    assert_eq!(server.logins(), 1, "nobody logged in a second time");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_port_is_forwarded_once_over_all_profiles() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let first = stored_profile(&core, &server).await;
+    let second = stored_profile(&core, &server).await;
+    for profile in [&first, &second] {
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane");
+        };
+        shell_is_there(&mut events, pane).await;
+    }
+    let here = free_port();
+    let service = echo_service();
+    let forward = |profile: &SshProfile| PortForward {
+        profile: profile.id.clone(),
+        local_port: here,
+        remote_host: "127.0.0.1".to_owned(),
+        remote_port: service,
+    };
+
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: forward(&first) }).await,
+        Response::Done
+    );
+    assert_eq!(
+        ask(&core, Request::AddForward { forward: forward(&second) }).await,
+        Response::ForwardRefused {
+            problem: ForwardProblem::PortTaken
+        }
+    );
+    assert_eq!(forwards_of(&core).await, [forward(&first)]);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_changed_profile_takes_no_forward_of_its_old_connection_along() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+    let here = free_port();
+    let forward = PortForward {
+        profile: profile.id.clone(),
+        local_port: here,
+        remote_host: "127.0.0.1".to_owned(),
+        remote_port: echo_service(),
+    };
+    assert_eq!(
+        ask(&core, Request::AddForward { forward }).await,
+        Response::Done
+    );
+
+    // The profile now goes another way: a new connection, and the old one
+    // carries nothing the user can no longer see.
+    let changed = Box::new(SshProfile {
+        key_path: server.path("host_key").to_string_lossy().into_owned(),
+        ..profile.clone()
+    });
+    let saved = core.request(Request::SaveProfile { profile: changed }).await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+    let Response::PaneOpened { pane: denied } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    printed(&mut events, denied, "Permission denied").await;
+
+    let mut closed = false;
+    for _ in 0..100 {
+        if echoed_at(here, "ping").is_none() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(closed, "the forward of the old connection still listens");
+    assert_eq!(forwards_of(&core).await, Vec::<PortForward>::new());
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
