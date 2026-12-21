@@ -62,7 +62,9 @@ use crate::tags;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, TextSize};
-use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView};
+use crate::vault_page::{
+    self, ImportHolds, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView,
+};
 
 mod access;
 mod agent;
@@ -3128,6 +3130,28 @@ impl Workspace {
                 proof: proof.clone(),
                 name: name.clone(),
             },
+            VaultPageEvent::ExportRequested {
+                proof,
+                file,
+                passphrase,
+            } => Request::ExportVault {
+                proof: proof.clone(),
+                file: file.clone(),
+                passphrase: passphrase.clone(),
+            },
+            VaultPageEvent::ImportReadRequested { file, passphrase } => Request::ReadVaultExport {
+                file: file.clone(),
+                passphrase: passphrase.clone(),
+            },
+            VaultPageEvent::ImportRequested {
+                file,
+                passphrase,
+                replace,
+            } => Request::ImportVault {
+                file: file.clone(),
+                passphrase: passphrase.clone(),
+                replace: replace.clone(),
+            },
         };
         let response = self.client.send(request);
         cx.spawn_in(window, async move |this, cx| {
@@ -3158,6 +3182,46 @@ impl Workspace {
                     Response::KeyHeld { why, tries } => Some(VaultRefusal::KeyHeld { why, tries }),
                     Response::KeyRefused { why, tries } => {
                         Some(VaultRefusal::KeyRefused { why, tries })
+                    }
+                    // What an export file holds: the page shows it and
+                    // asks what to do with each conflict. Nothing changed.
+                    Response::VaultExportHolds {
+                        new,
+                        same,
+                        conflicts,
+                    } => {
+                        if let Some((page, _)) = &this.vault {
+                            let holds = ImportHolds {
+                                new,
+                                same,
+                                conflicts,
+                            };
+                            page.update(cx, |page, cx| page.show_import(holds, cx));
+                        }
+                        None
+                    }
+                    // An export or an import is done: the page says what
+                    // came of it, then how the vault stands now.
+                    Response::VaultExported { secrets } => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.exported(secrets, cx));
+                        }
+                        this.load_profiles(window, cx);
+                        None
+                    }
+                    Response::VaultImported {
+                        added,
+                        replaced,
+                        kept,
+                        same,
+                    } => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| {
+                                page.imported(added, replaced, kept, same, cx)
+                            });
+                        }
+                        this.load_profiles(window, cx);
+                        None
                     }
                     // Done: the page shows how the vault stands now.
                     _ => {

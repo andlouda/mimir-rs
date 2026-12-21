@@ -824,6 +824,9 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.RemoveWayRequested", VAULT),
     entry("event:VaultPageEvent.ChangePasswordRequested", VAULT),
     entry("event:VaultPageEvent.DeleteVaultRequested", VAULT),
+    entry("event:VaultPageEvent.ExportRequested", VAULT),
+    entry("event:VaultPageEvent.ImportReadRequested", VAULT),
+    entry("event:VaultPageEvent.ImportRequested", VAULT),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),
@@ -1189,6 +1192,11 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
         VaultPageEvent::DeleteVaultRequested { .. } => {
             on_list!("event:VaultPageEvent.DeleteVaultRequested")
         }
+        VaultPageEvent::ExportRequested { .. } => on_list!("event:VaultPageEvent.ExportRequested"),
+        VaultPageEvent::ImportReadRequested { .. } => {
+            on_list!("event:VaultPageEvent.ImportReadRequested")
+        }
+        VaultPageEvent::ImportRequested { .. } => on_list!("event:VaultPageEvent.ImportRequested"),
     }
 }
 

@@ -29,8 +29,8 @@ use mimir_ui::page::{BAND_HEIGHT, MAIN_MAX_WIDTH, RAIL_WIDTH, WIDE_FROM};
 use mimir_ui::theme::{INDENT, PAD, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT};
 use mimir_ui::vault_page::{
     self, action_width, held_text, loses_text, refused_text, slot_text, state_text, tries_text,
-    way_kind_text, KeptLine, KeptRow, Typed, VaultPage, VaultPageEvent, VaultRefusal, VaultView,
-    WayLine, LABEL_COLUMN, MIN_MASTER,
+    way_kind_text, ImportHolds, KeptLine, KeptRow, Typed, VaultPage, VaultPageEvent, VaultRefusal,
+    VaultView, WayLine, LABEL_COLUMN, MIN_MASTER,
 };
 
 type Events = Rc<RefCell<Vec<VaultPageEvent>>>;
@@ -5552,6 +5552,9 @@ fn tab_walks_the_ways_of_a_locked_and_of_an_open_vault_in_the_order_they_are_rea
         "vault-delete-1",
         "vault-delete-2",
         "vault-delete-3",
+        // Export and import, before what deletes.
+        "vault-export",
+        "vault-import",
         "vault-delete-vault",
         "vault-lock",
         "vault-back",
@@ -6000,4 +6003,283 @@ fn the_notes_say_what_a_way_in_is_and_how_a_hardware_key_is_kept_from_locking(
             assert!(!english.contains(word), "{key}, {word}: {english}");
         }
     }
+}
+
+// Export and import (`docs/SPEC.md`, "Export und Import").
+
+/// What the export of the tests is called. A path is no secret.
+const EXPORT_FILE: &str = "/home/someone/backup.mimir-export";
+const PASSPHRASE: &str = "not-a-real-export-passphrase";
+
+fn show_import(page: &Entity<VaultPage>, cx: &mut VisualTestContext, holds: ImportHolds) {
+    page.update(cx, |page, cx| page.show_import(holds, cx));
+}
+
+fn chosen(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Vec<String> {
+    page.read_with(cx, |page, _| page.chosen_to_replace())
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[gpui::test]
+fn export_and_import_are_offered_for_an_open_vault_whose_ways_are_known(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    assert_in_order(
+        cx,
+        &[
+            "vault-kept",
+            "vault-transfer-section",
+            "vault-export",
+            "vault-delete-section",
+        ],
+    );
+    assert!(shown(cx, "vault-import"));
+
+    // A locked vault says how to get there, and offers neither.
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    assert!(shown(cx, "vault-transfer-about"));
+    assert!(!shown(cx, "vault-export") && !shown(cx, "vault-import"));
+    // Where the core has named no way in, nothing of it is there.
+    set(&page, cx, VaultView::default());
+    set(&page, cx, unlocked());
+    assert!(!shown(cx, "vault-transfer-section"));
+    // Where no way in can be proved in this run, there is no export; an
+    // import asks for no proof.
+    set(&page, cx, VaultView::default());
+    set(
+        &page,
+        cx,
+        open_with(vec![desk_key(), spare_key()], Some(KeyStatus::Unavailable)),
+    );
+    assert!(!shown(cx, "vault-export") && shown(cx, "vault-import"));
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
+fn an_export_asks_for_a_new_file_a_passphrase_twice_and_a_way_in_before_anything_leaves(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way(), desk_key()], Some(READY)));
+    click(cx, "vault-export");
+    assert!(shown(cx, "vault-form-export"));
+    // What goes and what does not is said before anything is typed.
+    assert_in_order(
+        cx,
+        &[
+            "vault-form-export",
+            "vault-export-what",
+            "vault-export-ways",
+            "vault-file",
+            "vault-passphrase",
+            "vault-passphrase-rule",
+            "vault-passphrase-again",
+            "vault-proof-master",
+            "vault-export-yes",
+        ],
+    );
+    assert!(!shown(cx, "vault-transfer-section"));
+
+    // Each thing that is missing is said at its field, and nothing leaves.
+    click(cx, "vault-export-yes");
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_file_empty", "en"))
+    );
+    type_into(cx, "vault-file", EXPORT_FILE);
+    type_into(cx, "vault-passphrase", SHORT);
+    type_into(cx, "vault-passphrase-again", SHORT);
+    click(cx, "vault-export-yes");
+    assert_eq!(
+        problem(&page, cx),
+        Some(with_count("vault.problem_passphrase_short"))
+    );
+    type_into(cx, "vault-passphrase", PASSPHRASE);
+    type_into(cx, "vault-passphrase-again", OTHER);
+    click(cx, "vault-export-yes");
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_passphrase_differ", "en"))
+    );
+    type_into(cx, "vault-passphrase-again", PASSPHRASE);
+    click(cx, "vault-export-yes");
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_empty", "en")),
+        "the way in once more"
+    );
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+    type_into(cx, "vault-proof-master", MASTER);
+    click(cx, "vault-export-yes");
+    assert_eq!(
+        *events.borrow(),
+        [VaultPageEvent::ExportRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER)
+            },
+            file: EXPORT_FILE.to_owned(),
+            passphrase: secret(PASSPHRASE),
+        }]
+    );
+    // What was typed in secret is gone; the path stays to be corrected.
+    assert_eq!(
+        typed_all(&page, cx),
+        Typed {
+            name: EXPORT_FILE.len(),
+            ..Typed::default()
+        }
+    );
+    let printed = format!("{:?}", events.borrow());
+    assert!(!printed.contains(PASSPHRASE) && !printed.contains(MASTER), "{printed}");
+
+    // A place the core does not write to is said at the path.
+    refuse(&page, cx, VaultRefusal::NoPlace);
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.export_no_place", "en"))
+    );
+    let file = bounds(cx, "vault-file");
+    let said = bounds(cx, "vault-problem");
+    assert!(above(file, said) && above(said, bounds(cx, "vault-passphrase")));
+
+    // Written: the form is done, and the page says how many went.
+    page.update(cx, |page, cx| page.exported(3, cx));
+    assert!(!shown(cx, "vault-form-export"));
+    assert_eq!(done(&page, cx), Some(counted("vault.done_exported", 3)));
+    assert_eq!(typed_all(&page, cx), Typed::default());
+}
+
+#[gpui::test]
+fn an_import_shows_what_the_file_holds_and_replaces_only_the_conflicts_chosen_one_by_one(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    click(cx, "vault-import");
+    assert!(shown(cx, "vault-form-import"));
+    assert!(!shown(cx, "vault-proof-master"), "an import asks for no proof");
+
+    click(cx, "vault-import-read");
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_file_empty", "en"))
+    );
+    type_into(cx, "vault-file", EXPORT_FILE);
+    click(cx, "vault-import-read");
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.problem_passphrase_empty", "en"))
+    );
+    type_into(cx, "vault-passphrase", PASSPHRASE);
+    click(cx, "vault-import-read");
+    // Reading changes nothing: it only asks what the file holds.
+    assert_eq!(
+        *events.borrow(),
+        [VaultPageEvent::ImportReadRequested {
+            file: EXPORT_FILE.to_owned(),
+            passphrase: secret(PASSPHRASE),
+        }]
+    );
+
+    let holds = ImportHolds {
+        new: names(&["ssh/p-new/login"]),
+        same: names(&["ssh/p-build/login"]),
+        conflicts: names(&["ssh/p-lab/login", "ssh/p-lab/jump"]),
+    };
+    show_import(&page, cx, holds);
+    // What it holds, by name; the path it was read from, no more a field.
+    assert!(!shown(cx, "vault-file") && shown(cx, "vault-import-file"));
+    assert_in_order(
+        cx,
+        &[
+            "vault-import-file",
+            "vault-import-sum",
+            "vault-import-new",
+            "vault-conflict-0",
+            "vault-conflict-1",
+            "vault-import-again",
+            "vault-passphrase",
+            "vault-import-yes",
+        ],
+    );
+    // Nothing is chosen for the user: every conflict stays as it is.
+    assert!(chosen(&page, cx).is_empty());
+    assert_eq!(typed_all(&page, cx), Typed::default());
+
+    // A choice is made for one name and taken back by the user alone.
+    click(cx, "vault-conflict-1");
+    assert_eq!(chosen(&page, cx), names(&["ssh/p-lab/jump"]));
+    click(cx, "vault-conflict-1");
+    assert!(chosen(&page, cx).is_empty());
+    click(cx, "vault-conflict-1");
+
+    // Enter in the passphrase imports nothing: the action has to be chosen.
+    type_into(cx, "vault-passphrase", PASSPHRASE);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.borrow().len(), 1, "{:?}", events.borrow());
+    assert!(outlined(cx, "vault-cancel"));
+
+    click(cx, "vault-import-yes");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&VaultPageEvent::ImportRequested {
+            file: EXPORT_FILE.to_owned(),
+            passphrase: secret(PASSPHRASE),
+            replace: names(&["ssh/p-lab/jump"]),
+        })
+    );
+    let printed = format!("{:?}", events.borrow());
+    assert!(!printed.contains(PASSPHRASE), "{printed}");
+
+    page.update(cx, |page, cx| page.imported(1, 1, 1, 1, cx));
+    assert!(!shown(cx, "vault-form-import"));
+    let said = mimir_ui::text("vault.done_imported", "en")
+        .replace("%{added}", "1")
+        .replace("%{replaced}", "1")
+        .replace("%{kept}", "1")
+        .replace("%{same}", "1");
+    assert_eq!(done(&page, cx), Some(said));
+    assert!(chosen(&page, cx).is_empty());
+}
+
+#[test]
+fn a_no_to_an_export_or_an_import_is_said_in_their_own_words() {
+    let export = VaultPageEvent::ExportRequested {
+        proof: VaultProof::Master {
+            master: secret(MASTER),
+        },
+        file: EXPORT_FILE.to_owned(),
+        passphrase: secret(PASSPHRASE),
+    };
+    assert_eq!(
+        export.refusals().of(ErrorCode::WrongSecret),
+        VaultRefusal::WrongProof
+    );
+    assert_eq!(export.refusals().of(ErrorCode::Invalid), VaultRefusal::NoPlace);
+    let read = VaultPageEvent::ImportReadRequested {
+        file: EXPORT_FILE.to_owned(),
+        passphrase: secret(PASSPHRASE),
+    };
+    assert_eq!(
+        read.refusals().of(ErrorCode::WrongSecret),
+        VaultRefusal::WrongPassphrase
+    );
+    assert_eq!(read.refusals().of(ErrorCode::Invalid), VaultRefusal::NotAnExport);
+    // Every text of export and import is there in both languages.
+    for key in [
+        "vault.export_no_place",
+        "vault.import_wrong_passphrase",
+        "vault.import_not_an_export",
+        "vault.export_ways",
+        "vault.note_transfer",
+    ] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.is_empty() && !text.starts_with("vault."), "{key} {locale}");
+        }
+    }
+    // No promise beyond what the core does: there is no export in clear.
+    assert!(mimir_ui::text("vault.export_what", "en").contains("no export in clear"));
+    assert!(mimir_ui::text("vault.export_what", "de").contains("Klartext gibt es nicht"));
 }

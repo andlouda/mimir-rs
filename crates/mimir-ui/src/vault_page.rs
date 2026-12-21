@@ -130,9 +130,10 @@
 //!
 //! # The forms
 //!
-//! Five things open a form in the slot: opening the vault with a hardware
+//! Seven things open a form in the slot: opening the vault with a hardware
 //! key, adding a hardware key, removing a way, changing the master
-//! password, deleting the vault. A form has its name on a rule, the names
+//! password, deleting the vault, exporting it and importing into it. A form
+//! has its name on a rule, the names
 //! of its fields in one column and everything that is typed or read in the
 //! next, and at its end the action that sends it and the action that
 //! leaves it.
@@ -179,6 +180,18 @@
 //!   as the page shows it. Only while both are there is the action that
 //!   deletes on the page at all, and Enter in a field never presses it.
 //!   The answer that keeps is the one that stands out.
+//! - **An export is sealed or it is not written** (`docs/SPEC.md`, "Export
+//!   und Import"). The form says what goes (every secret) and what does
+//!   not (the ways in), asks for the path of a new file, a passphrase of
+//!   its own twice, and a way in once more. The path is no secret and
+//!   stays in its field after a "no"; everything masked is emptied when
+//!   the request leaves.
+//! - **An import changes nothing before it is chosen.** First the file is
+//!   read with its passphrase, and the form shows what it holds by name:
+//!   what is added, how many are the same, and every conflict with its own
+//!   choice, which stands on "keep" until the user chooses "replace" for
+//!   that name. The passphrase is typed once more for the import itself,
+//!   and Enter never imports: the action has to be chosen.
 //!
 //! # At the key
 //!
@@ -247,7 +260,7 @@
 //! software rendering every painted area costs time on each key press. The
 //! band, the buttons and the fields are small.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -437,6 +450,26 @@ pub enum VaultRefusal {
     /// The key refused. `tries`: what is left on it afterwards, where that
     /// could be read.
     KeyRefused { why: KeyRefusal, tries: Option<u32> },
+    /// No export is written at that path: it is not absolute, something is
+    /// there already, or the directory is open to anybody or the vault's.
+    NoPlace,
+    /// This is not the passphrase of the export, or the file was changed.
+    WrongPassphrase,
+    /// The file is no export of a vault, or it is damaged.
+    NotAnExport,
+}
+
+/// What an export file holds against the open vault, by the names of its
+/// secrets, as the owner was told. Never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportHolds {
+    /// Names the vault does not have: they are added.
+    pub new: Vec<String>,
+    /// Names the vault has with the same value: nothing changes.
+    pub same: Vec<String>,
+    /// Names the vault has with another value: kept unless the user
+    /// chooses to replace them, one by one.
+    pub conflicts: Vec<String>,
 }
 
 impl VaultRefusal {
@@ -489,6 +522,24 @@ pub enum VaultPageEvent {
     ChangePasswordRequested { old: SecretText, new: SecretText },
     /// Delete the vault. `name` is its name as the user typed it out.
     DeleteVaultRequested { proof: VaultProof, name: String },
+    /// Write every secret of the open vault into a new file at `file`,
+    /// sealed under `passphrase`. There is no export in clear.
+    ExportRequested {
+        proof: VaultProof,
+        file: String,
+        passphrase: SecretText,
+    },
+    /// Open the export file at `file` with its passphrase and say what it
+    /// holds against the vault. Changes nothing.
+    ImportReadRequested { file: String, passphrase: SecretText },
+    /// Import the export file at `file`: add what is new, and replace the
+    /// conflicts in `replace`, which the user chose one by one, and no
+    /// other.
+    ImportRequested {
+        file: String,
+        passphrase: SecretText,
+        replace: Vec<String>,
+    },
 }
 
 /// Stands for something typed where an event is printed.
@@ -567,6 +618,23 @@ impl fmt::Debug for VaultPageEvent {
                 .field("proof", &ProofShown(proof))
                 .field("name", name)
                 .finish(),
+            Self::ExportRequested { proof, file, .. } => formatter
+                .debug_struct("ExportRequested")
+                .field("proof", &ProofShown(proof))
+                .field("file", file)
+                .field("passphrase", &Hidden)
+                .finish(),
+            Self::ImportReadRequested { file, .. } => formatter
+                .debug_struct("ImportReadRequested")
+                .field("file", file)
+                .field("passphrase", &Hidden)
+                .finish(),
+            Self::ImportRequested { file, replace, .. } => formatter
+                .debug_struct("ImportRequested")
+                .field("file", file)
+                .field("passphrase", &Hidden)
+                .field("replace", replace)
+                .finish(),
         }
     }
 }
@@ -602,8 +670,18 @@ impl Refusals {
 impl VaultPageEvent {
     /// What a refusal of the request for this event means.
     pub fn refusals(&self) -> Refusals {
-        use VaultRefusal::{Failed, NameRefused, NotThisKey, Wrong, WrongName, WrongProof};
+        use VaultRefusal::{
+            Failed, NameRefused, NoPlace, NotAnExport, NotThisKey, Wrong, WrongName,
+            WrongPassphrase, WrongProof,
+        };
         let (wrong_secret, invalid) = match self {
+            // A way in was asked for once more; the core takes no path that
+            // is no place for an export.
+            Self::ExportRequested { .. } => (WrongProof, NoPlace),
+            // The passphrase is that of the file, and the file may be none.
+            Self::ImportReadRequested { .. } | Self::ImportRequested { .. } => {
+                (WrongPassphrase, NotAnExport)
+            }
             // A key was to open the vault: it is the key that is wrong.
             Self::UnlockWithKeyRequested { .. } => (NotThisKey, Failed),
             // A way in was asked for once more: the proof is wrong.
@@ -655,9 +733,11 @@ pub struct Typed {
     pub master: usize,
     /// A new master password typed again.
     pub again: usize,
-    /// The new master password where it is changed.
+    /// The new master password where it is changed, or the passphrase of
+    /// an export.
     pub new: usize,
-    /// The name of a new key, or the name of the vault typed out.
+    /// The name of a new key, the name of the vault typed out, or the path
+    /// of an export.
     pub name: usize,
     /// The PIN of the key that opens the vault or is added.
     pub pin: usize,
@@ -796,6 +876,20 @@ enum Stop {
     No,
     /// The action at the end of the page that asks to delete the vault.
     DeleteVault,
+    /// In the forms of an export and an import: the field for the path of
+    /// the file.
+    File,
+    /// The field for the passphrase of the export, and the one in which a
+    /// new one is typed again.
+    Passphrase,
+    PassphraseAgain,
+    /// The action that opens the form of an export.
+    Export,
+    /// The action that opens the form of an import.
+    Import,
+    /// The choice to replace a conflict of an import, by its place among
+    /// the conflicts.
+    Conflict(usize),
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -827,6 +921,10 @@ enum Form {
     ChangePassword,
     /// Delete the vault.
     DeleteVault,
+    /// Write the vault into a sealed file.
+    Export,
+    /// Read a sealed file, then import it.
+    Import,
 }
 
 /// The open form, and the action it was opened from: where the keyboard
@@ -870,6 +968,9 @@ enum Act {
     Confirm,
     /// Chooses the key with this id as the proof.
     ProveWith(String),
+    /// Chooses to replace the conflict of this name with what the file
+    /// holds, or takes that back.
+    Replace(String),
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -924,6 +1025,20 @@ enum Problem {
     Held(KeyHeld, Option<u32>),
     /// The key refused.
     Refused(KeyRefusal, Option<u32>),
+    /// There is no path for the file.
+    FileEmpty,
+    /// The passphrase of a new export has too few characters.
+    PassphraseShort,
+    /// It was not typed the same twice.
+    PassphraseDiffer,
+    /// There is no passphrase to open the file with.
+    PassphraseEmpty,
+    /// The core writes no export at that path.
+    NoPlace,
+    /// This is not the passphrase of the file.
+    WrongPassphrase,
+    /// The file is no export, or it is damaged.
+    NotAnExport,
 }
 
 /// Where a problem is said. A problem whose place the frame does not show
@@ -947,6 +1062,14 @@ enum Done {
     Removed,
     Changed,
     Deleted,
+    /// So many secrets went into the export file.
+    Exported(u32),
+    Imported {
+        added: u32,
+        replaced: u32,
+        kept: u32,
+        same: u32,
+    },
 }
 
 impl Done {
@@ -956,6 +1079,20 @@ impl Done {
             Done::Removed => t!("vault.done_removed").into_owned(),
             Done::Changed => t!("vault.done_changed").into_owned(),
             Done::Deleted => t!("vault.done_deleted").into_owned(),
+            Done::Exported(count) => t!("vault.done_exported", count = count).into_owned(),
+            Done::Imported {
+                added,
+                replaced,
+                kept,
+                same,
+            } => t!(
+                "vault.done_imported",
+                added = added,
+                replaced = replaced,
+                kept = kept,
+                same = same
+            )
+            .into_owned(),
         }
     }
 }
@@ -1028,6 +1165,16 @@ pub struct VaultPage {
     /// The key the user chose as the proof, by its id. Without a choice
     /// the first key is the proof.
     proves_with: Option<String>,
+    /// What the export file of the open import holds, once the owner has
+    /// said so; with it the path it was read from. The import itself goes
+    /// to that path and no other.
+    holds: Option<(String, ImportHolds)>,
+    /// The path an import asked the owner to read, while the answer has
+    /// not come: what the answer is about, whatever the field holds now.
+    reading_from: Option<String>,
+    /// The conflicts of the import the user chose to replace, by name.
+    /// Never chosen by the page.
+    replace: BTreeSet<String>,
     /// The page asked what the key says and the owner has not answered.
     awaiting_key: bool,
     /// The page asked for the key by itself since the vault came to the
@@ -1101,6 +1248,9 @@ impl VaultPage {
             form: None,
             yes: false,
             proves_with: None,
+            holds: None,
+            reading_from: None,
+            replace: BTreeSet::new(),
             awaiting_key: false,
             key_asked: false,
             done: None,
@@ -1190,6 +1340,9 @@ impl VaultPage {
                     Form::ChangePassword => Some(Done::Changed),
                     // These two end in another state of the vault.
                     Form::KeyUnlock { .. } | Form::DeleteVault => None,
+                    // Their owner says what came of them in words of its
+                    // own (`exported`, `imported`).
+                    Form::Export | Form::Import => None,
                 };
             }
         } else if matches!(self.said, Some(Said::Refused(_))) {
@@ -1215,6 +1368,88 @@ impl VaultPage {
             self.ask_the_key(cx);
         }
         cx.notify();
+    }
+
+    /// The owner's answer to [`VaultPageEvent::ExportRequested`]: the
+    /// export is written, with this many secrets. The form is done.
+    pub fn exported(&mut self, secrets: u32, cx: &mut Context<Self>) {
+        if !matches!(self.shown_form(), Some(Form::Export)) {
+            return;
+        }
+        self.finish_form(cx);
+        self.done = Some(Done::Exported(secrets));
+        cx.notify();
+    }
+
+    /// The owner's answer to [`VaultPageEvent::ImportReadRequested`]: what
+    /// the file holds. The form shows it, and the user chooses per
+    /// conflict; nothing is replaced that was not chosen. The passphrase
+    /// is typed once more for the import itself: the page keeps none.
+    pub fn show_import(&mut self, holds: ImportHolds, cx: &mut Context<Self>) {
+        if !matches!(self.shown_form(), Some(Form::Import)) || !self.sent {
+            return;
+        }
+        let Some(file) = self.reading_from.take() else {
+            return;
+        };
+        self.sent = false;
+        self.said = None;
+        // The path stays with what was read from it, and the field that
+        // held it is empty from here on, as every field is.
+        self.clear_typed(cx);
+        self.replace.clear();
+        self.holds = Some((file, holds));
+        cx.notify();
+    }
+
+    /// The owner's answer to [`VaultPageEvent::ImportRequested`]: what the
+    /// import did. The form is done.
+    pub fn imported(
+        &mut self,
+        added: u32,
+        replaced: u32,
+        kept: u32,
+        same: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.shown_form(), Some(Form::Import)) {
+            return;
+        }
+        self.finish_form(cx);
+        self.done = Some(Done::Imported {
+            added,
+            replaced,
+            kept,
+            same,
+        });
+        cx.notify();
+    }
+
+    /// The names of the conflicts the user chose to replace, in the order
+    /// of the list. Empty unless an import shows what its file holds.
+    pub fn chosen_to_replace(&self) -> Vec<String> {
+        let Some((_, holds)) = &self.holds else {
+            return Vec::new();
+        };
+        holds
+            .conflicts
+            .iter()
+            .filter(|name| self.replace.contains(*name))
+            .cloned()
+            .collect()
+    }
+
+    /// A form whose request is done: it is closed, and what was typed and
+    /// chosen for it is gone.
+    fn finish_form(&mut self, cx: &mut Context<Self>) {
+        self.form = None;
+        self.sent = false;
+        self.said = None;
+        self.yes = false;
+        self.holds = None;
+        self.reading_from = None;
+        self.replace.clear();
+        self.clear_typed(cx);
     }
 
     /// The sentence in the first row of the page: whether there is a vault
@@ -1314,8 +1549,10 @@ impl VaultPage {
         match self.shown_form()? {
             Form::KeyUnlock { .. } => Some(1),
             Form::AddKey => Some(2 + proof),
-            Form::RemoveWay { .. } | Form::DeleteVault => (proof == 1).then_some(1),
-            Form::ChangePassword => None,
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => {
+                (proof == 1).then_some(1)
+            }
+            Form::ChangePassword | Form::Import => None,
         }
     }
 
@@ -1478,8 +1715,10 @@ impl VaultPage {
     fn uses_key(&self, form: &Form) -> bool {
         match form {
             Form::KeyUnlock { .. } | Form::AddKey => true,
-            Form::RemoveWay { .. } | Form::DeleteVault => self.proof_by() == Some(ProofBy::Key),
-            Form::ChangePassword => false,
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => {
+                self.proof_by() == Some(ProofBy::Key)
+            }
+            Form::ChangePassword | Form::Import => false,
         }
     }
 
@@ -1517,6 +1756,11 @@ impl VaultPage {
             Form::RemoveWay { way } => open && self.way(way).is_some(),
             Form::ChangePassword => self.lists() && self.has_master(),
             Form::DeleteVault => self.lists() && !self.view.ways.is_empty(),
+            // Only out of an open vault, with a way in to prove it by.
+            Form::Export => open && !self.view.ways.is_empty(),
+            // Only into an open vault, and like everything that manages
+            // it only where the core has named its ways.
+            Form::Import => open && !self.view.ways.is_empty(),
         }
     }
 
@@ -1530,8 +1774,8 @@ impl VaultPage {
         match form {
             Form::KeyUnlock { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
-            Form::RemoveWay { .. } | Form::DeleteVault => self.can_prove(),
-            Form::ChangePassword => true,
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => self.can_prove(),
+            Form::ChangePassword | Form::Import => true,
         }
     }
 
@@ -1614,6 +1858,34 @@ impl VaultPage {
                     None
                 }
             }
+            // In the order of the form: the file, its passphrase twice,
+            // then the way in once more.
+            Form::Export => {
+                let passphrase = self.new_master.read(cx).text();
+                if self.name.read(cx).text().trim().is_empty() {
+                    Some(Problem::FileEmpty)
+                } else if passphrase.chars().count() < MIN_MASTER {
+                    Some(Problem::PassphraseShort)
+                } else if passphrase != self.again.read(cx).text() {
+                    Some(Problem::PassphraseDiffer)
+                } else if self.proof_missing(cx) {
+                    Some(Problem::ProofEmpty)
+                } else {
+                    None
+                }
+            }
+            // Before the file is read: its path and its passphrase. After:
+            // the passphrase once more.
+            Form::Import => {
+                let no_file = self.holds.is_none() && self.name.read(cx).text().trim().is_empty();
+                if no_file {
+                    Some(Problem::FileEmpty)
+                } else if self.new_master.read(cx).text().is_empty() {
+                    Some(Problem::PassphraseEmpty)
+                } else {
+                    None
+                }
+            }
         };
         // The yes comes last: it is for an attempt that is ready otherwise.
         problem.or_else(|| (self.needs_yes(form) && !self.yes).then_some(Problem::NoYes))
@@ -1634,6 +1906,9 @@ impl VaultPage {
                 VaultRefusal::Busy => Problem::Busy,
                 VaultRefusal::KeyHeld { why, tries } => Problem::Held(why, tries),
                 VaultRefusal::KeyRefused { why, tries } => Problem::Refused(why, tries),
+                VaultRefusal::NoPlace => Problem::NoPlace,
+                VaultRefusal::WrongPassphrase => Problem::WrongPassphrase,
+                VaultRefusal::NotAnExport => Problem::NotAnExport,
             }),
         }
     }
@@ -1695,6 +1970,16 @@ impl VaultPage {
                 }
                 sentences.join(" ")
             }
+            Problem::FileEmpty => t!("vault.problem_file_empty").into_owned(),
+            Problem::PassphraseShort => {
+                let count = MIN_MASTER;
+                t!("vault.problem_passphrase_short", count = count).into_owned()
+            }
+            Problem::PassphraseDiffer => t!("vault.problem_passphrase_differ").into_owned(),
+            Problem::PassphraseEmpty => t!("vault.problem_passphrase_empty").into_owned(),
+            Problem::NoPlace => t!("vault.export_no_place").into_owned(),
+            Problem::WrongPassphrase => t!("vault.import_wrong_passphrase").into_owned(),
+            Problem::NotAnExport => t!("vault.import_not_an_export").into_owned(),
         }
     }
 
@@ -1749,6 +2034,15 @@ impl VaultPage {
             Problem::NotThisKey | Problem::Busy | Problem::Held(..) | Problem::Refused(..) => {
                 Place::Key
             }
+            // After the file was read its path is no field any more: what
+            // is said of it stands under the band.
+            Problem::FileEmpty | Problem::NoPlace | Problem::NotAnExport => {
+                Place::Field(Stop::File)
+            }
+            Problem::PassphraseShort | Problem::PassphraseEmpty | Problem::WrongPassphrase => {
+                Place::Field(Stop::Passphrase)
+            }
+            Problem::PassphraseDiffer => Place::Field(Stop::PassphraseAgain),
             // What the core refused without a reason is about no field:
             // the page does not know that what was typed is at fault.
             Problem::Failed => return None,
@@ -1776,6 +2070,9 @@ impl VaultPage {
                     | VaultRefusal::WrongProof
                     | VaultRefusal::WrongName
                     | VaultRefusal::NameRefused
+                    | VaultRefusal::NoPlace
+                    | VaultRefusal::WrongPassphrase
+                    | VaultRefusal::NotAnExport
             ))
         ) {
             self.said = None;
@@ -1801,6 +2098,16 @@ impl VaultPage {
         for field in self.fields() {
             // The fields do not tell of a text they were given.
             field.update(cx, |field, cx| field.set_text("", cx));
+        }
+    }
+
+    /// Empties every masked field, also those that are not shown: all but
+    /// the one for a name or a path, which is no secret.
+    fn clear_secrets(&self, cx: &mut Context<Self>) {
+        for field in self.fields() {
+            if field != &self.name {
+                field.update(cx, |field, cx| field.set_text("", cx));
+            }
         }
     }
 
@@ -2001,6 +2308,10 @@ impl VaultPage {
         self.asked = None;
         self.said = None;
         self.yes = false;
+        // What an earlier import read and chose is not this one's.
+        self.holds = None;
+        self.reading_from = None;
+        self.replace.clear();
         let uses_key = self.uses_key(&form);
         self.form = Some(Opened { form, from });
         if uses_key {
@@ -2049,7 +2360,7 @@ impl VaultPage {
             self.said = Some(Said::Tried);
             match self.place_of(problem) {
                 Some(Place::Field(stop)) => {
-                    if stop == Stop::NewAgain {
+                    if matches!(stop, Stop::NewAgain | Stop::PassphraseAgain) {
                         // It is typed again as a whole: typing replaces it.
                         self.again.update(cx, |field, cx| field.select_all(cx));
                     }
@@ -2064,6 +2375,8 @@ impl VaultPage {
         // The yes counts only where it was asked for, and it was given for
         // this attempt.
         let confirmed = self.needs_yes(&form) && self.yes;
+        // A path is no secret: after a "no" it is there to be corrected.
+        let keeps_path = matches!(form, Form::Export | Form::Import);
         let event = match form {
             Form::KeyUnlock { way } => VaultPageEvent::UnlockWithKeyRequested {
                 way,
@@ -2101,10 +2414,45 @@ impl VaultPage {
                     name: self.name.read(cx).text().to_owned(),
                 }
             }
+            Form::Export => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::ExportRequested {
+                    proof,
+                    // As typed: whether it is a place for an export is
+                    // the core's to say.
+                    file: self.name.read(cx).text().trim().to_owned(),
+                    passphrase: secret_in(&self.new_master, cx),
+                }
+            }
+            Form::Import => match &self.holds {
+                // First the file is read and what it holds is shown.
+                None => {
+                    let file = self.name.read(cx).text().trim().to_owned();
+                    self.reading_from = Some(file.clone());
+                    VaultPageEvent::ImportReadRequested {
+                        file,
+                        passphrase: secret_in(&self.new_master, cx),
+                    }
+                }
+                // Then it is imported from where it was read, with the
+                // conflicts the user chose and no other.
+                Some((file, _)) => VaultPageEvent::ImportRequested {
+                    file: file.clone(),
+                    passphrase: secret_in(&self.new_master, cx),
+                    replace: self.chosen_to_replace(),
+                },
+            },
         };
         // Every field is empty from here on, and the page keeps nothing to
-        // try again with. The yes was for this attempt.
-        self.clear_typed(cx);
+        // try again with, but the path of a file. The yes was for this
+        // attempt.
+        if keeps_path {
+            self.clear_secrets(cx);
+        } else {
+            self.clear_typed(cx);
+        }
         self.yes = false;
         self.said = None;
         self.done = None;
@@ -2149,10 +2497,14 @@ impl VaultPage {
             self.focus_stop(next, window, cx);
             return;
         }
-        let careful = matches!(
-            self.shown_form(),
-            Some(Form::RemoveWay { .. } | Form::DeleteVault)
-        );
+        // An import that would change the vault is chosen with its action,
+        // never with Enter.
+        let importing = matches!(self.shown_form(), Some(Form::Import)) && self.holds.is_some();
+        let careful = importing
+            || matches!(
+                self.shown_form(),
+                Some(Form::RemoveWay { .. } | Form::DeleteVault)
+            );
         if careful {
             self.focus_stop(Stop::Cancel, window, cx);
         } else {
@@ -2205,9 +2557,10 @@ impl VaultPage {
     fn field(&self, stop: Stop) -> Option<&Entity<TextField>> {
         match stop {
             Stop::Master | Stop::Old | Stop::Proof => Some(&self.master),
-            Stop::Again | Stop::NewAgain => Some(&self.again),
-            Stop::New => Some(&self.new_master),
-            Stop::Name | Stop::DeleteName => Some(&self.name),
+            Stop::Again | Stop::NewAgain | Stop::PassphraseAgain => Some(&self.again),
+            Stop::New | Stop::Passphrase => Some(&self.new_master),
+            // A path is no secret: it is read while it is typed.
+            Stop::Name | Stop::DeleteName | Stop::File => Some(&self.name),
             Stop::Pin => Some(&self.pin),
             Stop::ProofPin => Some(&self.proof_pin),
             _ => None,
@@ -2290,6 +2643,8 @@ impl VaultPage {
             &[
                 Stop::Name,
                 Stop::Old,
+                Stop::File,
+                Stop::Passphrase,
                 Stop::Proof,
                 Stop::ProofPin,
                 Stop::Pin,
@@ -2384,6 +2739,17 @@ impl VaultPage {
             // A choice of the user's, made and taken back by the user.
             Act::Confirm => self.yes = !self.yes,
             Act::ProveWith(id) => self.proves_with = Some(id),
+            // Only a conflict of what the file holds can be chosen, and
+            // only while nothing is on its way.
+            Act::Replace(name) => {
+                let conflict = self
+                    .holds
+                    .as_ref()
+                    .is_some_and(|(_, holds)| holds.conflicts.contains(&name));
+                if conflict && !self.sent && !self.replace.remove(&name) {
+                    self.replace.insert(name);
+                }
+            }
         }
         cx.notify();
     }
@@ -2675,6 +3041,9 @@ impl VaultPage {
             Stop::ProofPin => "vault-proof-pin",
             Stop::Pin => "vault-pin",
             Stop::DeleteName => "vault-delete-name-field",
+            Stop::File => "vault-file",
+            Stop::Passphrase => "vault-passphrase",
+            Stop::PassphraseAgain => "vault-passphrase-again",
             _ => "vault-master",
         };
         let field = self.field(stop).unwrap_or(&self.master).clone();
@@ -2898,6 +3267,8 @@ impl VaultPage {
             Form::RemoveWay { way } => self.remove_blocks(blocks, way, problem, window, cx),
             Form::ChangePassword => self.change_blocks(blocks, problem, window, cx),
             Form::DeleteVault => self.delete_vault_blocks(blocks, problem, window, cx),
+            Form::Export => self.export_blocks(blocks, problem, window, cx),
+            Form::Import => self.import_blocks(blocks, problem, window, cx),
         }
     }
 
@@ -3520,6 +3891,333 @@ impl VaultPage {
         self.push(blocks, row.mt(m(PAD)));
     }
 
+    /// Exporting the vault: what goes and what does not, the path of the
+    /// new file, its passphrase twice, and the way in once more. There is
+    /// no export in clear.
+    fn export_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-export",
+            t!("vault.export").into_owned(),
+        );
+        let count = self.view.kept.len();
+        let what = form_sentence(
+            "vault-export-what",
+            t!("vault.export_what", count = count).into_owned(),
+        );
+        self.push(blocks, what.mt(m(PAD)));
+        // The ways in stay behind, and why: said before anything is typed.
+        let ways = form_sentence("vault-export-ways", t!("vault.export_ways").into_owned());
+        self.push(blocks, ways.mt(m(PAD_SMALL)));
+        let hint = div()
+            .debug_selector(|| "vault-file-hint".into())
+            .py(m(ROW_INSET))
+            .child(t!("vault.export_file_hint").into_owned());
+        self.typed_row(
+            blocks,
+            Stop::File,
+            t!("vault.file").into_owned(),
+            Some(hint),
+            problem,
+            PAD,
+        );
+        let count = MIN_MASTER;
+        let rule = div()
+            .debug_selector(|| "vault-passphrase-rule".into())
+            .py(m(ROW_INSET))
+            .child(t!("vault.passphrase_rule", count = count).into_owned());
+        self.typed_row(
+            blocks,
+            Stop::Passphrase,
+            t!("vault.passphrase").into_owned(),
+            Some(rule),
+            problem,
+            PAD_SMALL,
+        );
+        self.typed_row(
+            blocks,
+            Stop::PassphraseAgain,
+            t!("vault.master_again").into_owned(),
+            None,
+            problem,
+            PAD_SMALL,
+        );
+        self.proof_blocks(blocks, true, problem, window, cx);
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-export-yes".into(),
+            label: t!("vault.export_yes").into_owned(),
+            tone: Tone::Primary,
+        });
+        let going_on = if by_key {
+            self.touch_going_on()
+        } else {
+            going_on("vault-working", t!("vault.exporting").into_owned())
+        };
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Self::cancel_button(),
+            above: None,
+            marked: false,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Importing an export: first its path and passphrase, and what it
+    /// holds once it is read; then a choice for every conflict (keep, or
+    /// replace with what the file holds), the passphrase once more, and
+    /// only then the action that imports.
+    fn import_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-import",
+            t!("vault.import").into_owned(),
+        );
+        let Some((file, holds)) = self.holds.clone() else {
+            let how = form_sentence("vault-import-how", t!("vault.import_how").into_owned());
+            self.push(blocks, how.mt(m(PAD)));
+            self.typed_row(
+                blocks,
+                Stop::File,
+                t!("vault.file").into_owned(),
+                None,
+                problem,
+                PAD,
+            );
+            self.typed_row(
+                blocks,
+                Stop::Passphrase,
+                t!("vault.passphrase").into_owned(),
+                None,
+                problem,
+                PAD_SMALL,
+            );
+            let ends = Ends {
+                send: Some(Button {
+                    stop: Stop::Submit,
+                    act: Act::Submit,
+                    selector: "vault-import-read".into(),
+                    label: t!("vault.import_read").into_owned(),
+                    tone: Tone::Primary,
+                }),
+                going_on: going_on("vault-working", t!("vault.import_reading").into_owned()),
+                leave: Self::cancel_button(),
+                above: None,
+                marked: false,
+            };
+            self.form_ends(blocks, ends, window, cx);
+            return;
+        };
+
+        // The file that was read, as it was typed: literal, never cut.
+        let path = div()
+            .debug_selector(|| "vault-import-file".into())
+            .py(m(ROW_INSET))
+            .text_color(rgb(TEXT))
+            .child(as_data(&file));
+        let row = form_row(
+            Some(t!("vault.file").into_owned()),
+            value_column().child(path),
+            false,
+        );
+        self.push(blocks, row.mt(m(PAD)));
+
+        let total = holds.new.len() + holds.same.len() + holds.conflicts.len();
+        let sum = form_sentence(
+            "vault-import-sum",
+            t!(
+                "vault.import_sum",
+                total = total,
+                new = holds.new.len(),
+                same = holds.same.len(),
+                conflicts = holds.conflicts.len()
+            )
+            .into_owned(),
+        );
+        self.push(blocks, sum.mt(m(PAD_SMALL)));
+
+        // What is added, by name.
+        if !holds.new.is_empty() {
+            let names = holds.new.iter().map(|name| {
+                div()
+                    .py(m(ROW_INSET))
+                    .text_color(rgb(TEXT))
+                    .child(self.import_label(name))
+            });
+            let list = value_column()
+                .debug_selector(|| "vault-import-new".into())
+                .children(names.collect::<Vec<_>>());
+            let row = form_row(Some(t!("vault.import_new").into_owned()), list, false);
+            self.push(blocks, row.mt(m(PAD)));
+        }
+
+        // Every conflict with its choice: keep is what stands until the
+        // user chooses otherwise, for this name alone.
+        for (index, name) in holds.conflicts.iter().enumerate() {
+            let label = self.import_label(name);
+            let on = self.replace.contains(name);
+            let choice = self.option(
+                Choice {
+                    stop: Stop::Conflict(index),
+                    act: Act::Replace(name.clone()),
+                    selector: format!("vault-conflict-{index}"),
+                    on,
+                    words: t!("vault.import_replace").into_owned(),
+                },
+                window,
+                cx,
+            );
+            let state = if on {
+                t!("vault.import_replaced").into_owned()
+            } else {
+                t!("vault.import_kept").into_owned()
+            };
+            let value = value_column()
+                .child(div().py(m(ROW_INSET)).text_color(rgb(TEXT)).child(label))
+                .child(
+                    div()
+                        .debug_selector(move || format!("vault-conflict-{index}-state"))
+                        .py(m(ROW_INSET))
+                        .child(state),
+                )
+                .child(div().flex().child(choice));
+            let head = (index == 0).then(|| t!("vault.import_conflicts").into_owned());
+            let row = form_row(head, value, false);
+            self.push(blocks, row.mt(m(PAD_SMALL)));
+        }
+
+        let again = form_sentence(
+            "vault-import-again",
+            t!("vault.import_again").into_owned(),
+        );
+        self.push(blocks, again.mt(m(PAD)));
+        self.typed_row(
+            blocks,
+            Stop::Passphrase,
+            t!("vault.passphrase").into_owned(),
+            None,
+            problem,
+            PAD_SMALL,
+        );
+        let ends = Ends {
+            send: Some(Button {
+                stop: Stop::Submit,
+                act: Act::Submit,
+                selector: "vault-import-yes".into(),
+                label: t!("vault.import_yes").into_owned(),
+                tone: Tone::Plain,
+            }),
+            going_on: going_on("vault-working", t!("vault.importing").into_owned()),
+            leave: Self::cancel_button(),
+            above: None,
+            marked: false,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// A secret of an export, as the list of secrets would name it: the
+    /// profile and which of its secrets, where the vault knows the
+    /// profile, else its name as data.
+    fn import_label(&self, name: &str) -> String {
+        let mut parts = name.split('/');
+        let known = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("ssh"), Some(profile), Some(slot), None) => {
+                let slot = match slot {
+                    "login" => Some(SecretSlot::Login),
+                    "jump" => Some(SecretSlot::Jump),
+                    _ => None,
+                };
+                slot.and_then(|slot| {
+                    let row = self.view.kept.iter().find(|row| row.profile == profile)?;
+                    let named = row.name.as_deref().filter(|name| !name.trim().is_empty())?;
+                    Some(format!("{} \u{b7} {}", as_data(named), slot_text(slot)))
+                })
+            }
+            _ => None,
+        };
+        known.unwrap_or_else(|| as_data(name))
+    }
+
+    /// Export and import, under the secrets: what they are in a sentence,
+    /// and the actions that open their forms. While one of them is open
+    /// the section is that form, in the slot.
+    fn transfer_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Like what deletes: nothing where the core has named no way in.
+        let in_the_slot = matches!(self.shown_form(), Some(Form::Export | Form::Import));
+        if !self.lists() || self.view.ways.is_empty() || in_the_slot {
+            return;
+        }
+        let title = page::section(t!("vault.transfer_title").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-transfer-section".into())
+            .child(title);
+        self.push(blocks, head);
+        let about = if self.view.status == Some(VaultStatus::Unlocked) {
+            t!("vault.transfer_about").into_owned()
+        } else {
+            t!("vault.transfer_locked").into_owned()
+        };
+        let about = said(about).debug_selector(|| "vault-transfer-about".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
+
+        let mut actions = Vec::new();
+        if self.can_open(&Form::Export) {
+            actions.push(self.button(
+                Button {
+                    stop: Stop::Export,
+                    act: Act::Open(Form::Export),
+                    selector: "vault-export".into(),
+                    label: t!("vault.export").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            ));
+        }
+        if self.can_open(&Form::Import) {
+            actions.push(self.button(
+                Button {
+                    stop: Stop::Import,
+                    act: Act::Open(Form::Import),
+                    selector: "vault-import".into(),
+                    label: t!("vault.import").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            ));
+        }
+        if !actions.is_empty() {
+            let row = block()
+                .mt(m(PAD_SMALL))
+                .flex()
+                .flex_wrap()
+                .gap(m(PAD_SMALL))
+                .children(actions);
+            self.push(blocks, row);
+        }
+    }
+
     /// What is left to whoever has no way in any more: Mimir cannot delete
     /// the vault then, and says where it is. The path is literal: it
     /// stands in the terminal's typeface, on as many lines as it takes,
@@ -3940,7 +4638,15 @@ impl VaultPage {
             .child(page::note_title(t!("vault.note_delete_title").into_owned()))
             .child(page::note(t!("vault.note_delete").into_owned()));
 
-        vec![protection, master, ways, keys, disk, delete]
+        let transfer = note_block()
+            .debug_selector(|| "vault-note-transfer".into())
+            .child(page::note_title(
+                t!("vault.note_transfer_title").into_owned(),
+            ))
+            .child(page::note(t!("vault.note_transfer").into_owned()));
+
+        // What deletes stays the last word, as on the page.
+        vec![protection, master, ways, keys, disk, transfer, delete]
     }
 
     /// The notes as the last blocks of the main part, behind a rule: where
@@ -4448,6 +5154,7 @@ impl Render for VaultPage {
                 // vault is locked.
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
+                self.transfer_blocks(&mut blocks, window, cx);
                 self.delete_blocks(&mut blocks, window, cx);
             }
             Some(VaultStatus::Unlocked) => {
@@ -4455,6 +5162,9 @@ impl Render for VaultPage {
                 self.form_blocks(&mut blocks, problem, window, cx);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
+                // Export and import before what deletes: what is used more
+                // often stands further from the end.
+                self.transfer_blocks(&mut blocks, window, cx);
                 self.delete_blocks(&mut blocks, window, cx);
             }
             Some(VaultStatus::Unavailable) => self.unavailable_block(&mut blocks),
