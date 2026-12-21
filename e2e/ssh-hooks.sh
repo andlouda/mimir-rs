@@ -454,7 +454,7 @@ print(json.dumps({"type": "save_profile", "profile": {
     "user": sys.argv[2], "auth": "key", "key_path": sys.argv[3], "jump": None,
     "tmux": sys.argv[4] == "true", "agent_host": True, "layout_on_host": False,
     "shell": "host", "shell_settings": "", "clipboard_write": False,
-    "hooks_check": True}}))' \
+    "hooks_check": True, "purpose": "agent_host"}}))' \
     "$PORT" "$(id -un)" "$W/user_key" "$tmux")"
   id="$(ask "$profile" | "$PY" -I -c 'import json, sys
 print(json.load(sys.stdin).get("profile", {}).get("id", ""))')"

@@ -119,7 +119,8 @@ use gpui::{
     ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell, SSH_PORT,
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
+    SshShell, SSH_PORT,
 };
 use mimir_proto::SecretText;
 use rust_i18n::t;
@@ -312,6 +313,9 @@ pub struct ProfileRow {
     pub connecting: bool,
     /// Whether the row asks if the profile is really to be deleted.
     pub asks_delete: bool,
+    /// What the profile is for; `None` where nothing was chosen. A server
+    /// says so in its row.
+    pub purpose: Option<SshPurpose>,
 }
 
 /// `user@host:port` as a row shows it. Without a user there is no `@`. An
@@ -354,6 +358,7 @@ pub fn problem_text(problem: SshFieldProblem) -> String {
             SshField::User | SshField::JumpUser => t!("ssh.problem_missing_user").into_owned(),
             SshField::KeyPath | SshField::JumpKeyPath => t!("ssh.problem_missing_key").into_owned(),
             SshField::ShellSettings => t!("ssh.problem_missing_settings").into_owned(),
+            SshField::Purpose => t!("ssh.problem_missing_purpose").into_owned(),
         },
         SshProblem::Invalid => match problem.field {
             SshField::Name => t!("ssh.problem_invalid_name").into_owned(),
@@ -363,6 +368,8 @@ pub fn problem_text(problem: SshFieldProblem) -> String {
             SshField::KeyPath | SshField::JumpKeyPath | SshField::ShellSettings => {
                 t!("ssh.problem_invalid_path").into_owned()
             }
+            // Only the two kinds there are can be chosen.
+            SshField::Purpose => t!("ssh.problem_missing_purpose").into_owned(),
         },
     }
 }
@@ -458,8 +465,10 @@ impl Input {
         }
     }
 
-    fn of(field: SshField) -> Input {
-        match field {
+    /// The field that fills a field of a profile; none for what the
+    /// profile is for, which is a choice.
+    fn of(field: SshField) -> Option<Input> {
+        Some(match field {
             SshField::Name => Input::Name,
             SshField::Host => Input::Host,
             SshField::Port => Input::Port,
@@ -470,7 +479,8 @@ impl Input {
             SshField::JumpUser => Input::JumpUser,
             SshField::JumpKeyPath => Input::JumpKeyPath,
             SshField::ShellSettings => Input::ShellSettings,
-        }
+            SshField::Purpose => return None,
+        })
     }
 
     /// The field with the path of the key, of the target or the jump host.
@@ -534,9 +544,12 @@ impl Switch {
     }
 }
 
-/// A choice of the editor: one of several, never none.
+/// A choice of the editor: one of several. Never none, but for what a
+/// profile is for, which a new profile leaves to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Choice {
+    /// What the profile is for.
+    Purpose,
     /// How to log in, on the target or on the jump host.
     Auth {
         jump: bool,
@@ -547,6 +560,7 @@ enum Choice {
 /// One option of a choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pick {
+    Purpose(SshPurpose),
     Auth { jump: bool, auth: SshAuth },
     Shell(SshShell),
 }
@@ -559,8 +573,21 @@ struct Shown {
 }
 
 /// The options of a choice, in the order of the page.
-fn options(choice: Choice) -> [Shown; 3] {
+fn options(choice: Choice) -> Vec<Shown> {
     match choice {
+        // The usual case first.
+        Choice::Purpose => vec![
+            Shown {
+                pick: Pick::Purpose(SshPurpose::AgentHost),
+                selector: "ssh-purpose-agent-host",
+                label: t!("ssh.purpose_agent_host").into_owned(),
+            },
+            Shown {
+                pick: Pick::Purpose(SshPurpose::Server),
+                selector: "ssh-purpose-server",
+                label: t!("ssh.purpose_server").into_owned(),
+            },
+        ],
         Choice::Auth { jump } => {
             let selectors = if jump {
                 [
@@ -576,13 +603,13 @@ fn options(choice: Choice) -> [Shown; 3] {
                 selector: selectors[place],
                 label,
             };
-            [
+            vec![
                 option(0, SshAuth::Agent, t!("ssh.auth_agent").into_owned()),
                 option(1, SshAuth::Key, t!("ssh.auth_key").into_owned()),
                 option(2, SshAuth::Password, t!("ssh.auth_password").into_owned()),
             ]
         }
-        Choice::Shell => [
+        Choice::Shell => vec![
             Shown {
                 pick: Pick::Shell(SshShell::Host),
                 selector: "ssh-shell-host",
@@ -739,7 +766,7 @@ impl Columns {
         Self {
             name: column_width(
                 rows.iter()
-                    .map(|row| cells(&row.label))
+                    .map(|row| cells(&row.label).max(server_cells(row)))
                     .chain([cells(name)]),
                 NAME_STEPS,
             ),
@@ -769,6 +796,16 @@ impl Columns {
 /// How many cells of the terminal's type a text takes.
 fn cells(text: &str) -> usize {
     text.chars().count()
+}
+
+/// How many cells the tag of a server takes in its row, under the name:
+/// its word and the room inside its hairline. None for another row.
+fn server_cells(row: &ProfileRow) -> usize {
+    if row.purpose == Some(SshPurpose::Server) {
+        cells(&t!("tag.server")) + 2
+    } else {
+        0
+    }
 }
 
 /// The width of a column whose texts take so many cells: the widest of
@@ -826,6 +863,8 @@ struct Draft {
     hooks_declined: bool,
     /// The hooks of the host also check; only with `hooks`.
     hooks_check: bool,
+    /// What the profile is for; `None` until the user chooses.
+    purpose: Option<SshPurpose>,
 }
 
 impl Draft {
@@ -848,7 +887,23 @@ impl Draft {
             hooks: profile.hooks,
             hooks_declined: profile.hooks_declined,
             hooks_check: profile.hooks_check,
+            purpose: profile.purpose,
         }
+    }
+
+    /// Whether Mimir looks for agents on the host, as the kind decides it
+    /// or, without one, the switch.
+    fn looks_for_agents(&self) -> bool {
+        match self.purpose {
+            Some(SshPurpose::Server) => false,
+            Some(SshPurpose::AgentHost) => true,
+            None => self.agent_host,
+        }
+    }
+
+    /// Whether the hooks of the host are reported: never for a server.
+    fn reports_hooks(&self) -> bool {
+        self.hooks && self.purpose != Some(SshPurpose::Server)
     }
 
     fn auth_of(&self, jump: bool) -> SshAuth {
@@ -1022,7 +1077,12 @@ impl SshPage {
         editor.saving = false;
         editor.refused = true;
         editor.problems = problems;
-        self.wanted = self.first_problem().map(Stop::Input);
+        // What the profile is for is the first question of the page.
+        self.wanted = if self.purpose_problem().is_some() {
+            Some(Stop::Choice(Choice::Purpose))
+        } else {
+            self.first_problem().map(Stop::Input)
+        };
         cx.notify();
     }
 
@@ -1135,6 +1195,7 @@ impl SshPage {
                     &self.asked,
                     Some(Asked { question: Question::Delete(id), .. }) if *id == profile.id
                 ),
+                purpose: profile.purpose,
             })
             .collect()
     }
@@ -1148,7 +1209,7 @@ impl SshPage {
 
     /// What a field of the editor holds.
     pub fn field_text(&self, field: SshField, cx: &App) -> String {
-        self.text(Input::of(field), cx)
+        Input::of(field).map_or_else(String::new, |input| self.text(input, cx))
     }
 
     /// The problems that are shown at fields.
@@ -1270,6 +1331,16 @@ impl SshPage {
             .copied()
     }
 
+    /// What is wrong with the choice of what the profile is for.
+    fn purpose_problem(&self) -> Option<SshFieldProblem> {
+        self.editor
+            .as_ref()?
+            .problems
+            .iter()
+            .find(|problem| problem.field == SshField::Purpose)
+            .copied()
+    }
+
     /// The first field on the page that shows a problem.
     fn first_problem(&self) -> Option<Input> {
         Input::ALL
@@ -1314,15 +1385,18 @@ impl SshPage {
             key_path: self.text(Input::KeyPath, cx),
             jump,
             tmux: draft.tmux,
-            agent_host: draft.agent_host,
+            // What is shown is what is sent; the core holds the same rule.
+            agent_host: draft.looks_for_agents(),
             layout_on_host: draft.layout_on_host && draft.tmux,
             shell: draft.shell,
             shell_settings: self.text(Input::ShellSettings, cx),
             clipboard_write: draft.clipboard_write,
             secret_source: draft.secret_source.clone(),
-            hooks: draft.hooks,
+            hooks: draft.reports_hooks(),
             hooks_declined: draft.hooks_declined,
-            hooks_check: draft.hooks_check,
+            // A server checks nothing: it has no hooks.
+            hooks_check: draft.hooks_check && draft.purpose != Some(SshPurpose::Server),
+            purpose: draft.purpose,
         })
     }
 
@@ -1564,13 +1638,16 @@ impl SshPage {
     /// are ends.
     fn step_choice(&mut self, choice: Choice, forward: bool, cx: &mut Context<Self>) {
         let options = options(choice);
-        let Some(at) = self.chosen(choice) else {
+        if self.editor.is_none() || options.is_empty() {
             return;
-        };
-        let to = if forward {
-            (at + 1).min(options.len() - 1)
-        } else {
-            at.saturating_sub(1)
+        }
+        // From nothing chosen, the first way in is the first option the
+        // key points at.
+        let to = match self.chosen(choice) {
+            Some(at) if forward => (at + 1).min(options.len() - 1),
+            Some(at) => at.saturating_sub(1),
+            None if forward => 0,
+            None => options.len() - 1,
         };
         self.pick(options[to].pick, cx);
     }
@@ -1579,6 +1656,7 @@ impl SshPage {
     fn chosen(&self, choice: Choice) -> Option<usize> {
         let draft = &self.editor.as_ref()?.draft;
         let chosen = match choice {
+            Choice::Purpose => Pick::Purpose(draft.purpose?),
             Choice::Auth { jump } => Pick::Auth {
                 jump,
                 auth: draft.auth_of(jump),
@@ -1607,6 +1685,13 @@ impl SshPage {
                 }
             }
             Pick::Shell(shell) => editor.draft.shell = shell,
+            Pick::Purpose(purpose) => {
+                editor.draft.purpose = Some(purpose);
+                // Chosen: nothing is missing any more.
+                editor
+                    .problems
+                    .retain(|problem| problem.field != SshField::Purpose);
+            }
         }
         editor.refused = false;
         self.set_secret_placeholders(cx);
@@ -1621,30 +1706,35 @@ impl SshPage {
         match switch {
             Switch::Jump => draft.jump,
             Switch::Tmux => draft.tmux,
-            Switch::AgentHost => draft.agent_host,
+            Switch::AgentHost => draft.looks_for_agents(),
             Switch::LayoutOnHost => draft.layout_on_host && draft.tmux,
             Switch::ClipboardWrite => draft.clipboard_write,
-            Switch::Hooks => draft.hooks,
-            Switch::HooksCheck => draft.hooks && draft.hooks_check,
+            Switch::Hooks => draft.reports_hooks(),
+            Switch::HooksCheck => draft.reports_hooks() && draft.hooks_check,
         }
     }
 
     /// Whether a switch can be used. The arrangement can only be remembered
-    /// on the host where the sessions are kept in tmux.
+    /// on the host where the sessions are kept in tmux. Where the user
+    /// chose what the profile is for, the kind decides the search for
+    /// agents, and a server reports no hooks.
     fn is_available(&self, switch: Switch) -> bool {
+        let purpose = self.editor.as_ref().and_then(|editor| editor.draft.purpose);
         match switch {
             Switch::LayoutOnHost => self.is_on(Switch::Tmux),
-            Switch::Jump
-            | Switch::Tmux
-            | Switch::AgentHost
-            | Switch::ClipboardWrite
-            | Switch::Hooks => true,
+            Switch::AgentHost => purpose.is_none(),
+            Switch::Hooks => purpose != Some(SshPurpose::Server),
+            Switch::Jump | Switch::Tmux | Switch::ClipboardWrite => true,
             // Checking needs the hooks that report: it uses their way.
             Switch::HooksCheck => self.is_on(Switch::Hooks),
         }
     }
 
     fn toggle(&mut self, switch: Switch, cx: &mut Context<Self>) {
+        // What cannot be used switches nothing, whatever reached it.
+        if !self.is_available(switch) {
+            return;
+        }
         let Some(editor) = &mut self.editor else {
             return;
         };
@@ -2300,10 +2390,21 @@ impl SshPage {
             actions = actions.child(edit).child(delete);
         }
 
+        // A server says so under its name, with the tag its panes carry.
+        let server = (row.purpose == Some(SshPurpose::Server)).then(|| {
+            let tag = crate::tags::server_tag();
+            div()
+                .debug_selector(move || format!("ssh-server-{index}"))
+                .flex()
+                .child(crate::tags::chip(&tag, format!("ssh-server-tag-{index}")))
+        });
         let name = list_cell(columns.name)
             .debug_selector(move || format!("ssh-name-{index}"))
             .text_color(rgb(TEXT))
-            .child(row.label.clone());
+            .flex()
+            .flex_col()
+            .child(div().child(row.label.clone()))
+            .children(server);
         // Where it goes, and under that the host it goes through.
         let address = list_cell(columns.address)
             .debug_selector(move || format!("ssh-address-{index}"))
@@ -2441,6 +2542,15 @@ impl SshPage {
             ));
         }
 
+        // Profiles from before the kinds are invited, once and quietly, to
+        // say what they are for.
+        if rows.iter().any(|row| row.purpose.is_none()) {
+            let invitation = note(
+                t!("ssh.choose_kind").into_owned(),
+                t!("ssh.choose_kind_help").into_owned(),
+            );
+            notes.push(invitation.debug_selector(|| "ssh-choose-kind".into()));
+        }
         // The two things the column of the sessions can say, each under
         // its own words.
         notes.push(session_note(t!("ssh.session_kept").into_owned()));
@@ -2561,12 +2671,16 @@ impl SshPage {
             // The logins are three short names: they stand in one row, the
             // way the arrow keys go through them, and take another line
             // where the window is narrow.
-            Choice::Auth { .. } => group.flex_wrap().items_center().gap(m(PAD)),
+            // So are the two kinds of a profile; what they mean is a note.
+            Choice::Auth { .. } | Choice::Purpose => group.flex_wrap().items_center().gap(m(PAD)),
             // The shells are sentences: one under the other.
             Choice::Shell => group.flex_col().items_start(),
         };
         for (place, option) in options(choice).into_iter().enumerate() {
             let on = chosen == Some(place);
+            // With nothing chosen yet the frame of the keyboard stands on
+            // the first option, so that it is seen where the keyboard is.
+            let framed = on || (chosen.is_none() && place == 0);
             let Shown {
                 pick,
                 selector,
@@ -2584,7 +2698,7 @@ impl SshPage {
                     .items_center()
                     .gap(m(PAD))
                     .border_1()
-                    .border_color(page::outline(focused && on))
+                    .border_color(page::outline(focused && framed))
                     .rounded(m(RADIUS))
                     .text_color(rgb(if on { TEXT } else { TEXT_MUTED }))
                     .cursor_pointer()
@@ -2866,6 +2980,29 @@ impl SshPage {
         self.push(blocks, beside_labels(row).mt(m(PAD_SMALL)));
     }
 
+    /// The first question of the form: what the profile is for, two short
+    /// names in a row, with what is wrong with the answer right under it.
+    /// What the kinds mean, and that a profile from before them behaves as
+    /// before, are notes: so the form stands the same in every width.
+    fn purpose_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ssh.section_purpose").into_owned());
+        let choice = self.choice(Choice::Purpose, window, cx);
+        self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(choice));
+        if let Some(problem) = self.purpose_problem() {
+            let line = div()
+                .debug_selector(|| "ssh-problem-purpose".into())
+                .py(m(ROW_INSET))
+                .text_color(rgb(TEXT))
+                .child(problem_text(problem));
+            self.push(blocks, block().child(line));
+        }
+    }
+
     fn switch_block(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -2890,6 +3027,16 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) {
         self.section(blocks, t!("ssh.section_hooks").into_owned());
+        if draft.purpose == Some(SshPurpose::Server) {
+            // A server reports no hooks: the switch stands off, and the
+            // sentence says why. Nothing to set up.
+            self.switch_block(blocks, Switch::Hooks, None, window, cx);
+            let fixed = prose(t!("ssh.hooks_fixed_server").into_owned())
+                .text_color(rgb(TEXT_MUTED))
+                .debug_selector(|| "ssh-hooks-fixed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(fixed));
+            return;
+        }
         let help = t!("ssh.hooks_help").into_owned();
         self.switch_block(blocks, Switch::Hooks, Some(help), window, cx);
         if draft.id.is_empty() {
@@ -3058,7 +3205,8 @@ impl SshPage {
         let hidden: Vec<String> = editor
             .problems
             .iter()
-            .filter(|problem| !self.shows(Input::of(problem.field)))
+            // What the profile is for has its problem at its choice.
+            .filter(|problem| Input::of(problem.field).is_some_and(|input| !self.shows(input)))
             .map(|problem| problem_text(*problem))
             .collect();
         if hidden.is_empty() && !editor.problems.is_empty() {
@@ -3094,6 +3242,8 @@ impl SshPage {
         let band = self.band(title, actions, window, cx);
         let notice = self.refusal();
 
+        self.purpose_blocks(blocks, window, cx);
+
         self.section(blocks, t!("ssh.section_where").into_owned());
         self.plain_field(blocks, Input::Name, t!("ssh.name").into_owned());
         self.plain_field(blocks, Input::Host, t!("ssh.host").into_owned());
@@ -3115,6 +3265,20 @@ impl SshPage {
         self.section(blocks, t!("ssh.section_session").into_owned());
         self.switch_block(blocks, Switch::Tmux, None, window, cx);
         self.switch_block(blocks, Switch::AgentHost, None, window, cx);
+        // Where the kind decides the search for agents, the sentence says
+        // so under the switch.
+        let fixed = match draft.purpose {
+            Some(SshPurpose::Server) => Some(t!("ssh.agents_fixed_server").into_owned()),
+            Some(SshPurpose::AgentHost) => Some(t!("ssh.agents_fixed_agent_host").into_owned()),
+            None => None,
+        };
+        if let Some(fixed) = fixed {
+            let fixed = prose(fixed)
+                .text_color(rgb(TEXT_MUTED))
+                .pl(m(PAD + SWITCH_WIDTH + PAD))
+                .debug_selector(|| "ssh-agents-fixed".into());
+            self.push(blocks, bare_block().child(fixed));
+        }
         // Why the switch cannot be used, where it cannot: that is needed at
         // the switch and nowhere else.
         let layout_hint = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
@@ -3136,7 +3300,21 @@ impl SshPage {
 
         // What a choice means stands in the notes, under the words of that
         // choice, in the order of the page.
-        let notes = vec![
+        let mut notes = Vec::new();
+        // A profile from before the kinds is told quietly that it behaves
+        // as before, first, beside the choice it is about.
+        if draft.purpose.is_none() && !draft.id.is_empty() {
+            let invitation = note(
+                t!("ssh.choose_kind").into_owned(),
+                t!("ssh.purpose_not_chosen").into_owned(),
+            );
+            notes.push(invitation.debug_selector(|| "ssh-purpose-not-chosen".into()));
+        }
+        notes.extend([
+            note(
+                t!("ssh.section_purpose").into_owned(),
+                t!("ssh.purpose_help").into_owned(),
+            ),
             session_note(Switch::Tmux.label()),
             note(
                 Switch::ClipboardWrite.label(),
@@ -3146,7 +3324,7 @@ impl SshPage {
                 t!("ssh.shell_own").into_owned(),
                 t!("ssh.shell_own_help").into_owned(),
             ),
-        ];
+        ]);
         Some(Parts {
             band,
             notice,

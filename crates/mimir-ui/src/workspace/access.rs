@@ -1071,6 +1071,23 @@ impl Workspace {
                 return;
             }
         }
+        // The host of a server is the user's alone: checked here too, with
+        // the answer the gate gives (`docs/SPEC.md`, "Wofür ein Profil
+        // ist").
+        let profile = match &tool {
+            Tool::ConnectProfile { profile, .. }
+            | Tool::ListHostSessions { profile }
+            | Tool::OpenHostSession { profile, .. }
+            | Tool::EndHostSession { profile, .. } => Some(profile.as_str()),
+            _ => None,
+        };
+        if profile.is_some_and(|profile| self.is_server_profile(profile)) {
+            let _ = reply.send(Err(refusal(
+                RefusalCode::Barred,
+                mimir_core::access::SERVER_PROFILE,
+            )));
+            return;
+        }
         match tool {
             Tool::ListPanes {} => {
                 let _ = reply.send(Err(refusal(
@@ -1237,6 +1254,8 @@ impl Workspace {
                     .map(|profile| ProfileInfo {
                         profile: profile.id.clone(),
                         name: profile.label(),
+                        // What the user said it is for: fixed words.
+                        purpose: profile.purpose,
                     })
                     .collect();
                 let _ = reply.send(Ok(Carried::Profiles(profiles)));

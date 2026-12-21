@@ -258,6 +258,11 @@ impl Workspace {
     /// far as the profile and the core say.
     fn may_offer(&self, profile: &str) -> bool {
         let kept = self.profiles.iter().find(|known| known.id == profile);
+        // A server is never offered the hooks (`docs/SPEC.md`, "Wofür ein
+        // Profil ist"), and its host is not asked for Claude Code.
+        if kept.is_some_and(|kept| kept.is_server()) {
+            return false;
+        }
         let listed = self
             .host_hooks
             .listed

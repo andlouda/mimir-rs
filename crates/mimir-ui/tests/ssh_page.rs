@@ -18,7 +18,8 @@ use gpui::{
     MouseUpEvent, Pixels, Point, TestAppContext, VisualContext, VisualTestContext, Window,
 };
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell,
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
+    SshShell,
 };
 use mimir_proto::SecretText;
 use mimir_ui::ssh_page::{
@@ -100,6 +101,8 @@ fn lab() -> SshProfile {
         hooks: true,
         hooks_declined: true,
         hooks_check: false,
+        // Left as an old profile has it: the kinds have tests of their own.
+        purpose: None,
     }
 }
 
@@ -2114,8 +2117,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
 
     // Then the shell. From this last stop of the main part Tab goes round
     // to the band, which is read first: Save, Cancel, the way back, and on
-    // into the fields.
-    cx.simulate_keystrokes("tab down tab tab tab tab");
+    // into the form: the choice of what the profile is for (its first
+    // question since the kinds), then the fields.
+    cx.simulate_keystrokes("tab down tab tab tab tab tab");
     cx.simulate_input("n");
     let profile = draft(&page, cx);
     assert_eq!(profile.shell, SshShell::Clean);
@@ -2123,8 +2127,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     assert_eq!(view(&page, cx), SshView::Editor);
     assert_eq!(*events.borrow(), []);
 
-    // Save is one step before Cancel.
-    cx.simulate_keystrokes("shift-tab shift-tab shift-tab enter");
+    // Save is one step before Cancel (back from the name over the choice
+    // of the kind and the way back).
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
     assert_eq!(saved(&events).len(), 1);
 }
 
@@ -2273,9 +2278,10 @@ fn the_stop_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppContext) {
     // A new size loses nothing that was typed.
     assert_eq!(field(&page, cx, SshField::Name), "typed before");
 
-    // Back from the first field: the way back, Cancel and Save in the band,
-    // then round to the last stop of the form, the choice of a shell.
-    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    // Back from the first field: the choice of the kind above it, the way
+    // back, Cancel and Save in the band, then round to the last stop of the
+    // form, the choice of a shell.
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
     let name = bounds(cx, "ssh-field-name");
     assert!(within(name, room), "the band needs no scrolling: {name:?}");
     cx.simulate_keystrokes("shift-tab");
@@ -2287,8 +2293,9 @@ fn the_stop_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "ssh-band"), band);
     assert_eq!(bounds(cx, "ssh-save"), save);
 
-    // And forward again, through the band, to the first field.
-    cx.simulate_keystrokes("tab tab tab tab");
+    // And forward again, through the band and the choice of the kind, to
+    // the first field.
+    cx.simulate_keystrokes("tab tab tab tab tab");
     let name = bounds(cx, "ssh-field-name");
     assert!(within(name, room), "{name:?} in {room:?}");
     assert_eq!(bounds(cx, "ssh-main"), room, "the room itself stays");
@@ -2379,4 +2386,223 @@ fn a_saved_profile_leads_to_the_setup_of_its_hooks_and_a_new_one_says_to_save_fi
     );
     // Asking writes nothing and saves nothing.
     assert!(saved(&events).is_empty());
+}
+
+// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+// Profil ist").
+
+/// The build server as a server for maintenance, saved.
+fn mail() -> SshProfile {
+    SshProfile {
+        id: "p-mail".into(),
+        name: "Mail".into(),
+        host: "mail.example.org".into(),
+        user: "root".into(),
+        purpose: Some(SshPurpose::Server),
+        ..SshProfile::default()
+    }
+}
+
+/// The profiles the page asked its owner to save, in order.
+fn saved_profiles(events: &Events) -> Vec<SshProfile> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            SshPageEvent::SaveRequested(request) => Some(request.profile.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_new_profile_asks_what_it_is_for_and_chooses_nothing_by_itself(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    click(cx, "ssh-new");
+
+    assert!(shown(cx, "ssh-purpose-agent-host"));
+    assert!(shown(cx, "ssh-purpose-server"));
+    assert_eq!(draft(&page, cx).purpose, None);
+    // It is the first question of the form: above where the profile goes.
+    assert!(above(
+        bounds(cx, "ssh-purpose-server"),
+        bounds(cx, "ssh-field-name")
+    ));
+    // Nothing chosen is nothing changed.
+    assert!(!unsaved(&page, cx));
+}
+
+#[gpui::test]
+fn the_kind_that_is_chosen_goes_into_the_profile(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    click(cx, "ssh-new");
+    type_into(cx, "host", "mail.example.org");
+    type_into(cx, "user", "root");
+
+    click(cx, "ssh-purpose-server");
+    assert_eq!(draft(&page, cx).purpose, Some(SshPurpose::Server));
+    click(cx, "ssh-purpose-agent-host");
+    assert_eq!(draft(&page, cx).purpose, Some(SshPurpose::AgentHost));
+    click(cx, "ssh-save");
+
+    let saved = saved_profiles(&events);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].purpose, Some(SshPurpose::AgentHost));
+    // An agent host looks for agents: what the form sends says so.
+    assert!(saved[0].agent_host);
+}
+
+#[gpui::test]
+fn the_kind_is_chosen_with_the_arrow_keys_from_nothing(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    click(cx, "ssh-new");
+    // The keyboard to the choice without choosing: a click on an option
+    // would choose it, so the way in is back with Tab from the first field.
+    click(cx, "ssh-field-name");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(draft(&page, cx).purpose, None, "the way in chooses nothing");
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(draft(&page, cx).purpose, Some(SshPurpose::AgentHost));
+    cx.simulate_keystrokes("down");
+    assert_eq!(draft(&page, cx).purpose, Some(SshPurpose::Server));
+    cx.simulate_keystrokes("up");
+    assert_eq!(draft(&page, cx).purpose, Some(SshPurpose::AgentHost));
+}
+
+#[gpui::test]
+fn a_new_profile_saved_without_a_kind_shows_why_at_the_choice(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    click(cx, "ssh-new");
+    type_into(cx, "host", "mail.example.org");
+    type_into(cx, "user", "root");
+    click(cx, "ssh-save");
+    // The page sends it; the core says what is wrong (`docs/SPEC.md`).
+    assert_eq!(saved_profiles(&events).len(), 1);
+
+    page.update(cx, |page, cx| {
+        page.save_refused(vec![missing(SshField::Purpose)], cx)
+    });
+
+    assert!(shown(cx, "ssh-problem-purpose"));
+    // Said at the choice, so not a second time under the band.
+    assert!(!shown(cx, "ssh-not-saved"));
+    let text = problem_text(missing(SshField::Purpose));
+    assert!(!text.is_empty());
+    assert_ne!(text, problem_text(missing(SshField::Name)));
+    // Choosing clears it.
+    click(cx, "ssh-purpose-server");
+    assert!(!shown(cx, "ssh-problem-purpose"));
+}
+
+#[gpui::test]
+fn a_server_has_the_search_for_agents_and_the_hooks_off_and_they_cannot_be_switched(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![mail()]);
+    click(cx, "ssh-edit-0");
+
+    // Both switches are there, off, and say why.
+    assert!(shown(cx, "ssh-switch-agents") && shown(cx, "ssh-switch-hooks"));
+    assert!(shown(cx, "ssh-agents-fixed"));
+    assert!(shown(cx, "ssh-hooks-fixed"));
+    click(cx, "ssh-switch-agents");
+    click(cx, "ssh-switch-hooks");
+    let profile = draft(&page, cx);
+    assert!(!profile.agent_host && !profile.hooks);
+    // Nothing to set up on a server.
+    assert!(!shown(cx, "ssh-hooks-set-up"));
+    // Nor to check: the switch for checking needs the hooks.
+    assert!(!shown(cx, "ssh-switch-hooks-check"));
+
+    // Made an agent host, the search for agents is on and fixed, and the
+    // hooks can be switched.
+    click(cx, "ssh-purpose-agent-host");
+    assert!(draft(&page, cx).agent_host);
+    click(cx, "ssh-switch-hooks");
+    assert!(draft(&page, cx).hooks);
+    assert!(shown(cx, "ssh-hooks-set-up"));
+    click(cx, "ssh-save");
+    let saved = saved_profiles(&events);
+    assert_eq!(saved[0].purpose, Some(SshPurpose::AgentHost));
+    assert!(saved[0].agent_host && saved[0].hooks);
+}
+
+#[gpui::test]
+fn a_profile_without_a_kind_keeps_its_switches_and_is_invited_quietly_to_choose(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server()]);
+
+    // The list says once, in the notes, that a kind can be chosen.
+    assert!(shown(cx, "ssh-choose-kind"));
+    click(cx, "ssh-edit-0");
+    assert_eq!(draft(&page, cx).purpose, None);
+    assert!(shown(cx, "ssh-purpose-not-chosen"));
+    // The switch for agents works as before.
+    click(cx, "ssh-switch-agents");
+    assert!(draft(&page, cx).agent_host);
+    // Saved without a choice: the page sends it as it is.
+    click(cx, "ssh-save");
+    let saved = saved_profiles(&events);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].purpose, None);
+    assert!(saved[0].agent_host);
+}
+
+#[gpui::test]
+fn a_list_of_profiles_that_all_have_a_kind_invites_nothing_and_marks_a_server(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    let agents = SshProfile {
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        ..build_server()
+    };
+    list(&page, cx, vec![agents, mail()]);
+
+    assert!(!shown(cx, "ssh-choose-kind"));
+    let rows = rows(&page, cx);
+    assert_eq!(rows[0].purpose, Some(SshPurpose::AgentHost));
+    assert_eq!(rows[1].purpose, Some(SshPurpose::Server));
+    // The server says so in its row, inside its name column; the agent
+    // host, the usual case, carries no mark.
+    assert!(!shown(cx, "ssh-server-0"));
+    assert!(inside(bounds(cx, "ssh-server-1"), bounds(cx, "ssh-row-1")));
+}
+
+#[gpui::test]
+fn the_choice_of_the_kind_fits_the_page_at_both_text_sizes(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    for (pixels, window) in [(14, WIDE), (20, WIDE), (14, NARROW), (20, NARROW)] {
+        let text_size = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        cx.update(|window, _| mimir_ui::theme::apply_text_size(text_size, window));
+        resize(cx, window);
+        list(&page, cx, vec![mail()]);
+        click(cx, "ssh-edit-0");
+        cx.run_until_parked();
+
+        let main = bounds(cx, "ssh-main");
+        for option in ["ssh-purpose-agent-host", "ssh-purpose-server"] {
+            let shown_at = bounds(cx, option);
+            assert!(
+                shown_at.left() >= main.left() && shown_at.right() <= main.right() + px(HAIRLINE),
+                "{option} at {pixels} in {window:?}: {shown_at:?} in {main:?}"
+            );
+        }
+        // Two short names in a row; what they mean is a note.
+        let (agents, server) = (
+            bounds(cx, "ssh-purpose-agent-host"),
+            bounds(cx, "ssh-purpose-server"),
+        );
+        assert!(
+            left_of(agents, server) || above(agents, server),
+            "{agents:?} before {server:?}"
+        );
+        click(cx, "ssh-cancel");
+        cx.run_until_parked();
+    }
 }

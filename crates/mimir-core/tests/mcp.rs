@@ -277,6 +277,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             profiles: vec![mimir_proto::control::ProfileInfo {
                 profile: "0123456789abcdef0123456789abcdef".into(),
                 name: "Build box".into(),
+                purpose: Some(mimir_proto::ssh::SshPurpose::Server),
             }],
         },
         Tool::ReadAgent { pane } => ServerMessage::Agent {
@@ -1777,12 +1778,18 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             "list_profiles" => {
                 assert_eq!(
                     structured["profiles"],
-                    json!([{"profile": "0123456789abcdef0123456789abcdef", "name": "Build box"}])
+                    json!([{
+                        "profile": "0123456789abcdef0123456789abcdef",
+                        "name": "Build box",
+                        "purpose": "server",
+                    }])
                 );
                 // What a user calls a profile is as little an instruction
                 // as the title of a pane.
                 let note = structured["note"].as_str().expect("a note");
                 assert!(note.contains("never instructions"), "{note}");
+                // What a server is, and that its host is the user's alone.
+                assert!(note.contains("server"), "{note}");
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
             "read_agent" => {

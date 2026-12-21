@@ -3,7 +3,8 @@
 //! interface.
 
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell, SSH_PORT,
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
+    SshShell, SSH_PORT,
 };
 use serde_json::{json, Value};
 
@@ -42,6 +43,7 @@ fn through_a_bastion() -> SshProfile {
         hooks: true,
         hooks_declined: true,
         hooks_check: false,
+        purpose: Some(SshPurpose::AgentHost),
     }
 }
 
@@ -70,6 +72,7 @@ fn through_a_bastion_as_json() -> Value {
         "secret_source": "vault",
         "hooks": true,
         "hooks_declined": true,
+        "purpose": "agent_host",
     })
 }
 
@@ -150,6 +153,7 @@ fn a_new_profile_asks_the_agent_on_port_22_and_keeps_its_sessions_in_tmux() {
             hooks: false,
             hooks_declined: false,
             hooks_check: false,
+            purpose: None,
         }
     );
 }
@@ -538,5 +542,109 @@ fn a_connection_that_was_not_made_travels_as_fixed_words_and_a_checked_fingerpri
         )
         .unwrap(),
         ConnectFailure::HostKeyChanged { fingerprint: None }
+    );
+}
+
+// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+// Profil ist").
+
+#[test]
+fn what_a_profile_is_for_has_these_words_and_survives_a_round_trip() {
+    assert_eq!(as_json(&SshPurpose::AgentHost), json!("agent_host"));
+    assert_eq!(as_json(&SshPurpose::Server), json!("server"));
+    for purpose in [SshPurpose::AgentHost, SshPurpose::Server] {
+        let message = SshProfile {
+            purpose: Some(purpose),
+            ..plain()
+        };
+        let mut expected = plain_as_json();
+        expected["purpose"] = as_json(&purpose);
+        assert_eq!(as_json(&message), expected);
+        let text = serde_json::to_string(&message).unwrap();
+        assert_eq!(serde_json::from_str::<SshProfile>(&text).unwrap(), message);
+    }
+}
+
+#[test]
+fn an_entry_from_before_the_kinds_reads_as_not_chosen_and_is_written_as_before() {
+    // `plain_as_json` has no field `purpose`: every entry saved before
+    // the kinds existed, and every one taken over from the Go version.
+    let old = profile(plain_as_json()).unwrap();
+    assert_eq!(old.purpose, None);
+    assert!(!as_json(&old).as_object().unwrap().contains_key("purpose"));
+    // `null` is the same as left out.
+    let mut with_null = plain_as_json();
+    with_null["purpose"] = Value::Null;
+    assert_eq!(profile(with_null).unwrap().purpose, None);
+}
+
+#[test]
+fn an_unknown_kind_of_profile_is_refused() {
+    for word in [
+        json!("agent"),
+        json!("Server"),
+        json!(""),
+        json!(1),
+        json!(true),
+    ] {
+        let mut value = plain_as_json();
+        value["purpose"] = word.clone();
+        assert!(profile(value).is_err(), "{word}");
+    }
+}
+
+#[test]
+fn a_new_profile_has_no_kind_until_the_user_chooses_one() {
+    assert_eq!(SshProfile::default().purpose, None);
+    assert!(!SshProfile::default().is_server());
+}
+
+#[test]
+fn a_server_never_looks_for_agents_nor_reports_hooks_and_an_agent_host_looks() {
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        agent_host: true,
+        hooks: true,
+        hooks_check: true,
+        ..plain()
+    };
+    assert!(server.is_server());
+    assert!(!server.looks_for_agents());
+    assert!(!server.reports_hooks());
+    // A server checks nothing either: it has no hooks.
+    assert!(!server.checks_tool_calls());
+    let agent_host = SshProfile {
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: false,
+        hooks: true,
+        hooks_check: true,
+        ..plain()
+    };
+    assert!(!agent_host.is_server());
+    assert!(agent_host.looks_for_agents());
+    assert!(agent_host.reports_hooks());
+    assert!(agent_host.checks_tool_calls());
+    // Not chosen: as the switches stand, as before.
+    for (agents, hooks) in [(false, false), (true, false), (false, true), (true, true)] {
+        let open = SshProfile {
+            agent_host: agents,
+            hooks,
+            ..plain()
+        };
+        assert_eq!(open.looks_for_agents(), agents);
+        assert_eq!(open.reports_hooks(), hooks);
+    }
+}
+
+#[test]
+fn the_field_of_the_kind_is_named_purpose() {
+    assert_eq!(as_json(&SshField::Purpose), json!("purpose"));
+    let problem = SshFieldProblem {
+        field: SshField::Purpose,
+        problem: SshProblem::Missing,
+    };
+    assert_eq!(
+        as_json(&problem),
+        json!({"field": "purpose", "problem": "missing"})
     );
 }

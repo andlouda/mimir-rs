@@ -37,6 +37,20 @@ pub enum SshShell {
     Own,
 }
 
+/// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+/// Profil ist"). A profile without one is "not chosen" and behaves as
+/// before the kinds existed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshPurpose {
+    /// A host where Claude Code runs: Mimir looks for agents there and
+    /// offers the hooks.
+    AgentHost,
+    /// A machine for maintenance: its panes begin isolated, Mimir looks for
+    /// no agents there, offers no hooks, and no AI client reaches it.
+    Server,
+}
+
 /// The host a connection goes through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +120,11 @@ pub struct SshProfile {
     /// out of the message when it is off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hooks_check: bool,
+    /// What the profile is for. `None`: not chosen, as every profile saved
+    /// before the kinds and every one taken over from the Go version. Left
+    /// out of the message then, so that such a profile reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<SshPurpose>,
 }
 
 impl Default for SshProfile {
@@ -131,11 +150,41 @@ impl Default for SshProfile {
             hooks: false,
             hooks_declined: false,
             hooks_check: false,
+            purpose: None,
         }
     }
 }
 
 impl SshProfile {
+    /// Whether the profile is a server for maintenance.
+    pub fn is_server(&self) -> bool {
+        self.purpose == Some(SshPurpose::Server)
+    }
+
+    /// Whether Mimir looks for agents on the host of its own accord: never
+    /// on a server, always on an agent host, as the switch says where no
+    /// kind is chosen.
+    pub fn looks_for_agents(&self) -> bool {
+        match self.purpose {
+            Some(SshPurpose::Server) => false,
+            Some(SshPurpose::AgentHost) => true,
+            None => self.agent_host,
+        }
+    }
+
+    /// Whether the hooks of the host are reported to Mimir: never for a
+    /// server, as the switch says otherwise.
+    pub fn reports_hooks(&self) -> bool {
+        self.hooks && !self.is_server()
+    }
+
+    /// Whether the hooks of the host also check the tool calls of its
+    /// agents ("Hooks prüfen auch"): never for a server, which has no
+    /// hooks; as the switch says otherwise.
+    pub fn checks_tool_calls(&self) -> bool {
+        self.hooks_check && !self.is_server()
+    }
+
     /// What to call the profile in one line: its name, or `user@host` for a
     /// profile without a name, with the port where it is not the port of
     /// SSH.
@@ -175,6 +224,8 @@ pub enum SshField {
     JumpUser,
     JumpKeyPath,
     ShellSettings,
+    /// What the profile is for.
+    Purpose,
 }
 
 /// What is wrong with a field.

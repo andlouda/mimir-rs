@@ -720,3 +720,28 @@ fn a_pane_whose_simple_commands_run_unasked_says_so_in_its_state(cx: &mut TestAp
     let (_page, cx, _events) = open(cx, OverviewView::Terminals, rows);
     assert!(bounds(cx, "overview-state-1").is_some());
 }
+
+// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+// Profil ist"): a pane of a server says so first in its state.
+
+#[gpui::test]
+fn a_pane_of_a_server_says_server_first_in_its_state(cx: &mut TestAppContext) {
+    assert_eq!(
+        overview_page::marks_text(&[PaneMark::Server, PaneMark::Isolated]),
+        "server, isolated"
+    );
+    let mut rows = rows();
+    rows.terminals[2].marks = vec![PaneMark::Server, PaneMark::Isolated];
+    for text_size in [14, 20] {
+        let (_page, cx, _events) = open(cx, OverviewView::Terminals, rows.clone());
+        let size_of_text = TextSize::from_pixels(text_size).expect("a step");
+        cx.update(|window, _| theme::apply_text_size(size_of_text, window));
+        cx.simulate_resize(size(px(NARROW), px(900.)));
+        cx.run_until_parked();
+        // The state is one of the columns that always stay.
+        assert!(
+            shown_columns(cx, OverviewView::Terminals, 3).contains(&"state"),
+            "at {text_size}"
+        );
+    }
+}

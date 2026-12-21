@@ -1077,7 +1077,9 @@ impl State {
                 // means from now on, not from the next pane on. (Also if
                 // the profile is refused: then the host is not asked,
                 // which is the safe side of a wish that is not clear.)
-                if !profile.agent_host && self.ssh_hosts.contains_key(&profile.id) {
+                // A server never looks for agents (`docs/SPEC.md`, "Wofür ein
+                // Profil ist").
+                if !profile.looks_for_agents() && self.ssh_hosts.contains_key(&profile.id) {
                     self.agents_unwanted.insert(profile.id.clone());
                 }
                 let host = self
@@ -1088,7 +1090,7 @@ impl State {
                 // what was forwarded ends. On only once the profile is
                 // saved: then the socket is forwarded if the connection
                 // stands, and otherwise on the next connect.
-                if let Some(host) = host.as_ref().filter(|_| !profile.hooks) {
+                if let Some(host) = host.as_ref().filter(|_| !profile.reports_hooks()) {
                     stop_hooks(host);
                 }
                 let profiles = self.profiles.clone();
@@ -2553,6 +2555,24 @@ async fn carry_out(
 ) -> Response {
     let on = planned.plan.change == HostHooksChange::SetUp;
     let id = planned.plan.profile.clone();
+    // A server reports no hooks (`docs/SPEC.md`, "Wofür ein Profil ist"):
+    // nothing is set up for it, also not from a plan made before the user
+    // made the profile a server. A profile that cannot be read is no
+    // better.
+    if on {
+        let profiles = profiles.clone();
+        let wanted = id.clone();
+        let server =
+            tokio::task::spawn_blocking(move || profiles.get(&wanted).map(|kept| kept.is_server()))
+                .await;
+        if !matches!(server, Ok(Ok(false))) {
+            return error(
+                ErrorCode::Invalid,
+                "this profile is a server, or cannot be read: Mimir sets up no hooks for it; \
+                 nothing was written",
+            );
+        }
+    }
     if !host.connected().await {
         return error(
             ErrorCode::Unavailable,
@@ -3265,7 +3285,9 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
             known += 1;
             continue;
         }
-        match profiles.save(&candidate.profile) {
+        // Without a kind: the Go version knew none (`docs/SPEC.md`, "Wofür
+        // ein Profil ist").
+        match profiles.save_imported(&candidate.profile) {
             Response::ProfileSaved { profile } => {
                 added += 1;
                 there.push(*profile);

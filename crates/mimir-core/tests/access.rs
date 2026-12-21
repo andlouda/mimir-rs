@@ -316,6 +316,7 @@ impl Executor for Window {
             Tool::ListProfiles {} => Carried::Profiles(vec![ProfileInfo {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
+                purpose: None,
             }]),
             Tool::ReadAgent { pane } => Carried::Agent {
                 pane: *pane,
@@ -2516,6 +2517,7 @@ async fn the_profiles_are_listed_with_their_ids_and_names_and_nothing_else() {
             [ProfileInfo {
                 profile: PROFILE.to_owned(),
                 name: PROFILE_NAME.to_owned(),
+                purpose: None,
             }]
         ),
         other => panic!("{other:?}"),
@@ -4409,4 +4411,246 @@ async fn current_access_needs_level_one() {
     without.gate.set_settings(off(ALL));
     let answer = call(&without, Tool::CurrentAccess {}).await;
     assert_eq!(refused(&answer).0, RefusalCode::Disabled);
+}
+
+// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+// Profil ist", and "Werkzeuge für SSH"): a server is the user's alone.
+
+/// The kind of the entries of SSH profiles in the store.
+const PROFILE_KIND: &str = "ssh_profile";
+
+/// The profile the window knows, stored with this kind in a store the
+/// gate reads. Gives back the directory, which has to outlive the test.
+fn store_profile(
+    setup: &Setup,
+    purpose: Option<mimir_proto::ssh::SshPurpose>,
+) -> tempfile::TempDir {
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(mimir_core::store::Store::open(data.path()).unwrap());
+    let server = purpose == Some(mimir_proto::ssh::SshPurpose::Server);
+    let profile = mimir_proto::ssh::SshProfile {
+        name: PROFILE_NAME.to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        agent_host: !server && purpose.is_some(),
+        purpose,
+        ..mimir_proto::ssh::SshProfile::default()
+    };
+    store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    setup.gate.use_store(store, data.path().to_owned());
+    data
+}
+
+/// The four tools that reach the host of the profile.
+fn tools_on_the_profile() -> Vec<Tool> {
+    vec![
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
+            name: None,
+        },
+        Tool::ListHostSessions {
+            profile: PROFILE.to_owned(),
+        },
+        Tool::OpenHostSession {
+            profile: PROFILE.to_owned(),
+            session: SESSION.to_owned(),
+            name: None,
+        },
+        Tool::EndHostSession {
+            profile: PROFILE.to_owned(),
+            session: SESSION.to_owned(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn no_tool_reaches_the_host_of_a_server_and_the_user_is_not_asked() {
+    for tool in tools_on_the_profile() {
+        let setup = setup(ALL);
+        let _data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::Server));
+        setup.window.user_says(true);
+
+        let answer = call(&setup, tool.clone()).await;
+
+        assert_eq!(refused(&answer).0, RefusalCode::Barred, "{tool:?}");
+        // Neither a question nor anything to carry out reached the window.
+        assert_eq!(setup.window.acted(), [], "{tool:?}");
+        // The attempt is in the log, with the profile and the refusal.
+        let entries = setup.log.entries();
+        let last = entries.last().expect("an entry");
+        assert_eq!(
+            last.outcome,
+            AuditOutcome::Refused(RefusalCode::Barred),
+            "{tool:?}"
+        );
+        assert_eq!(last.profile.as_deref(), Some(PROFILE), "{tool:?}");
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.outcome == AuditOutcome::Allowed),
+            "{tool:?}: {entries:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_refusal_for_a_server_says_why_and_names_no_host() {
+    let setup = setup(ALL);
+    let _data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::Server));
+
+    let answer = call(
+        &setup,
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
+            name: None,
+        },
+    )
+    .await;
+
+    let (code, message) = refused(&answer);
+    assert_eq!(code, RefusalCode::Barred);
+    assert!(message.to_lowercase().contains("server"), "{message}");
+    assert!(!message.contains("10.0.0.5"), "{message}");
+    assert!(!message.contains(PROFILE_NAME), "{message}");
+}
+
+#[tokio::test]
+async fn an_agent_host_and_a_profile_without_a_kind_are_reached_as_before() {
+    for purpose in [Some(mimir_proto::ssh::SshPurpose::AgentHost), None] {
+        let setup = setup(ALL);
+        let _data = store_profile(&setup, purpose);
+        setup.window.user_says(true);
+
+        let answer = call(
+            &setup,
+            Tool::ConnectProfile {
+                profile: PROFILE.to_owned(),
+                name: None,
+            },
+        )
+        .await;
+
+        assert!(
+            matches!(answer, ServerMessage::Opened { pane: OPENED, .. }),
+            "{purpose:?}: {answer:?}"
+        );
+        assert_eq!(setup.window.questions().len(), 1, "{purpose:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_profile_that_became_a_server_while_the_question_stood_is_refused() {
+    let setup = setup(ALL);
+    let data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::AgentHost));
+    let mut questions = setup.window.user_decides();
+    let running = start(
+        &setup,
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
+            name: None,
+        },
+    );
+    let question = next(&mut questions).await;
+
+    // The user makes the profile a server on the page SSH, then says yes.
+    let store = mimir_core::store::Store::open(data.path()).unwrap();
+    let server = mimir_proto::ssh::SshProfile {
+        name: PROFILE_NAME.to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+        ..mimir_proto::ssh::SshProfile::default()
+    };
+    store.put(PROFILE_KIND, PROFILE, &server).unwrap();
+    let _ = question.answer.send(true);
+
+    let answer = finish(running).await;
+    assert_eq!(refused(&answer).0, RefusalCode::Barred);
+    assert_eq!(setup.window.carried(), []);
+}
+
+#[tokio::test]
+async fn a_profile_entry_that_cannot_be_read_is_refused_like_a_server() {
+    let setup = setup(ALL);
+    let data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::AgentHost));
+    // A hand in the file: what it says can no longer be trusted.
+    let file = data
+        .path()
+        .join(PROFILE_KIND)
+        .join(format!("{PROFILE}.json"));
+    std::fs::write(&file, "{ not json").unwrap();
+    setup.window.user_says(true);
+
+    let answer = call(
+        &setup,
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
+            name: None,
+        },
+    )
+    .await;
+
+    assert_eq!(refused(&answer).0, RefusalCode::Barred);
+    assert_eq!(setup.window.acted(), []);
+}
+
+#[tokio::test]
+async fn a_profile_the_store_does_not_have_is_left_to_the_window() {
+    // No entry for the profile: the window says whether there is one.
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(mimir_core::store::Store::open(data.path()).unwrap());
+    setup.gate.use_store(store, data.path().to_owned());
+    setup.window.user_says(true);
+
+    let answer = call(
+        &setup,
+        Tool::ConnectProfile {
+            profile: PROFILE.to_owned(),
+            name: None,
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(answer, ServerMessage::Opened { pane: OPENED, .. }),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_list_of_profiles_passes_on_what_each_profile_is_for() {
+    let setup = setup(ALL);
+    let told = vec![
+        ProfileInfo {
+            profile: PROFILE.to_owned(),
+            name: PROFILE_NAME.to_owned(),
+            purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+        },
+        ProfileInfo {
+            profile: FOLDER.to_owned(),
+            name: "Agents".to_owned(),
+            purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+        },
+    ];
+    setup.window.answers(Ok(Carried::Profiles(told.clone())));
+
+    let answer = call(&setup, Tool::ListProfiles {}).await;
+
+    match answer {
+        ServerMessage::Profiles { profiles, .. } => assert_eq!(profiles, told),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_guide_says_that_a_server_is_the_users_alone() {
+    let guide = Gate::guide()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        guide.contains("A profile whose `purpose` is `server` is the user's own: every tool for it is refused."),
+        "{guide}"
+    );
 }

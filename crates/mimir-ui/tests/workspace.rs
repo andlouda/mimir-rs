@@ -8024,10 +8024,12 @@ fn the_window_tells_the_gate_which_profiles_there_are_by_id_and_name(cx: &mut Te
             ProfileInfo {
                 profile: build_box().id,
                 name: "Build box".to_owned(),
+                purpose: None,
             },
             ProfileInfo {
                 profile: staging().id,
                 name: "deploy@staging.example.org".to_owned(),
+                purpose: None,
             },
         ]))
     );
@@ -15217,4 +15219,299 @@ fn a_pane_dragged_from_its_group_into_a_folder_comes_back_to_its_own_group(
             ("/srv/app-hotfix".to_owned(), vec![4]),
         ]
     );
+}
+// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+// Profil ist"): the panes of a server begin isolated and say so.
+
+/// The build box as a server for maintenance.
+fn mail_server() -> SshProfile {
+    SshProfile {
+        purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+        ..build_box()
+    }
+}
+
+/// The build box as a host for agents.
+fn agent_box() -> SshProfile {
+    SshProfile {
+        purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+        agent_host: true,
+        ..build_box()
+    }
+}
+
+/// The word the tag of a server says, in the language of the tests.
+const SERVER_TAG: &str = "Server";
+
+#[gpui::test]
+fn a_pane_of_a_server_opens_isolated_and_says_server_in_its_header_and_its_row(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+
+    connect_to(&mut setup, mail_server());
+
+    assert_eq!(isolated(&mut setup), [3]);
+    // The first tag, before anything else: it gives way last.
+    assert_eq!(
+        row_tags(&mut setup, 3).first().map(String::as_str),
+        Some(SERVER_TAG)
+    );
+    assert!(setup.cx.debug_bounds("pane-tag-3-0").is_some());
+    // The panes of this machine carry no such tag and stay open to
+    // clients.
+    assert!(row_tags(&mut setup, 1).is_empty());
+    // The gate hears of it: the pane is isolated for every client.
+    let told: Vec<u64> = panes_for_the_gate(&mut setup)
+        .iter()
+        .map(|info| info.pane)
+        .collect();
+    assert!(told.contains(&3), "the gate is told every pane: {told:?}");
+}
+
+#[gpui::test]
+fn a_pane_of_an_agent_host_or_of_a_profile_without_a_kind_opens_as_before(cx: &mut TestAppContext) {
+    for profile in [agent_box(), build_box()] {
+        let mut setup = open_two(cx);
+        connect_to(&mut setup, profile.clone());
+        assert_eq!(isolated(&mut setup), Vec::<u64>::new(), "{profile:?}");
+        assert!(
+            !row_tags(&mut setup, 3).iter().any(|tag| tag == SERVER_TAG),
+            "{profile:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_pane_of_a_server_announced_before_the_core_answers_is_isolated_at_once(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    // The answer to the request never comes: the window hears of the
+    // pane only from the core's event, and cannot yet know whose it is.
+    setup.core.host_pane_hangs.set(true);
+    setup.core.profiles.borrow_mut().push(mail_server());
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-connect-0");
+
+    setup.announce(3);
+
+    assert_eq!(isolated(&mut setup), [3]);
+}
+
+#[gpui::test]
+fn a_pane_beside_a_pane_of_a_server_is_isolated_as_well(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to(&mut setup, mail_server());
+    setup.core.take();
+
+    setup.split_right(4);
+
+    assert_eq!(isolated(&mut setup), [3, 4]);
+}
+
+#[gpui::test]
+fn a_session_of_a_server_from_the_last_run_comes_back_isolated(cx: &mut TestAppContext) {
+    // The last run had the pane open to clients: what the profile is for
+    // counts now.
+    let mut setup = open_with_host_sessions(
+        cx,
+        layout_with_host(),
+        vec![left_on_build_box()],
+        vec![mail_server()],
+    );
+
+    assert_eq!(isolated(&mut setup), [2]);
+    setup.announce(1);
+    setup.announce(2);
+    assert_eq!(isolated(&mut setup), [2]);
+}
+
+#[gpui::test]
+fn the_user_can_end_the_isolation_of_a_pane_of_a_server(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to(&mut setup, mail_server());
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    setup.cx.simulate_keystrokes("ctrl-shift-i");
+    setup.cx.run_until_parked();
+
+    assert_eq!(isolated(&mut setup), Vec::<u64>::new());
+    // It still says what it is.
+    assert_eq!(
+        row_tags(&mut setup, 3).first().map(String::as_str),
+        Some(SERVER_TAG)
+    );
+}
+
+#[gpui::test]
+fn the_hooks_are_never_offered_for_a_server_and_its_host_is_not_asked_for_claude(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.host_hooks.borrow_mut() = vec![build_box_hooks(false, false)];
+    *setup.core.host_file.borrow_mut() = Some(build_box_file(true));
+
+    connect_to(&mut setup, mail_server());
+
+    assert_eq!(setup.core.host_files_asked.get(), 0);
+    assert_eq!(hooks_offer_of(&mut setup), None);
+    assert!(!painted(&mut setup, "hooks-offer-3"));
+    // Not even when an agent is found in its pane.
+    *setup.core.states.borrow_mut() =
+        vec![pane_agent(3, AgentKind::ClaudeCode, AgentState::Working)];
+    a_round(&mut setup);
+    assert_eq!(hooks_offer_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_client_reaches_no_host_of_a_server_through_the_window(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().push(mail_server());
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+    setup.core.take();
+
+    for tool in [
+        Tool::ConnectProfile {
+            profile: mail_server().id,
+            name: None,
+        },
+        Tool::ListHostSessions {
+            profile: mail_server().id,
+        },
+        Tool::OpenHostSession {
+            profile: mail_server().id,
+            session: SESSION_ON_HOST.to_owned(),
+            name: None,
+        },
+        Tool::EndHostSession {
+            profile: mail_server().id,
+            session: SESSION_ON_HOST.to_owned(),
+        },
+    ] {
+        let carried = carry(&mut setup, tool.clone());
+        assert_eq!(
+            carried.map_err(|refusal| refusal.code),
+            Err(RefusalCode::Barred),
+            "{tool:?}"
+        );
+        assert_eq!(setup.core.take(), [], "{tool:?}");
+    }
+}
+
+#[gpui::test]
+fn the_window_tells_the_gate_what_each_profile_is_for(cx: &mut TestAppContext) {
+    use mimir_proto::control::ProfileInfo;
+    let mut setup = open_two(cx);
+    setup.core.profiles.borrow_mut().extend([
+        mail_server(),
+        SshProfile {
+            purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+            ..staging()
+        },
+    ]);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+
+    let carried = carry(&mut setup, Tool::ListProfiles {});
+
+    assert_eq!(
+        carried,
+        Ok(Carried::Profiles(vec![
+            ProfileInfo {
+                profile: build_box().id,
+                name: "Build box".to_owned(),
+                purpose: Some(mimir_proto::ssh::SshPurpose::Server),
+            },
+            ProfileInfo {
+                profile: staging().id,
+                name: "deploy@staging.example.org".to_owned(),
+                purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+            },
+        ]))
+    );
+}
+
+#[gpui::test]
+fn the_overview_says_server_before_isolated_and_the_sidebar_marks_a_server_without_a_pane(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::overview_page::PaneMark;
+    let mut setup = open_two(cx);
+    // A server without a pane: its row in the sidebar says what it is.
+    setup
+        .core
+        .profiles
+        .borrow_mut()
+        .extend([mail_server(), staging()]);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+    let marked: Vec<(String, bool)> = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .profiles
+            .iter()
+            .map(|profile| (profile.label.clone(), profile.server))
+            .collect()
+    });
+    assert_eq!(
+        marked,
+        [
+            ("Build box".to_owned(), true),
+            ("deploy@staging.example.org".to_owned(), false),
+        ]
+    );
+
+    // With a pane: the overview names it first in the state.
+    press(&mut setup, "sidebar-profile-0");
+    setup.announce(3);
+    choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
+    let page = overview_page(&mut setup).expect("the overview is shown");
+    let marks = page.read_with(setup.cx, |page, _| {
+        page.rows()
+            .terminals
+            .iter()
+            .find(|row| row.pane == PaneId(3))
+            .map(|row| row.marks.clone())
+    });
+    assert_eq!(marks, Some(vec![PaneMark::Server, PaneMark::Isolated]));
+}
+
+#[gpui::test]
+fn the_tag_of_a_server_is_painted_at_both_text_sizes(cx: &mut TestAppContext) {
+    for pixels in [14, 20] {
+        let mut setup = open_two(cx);
+        let text_size = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        setup
+            .cx
+            .update(|window, _| mimir_ui::theme::apply_text_size(text_size, window));
+        connect_to(&mut setup, mail_server());
+        setup.cx.run_until_parked();
+
+        assert!(
+            setup.cx.debug_bounds("pane-tag-3-0").is_some(),
+            "header at {pixels}"
+        );
+        let tag = setup.cx.debug_bounds("pane-tag-3-0").unwrap();
+        let header = setup.header_bounds(3);
+        assert!(
+            tag.right() <= header.right() + px(1.) && tag.left() >= header.left() - px(1.),
+            "{tag:?} in {header:?} at {pixels}"
+        );
+    }
 }

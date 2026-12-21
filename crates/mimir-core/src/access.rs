@@ -10,7 +10,10 @@
 //! 1. Access is switched off: refused (`RefusalCode::Disabled`).
 //! 2. The level of the tool is switched off: refused (`RefusalCode::Level`,
 //!    and the answer names the level the call needs).
-//! 3. The pane the tool names is isolated or is not there: refused
+//! 3. The profile the tool names is a server (`docs/SPEC.md`, "Wofür ein
+//!    Profil ist"), as its stored entry says, or its entry cannot be read:
+//!    refused (`RefusalCode::Barred`, [`SERVER_PROFILE`]). The pane the
+//!    tool names is isolated or is not there: refused
 //!    (`RefusalCode::UnknownPane`), the same answer for both.
 //! 4. The call is wrong in itself: refused (`RefusalCode::Invalid`).
 //! 5. The audit entry `AuditOutcome::Allowed` is written. If it cannot be
@@ -360,6 +363,12 @@ const KEYS_IN_COMMAND: &str = "A command holds no control characters but line br
      a key goes with send_key.";
 const SSH_FILES: &str = "Mimir never lets a client reach SSH files or the programs that handle \
      keys; no answer, rule or mode changes that.";
+/// For a tool on the host of a profile that the user made a server
+/// (`docs/SPEC.md`, "Wofür ein Profil ist"). Names neither the profile nor
+/// its host.
+pub const SERVER_PROFILE: &str = "This profile is a server for maintenance: Mimir reaches its \
+     host for no client, and no answer, rule or mode changes that. The user connects there \
+     in Mimir's window.";
 const BAD_WAIT: &str = "A wait takes timeout_ms from 1 to 240000 (four minutes).";
 const TOO_MANY_WAITS: &str = "Too many waits run at once; let one end before the next.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
@@ -1638,9 +1647,11 @@ impl Gate {
         }
     }
 
-    /// Steps 1 to 3: access, the level, and the pane the tool names.
+    /// Steps 1 to 3: access, the level, the profile and the pane the tool
+    /// names.
     async fn check(&self, tool: &Tool) -> Result<(), Refusal> {
         self.admit(tool)?;
+        self.not_a_server(tool)?;
         let Some(pane) = tool.pane() else {
             return Ok(());
         };
@@ -1653,6 +1664,29 @@ impl Gate {
             Ok(())
         } else {
             Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE))
+        }
+    }
+
+    /// A tool on the host of a profile is refused if the user made that
+    /// profile a server, as the stored entry says, not the window. An entry
+    /// that cannot be read or does not pass the check is refused alike.
+    /// Without a store the gate cannot tell; the window refuses then.
+    fn not_a_server(&self, tool: &Tool) -> Result<(), Refusal> {
+        let profile = match tool {
+            Tool::ConnectProfile { profile, .. }
+            | Tool::ListHostSessions { profile }
+            | Tool::OpenHostSession { profile, .. }
+            | Tool::EndHostSession { profile, .. } => profile,
+            _ => return Ok(()),
+        };
+        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+            return Ok(());
+        };
+        match crate::profiles::purpose_in(&store, profile) {
+            Ok(Some(mimir_proto::ssh::SshPurpose::Server)) | Err(()) => {
+                Err(fixed(RefusalCode::Barred, SERVER_PROFILE))
+            }
+            Ok(_) => Ok(()),
         }
     }
 

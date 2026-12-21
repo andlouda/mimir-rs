@@ -64,6 +64,13 @@ impl Tag {
     }
 }
 
+/// The tag of a pane, a row or a profile of a server for maintenance
+/// (`docs/SPEC.md`, "Wofür ein Profil ist"): quiet, for it is no state that
+/// waits for the user. It stands first, so that it gives way last.
+pub fn server_tag() -> Tag {
+    Tag::quiet(t!("tag.server").into_owned())
+}
+
 /// The short word for an agent, the same in every language: "CC" for
 /// Claude Code, "OC" for OpenCode.
 pub fn agent_short(kind: AgentKind) -> &'static str {

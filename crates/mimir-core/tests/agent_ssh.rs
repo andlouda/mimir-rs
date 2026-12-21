@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::ssh::{SshAuth, SshProfile};
+use mimir_proto::ssh::{SshAuth, SshProfile, SshPurpose};
 use mimir_proto::{AgentKind, AgentState, Event, PaneAgent, PaneId, PaneLoad, Request, Response};
 use tokio::time::timeout;
 
@@ -243,6 +243,13 @@ async fn stored(core: &Core, server: &Server, agent_host: bool) -> SshProfile {
         key_path: server.path("user_key").to_string_lossy().into_owned(),
         tmux: true,
         agent_host,
+        // A new profile needs a kind; one that does not look for agents
+        // is a server.
+        purpose: Some(if agent_host {
+            SshPurpose::AgentHost
+        } else {
+            SshPurpose::Server
+        }),
         ..SshProfile::default()
     });
     match core.request(Request::SaveProfile { profile }).await {

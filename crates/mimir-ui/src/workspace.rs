@@ -25,7 +25,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
     SharedString, Style, Subscription, Task, TextAlign, TextRun, WeakEntity, Window,
 };
-use mimir_core::access::{Carried, Refusal};
+use mimir_core::access::{Carried, Refusal, SERVER_PROFILE};
 use mimir_proto::control::{Change, RefusalCode};
 use mimir_proto::{
     AgentStamp, ErrorCode, Event, Exit, GitHead, PaneAgent, PaneId, Request, Response, SecretSlot,
@@ -668,8 +668,20 @@ pub struct Workspace {
     /// ended.
     ended: HashMap<PaneId, Exit>,
     /// The panes no AI client is told about. Only the user changes this,
-    /// here in the window.
+    /// here in the window, and the profile of a server, whose panes begin
+    /// isolated.
     isolated: HashSet<PaneId>,
+    /// How many panes of servers are on their way: while one is, a pane
+    /// the core announces before the window knows whose it is begins
+    /// isolated (`docs/SPEC.md`, "Wofür ein Profil ist").
+    server_opening: usize,
+    /// The panes isolated only because a pane of a server was on its way
+    /// when they came. They are let go once it is known that they are
+    /// not one.
+    unclaimed: HashSet<PaneId>,
+    /// The panes whose request the core has answered: the window knows
+    /// what they are.
+    answered: HashSet<PaneId>,
     /// How many files are on their way to the host of a pane.
     uploads: HashMap<PaneId, usize>,
     /// What AI clients ask to do and the user has not answered yet, the
@@ -862,6 +874,9 @@ impl Workspace {
             not_kept: HashSet::new(),
             ended: HashMap::new(),
             isolated: HashSet::new(),
+            server_opening: 0,
+            unclaimed: HashSet::new(),
+            answered: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
             question_clock: None,
@@ -1887,7 +1902,58 @@ impl Workspace {
 
     fn toggle_isolation(&mut self, _: &ToggleIsolation, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.active {
+            // What the user decides is no longer provisional.
+            self.unclaimed.remove(&pane);
             self.set_isolated(pane, !self.isolated.contains(&pane), cx);
+        }
+    }
+
+    /// Whether the profile with this id is a server for maintenance, as
+    /// the window knows the profiles.
+    pub(crate) fn is_server_profile(&self, id: &str) -> bool {
+        self.profiles
+            .iter()
+            .any(|profile| profile.id == id && profile.is_server())
+    }
+
+    /// Whether a pane is on the host of a server.
+    pub(crate) fn is_server_pane(&self, pane: PaneId) -> bool {
+        self.pane_profiles
+            .get(&pane)
+            .is_some_and(|id| self.is_server_profile(id))
+    }
+
+    /// A pane of a server is asked for: until its answer comes, every pane
+    /// the window cannot place begins isolated.
+    fn server_on_its_way(&mut self) {
+        self.server_opening += 1;
+    }
+
+    /// The answer about a pane of a server came, whatever it said. Once
+    /// none is on its way, a pane isolated only for that is let go.
+    fn server_arrived(&mut self, cx: &mut Context<Self>) {
+        self.server_opening = self.server_opening.saturating_sub(1);
+        if self.server_opening == 0 {
+            let unclaimed: Vec<PaneId> = self.unclaimed.drain().collect();
+            for pane in unclaimed {
+                if !self.is_server_pane(pane) {
+                    self.set_isolated(pane, false, cx);
+                }
+            }
+        }
+    }
+
+    /// The core answered which pane a request became, and whether it is a
+    /// pane of a server. Called first, before anything else is said about
+    /// the pane: a pane of a server is isolated from here on, and one that
+    /// was isolated only because its origin was not known is let go.
+    fn pane_answered(&mut self, pane: PaneId, server: bool, cx: &mut Context<Self>) {
+        self.answered.insert(pane);
+        if server {
+            self.unclaimed.remove(&pane);
+            self.set_isolated(pane, true, cx);
+        } else if self.unclaimed.remove(&pane) {
+            self.set_isolated(pane, false, cx);
         }
     }
 
@@ -2134,6 +2200,11 @@ impl Workspace {
             .iter()
             .find(|known| known.id == profile)
             .map_or_else(|| !self.no_session.contains(&beside), |known| known.tmux);
+        // A pane beside one of a server is one of a server.
+        let server = self.is_server_profile(&profile);
+        if server {
+            self.server_on_its_way();
+        }
         let response = self.client.send(Request::OpenSshPane {
             profile: profile.clone(),
             session: None,
@@ -2145,6 +2216,12 @@ impl Workspace {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
+                if let Response::PaneOpened { pane } = &response {
+                    this.pane_answered(*pane, server, cx);
+                }
+                if server {
+                    this.server_arrived(cx);
+                }
                 match response {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
@@ -2226,6 +2303,10 @@ impl Workspace {
                 this.awaited = this.awaited.saturating_sub(1);
                 if let Some(name) = &name {
                     this.opening.remove(name);
+                }
+                // A pane of this machine is no server's.
+                if let Response::PaneOpened { pane } = &response {
+                    this.pane_answered(*pane, false, cx);
                 }
                 match response {
                     Response::PaneOpened { pane } => {
@@ -2310,6 +2391,12 @@ impl Workspace {
         if self.panes.contains_key(&id) {
             return;
         }
+        // A pane of a server may be on its way, and this may be it: until
+        // the core's answer says whose it is, no client hears of it.
+        if self.server_opening > 0 && !self.answered.contains(&id) {
+            self.unclaimed.insert(id);
+            self.set_isolated(id, true, cx);
+        }
         // The same settings as the grid in the core, so that both hold the
         // same rows.
         let terminal =
@@ -2374,6 +2461,8 @@ impl Workspace {
 
     fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.not_kept.remove(&id);
+        self.unclaimed.remove(&id);
+        self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane.
@@ -3299,6 +3388,16 @@ impl Workspace {
         // Whether the profile asks for a session that outlives the
         // connection. If the host cannot keep one, the user is told.
         let wants_session = profile.tmux;
+        // A server: its pane begins isolated, and no client opens one (the
+        // gate refused already; this is the second layer).
+        let server = profile.is_server();
+        if server && by_client {
+            self.connecting.remove(&id);
+            return refuse(asked, RefusalCode::Barred, SERVER_PROFILE);
+        }
+        if server {
+            self.server_on_its_way();
+        }
         // The page "SSH" shows at the profile that a pane is on its way,
         // if it was ever opened. The sidebar leads here without it.
         let page = self.ssh_page().cloned();
@@ -3319,6 +3418,12 @@ impl Workspace {
                 this.connecting.remove(&id);
                 if let Some(page) = &page {
                     page.update(cx, |page, cx| page.set_connecting(&id, false, cx));
+                }
+                if let Response::PaneOpened { pane } = &response {
+                    this.pane_answered(*pane, server, cx);
+                }
+                if server {
+                    this.server_arrived(cx);
                 }
                 match response {
                     Response::PaneOpened { pane } => {
@@ -3439,6 +3544,12 @@ impl Workspace {
     ) {
         let name = session.session;
         let profile = session.profile.clone();
+        // A session of a server comes back isolated, whatever the last run
+        // had.
+        let server = self.is_server_profile(&profile);
+        if server {
+            self.server_on_its_way();
+        }
         let response = self.client.send(Request::OpenSshPane {
             profile: session.profile,
             session: Some(name.clone()),
@@ -3451,6 +3562,12 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
                 this.opening.remove(&name);
+                if let Response::PaneOpened { pane } = &response {
+                    this.pane_answered(*pane, server, cx);
+                }
+                if server {
+                    this.server_arrived(cx);
+                }
                 match response {
                     Response::PaneOpened { pane } => {
                         // A pane that was isolated in the last run, or
@@ -3546,6 +3663,12 @@ impl Workspace {
             },
         };
         self.coming_back.insert(lost);
+        let server = host
+            .as_ref()
+            .is_some_and(|(profile, _)| self.is_server_profile(profile));
+        if server {
+            self.server_on_its_way();
+        }
         let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -3553,6 +3676,12 @@ impl Workspace {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
                 this.coming_back.remove(&lost);
+                if let Response::PaneOpened { pane } = &response {
+                    this.pane_answered(*pane, server, cx);
+                }
+                if server {
+                    this.server_arrived(cx);
+                }
                 match response {
                     Response::PaneOpened { pane } => {
                         // What held for the old pane holds for the one in
@@ -3979,19 +4108,32 @@ impl Workspace {
                     .cloned()
                     .unwrap_or_else(|| self.host.clone())
             }),
-            // What an AI may do here unasked comes first, then what the
-            // checking hook decided for the agent, as a tag of its own
-            // ("Hooks prüfen (PreToolUse)").
+            // What an AI may do here unasked comes first, then "Server" for a
+            // pane of a server and the tags of the agent with what the
+            // checking hook decided ("Hooks prüfen (PreToolUse)").
             tags: self
                 .simple_commands_tag(pane)
                 .into_iter()
-                .chain(tags::with_check_tag(
-                    tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), None),
-                    self.host_hooks.pane_checks.get(&pane),
-                ))
+                .chain(self.pane_tags(pane, None))
                 .collect(),
             manager: self.manager_of(pane),
         }
+    }
+
+    /// The tags of a pane in the header and the sidebar, in their order:
+    /// "Server" first for a pane of a server (it gives way last), then
+    /// those of its agent with what the checking hook decided, tmux and
+    /// the host where one is given. The mark of simple commands that run
+    /// unasked and the load are added where they stand.
+    fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
+        let server = self.is_server_pane(pane).then(tags::server_tag);
+        server
+            .into_iter()
+            .chain(tags::with_check_tag(
+                tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
+                self.host_hooks.pane_checks.get(&pane),
+            ))
+            .collect()
     }
 
     /// What the sidebar calls each pane, told apart where two would look
@@ -4126,6 +4268,7 @@ impl Workspace {
             .map(|profile| ProfileRow {
                 id: profile.id.clone(),
                 label: profile.label(),
+                server: profile.is_server(),
             })
             .collect();
         let overview = Overview {
@@ -5150,10 +5293,7 @@ impl Workspace {
             .get(&pane)
             .filter(|_| self.names.contains_key(&pane))
             .map(String::as_str);
-        let mut wanted = tags::with_check_tag(
-            tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
-            self.host_hooks.pane_checks.get(&pane),
-        );
+        let mut wanted = self.pane_tags(pane, host);
         wanted.extend(self.loads.get(&pane).and_then(tags::load_tag));
         tags::fitting(&wanted, room)
     }

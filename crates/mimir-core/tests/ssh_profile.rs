@@ -11,7 +11,8 @@ use mimir_core::ssh_profile::{
     MAX_KEY_FILE_BYTES, MAX_NAME, MAX_PATH, MAX_SECRET_SOURCE, MAX_USER,
 };
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshShell,
+    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshProblem, SshProfile, SshPurpose,
+    SshShell,
 };
 use serde_json::{json, Value};
 
@@ -1007,6 +1008,8 @@ fn bare() -> SshProfile {
         hooks: false,
         hooks_declined: false,
         hooks_check: false,
+        // The Go version knew no kinds: never a guess.
+        purpose: None,
     }
 }
 
@@ -2017,5 +2020,71 @@ fn a_file_that_holds_null_is_a_list_without_profiles() {
         let imported = import_go(text).expect("an empty list");
         assert_eq!(imported.profiles, []);
         assert_eq!(imported.skipped, []);
+    }
+}
+
+// ------------------------------------------------- what a profile is for
+
+#[test]
+fn a_server_is_checked_with_the_search_for_agents_and_the_hooks_off() {
+    let wished = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        agent_host: true,
+        hooks: true,
+        hooks_check: true,
+        ..good()
+    };
+
+    let checked = saved(&wished);
+
+    assert_eq!(checked.purpose, Some(SshPurpose::Server));
+    assert!(!checked.agent_host);
+    assert!(!checked.hooks);
+    assert!(!checked.hooks_check);
+    // What is saved passes again unchanged: a stored server is read back.
+    passes_unchanged(checked);
+}
+
+#[test]
+fn an_agent_host_is_checked_with_the_search_for_agents_on() {
+    for hooks in [false, true] {
+        let wished = SshProfile {
+            purpose: Some(SshPurpose::AgentHost),
+            agent_host: false,
+            hooks,
+            ..good()
+        };
+
+        let checked = saved(&wished);
+
+        assert!(checked.agent_host);
+        assert_eq!(checked.hooks, hooks);
+        passes_unchanged(checked);
+    }
+}
+
+#[test]
+fn a_profile_without_a_kind_keeps_its_switches_and_passes_the_check() {
+    // Whether a new profile has to have a kind is for the store to say,
+    // not for `check`: an old entry and an import have none.
+    for (agent_host, hooks) in [(false, false), (true, false), (false, true), (true, true)] {
+        passes_unchanged(SshProfile {
+            purpose: None,
+            agent_host,
+            hooks,
+            ..good()
+        });
+    }
+}
+
+#[test]
+fn no_imported_profile_has_a_kind() {
+    for more in [
+        json!({}),
+        json!({"agentHost": true}),
+        json!({"agentHost": false}),
+        json!({"purpose": "server"}),
+    ] {
+        assert_eq!(imported(entry_with(more.clone())).purpose, None, "{more}");
     }
 }

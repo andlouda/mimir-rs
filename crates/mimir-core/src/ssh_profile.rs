@@ -195,6 +195,12 @@ impl Found {
 /// arrangement of the panes is kept on the host only together with tmux. An
 /// empty source of secrets is none. The id is passed on as it is, and so is
 /// a source of secrets that has a name: `valid_secret_source` judges that.
+///
+/// What the profile is for decides two switches (`docs/SPEC.md`, "Wofür ein
+/// Profil ist"): a server never looks for agents and never reports hooks,
+/// an agent host always looks for agents. A profile without a kind keeps
+/// both as they are; whether a profile has to have a kind is for the store
+/// to say (`Profiles::save`), because old entries and imports have none.
 pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
     let mut found = Found::default();
 
@@ -231,16 +237,17 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         key_path,
         jump,
         tmux: profile.tmux,
-        agent_host: profile.agent_host,
+        agent_host: profile.looks_for_agents(),
         // The arrangement is kept in tmux; without it there is no place for it.
         layout_on_host: profile.layout_on_host && profile.tmux,
         shell: profile.shell,
         shell_settings,
         clipboard_write: profile.clipboard_write,
         secret_source,
-        hooks: profile.hooks,
+        hooks: profile.reports_hooks(),
         hooks_declined: profile.hooks_declined,
-        hooks_check: profile.hooks_check,
+        hooks_check: profile.checks_tool_calls(),
+        purpose: profile.purpose,
     })
 }
 
@@ -439,6 +446,9 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         hooks: false,
         hooks_declined: false,
         hooks_check: false,
+        // The Go version knew no kinds, and a guess would either open a
+        // server to AI clients or isolate the panes of an agent host.
+        purpose: None,
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {

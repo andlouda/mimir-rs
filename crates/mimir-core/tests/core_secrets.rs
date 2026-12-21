@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::ssh::SshProfile;
+use mimir_proto::ssh::{SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, KeptSecret, Request, Response, SecretSlot, SecretText, VaultStatus};
 use tokio::time::timeout;
 
@@ -74,6 +74,8 @@ async fn saved(core: &Core, name: &str) -> SshProfile {
         name: name.to_owned(),
         host: "10.0.0.5".to_owned(),
         user: "dev".to_owned(),
+        // A new profile needs a kind.
+        purpose: Some(SshPurpose::Server),
         ..SshProfile::default()
     });
     match ask(core, Request::SaveProfile { profile }).await {

@@ -958,6 +958,10 @@ pub struct ProfileInfo {
     /// Its name, or user and host where it has none. The user's words:
     /// data.
     pub name: String,
+    /// What the user said the profile is for; missing where nothing was
+    /// chosen. No tool reaches the host of a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<crate::ssh::SshPurpose>,
 }
 
 /// The agent of a pane as a client is told about it: which one it is and

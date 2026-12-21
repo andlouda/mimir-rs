@@ -21,7 +21,7 @@ use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{
-    AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshJump, SshProfile,
+    AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshJump, SshProfile, SshPurpose,
 };
 use mimir_proto::{
     ErrorCode, Event, Exit, HostSession, PaneId, ReadScope, Request, Response, SessionOnHost,
@@ -194,6 +194,9 @@ impl Server {
             auth: SshAuth::Key,
             key_path: self.path("user_key").to_string_lossy().into_owned(),
             tmux: false,
+            // A new profile needs a kind; a server keeps the switches for
+            // agents and hooks as they are here (off).
+            purpose: Some(SshPurpose::Server),
             ..SshProfile::default()
         }
     }
@@ -1019,6 +1022,7 @@ async fn a_core_without_a_place_for_connections_refuses_panes_on_hosts() {
     let profile = Box::new(SshProfile {
         host: "example.invalid".to_owned(),
         user: "dev".to_owned(),
+        purpose: Some(SshPurpose::Server),
         ..SshProfile::default()
     });
     let Response::ProfileSaved { profile } = core.request(Request::SaveProfile { profile }).await

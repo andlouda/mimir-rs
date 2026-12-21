@@ -316,6 +316,9 @@ pub struct ProfileRow {
     pub id: String,
     /// What the profile is called: its name, or `user@host`.
     pub label: String,
+    /// The profile is a server for maintenance: its line carries the tag
+    /// its panes carry (`docs/SPEC.md`, "Wofür ein Profil ist").
+    pub server: bool,
 }
 
 /// The directories on one host.
@@ -3779,7 +3782,18 @@ impl Sidebar {
                             .flex()
                             .items_center()
                             .child(mark)
-                            .child(name),
+                            .child(name)
+                            // A server says so right after its name; the
+                            // tag stays whole, the name is cut first.
+                            .children(profile.server.then(|| {
+                                tags::chip(
+                                    &tags::server_tag(),
+                                    format!("sidebar-profile-{place}-server-chip"),
+                                )
+                                .debug_selector(move || format!("sidebar-profile-{place}-server"))
+                                .flex_none()
+                                .ml(m(tags::TAG_GAP))
+                            })),
                     )
                     .child(words)
                     // Nothing answers the right button here: there is

@@ -23,7 +23,7 @@ use mimir_core::host::{
 };
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
-use mimir_proto::ssh::SshProfile;
+use mimir_proto::ssh::{SshProfile, SshPurpose};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentStamp, AgentState, ErrorCode, Event, GitAt, GitHead,
     PaneAgent, PaneBranch, PaneId, Request, Response,
@@ -1558,6 +1558,7 @@ async fn stored_profile(core: &Core, agent_host: bool) -> SshProfile {
         user: "dev".to_owned(),
         tmux: true,
         agent_host,
+        purpose: Some(kind_for(agent_host)),
         ..SshProfile::default()
     });
     match core.request(Request::SaveProfile { profile }).await {
@@ -1566,10 +1567,22 @@ async fn stored_profile(core: &Core, agent_host: bool) -> SshProfile {
     }
 }
 
+/// The kind a new profile needs: a profile that looks for agents is an
+/// agent host, one that does not a server (the core has no third kind for
+/// a new profile).
+fn kind_for(agent_host: bool) -> SshPurpose {
+    if agent_host {
+        SshPurpose::AgentHost
+    } else {
+        SshPurpose::Server
+    }
+}
+
 /// Stores the profile again with the search for agents on or off.
 async fn switched(core: &Core, profile: &SshProfile, agent_host: bool) {
     let profile = Box::new(SshProfile {
         agent_host,
+        purpose: Some(kind_for(agent_host)),
         ..profile.clone()
     });
     let saved = core.request(Request::SaveProfile { profile }).await;

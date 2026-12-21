@@ -225,6 +225,7 @@ fn profile(of: (&str, &str)) -> ProfileRow {
     ProfileRow {
         id: of.0.into(),
         label: of.1.into(),
+        server: false,
     }
 }
 
@@ -5713,6 +5714,7 @@ fn ssh_with_folders() -> Overview {
         profiles: vec![ProfileRow {
             id: "99999999-2222-3333-4444-555555555555".into(),
             label: "build-box".into(),
+            server: false,
         }],
         folders: vec![
             FolderGroup {
@@ -5942,4 +5944,37 @@ fn a_host_without_panes_says_how_many_sessions_run_there_folded_or_not(cx: &mut 
     assert_eq!(shown(&sidebar, cx)[6..], ["build [folded]"]);
     let count = count_at(cx, 6, 2).expect("the folded host still says so");
     assert!(inside(count, host_line));
+}
+
+// What a profile is for (`docs/SPEC.md`, "SSH und Persistenz", "Wofür ein
+// Profil ist"): the line of a server nothing of which is open says so.
+
+#[gpui::test]
+fn the_line_of_a_server_without_a_pane_carries_its_tag_and_the_others_none(
+    cx: &mut TestAppContext,
+) {
+    for pixels in [14, 20] {
+        let mut overview = with_profiles();
+        overview.profiles[1].server = true;
+        let (_sidebar, cx, _events) = open(cx, overview);
+        let text_size = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        cx.update(|window, _| mimir_ui::theme::apply_text_size(text_size, window));
+        cx.run_until_parked();
+
+        // The lines stand in the order the owner gave them.
+        assert!(
+            cx.debug_bounds("sidebar-profile-0-server").is_none(),
+            "{pixels}"
+        );
+        let tag = cx
+            .debug_bounds("sidebar-profile-1-server")
+            .unwrap_or_else(|| panic!("the tag of the server at {pixels}"));
+        let line = cx
+            .debug_bounds("sidebar-profile-1")
+            .expect("the line of the server");
+        assert!(
+            tag.left() >= line.left() && tag.right() <= line.right() + gpui::px(1.),
+            "{tag:?} in {line:?} at {pixels}"
+        );
+    }
 }

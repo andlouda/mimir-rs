@@ -336,6 +336,9 @@ pub struct PaneFacts {
     /// The user lets simple AI commands run unasked in it, as the core
     /// said.
     pub simple_commands_unasked: bool,
+    /// It is a pane of a server for maintenance (`docs/SPEC.md`, "Wofür ein
+    /// Profil ist").
+    pub server: bool,
     pub ending: Option<Ending>,
     pub agent: Option<AgentFacts>,
 }
@@ -343,6 +346,8 @@ pub struct PaneFacts {
 /// What a pane is in, besides running: the words of its state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneMark {
+    /// A pane of a server: said first.
+    Server,
     Minimized,
     Isolated,
     /// Simple AI commands run unasked in it.
@@ -354,6 +359,7 @@ pub enum PaneMark {
 impl PaneMark {
     fn word(self) -> String {
         match self {
+            PaneMark::Server => t!("overview.state_server").into_owned(),
             PaneMark::Minimized => t!("overview.state_minimized").into_owned(),
             PaneMark::Isolated => t!("overview.state_isolated").into_owned(),
             PaneMark::SimpleCommandsUnasked => t!("overview.state_simple_unasked").into_owned(),
@@ -440,6 +446,9 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
     for (index, (pane, label)) in panes.iter().zip(labels).enumerate() {
         let number = index + 1;
         let mut marks = Vec::new();
+        if pane.server {
+            marks.push(PaneMark::Server);
+        }
         if pane.minimized {
             marks.push(PaneMark::Minimized);
         }
@@ -1329,6 +1338,7 @@ mod tests {
             minimized: false,
             isolated: false,
             simple_commands_unasked: false,
+            server: false,
             ending: None,
             agent: None,
         }

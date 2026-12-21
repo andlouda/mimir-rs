@@ -29,7 +29,7 @@ use mimir_core::host::Host;
 use mimir_core::remote_hooks::{self, HookSender};
 use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
-use mimir_proto::ssh::{SshAuth, SshProfile};
+use mimir_proto::ssh::{SshAuth, SshProfile, SshPurpose};
 use mimir_proto::{
     AgentKind, AgentState, Event, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
     HostHooksPlan, HostHooksProblem, HostSettingsFile, PaneAgent, PaneId, Request, Response,
@@ -346,6 +346,7 @@ impl Mimir {
             tmux,
             agent_host: true,
             hooks: false,
+            purpose: Some(SshPurpose::AgentHost),
             ..SshProfile::default()
         });
         match self.request(Request::SaveProfile { profile }).await {

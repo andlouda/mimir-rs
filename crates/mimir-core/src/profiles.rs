@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mimir_proto::ssh::SshProfile;
+use mimir_proto::ssh::{SshField, SshFieldProblem, SshProblem, SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, Response};
 
 use crate::ssh_profile::{check, valid_secret_source};
@@ -95,15 +95,51 @@ impl Profiles {
         }
     }
 
-    /// Stores a profile after checking it.
+    /// Stores a profile after checking it. A new profile has to say what
+    /// it is for.
     pub(crate) fn save(&self, profile: &SshProfile) -> Response {
+        self.store_checked(profile, true)
+    }
+
+    /// Stores a profile taken over from the Go version, which knew no
+    /// kinds: it is stored without one, "not chosen", and behaves as
+    /// before until the user chooses.
+    pub(crate) fn save_imported(&self, profile: &SshProfile) -> Response {
+        self.store_checked(profile, false)
+    }
+
+    /// Stores a profile after checking it; `needs_kind`: a new profile
+    /// without a kind is refused.
+    fn store_checked(&self, profile: &SshProfile, needs_kind: bool) -> Response {
         let store = match self.store() {
             Ok(store) => store,
             Err(response) => return response,
         };
-        let checked = match check(profile) {
-            Ok(checked) => checked,
-            Err(problems) => return Response::ProfileRefused { problems },
+        // A new profile says what it is for, and one that said it once
+        // keeps saying it (`docs/SPEC.md`, "Wofür ein Profil ist"): only an
+        // old entry or an import is without. Named after every other
+        // problem, as the field comes last.
+        let had_a_kind = !profile.id.is_empty()
+            && matches!(
+                store.get::<SshProfile>(KIND, &profile.id),
+                Ok(Some(entry)) if entry.deleted.is_none()
+                    && entry.value.as_ref().is_some_and(|stored| stored.purpose.is_some())
+            );
+        let kind_missing =
+            profile.purpose.is_none() && ((needs_kind && profile.id.is_empty()) || had_a_kind);
+        let checked = match (check(profile), kind_missing) {
+            (Ok(checked), false) => checked,
+            (Ok(_), true) => {
+                return Response::ProfileRefused {
+                    problems: vec![kind_missing_problem()],
+                }
+            }
+            (Err(mut problems), missing) => {
+                if missing {
+                    problems.push(kind_missing_problem());
+                }
+                return Response::ProfileRefused { problems };
+            }
         };
         if let Some(source) = &checked.secret_source {
             if !valid_secret_source(source) {
@@ -146,6 +182,37 @@ impl Profiles {
             Err(StoreError::InvalidId) => invalid("this is no id of a profile"),
             Err(failure) => unavailable(failure.to_string()),
         }
+    }
+}
+
+/// What a profile without a kind is refused for.
+fn kind_missing_problem() -> SshFieldProblem {
+    SshFieldProblem {
+        field: SshField::Purpose,
+        problem: SshProblem::Missing,
+    }
+}
+
+/// What the stored profile with this id is for, as the gate of the control
+/// interface reads it (`crate::access`): `Ok(None)` for a profile that is
+/// not there (or was deleted) and for one without a kind; `Err(())` where
+/// the entry cannot be read or would not pass the check. Then nothing can
+/// be said for it, and the gate refuses as for a server.
+pub(crate) fn purpose_in(store: &Store, id: &str) -> Result<Option<SshPurpose>, ()> {
+    match store.get::<SshProfile>(KIND, id) {
+        Ok(None) | Err(StoreError::InvalidId) => Ok(None),
+        Ok(Some(entry)) if entry.deleted.is_some() => Ok(None),
+        Ok(Some(entry)) => {
+            let stored = entry.value.map(|profile| SshProfile {
+                id: entry.id,
+                ..profile
+            });
+            match stored.as_ref().map(check) {
+                Some(Ok(profile)) if stored.as_ref() == Some(&profile) => Ok(profile.purpose),
+                _ => Err(()),
+            }
+        }
+        Err(_) => Err(()),
     }
 }
 
