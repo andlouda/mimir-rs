@@ -28,6 +28,7 @@ impl CoreClient for AgreeingCore {
                     kind: AgentKind::ClaudeCode,
                     directory: None,
                     state: AgentState::Waiting,
+                    running: None,
                 }],
             },
             Request::Agent { .. } => Response::Agent {

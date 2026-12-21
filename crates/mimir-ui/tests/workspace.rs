@@ -8737,6 +8737,7 @@ fn pane_agent(pane: u64, kind: AgentKind, state: AgentState) -> PaneAgent {
         kind,
         directory: Some("/home/u/proj".to_owned()),
         state,
+        running: None,
     }
 }
 
@@ -8838,6 +8839,105 @@ fn the_sidebar_says_which_agent_runs_in_a_pane_and_what_it_does_and_its_lamp_cou
         ]
     );
     assert_eq!(waiting_in_sidebar(&mut setup), 0);
+}
+
+/// The tool that runs in the row of a pane in the sidebar: its name, and
+/// for how many whole seconds it has run if that is known.
+fn tool_in_sidebar(setup: &mut Setup, pane: u64) -> Option<(String, Option<u64>)> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .find(|row| row.pane == PaneId(pane))
+            .and_then(|row| row.tool.as_ref())
+            .map(|tool| {
+                let seconds = tool.running_for.map(|ran| ran.as_secs());
+                (tool.name.clone(), seconds)
+            })
+    })
+}
+
+#[gpui::test]
+fn the_sidebar_shows_the_tool_an_agent_runs_and_its_duration_moves_with_the_clock(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::RunningTool;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let wall_ms = || {
+        let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        u64::try_from(since_epoch.as_millis()).unwrap()
+    };
+    let running = |pane: u64, state: AgentState, call: &RunningTool| PaneAgent {
+        running: Some(call.clone()),
+        ..pane_agent(pane, AgentKind::ClaudeCode, state)
+    };
+    let mut setup = open_three(cx);
+    // The call was written twelve and a half seconds ago, by the clock of
+    // its host.
+    let bash = RunningTool {
+        name: "Bash".to_owned(),
+        since_ms: Some(wall_ms() - 12_500),
+    };
+    *setup.core.states.borrow_mut() = vec![
+        running(1, AgentState::Working, &bash),
+        // It waits: a call the core named all the same is not shown.
+        running(2, AgentState::Waiting, &bash),
+        // It works, and no tool runs.
+        pane_agent(3, AgentKind::ClaudeCode, AgentState::Working),
+    ];
+    a_round(&mut setup);
+    let bash_for = |seconds: u64| Some(("Bash".to_owned(), Some(seconds)));
+    assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(12));
+    assert_eq!(tool_in_sidebar(&mut setup, 2), None);
+    assert_eq!(tool_in_sidebar(&mut setup, 3), None);
+
+    // A minute passes and the core names the same call: the duration has
+    // moved by the clock of the window.
+    setup.cx.executor().advance_clock(Duration::from_secs(60));
+    setup.cx.run_until_parked();
+    assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(72));
+    // A second more, with no answer of the core in between.
+    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup.cx.run_until_parked();
+    assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(73));
+    assert_eq!(
+        mimir_ui::sidebar::format_duration(Duration::from_secs(73)),
+        "1 min 13 s"
+    );
+
+    // The next call has no time that can be read: its name alone.
+    let edit = RunningTool {
+        name: "Edit".to_owned(),
+        since_ms: None,
+    };
+    *setup.core.states.borrow_mut() = vec![running(1, AgentState::Working, &edit)];
+    a_round(&mut setup);
+    assert_eq!(
+        tool_in_sidebar(&mut setup, 1),
+        Some(("Edit".to_owned(), None))
+    );
+
+    // The agent is done: nothing runs.
+    *setup.core.states.borrow_mut() = vec![running(1, AgentState::Done, &edit)];
+    a_round(&mut setup);
+    assert_eq!(tool_in_sidebar(&mut setup, 1), None);
+
+    // An isolated pane shows it as any other: the sidebar is the user's own
+    // view, and the name of a tool says no more than the state.
+    setup.cx.dispatch_action(ToggleIsolation);
+    let shut_off = isolated(&mut setup)[0];
+    *setup.core.states.borrow_mut() = vec![running(shut_off, AgentState::Working, &bash)];
+    a_round(&mut setup);
+    assert_eq!(
+        tool_in_sidebar(&mut setup, shut_off).map(|(name, _)| name),
+        Some("Bash".to_owned())
+    );
 }
 
 #[gpui::test]
@@ -10022,6 +10122,7 @@ fn waiting_in(pane: u64, directory: Option<&str>) -> PaneAgent {
         kind: AgentKind::ClaudeCode,
         directory: directory.map(str::to_owned),
         state: AgentState::Waiting,
+        running: None,
     }
 }
 

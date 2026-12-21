@@ -402,3 +402,17 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 
 - In einem Pane mit tmux-Sitzung ist der Weg noch nicht über einen echten Host geprüft: Ob tmux im Steuermodus die OSC-52-Folge unverändert in `%output` weitergibt, hängt an seiner Einstellung `set-clipboard`. Der Test über den eigenen `sshd` läuft ohne tmux.
 - Der Parser (`vte` 0.15 mit `std`) sammelt eine OSC-Folge ohne Größengrenze, bevor Mimir sie sieht. Ein Host kann so viel Speicher belegen, gleich ob OSC 52 erlaubt ist; das betrifft alle OSC-Folgen und gehört in einen eigenen Schritt (Grenze in `mimir-term` vor dem Parser).
+
+## Laufender Tool-Aufruf mit Dauer: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Übersicht" (Sidebar); `crates/mimir-agents/src/transcript.rs`, `state.rs`; `crates/mimir-proto/src/lib.rs` (`PaneAgent::running`); `crates/mimir-core/src/agent.rs`; `crates/mimir-ui/src/workspace/agent.rs`, `sidebar.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. **Nur der Name, nie die Eingabe.** Die Zeile der Sidebar ist kurz, und der Befehl gehört in die Inbox und das Agent-Panel. Damit trägt die Antwort über alle Panes weiterhin keinen Text, den ein Agent geschrieben hat.
+2. **Ein Name, der nicht schlicht ist, bleibt draußen** (höchstens 48 Zeichen, nur ASCII-Buchstaben, Ziffern, `_`, `-`, `.`), statt bereinigt gezeigt zu werden: Ein Name mit Steuerzeichen oder unsichtbaren Zeichen ist kein Tool von Claude Code, und ein bereinigter könnte wie ein anderes Tool aussehen. Dann steht weder Name noch Dauer da.
+3. **Offen heißt: `tool_use` mit `id` ohne `tool_result` gleicher `tool_use_id`.** Ein Aufruf ohne `id` lässt sich keinem Ergebnis zuordnen und zählt nicht, damit nichts ewig "läuft". Prompt, Abbruch, Zusammenfassung und abschließende Antwort beenden alle offenen Aufrufe. Mehr als 64 offene Aufrufe werden nicht gehalten (die ältesten fallen weg).
+4. **Die Dauer misst das Fenster** ab dem ersten Mal, dass es den Aufruf hört: Abstand zwischen der Zeit des Eintrags und der Uhr des Rechners, danach mit der eigenen monotonen Uhr weiter. Eine Uhr des Hosts, die vorgeht, ergibt 0 s statt einer negativen Zeit. Ohne lesbare Zeit steht nur der Name.
+5. **Isolierte Panes zeigen Name und Dauer in der Sidebar** wie jedes Pane: Die Sidebar ist der Blick des Nutzers, und der Name ist Metadatum wie der Zustand. Kein Werkzeug der Steuerschnittstelle liefert ihn (`read_agent`, `read_inbox` unverändert; sie nutzen `PaneAgent` nicht). Die Antwort `agents` der Testschnittstelle (`--test-socket`) trägt ihn für nicht isolierte Panes mit, wie den Zustand. Desktop-Meldungen bleiben unverändert.
+6. **Ein Haken bleibt:** Eine wartende Freigabe steht nicht in der Sitzungsdatei. Bis die Hooks kommen, gilt ein Agent, der auf eine Freigabe für `Bash` wartet, als "arbeitet", und die Sidebar zeigt `Bash` mit wachsender Dauer.

@@ -323,6 +323,7 @@ fn pane_agent(pane: u64, state: AgentState) -> PaneAgent {
         kind: AgentKind::ClaudeCode,
         directory: Some(DIRECTORY.to_owned()),
         state,
+        running: None,
     }
 }
 

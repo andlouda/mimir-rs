@@ -504,6 +504,9 @@ pub struct Workspace {
     /// that a core that could not look for a moment does not make every
     /// agent that waits look new.
     agents_heard: Option<HashMap<PaneId, PaneAgent>>,
+    /// Since when the window counts each tool call that runs, and what
+    /// draws the sidebar anew while one does.
+    running_tools: agent::RunningClock,
     /// In which order the agents that wait began to: the inbox lists the
     /// one that has waited longest first.
     wait_order: HashMap<PaneId, u64>,
@@ -704,6 +707,7 @@ impl Workspace {
             agents: HashMap::new(),
             _agents_watch: None,
             agents_heard: None,
+            running_tools: agent::RunningClock::default(),
             wait_order: HashMap::new(),
             next_wait: 0,
             inbox,
@@ -3287,6 +3291,7 @@ impl Workspace {
             self.tell_detachable(pane, cx);
         }
         let mut index = 0;
+        let now = cx.background_executor().now();
         let hosts = self
             .panes_by_host()
             .into_iter()
@@ -3295,13 +3300,13 @@ impl Workspace {
                     .into_iter()
                     .map(|pane| {
                         index += 1;
-                        let (agent, state) = self.agent_in_sidebar(pane);
+                        let (agent, state, tool) = self.agent_in_sidebar(pane, now);
                         AgentRow {
                             pane,
                             label: self.pane_heading(pane).unwrap_or_default(),
                             agent,
                             state,
-                            tool: None,
+                            tool,
                             minimized: self.is_minimized(pane),
                             // The first nine can be reached with
                             // Ctrl+Shift+digit.

@@ -42,6 +42,18 @@
 //! `read_inbox` tells a client who waits, and no more
 //! ([`Workspace::waiting_for_client`]).
 //!
+//! # The tool that runs
+//!
+//! Each answer about the agents of all panes names, for an agent at work,
+//! the tool call that runs: its name and when it was called, by the clock
+//! of its host ([`mimir_proto::RunningTool`]). The window counts from the
+//! first answer that names a call: how long it had run then, by the clock
+//! of this machine, and from there on by its own clock
+//! ([`RunningClock`]). While a call runs, the sidebar is drawn anew every
+//! [`RUNNING_EVERY`]; the core is not asked more often for it. The tool is
+//! shown at an isolated pane too: the sidebar is the user's own view, and
+//! the name of a tool is no more than the state.
+//!
 //! # Desktop notices
 //!
 //! Each answer about the agents of all panes is held against the one
@@ -61,12 +73,13 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, Context, Entity, Focusable, Pixels, Point, Window};
+use gpui::{App, Context, Entity, Focusable, Pixels, Point, Task, Window};
 use mimir_proto::control::WaitingInfo;
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentState, AgentTurn, PaneAgent, PaneId, Request, Response,
+    RunningTool,
 };
 use rust_i18n::t;
 
@@ -77,12 +90,16 @@ use crate::agent_panel::{
 use crate::desktop_notice::{notice_for, notices, DesktopNotice, DesktopNotifier, NoticeState};
 use crate::inbox::{Inbox, InboxCall, InboxEntry, InboxEvent};
 use crate::layout::PanelPlace;
+use crate::sidebar::ToolCall;
 use crate::theme;
 
 /// How often the core is asked while the panel is shown.
 pub const AGENT_EVERY: Duration = Duration::from_millis(1500);
 /// How often the core is asked what the agents of all panes do.
 pub const AGENTS_EVERY: Duration = Duration::from_secs(2);
+/// How often the sidebar is drawn anew while a tool call runs, so that its
+/// duration moves.
+pub const RUNNING_EVERY: Duration = Duration::from_secs(1);
 /// How wide the panel is, if the window has the room and the user has
 /// chosen no other width.
 pub const AGENT_WIDTH: f32 = 440.;
@@ -470,6 +487,48 @@ impl Workspace {
             // core that is slow is not asked faster than it answers.
             cx.background_executor().timer(AGENTS_EVERY).await;
         }));
+        // The durations move by the clock of the window, not by asking.
+        self.running_tools._tick = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(RUNNING_EVERY).await;
+            if this.update(cx, |this, cx| this.running_moved(cx)).is_err() {
+                break;
+            }
+        }));
+    }
+
+    /// Draws the sidebar anew if a tool call runs whose duration is known:
+    /// that duration has moved on.
+    fn running_moved(&mut self, cx: &mut Context<Self>) {
+        let counting = self
+            .running_tools
+            .anchors
+            .values()
+            .any(|anchor| anchor.ran.is_some());
+        if counting {
+            self.update_sidebar(cx);
+        }
+    }
+
+    /// Takes in the tool calls that run as the core said last. A call that
+    /// was heard before keeps the moment it was first heard; one that is new
+    /// is counted from now, with how long it had run by the time it names
+    /// and the clock of this machine. A time in the future (the clocks of
+    /// host and machine differ) counts as none at all.
+    fn hear_running(&mut self, agents: &HashMap<PaneId, PaneAgent>, cx: &App) {
+        let now = cx.background_executor().now();
+        let wall_ms = wall_clock_ms();
+        let anchors = &mut self.running_tools.anchors;
+        anchors.retain(|pane, anchor| agents.get(pane).and_then(running_of) == Some(&anchor.call));
+        for agent in agents.values() {
+            let Some(call) = running_of(agent) else {
+                continue;
+            };
+            anchors.entry(agent.pane).or_insert_with(|| Anchor {
+                call: call.clone(),
+                ran: call.since_ms.map(|since| ran_by(wall_ms, since)),
+                heard: now,
+            });
+        }
     }
 
     fn agents_answered(&mut self, response: Response, window: &Window, cx: &mut Context<Self>) {
@@ -490,6 +549,7 @@ impl Workspace {
             self.agents_heard = Some(now.clone());
         }
         let agents = heard.unwrap_or_default();
+        self.hear_running(&agents, cx);
         if agents != self.agents {
             self.order_waits(&agents);
             self.agents = agents;
@@ -572,15 +632,21 @@ impl Workspace {
         Some(notice_for(agent.kind, state, host, number))
     }
 
-    /// The agent of a pane and what it does, as its row in the sidebar
-    /// shows them. A state that is not known is no state: no mark says
-    /// more than Mimir knows.
+    /// The agent of a pane, what it does and the tool call that runs, as
+    /// its row in the sidebar shows them; `now` by the clock of the window.
+    /// A state that is not known is no state: no mark says more than Mimir
+    /// knows.
     pub(super) fn agent_in_sidebar(
         &self,
         pane: PaneId,
-    ) -> (Option<theme::AgentKind>, Option<theme::AgentState>) {
+        now: Instant,
+    ) -> (
+        Option<theme::AgentKind>,
+        Option<theme::AgentState>,
+        Option<ToolCall>,
+    ) {
         let Some(agent) = self.agents.get(&pane) else {
-            return (None, None);
+            return (None, None, None);
         };
         let kind = match agent.kind {
             AgentKind::ClaudeCode => theme::AgentKind::ClaudeCode,
@@ -592,8 +658,62 @@ impl Workspace {
             AgentState::Done => Some(theme::AgentState::Done),
             AgentState::Unknown => None,
         };
-        (Some(kind), state)
+        let tool = self
+            .running_tools
+            .anchors
+            .get(&pane)
+            .filter(|anchor| running_of(agent) == Some(&anchor.call))
+            .map(|anchor| ToolCall {
+                name: anchor.call.name.clone(),
+                running_for: anchor
+                    .ran
+                    .map(|ran| ran + now.saturating_duration_since(anchor.heard)),
+            });
+        (Some(kind), state, tool)
     }
+}
+
+/// Since when the window counts the tool call that runs in each pane, and
+/// what draws the sidebar anew while one does.
+#[derive(Default)]
+pub(super) struct RunningClock {
+    anchors: HashMap<PaneId, Anchor>,
+    _tick: Option<Task<()>>,
+}
+
+/// A tool call that runs, as the window first heard of it.
+struct Anchor {
+    /// The call, as the core named it.
+    call: RunningTool,
+    /// How long it had run when the window first heard of it; `None` if
+    /// the session names no time for it.
+    ran: Option<Duration>,
+    /// When the window first heard of it, by its own clock.
+    heard: Instant,
+}
+
+/// The tool call that runs in the pane of an agent, while the agent works.
+fn running_of(agent: &PaneAgent) -> Option<&RunningTool> {
+    match agent.state {
+        AgentState::Working => agent.running.as_ref(),
+        AgentState::Waiting | AgentState::Done | AgentState::Unknown => None,
+    }
+}
+
+/// How long a call has run at `wall_ms` that was made at `since_ms`; none
+/// at all if it was made later, by a clock that goes ahead.
+fn ran_by(wall_ms: u64, since_ms: u64) -> Duration {
+    Duration::from_millis(wall_ms.saturating_sub(since_ms))
+}
+
+/// The time by the clock of this machine, in milliseconds since the Unix
+/// epoch; 0 if the clock stands before it.
+fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 impl Workspace {

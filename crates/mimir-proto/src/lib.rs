@@ -454,6 +454,26 @@ pub struct PaneAgent {
     pub directory: Option<String>,
     /// `Unknown` if no session of the agent was found or can be read.
     pub state: AgentState,
+    /// The tool call that runs right now, only while the agent works.
+    /// Left out of the message when there is none, so that a message
+    /// without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<RunningTool>,
+}
+
+/// A tool call of an agent that runs: the name of the tool and when it was
+/// called. Never on what: the command or the file is what the agent said,
+/// and the answer about all panes has no place for that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunningTool {
+    /// The name of the tool, e.g. `Bash`: plain ASCII, short.
+    pub name: String,
+    /// When the call was written into the session, in milliseconds since
+    /// the Unix epoch, as the host's clock said; `None` if the session
+    /// names no time that can be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
 }
 
 /// A session on a host that Mimir remembers.

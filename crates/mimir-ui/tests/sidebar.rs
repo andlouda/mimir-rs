@@ -70,8 +70,7 @@ fn overview() -> Overview {
     let main = AgentRow {
         tool: Some(ToolCall {
             name: "Bash".into(),
-            summary: "cargo test".into(),
-            running_for: Duration::from_secs(7),
+            running_for: Some(Duration::from_secs(7)),
         }),
         ..agent(1, "main", AgentState::Working)
     };
@@ -1436,6 +1435,58 @@ fn the_sidebar_begins_with_the_mark_and_the_name_of_mimir(cx: &mut TestAppContex
     assert_eq!(mark.size.width, mark.size.height);
     assert!(mark.top() >= brand.top() && mark.bottom() <= brand.bottom());
     assert!(mark.size.height >= px(14.));
+}
+
+/// The overview with the tool of pane 1 running for so long, or for a time
+/// nobody knows.
+fn running_for(running_for: Option<Duration>) -> Overview {
+    let mut overview = overview();
+    let rows = overview
+        .hosts
+        .iter_mut()
+        .flat_map(|host| &mut host.directories)
+        .flat_map(|directory| &mut directory.rows);
+    for row in rows {
+        if let Some(tool) = row.tool.as_mut() {
+            tool.running_for = running_for;
+        }
+    }
+    overview
+}
+
+/// Where a part of the tool that runs in a pane was painted, if it was:
+/// `name` or `duration`.
+fn running_part(cx: &mut VisualTestContext, pane: u64, part: &str) -> Option<Bounds<Pixels>> {
+    named(cx, format!("sidebar-running-{pane}-{part}"))
+}
+
+#[gpui::test]
+fn the_row_of_an_agent_at_work_shows_its_tool_and_for_how_long(cx: &mut TestAppContext) {
+    let (sidebar, cx, _events) = open(cx, overview());
+
+    // Pane 1, line 2, runs `Bash` for 7 s: the name, then the duration, at
+    // the right end of its line.
+    let line = line_row(cx, 2);
+    let name = running_part(cx, 1, "name").expect("the name of the tool");
+    let duration = running_part(cx, 1, "duration").expect("its duration");
+    assert!(inside(name, line));
+    assert!(inside(duration, line));
+    assert!(name.right() <= duration.left());
+    // Pane 4 works too, but no tool runs there.
+    assert!(running_part(cx, 4, "name").is_none());
+
+    // The session names no time for the call: the name stands alone.
+    let unknown = running_for(None);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_overview(unknown, cx));
+    assert!(running_part(cx, 1, "name").is_some());
+    assert!(running_part(cx, 1, "duration").is_none());
+
+    // The agent waits or is done: no tool runs, whatever the row was given.
+    for state in [AgentState::Waiting, AgentState::Done] {
+        let overview = with_state(running_for(Some(Duration::from_secs(7))), 1, state);
+        sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview, cx));
+        assert!(running_part(cx, 1, "name").is_none(), "{state:?}");
+    }
 }
 
 #[gpui::test]

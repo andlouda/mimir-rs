@@ -15,22 +15,24 @@
 //!
 //! Nothing is kept here: every question is answered from the host as it is
 //! now. A round is handed what the round before read ([`Remembered`]: the
-//! stamp of a session file and the state found in it) and reads a file
-//! again only when its stamp differs. Nothing of a session is written
-//! anywhere or printed; the answer about one pane carries its texts in
-//! [`Said`], which prints as a length, and the answer about all panes has
-//! no place for a text.
+//! stamp of a session file, the state found in it and the name of the tool
+//! that runs) and reads a file again only when its stamp differs. Nothing
+//! of a session is written anywhere or printed; the answer about one pane
+//! carries its texts in [`Said`], which prints as a length, and the answer
+//! about all panes has no place for a text: the tool that runs is named by
+//! a plain name alone, never by what it was called on.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_agents::{
-    current_session, find_agent, parse_ps, project_directory_name, read_bytes, state, AgentKind,
-    AgentState, Ending, FoundAgent, Part, Role, SessionFile, Transcript, PROJECTS_DIRECTORY,
+    current_session, find_agent, parse_ps, project_directory_name, read_bytes, running_call, state,
+    AgentKind, AgentState, Ending, FoundAgent, Part, Role, RunningCall, SessionFile, Transcript,
+    PROJECTS_DIRECTORY,
 };
 use mimir_proto::{
     AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, PaneAgent, PaneId,
-    Response, Said,
+    Response, RunningTool, Said,
 };
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -87,6 +89,9 @@ pub(crate) struct Asked {
 pub(crate) struct Remembered {
     pub(crate) stamp: AgentStamp,
     pub(crate) state: mimir_proto::AgentState,
+    /// The tool call that runs, while the agent works: its name and when
+    /// it was called.
+    pub(crate) running: Option<RunningTool>,
 }
 
 /// The agent that a round found in a pane.
@@ -236,12 +241,16 @@ async fn in_pane(
     let doing = remembered
         .as_ref()
         .map_or(mimir_proto::AgentState::Unknown, |session| session.state);
+    let running = remembered
+        .as_ref()
+        .and_then(|session| session.running.clone());
     InPane {
         agent: PaneAgent {
             pane,
             kind: kind_of(agent.kind),
             directory,
             state: doing,
+            running,
         },
         remembered,
     }
@@ -262,40 +271,45 @@ async fn session_state(
     if let Some(known) = known.filter(|known| known.stamp == current.stamp) {
         return Ok(Some(known));
     }
-    let Some(doing) = state_in(host, &current).await? else {
+    let Some((doing, running)) = state_in(host, &current).await? else {
         return Ok(None);
     };
     Ok(Some(Remembered {
         stamp: current.stamp,
         state: doing,
+        running,
     }))
 }
 
-/// What the agent does, read from the end of its session file. `None` if
-/// the file went away between the listing and now.
+/// What the agent does, read from the end of its session file, and the
+/// tool call that runs while it works. `None` if the file went away
+/// between the listing and now.
 ///
 /// Little of the file is read ([`STATE_END_BYTES`]). Only if that end says
 /// nothing and the file is longer (its last entry is larger than what was
 /// read, as the result of a tool can be) is as much read as for the answer
-/// about one pane. What was read is let go of here: only the state leaves.
+/// about one pane. What was read is let go of here: only the state and the
+/// plain name of the tool that runs leave.
 async fn state_in(
     host: &dyn Host,
     current: &Current,
-) -> Result<Option<mimir_proto::AgentState>, HostError> {
-    let told = {
+) -> Result<Option<(mimir_proto::AgentState, Option<RunningTool>)>, HostError> {
+    let (told, running) = {
         let Some((transcript, ending)) = read_end(host, current, STATE_END_BYTES).await? else {
             return Ok(None);
         };
-        state(&transcript, ending)
+        let told = state(&transcript, ending);
+        (told, running_call(&transcript, ending))
     };
     if told != AgentState::Unknown || current.stamp.size <= STATE_END_BYTES {
-        return Ok(Some(state_of(told)));
+        return Ok(Some((state_of(told), running.map(running_of))));
     }
     let most = end_bytes_for(current.stamp.size);
     let Some((transcript, ending)) = read_end(host, current, most).await? else {
         return Ok(None);
     };
-    Ok(Some(state_of(state(&transcript, ending))))
+    let running = running_call(&transcript, ending).map(running_of);
+    Ok(Some((state_of(state(&transcript, ending)), running)))
 }
 
 enum Found {
@@ -491,6 +505,13 @@ fn state_of(state: AgentState) -> mimir_proto::AgentState {
         AgentState::Waiting => mimir_proto::AgentState::Waiting,
         AgentState::Done => mimir_proto::AgentState::Done,
         AgentState::Unknown => mimir_proto::AgentState::Unknown,
+    }
+}
+
+fn running_of(call: RunningCall) -> RunningTool {
+    RunningTool {
+        name: call.name,
+        since_ms: call.since_ms,
     }
 }
 
@@ -858,5 +879,58 @@ mod tests {
         let found = round(hosts, Duration::from_secs(60)).await;
         assert_eq!(found[0].remembered.as_ref(), Some(&kept));
         assert_eq!(host.asked_for.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_round_names_the_tool_that_runs_and_keeps_it_with_the_stamp() {
+        let mut session = prompt(10);
+        session.extend_from_slice(
+            br#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+        );
+        session.push(b'\n');
+        let host = Told::with(session);
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![asked(1)],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        let bash = RunningTool {
+            name: "Bash".to_owned(),
+            since_ms: Some(1_791_367_205_000),
+        };
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
+        assert_eq!(found[0].agent.running.as_ref(), Some(&bash));
+        // Its name and start, never on what it was called.
+        let kept = found[0].remembered.clone().expect("the session was read");
+        assert_eq!(kept.running.as_ref(), Some(&bash));
+
+        // The file is as it was: the next round names it from what it
+        // kept, without reading.
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![Asked {
+                known: Some(kept),
+                ..asked(1)
+            }],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.running.as_ref(), Some(&bash));
+        assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_waits_runs_no_tool_in_a_round() {
+        let mut session = prompt(10);
+        session.extend_from_slice(
+            br#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{}}]}}"#,
+        );
+        session.push(b'\n');
+        let hosts = vec![OnHost {
+            host: Told::with(session),
+            panes: vec![asked(1)],
+        }];
+        let found = round(hosts, Duration::from_secs(60)).await;
+        assert_eq!(found[0].agent.state, mimir_proto::AgentState::Waiting);
+        assert_eq!(found[0].agent.running, None);
     }
 }

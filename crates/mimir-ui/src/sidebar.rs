@@ -264,7 +264,8 @@ pub struct AgentRow {
     pub agent: Option<AgentKind>,
     /// `None` without an agent.
     pub state: Option<AgentState>,
-    /// The tool call that runs right now.
+    /// The tool call that runs right now. Shown only while the agent
+    /// works.
     pub tool: Option<ToolCall>,
     /// Whether the pane is out of the arrangement. Choosing its row brings
     /// it back.
@@ -274,12 +275,16 @@ pub struct AgentRow {
     pub digit: Option<u8>,
 }
 
-/// A tool call of an agent.
+/// A tool call of an agent that runs: the name of the tool and how long it
+/// runs. Never on what it was called: the row is short, and the command
+/// belongs to the inbox and the agent panel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
+    /// The name of the tool, e.g. `Bash`.
     pub name: String,
-    pub summary: String,
-    pub running_for: Duration,
+    /// How long it runs; `None` if the session names no time for it. Then
+    /// the name stands alone.
+    pub running_for: Option<Duration>,
 }
 
 /// How many agents wait for the user.
@@ -2084,6 +2089,12 @@ fn running(agent: &AgentRow) -> Option<Div> {
         return None;
     }
     let tool = agent.tool.as_ref()?;
+    let pane = agent.pane;
+    let duration = tool.running_for.map(|running_for| {
+        div()
+            .debug_selector(move || format!("sidebar-running-{pane}-duration"))
+            .child(format_duration(running_for))
+    });
     Some(
         div()
             .flex_none()
@@ -2092,8 +2103,12 @@ fn running(agent: &AgentRow) -> Option<Div> {
             .whitespace_nowrap()
             .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_MUTED))
-            .child(tool.name.clone())
-            .child(format_duration(tool.running_for)),
+            .child(
+                div()
+                    .debug_selector(move || format!("sidebar-running-{pane}-name"))
+                    .child(tool.name.clone()),
+            )
+            .children(duration),
     )
 }
 

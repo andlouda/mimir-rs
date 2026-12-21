@@ -18,6 +18,7 @@ fn agents(states: &[(u64, AgentState)]) -> HashMap<PaneId, PaneAgent> {
                     kind: AgentKind::ClaudeCode,
                     directory: Some("/home/u/proj".to_owned()),
                     state,
+                    running: None,
                 },
             )
         })

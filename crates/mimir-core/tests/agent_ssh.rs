@@ -366,6 +366,7 @@ async fn an_agent_in_a_pane_on_a_host_is_found_over_the_connection_of_the_pane()
             directory: Some(directory),
             // It called a tool and has its result: it works on.
             state: AgentState::Working,
+            running: None,
         }]
     );
     // The host was asked, beside the session and over the connection the

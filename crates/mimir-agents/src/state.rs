@@ -58,6 +58,22 @@ pub enum Ending {
     BrokenOff,
 }
 
+/// A tool call that runs: the newest call of the agent whose result is not
+/// in the file yet, while the agent works.
+///
+/// Its name alone, not on what it was called: who shows it has a short line
+/// for it, and the command belongs where the user reads what the agent
+/// does. The name is plain (see [`crate::transcript::MAX_RUNNING_NAME`]),
+/// so it can be shown as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningCall {
+    /// The name of the tool, e.g. `Bash`.
+    pub name: String,
+    /// When the entry with the call was written, in milliseconds since the
+    /// Unix epoch; `None` if the entry names no time that can be read.
+    pub since_ms: Option<u64>,
+}
+
 /// The tools of Claude Code that do nothing but ask the user: a question
 /// with answers to choose from, and a plan to approve. Such a call has no
 /// result before the user answers.
@@ -96,6 +112,19 @@ pub fn state(transcript: &Transcript, ending: Ending) -> AgentState {
         Ending::ToolCall => AgentState::Working,
         Ending::Answer | Ending::BrokenOff => AgentState::Done,
     }
+}
+
+/// The tool call that runs, from the end of a session file: the newest call
+/// of the agent without its result ([`Transcript::last_open_call`]), and
+/// only while the agent works ([`AgentState::Working`] by [`state`]). An
+/// agent that waits or is done runs no tool; one that asks the user through
+/// its tool waits for the user and not for the tool. `None` also if the
+/// newest open call has a name that is not plain.
+pub fn running_call(transcript: &Transcript, ending: Ending) -> Option<RunningCall> {
+    if state(transcript, ending) != AgentState::Working {
+        return None;
+    }
+    transcript.last_open_call.clone()
 }
 
 /// Whether the last turn is one of the agent with a tool that asks the user.

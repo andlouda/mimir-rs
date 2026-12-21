@@ -692,6 +692,7 @@ fn the_question_about_the_agents_of_all_panes_and_its_answer() {
                 kind: AgentKind::ClaudeCode,
                 directory: Some("/home/u/proj".to_owned()),
                 state: AgentState::Waiting,
+                running: None,
             },
             // The host did not tell where it works, and no session was read.
             PaneAgent {
@@ -699,6 +700,7 @@ fn the_question_about_the_agents_of_all_panes_and_its_answer() {
                 kind: AgentKind::OpenCode,
                 directory: None,
                 state: AgentState::Unknown,
+                running: None,
             },
         ],
     };
@@ -735,6 +737,7 @@ fn the_agent_of_a_pane_has_no_place_for_what_its_session_says() {
         kind: AgentKind::ClaudeCode,
         directory: Some("/srv/work".to_owned()),
         state: AgentState::Working,
+        running: None,
     };
     // The pane, the kind, where it works, what it does: that is all of it.
     let sent = as_json(&agent);
@@ -761,6 +764,71 @@ fn the_agent_of_a_pane_has_no_place_for_what_its_session_says() {
     with_text["state"] = json!("what an agent said");
     assert!(serde_json::from_value::<PaneAgent>(with_text).is_err());
     assert_eq!(serde_json::from_value::<PaneAgent>(sent).unwrap(), agent);
+}
+
+#[test]
+fn the_tool_an_agent_runs_comes_by_its_name_and_start_and_nothing_else() {
+    use mimir_proto::{AgentKind, AgentState, PaneAgent, RunningTool};
+
+    let agent = PaneAgent {
+        pane: PaneId(1),
+        kind: AgentKind::ClaudeCode,
+        directory: None,
+        state: AgentState::Working,
+        running: Some(RunningTool {
+            name: "Bash".to_owned(),
+            since_ms: Some(1_791_367_205_000),
+        }),
+    };
+    let sent = json!({
+        "pane": 1,
+        "kind": "claude_code",
+        "state": "working",
+        "running": {"name": "Bash", "since_ms": 1_791_367_205_000_u64},
+    });
+    assert_eq!(as_json(&agent), sent);
+    assert_eq!(serde_json::from_value::<PaneAgent>(sent).unwrap(), agent);
+
+    // Without a time that can be read: the name alone.
+    let without_start = PaneAgent {
+        running: Some(RunningTool {
+            name: "Edit".to_owned(),
+            since_ms: None,
+        }),
+        ..agent.clone()
+    };
+    let sent = json!({
+        "pane": 1,
+        "kind": "claude_code",
+        "state": "working",
+        "running": {"name": "Edit"},
+    });
+    assert_eq!(as_json(&without_start), sent);
+    assert_eq!(
+        serde_json::from_value::<PaneAgent>(sent).unwrap(),
+        without_start
+    );
+
+    // The old form, without the field, still reads: nothing runs.
+    let old = json!({"pane": 1, "kind": "claude_code", "state": "working"});
+    let read = serde_json::from_value::<PaneAgent>(old.clone()).unwrap();
+    assert_eq!(read.running, None);
+    assert_eq!(as_json(&read), old);
+
+    // What the call was on does not come along unseen.
+    for more in ["on", "input", "command", "text"] {
+        let mut with_more = json!({
+            "pane": 1,
+            "kind": "claude_code",
+            "state": "working",
+            "running": {"name": "Bash"},
+        });
+        with_more["running"][more] = json!("rm -rf /");
+        assert!(
+            serde_json::from_value::<PaneAgent>(with_more).is_err(),
+            "{more}"
+        );
+    }
 }
 
 #[test]

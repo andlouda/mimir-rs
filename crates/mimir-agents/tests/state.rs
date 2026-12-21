@@ -8,8 +8,8 @@
 //! that an agent waits for a permission is known through its hook alone.
 
 use mimir_agents::{
-    last_answer, read_with_ending, state, AgentState, Ending, Part, Role, Transcript, Turn,
-    TOOLS_THAT_ASK,
+    last_answer, read_with_ending, running_call, state, AgentState, Ending, Part, Role,
+    RunningCall, Transcript, Turn, MAX_RUNNING_NAME, TOOLS_THAT_ASK,
 };
 
 const PROMPT: &str = r#"{"type":"user","timestamp":"2026-10-07T10:00:00Z","message":{"role":"user","content":"do it"}}"#;
@@ -61,6 +61,7 @@ fn agent_called(tools: &[&str]) -> Transcript {
         }],
         skipped: 0,
         damaged: 0,
+        last_open_call: None,
     }
 }
 
@@ -413,4 +414,212 @@ fn a_question_in_a_turn_before_the_last_one_keeps_nobody_waiting() {
     });
 
     assert_eq!(state(&transcript, Ending::ToolCall), AgentState::Working);
+}
+
+// The tool call that runs: the newest call of the agent without its result,
+// while the agent works. Its name only, and when it was called.
+
+/// When [`TOOL`] and [`QUESTION`] were written.
+const AT_TOOL: u64 = 1_791_367_205_000;
+/// Two seconds later.
+const TWO_LATER: u64 = 1_791_367_207_000;
+
+/// The tool call that runs, as the end of a file with these lines tells.
+fn running_of(lines: &[&str]) -> Option<RunningCall> {
+    let (transcript, ending) = read_with_ending(&lines.join("\n"));
+    running_call(&transcript, ending)
+}
+
+fn runs(name: &str, since_ms: Option<u64>) -> Option<RunningCall> {
+    Some(RunningCall {
+        name: name.to_owned(),
+        since_ms,
+    })
+}
+
+/// An entry of the agent that calls one tool, with the name as JSON.
+fn call_named(name_json: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{{"id":"m1","stop_reason":"tool_use","content":[{{"type":"tool_use","id":"x","name":{name_json},"input":{{}}}}]}}}}"#
+    )
+}
+
+#[test]
+fn one_call_without_its_result_is_the_one_that_runs() {
+    assert_eq!(state_of(&[PROMPT, TOOL]), AgentState::Working);
+    assert_eq!(running_of(&[PROMPT, TOOL]), runs("Bash", Some(AT_TOOL)));
+}
+
+#[test]
+fn a_call_with_its_result_runs_no_more() {
+    // The agent works on: the model thinks about the result.
+    assert_eq!(state_of(&[PROMPT, TOOL, RESULT]), AgentState::Working);
+    assert_eq!(running_of(&[PROMPT, TOOL, RESULT]), None);
+    // A prompt alone: the agent works, and no tool runs.
+    assert_eq!(running_of(&[PROMPT]), None);
+}
+
+#[test]
+fn of_two_open_calls_the_newest_runs_until_it_has_its_result() {
+    // Calls of one message, each an entry of its own with the same id.
+    let read = r#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"/a"}}]}}"#;
+    let grep = r#"{"type":"assistant","timestamp":"2026-10-07T10:00:07Z","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"g","name":"Grep","input":{"pattern":"x"}}]}}"#;
+    let read_done = r#"{"type":"user","timestamp":"2026-10-07T10:00:08Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r","content":"a"}]}}"#;
+    let grep_done = r#"{"type":"user","timestamp":"2026-10-07T10:00:08Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"g","content":"x"}]}}"#;
+
+    assert_eq!(
+        running_of(&[PROMPT, read, grep]),
+        runs("Grep", Some(TWO_LATER))
+    );
+    // The newest has its result: the older one still runs.
+    assert_eq!(
+        running_of(&[PROMPT, read, grep, grep_done]),
+        runs("Read", Some(AT_TOOL))
+    );
+    assert_eq!(
+        running_of(&[PROMPT, read, grep, read_done]),
+        runs("Grep", Some(TWO_LATER))
+    );
+    assert_eq!(
+        running_of(&[PROMPT, read, grep, read_done, grep_done]),
+        None
+    );
+
+    // Two calls in one entry: the second is the newer.
+    let both = r#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"r","name":"Read","input":{}},{"type":"tool_use","id":"g","name":"Grep","input":{}}]}}"#;
+    assert_eq!(running_of(&[PROMPT, both]), runs("Grep", Some(AT_TOOL)));
+    assert_eq!(
+        running_of(&[PROMPT, both, grep_done]),
+        runs("Read", Some(AT_TOOL))
+    );
+}
+
+#[test]
+fn an_agent_that_waits_or_is_done_runs_no_tool() {
+    // It asks the user: its call has no result, and it is no tool that runs.
+    assert_eq!(state_of(&[PROMPT, QUESTION]), AgentState::Waiting);
+    assert_eq!(running_of(&[PROMPT, QUESTION]), None);
+    let other_call = r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#;
+    assert_eq!(
+        state_of(&[PROMPT, QUESTION, other_call]),
+        AgentState::Waiting
+    );
+    assert_eq!(running_of(&[PROMPT, QUESTION, other_call]), None);
+
+    // It is done.
+    assert_eq!(running_of(&[PROMPT, TOOL, RESULT, ANSWER]), None);
+
+    // The user broke the turn off while the tool ran, and the next prompt
+    // does not bring the call back.
+    let broken_off = r#"{"type":"user","timestamp":"2026-10-07T10:00:07Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+    assert_eq!(running_of(&[PROMPT, TOOL, broken_off]), None);
+    assert_eq!(
+        state_of(&[PROMPT, TOOL, broken_off, PROMPT]),
+        AgentState::Working
+    );
+    assert_eq!(running_of(&[PROMPT, TOOL, broken_off, PROMPT]), None);
+
+    // A call left open before a closing answer does not run again when a
+    // note of Claude Code gives the agent the word.
+    let notification = r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>x</task-id>\n</task-notification>"}}"#;
+    assert_eq!(
+        state_of(&[PROMPT, TOOL, ANSWER, notification]),
+        AgentState::Working
+    );
+    assert_eq!(running_of(&[PROMPT, TOOL, ANSWER, notification]), None);
+}
+
+#[test]
+fn a_call_without_a_readable_time_has_its_name_and_no_start() {
+    let no_time = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"x","name":"Edit","input":{"file_path":"/a"}}]}}"#;
+    let not_a_time = r#"{"type":"assistant","timestamp":"yesterday","message":{"id":"m1","content":[{"type":"tool_use","id":"x","name":"Edit","input":{}}]}}"#;
+    let a_number = r#"{"type":"assistant","timestamp":1791367205,"message":{"id":"m1","content":[{"type":"tool_use","id":"x","name":"Edit","input":{}}]}}"#;
+    let no_such_day = r#"{"type":"assistant","timestamp":"2026-02-30T10:00:05Z","message":{"id":"m1","content":[{"type":"tool_use","id":"x","name":"Edit","input":{}}]}}"#;
+
+    for line in [no_time, not_a_time, a_number, no_such_day] {
+        assert_eq!(running_of(&[PROMPT, line]), runs("Edit", None), "{line}");
+    }
+}
+
+#[test]
+fn a_name_that_is_not_plain_stays_out() {
+    let longest = "x".repeat(MAX_RUNNING_NAME);
+    for plain in [
+        "Bash",
+        "mcp__server__tool",
+        "web-fetch.v2",
+        longest.as_str(),
+    ] {
+        let line = call_named(&serde_json::to_string(plain).unwrap());
+        assert_eq!(
+            running_of(&[PROMPT, line.as_str()]),
+            runs(plain, Some(AT_TOOL)),
+            "{plain}"
+        );
+    }
+
+    let too_long = "x".repeat(MAX_RUNNING_NAME + 1);
+    for unclean in [
+        "Ba\u{1b}[31msh",
+        "Bash\u{200B}",
+        "\u{202E}hsaB",
+        "Ba sh",
+        "Bash\n",
+        "\u{0412}ash",
+        "",
+        too_long.as_str(),
+    ] {
+        let line = call_named(&serde_json::to_string(unclean).unwrap());
+        // The agent works all the same; nothing of the call is shown.
+        assert_eq!(
+            state_of(&[PROMPT, line.as_str()]),
+            AgentState::Working,
+            "{unclean:?}"
+        );
+        assert_eq!(running_of(&[PROMPT, line.as_str()]), None, "{unclean:?}");
+    }
+    for not_text in ["42", "null", "[\"Bash\"]", "{\"name\":\"Bash\"}"] {
+        let line = call_named(not_text);
+        assert_eq!(running_of(&[PROMPT, line.as_str()]), None, "{not_text}");
+    }
+}
+
+#[test]
+fn a_call_that_cannot_be_matched_to_a_result_does_not_run() {
+    // Without an id no result can ever close it: it would run for ever.
+    let without_id = r#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
+    assert_eq!(state_of(&[PROMPT, without_id]), AgentState::Working);
+    assert_eq!(running_of(&[PROMPT, without_id]), None);
+}
+
+#[test]
+fn what_a_subagent_calls_is_not_what_the_agent_runs() {
+    // The agent started a subagent; the subagent calls its own tools, and
+    // the agent waits for its call all the while.
+    let task = r#"{"type":"assistant","timestamp":"2026-10-07T10:00:05Z","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t","name":"Task","input":{"description":"look"}}]}}"#;
+    let inside = r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-10-07T10:00:07Z","message":{"id":"s1","content":[{"type":"tool_use","id":"s","name":"Read","input":{}}]}}"#;
+    let inside_done = r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"x"}]}}"#;
+
+    assert_eq!(
+        running_of(&[PROMPT, task, inside, inside_done]),
+        runs("Task", Some(AT_TOOL))
+    );
+}
+
+#[test]
+fn every_way_a_file_can_end_but_work_has_no_running_call() {
+    let mut transcript = agent_called(&["Bash"]);
+    transcript.last_open_call = runs("Bash", Some(AT_TOOL));
+
+    assert_eq!(
+        running_call(&transcript, Ending::ToolCall),
+        runs("Bash", Some(AT_TOOL))
+    );
+    assert_eq!(
+        running_call(&transcript, Ending::ForAgent),
+        runs("Bash", Some(AT_TOOL))
+    );
+    assert_eq!(running_call(&transcript, Ending::Answer), None);
+    assert_eq!(running_call(&transcript, Ending::BrokenOff), None);
+    assert_eq!(running_call(&transcript, Ending::Nothing), None);
 }

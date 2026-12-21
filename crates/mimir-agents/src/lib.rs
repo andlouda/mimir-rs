@@ -10,7 +10,8 @@
 //!   and which of the files in it is the current session.
 //! - [`transcript`]: the turns of the user and of the agent out of a session
 //!   file, and the last answer.
-//! - [`state`]: what the agent is doing, from the end of the file.
+//! - [`state`]: what the agent is doing, from the end of the file, and the
+//!   tool call that runs.
 //! - [`registry`]: which agent a program name stands for.
 //! - [`files`]: the one function that reads from a directory on the local
 //!   disk.
@@ -75,8 +76,8 @@ pub use process::{
     PS_COMMAND,
 };
 pub use registry::{agent_for_program, AgentKind};
-pub use state::{state, AgentState, Ending, TOOLS_THAT_ASK};
+pub use state::{running_call, state, AgentState, Ending, RunningCall, TOOLS_THAT_ASK};
 pub use transcript::{
     last_answer, read, read_bytes, read_with_ending, Part, Role, Transcript, Turn, MAX_LINE_BYTES,
-    MAX_READ_BYTES, MAX_TOOL_LINE, MAX_TOOL_NAME, MAX_TURNS,
+    MAX_OPEN_CALLS, MAX_READ_BYTES, MAX_RUNNING_NAME, MAX_TOOL_LINE, MAX_TOOL_NAME, MAX_TURNS,
 };

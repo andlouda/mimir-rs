@@ -39,7 +39,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::line::one_line;
-use crate::state::Ending;
+use crate::state::{Ending, RunningCall};
 use crate::time::rfc3339_ms;
 
 /// How much of what it is given [`read`] looks at: the last 16 MiB.
@@ -52,6 +52,12 @@ pub const MAX_TURNS: usize = 2000;
 pub const MAX_TOOL_NAME: usize = 100;
 /// The most characters of the line that says on what a tool was called.
 pub const MAX_TOOL_LINE: usize = 200;
+/// The most characters of the name of a tool that runs. A longer name is
+/// not plain ([`Transcript::last_open_call`]).
+pub const MAX_RUNNING_NAME: usize = 48;
+/// How many tool calls without their result are kept while reading: the
+/// newest.
+pub const MAX_OPEN_CALLS: usize = 64;
 
 /// With what an entry in the name of the user starts that the user did not
 /// type: the echo of a command of Claude Code and its output, a reminder, a
@@ -97,6 +103,18 @@ pub struct Transcript {
     /// the rest of `skipped` is as it should be. Half a line at the very
     /// end of what was read is not damage: the file is being written.
     pub damaged: usize,
+    /// The newest tool call of the agent whose result is not in what was
+    /// read, whatever the agent is doing; [`crate::state::running_call`]
+    /// says whether it runs. A call counts with its `id` alone: one without
+    /// an id can never get its result. A prompt, the note that the user
+    /// broke the turn off, the summary of a shortened session and a message
+    /// of the agent that closes without a tool call end every open call.
+    ///
+    /// `None` also if the newest open call has a name that is not plain:
+    /// longer than [`MAX_RUNNING_NAME`], or anything but ASCII letters,
+    /// digits, `_`, `-` and `.`. Such a name is not cleaned and shown; it
+    /// is not shown at all.
+    pub last_open_call: Option<RunningCall>,
 }
 
 /// What one side said before the other did: a prompt of the user, or one
@@ -262,6 +280,16 @@ struct Reader {
     /// Empty if that turn is of the user or the message has no id: an entry
     /// with the same id then continues the turn.
     open_message: String,
+    /// The tool calls of the agent without their result, the newest last.
+    open_calls: VecDeque<OpenCall>,
+}
+
+/// A tool call whose result is not read yet.
+struct OpenCall {
+    /// Its id, which the result names. Never empty.
+    id: String,
+    /// What is shown of it; `None` if its name is not plain.
+    call: Option<RunningCall>,
 }
 
 impl Reader {
@@ -311,16 +339,21 @@ impl Reader {
         if is_true(&entry.is_meta) {
             return;
         }
-        let texts = texts_of(entry.message.get("content"));
+        let content = entry.message.get("content");
+        self.close_calls(content);
+        let texts = texts_of(content);
         let broken_off = texts
             .iter()
             .any(|text| text.trim_start().starts_with(BROKEN_OFF));
         self.ending = if broken_off {
+            // A call the user broke off has no result, and runs no more.
+            self.open_calls.clear();
             Ending::BrokenOff
         } else {
             Ending::ForAgent
         };
         if is_true(&entry.is_compact_summary) {
+            self.open_calls.clear();
             return;
         }
         let typed: Vec<String> = texts
@@ -332,6 +365,8 @@ impl Reader {
         if typed.is_empty() {
             return;
         }
+        // A new prompt: what was called before it is over.
+        self.open_calls.clear();
         self.open_message.clear();
         self.push(Turn {
             role: Role::User,
@@ -361,6 +396,7 @@ impl Reader {
                         Some("tool_use") => {
                             calls_tool = true;
                             parts.push(tool_part(block));
+                            self.open_call(block, &entry.timestamp);
                         }
                         // Thoughts, and whatever else a message may hold.
                         _ => {}
@@ -382,6 +418,8 @@ impl Reader {
             self.ending = Ending::ToolAnnounced;
         } else if !stop_reason.is_empty() || content.is_some_and(|content| !content.is_null()) {
             self.ending = Ending::Answer;
+            // The turn is over: no call of it runs on.
+            self.open_calls.clear();
         }
 
         if parts.is_empty() {
@@ -414,6 +452,44 @@ impl Reader {
         });
     }
 
+    /// Keeps a tool call of the agent as open until its result comes. A
+    /// call without an id is not kept: no result could ever close it.
+    fn open_call(&mut self, block: &Value, timestamp: &Value) {
+        let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+        if id.is_empty() {
+            return;
+        }
+        let call = block
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| is_plain_name(name))
+            .map(|name| RunningCall {
+                name: name.to_owned(),
+                since_ms: time_of(timestamp),
+            });
+        self.open_calls.push_back(OpenCall {
+            id: id.to_owned(),
+            call,
+        });
+        if self.open_calls.len() > MAX_OPEN_CALLS {
+            self.open_calls.pop_front();
+        }
+    }
+
+    /// Takes every call whose result is in `content` off the open calls.
+    fn close_calls(&mut self, content: Option<&Value>) {
+        let Some(Value::Array(blocks)) = content else {
+            return;
+        };
+        let results = blocks
+            .iter()
+            .filter(|block| kind_of(block) == Some("tool_result"))
+            .filter_map(|block| block.get("tool_use_id").and_then(Value::as_str));
+        for id in results {
+            self.open_calls.retain(|open| open.id != id);
+        }
+    }
+
     /// Adds a turn. Of more than [`MAX_TURNS`] the oldest goes, and its
     /// lines are counted as skipped.
     fn push(&mut self, turn: Turn) {
@@ -430,6 +506,11 @@ impl Reader {
             turns: self.turns.into_iter().map(|kept| kept.turn).collect(),
             skipped: self.skipped,
             damaged: self.damaged,
+            last_open_call: self
+                .open_calls
+                .into_iter()
+                .next_back()
+                .and_then(|open| open.call),
         };
         (transcript, self.ending)
     }
@@ -443,6 +524,18 @@ fn is_true(field: &Value) -> bool {
 /// The time an entry names, if it can be read.
 fn time_of(timestamp: &Value) -> Option<u64> {
     timestamp.as_str().and_then(rfc3339_ms)
+}
+
+/// Whether the name of a tool can be shown as it is: at most
+/// [`MAX_RUNNING_NAME`] characters, and nothing but ASCII letters, digits,
+/// `_`, `-` and `.`. The tools of Claude Code and of MCP servers are named
+/// so; a name with anything else in it is shown nowhere.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_RUNNING_NAME
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 /// The kind of a block of a message.
