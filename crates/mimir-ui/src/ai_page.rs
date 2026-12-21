@@ -445,6 +445,8 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::ReadPane {
             pane: 0,
             what: ReadWhat::Screen,
+            lines: None,
+            since: None,
         },
         // Beside what a pane shows: which agent runs in it, and who waits.
         Tool::ReadAgent { pane: 0 },

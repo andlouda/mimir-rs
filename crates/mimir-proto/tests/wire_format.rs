@@ -89,6 +89,8 @@ fn the_other_requests() {
         Request::ReadPane {
             pane: PaneId(3),
             scope: ReadScope::Screen,
+            lines: None,
+            since: None,
         }
     );
     assert_eq!(
@@ -96,6 +98,18 @@ fn the_other_requests() {
         Request::ReadPane {
             pane: PaneId(3),
             scope: ReadScope::All,
+            lines: None,
+            since: None,
+        }
+    );
+    // Only the last lines, after a marker.
+    assert_eq!(
+        request(json!({"type": "read_pane", "pane": 3, "scope": "all", "lines": 50, "since": 9})),
+        Request::ReadPane {
+            pane: PaneId(3),
+            scope: ReadScope::All,
+            lines: Some(50),
+            since: Some(9),
         }
     );
     assert_eq!(
@@ -150,8 +164,26 @@ fn responses() {
             text: "a\nb".into(),
             columns: 80,
             rows: 24,
+            complete: true,
+            marker: None,
         }),
-        json!({"type": "pane_content", "text": "a\nb", "columns": 80, "rows": 24})
+        json!({
+            "type": "pane_content", "text": "a\nb", "columns": 80, "rows": 24, "complete": true
+        })
+    );
+    // A piece of a pane: cut, with the marker to read on from.
+    assert_eq!(
+        as_json(&Response::PaneContent {
+            text: "b".into(),
+            columns: 80,
+            rows: 24,
+            complete: false,
+            marker: Some(17),
+        }),
+        json!({
+            "type": "pane_content", "text": "b", "columns": 80, "rows": 24, "complete": false,
+            "marker": 17
+        })
     );
     assert_eq!(
         as_json(&Response::Error {
@@ -371,6 +403,8 @@ fn every_message_survives_a_round_trip() {
         text: "ä\n✓".into(),
         columns: 2,
         rows: 2,
+        complete: true,
+        marker: None,
     };
     let text = serde_json::to_string(&response).unwrap();
     assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), response);
@@ -691,6 +725,8 @@ fn a_request_says_which_pane_it_touches() {
         Request::ReadPane {
             pane,
             scope: ReadScope::Screen,
+            lines: None,
+            since: None,
         },
         // Whoever lets requests in from outside refuses it for an isolated
         // pane: its directory and its remote are not for a client either.

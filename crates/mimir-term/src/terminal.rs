@@ -271,6 +271,17 @@ pub struct CommandOutput {
     pub complete: bool,
 }
 
+/// One line of text as it is copied (rows that wrap only because of the
+/// pane width joined), with the lasting number of its first row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NumberedLine {
+    /// The lasting number of its first row.
+    pub row: u64,
+    /// How many rows it takes.
+    pub rows: u64,
+    pub text: String,
+}
+
 /// Settings of a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalOptions {
@@ -306,6 +317,10 @@ pub struct Terminal {
     /// How many rows have left the scrollback since the start. With it a
     /// row keeps one number for as long as it exists, however far it scrolls.
     evicted: u64,
+    /// Counts the times the rows got new numbers: the scrollback was
+    /// cleared, the grid dropped rows uncounted, or a new width rearranged
+    /// the rows. A number is lasting only while this stays the same.
+    numbering: u32,
     /// Rows of history after the last look, to notice a cleared scrollback.
     settled_history: usize,
     /// Where the output of the last commands starts, oldest first.
@@ -345,6 +360,7 @@ impl Terminal {
             cell_size: (0, 0),
             scrollback: options.scrollback,
             evicted: 0,
+            numbering: 0,
             settled_history: 0,
             commands: VecDeque::new(),
         }
@@ -579,6 +595,7 @@ impl Terminal {
     /// have new numbers and the commands so far cannot be found again. What
     /// a running command writes next starts at the cursor.
     fn scrollback_erased(&mut self, was_running: bool) {
+        self.renumbered();
         if self.alternate_screen_active() {
             return;
         }
@@ -628,10 +645,12 @@ impl Terminal {
         if history < self.settled_history {
             // The program cleared the scrollback: the rows have new numbers.
             self.commands.clear();
+            self.renumbered();
         }
         if history >= limit + HISTORY_SLACK {
             // The grid was full and dropped rows itself; how many is unknown.
             self.commands.clear();
+            self.renumbered();
         }
         if history > limit {
             let grid = self.term.grid_mut();
@@ -653,6 +672,68 @@ impl Terminal {
 
     fn alternate_screen_active(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// The rows got new numbers: what was known by the old ones is lost.
+    fn renumbered(&mut self) {
+        self.numbering = self.numbering.wrapping_add(1);
+    }
+
+    /// A count that changes whenever the rows get new numbers (see
+    /// `number_of`). Two numbers can be compared only while it stays the
+    /// same.
+    pub fn numbering(&self) -> u32 {
+        self.numbering
+    }
+
+    /// The lasting number of a grid row: it stays the row's while the row
+    /// scrolls, as long as `numbering` stays the same. Rows of the
+    /// alternate screen have no lasting numbers.
+    pub fn number_of(&self, line: i32) -> u64 {
+        self.row_number(line)
+    }
+
+    /// The lasting number of the oldest row still kept: the rows before it
+    /// have left the scrollback.
+    pub fn oldest_row(&self) -> u64 {
+        self.evicted
+    }
+
+    /// The lasting number of the first row of the line that the top row of
+    /// the screen is part of: from there on, rows can still change.
+    pub fn screen_line_start(&self) -> u64 {
+        self.line_start(self.row_number(0))
+    }
+
+    /// The lines from grid line `first` to the last row with content, each
+    /// with the lasting number of its first row. A line that started above
+    /// `first` starts at `first`. Joined with line breaks the lines are
+    /// the text that `text_between` gives for the same rows, without empty
+    /// lines at the end.
+    pub fn numbered_lines(&self, first: i32) -> Vec<NumberedLine> {
+        let top = -(self.history_size() as i32);
+        let bottom = self.screen_lines() as i32 - 1;
+        let last_column = self.columns() - 1;
+        let mut lines = Vec::new();
+        let mut start = first.clamp(top, bottom);
+        while start <= bottom {
+            let mut end = start;
+            while end < bottom && self.row_wraps(end) {
+                end += 1;
+            }
+            let text =
+                self.text_between(GridPoint::new(start, 0), GridPoint::new(end, last_column));
+            lines.push(NumberedLine {
+                row: self.row_number(start),
+                rows: (end - start + 1) as u64,
+                text,
+            });
+            start = end + 1;
+        }
+        while lines.last().is_some_and(|line| line.text.is_empty()) {
+            lines.pop();
+        }
+        lines
     }
 
     /// The lasting number of a grid row.
@@ -796,6 +877,10 @@ impl Terminal {
     /// within the same limits as in `new`.
     pub fn resize(&mut self, columns: usize, screen_lines: usize) {
         let size = Size::within_limits(columns, screen_lines);
+        // A new width rearranges the rows: they are counted anew.
+        if size.columns != self.columns() {
+            self.renumbered();
+        }
         if self.alternate_screen_active() {
             // The main screen is rearranged out of sight; its rows cannot be
             // followed from here.

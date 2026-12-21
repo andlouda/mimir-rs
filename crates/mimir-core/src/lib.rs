@@ -21,6 +21,7 @@ pub mod pane_mark;
 pub mod pane_name;
 mod profiles;
 pub mod pty;
+pub mod reading;
 pub mod remote_hooks;
 pub mod secrets;
 pub mod ssh;

@@ -85,8 +85,13 @@ async fn open(core: &Core, session: &str, script: &str) -> PaneId {
 async fn screen_shows(core: &Core, pane: PaneId, needle: &str) -> String {
     let mut text = String::new();
     for _ in 0..400 {
-        let scope = ReadScope::Screen;
-        match core.request(Request::ReadPane { pane, scope }).await {
+        let request = Request::ReadPane {
+            pane,
+            scope: ReadScope::Screen,
+            lines: None,
+            since: None,
+        };
+        match core.request(request).await {
             Response::PaneContent { text: now, .. } => text = now,
             other => panic!("no content: {other:?}"),
         }

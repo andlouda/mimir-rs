@@ -1095,6 +1095,8 @@ async fn shown(core: &Core, pane: PaneId, needle: &str) {
             let request = Request::ReadPane {
                 pane,
                 scope: ReadScope::All,
+                lines: None,
+                since: None,
             };
             if let Response::PaneContent { text, .. } = core.request(request).await {
                 // Rows that the terminal broke are read as one line.
@@ -1618,7 +1620,14 @@ async fn what_ssh_asked_while_connecting_stays_readable_above_the_session() {
     .await;
     printed(&mut events, pane, "in-the-session-42").await;
 
-    let read = |scope| core.request(Request::ReadPane { pane, scope });
+    let read = |scope| {
+        core.request(Request::ReadPane {
+            pane,
+            scope,
+            lines: None,
+            since: None,
+        })
+    };
     let Response::PaneContent { text: screen, .. } = read(ReadScope::Screen).await else {
         panic!("the screen is not read");
     };

@@ -5,8 +5,8 @@
 //! that are not: the judgment is a net, not a wall.
 
 use mimir_core::command::{
-    covers, hide_private_keys, is_rule_words, judge, judge_shown, names_ssh_file, suggested_words,
-    Danger, Pattern, KEY_HIDDEN,
+    covers, hide_private_keys, is_rule_words, judge, judge_shown, mark_private_keys,
+    names_ssh_file, suggested_words, Danger, KeyMark, Pattern, KEY_HIDDEN,
 };
 
 fn words(text: &str) -> Vec<String> {
@@ -491,6 +491,68 @@ fn a_key_cut_off_at_either_end_is_hidden_to_that_end() {
     assert!(hidden);
     assert!(!shown.contains("SECRETBODY"));
     assert!(shown.ends_with("next\n"));
+}
+
+/// A fake key body: obviously no key at all.
+const FAKE_BODY: &str = "AAAAFAKEFAKEFAKEAAAA";
+
+#[test]
+fn a_slice_that_starts_or_ends_inside_a_key_shows_none_of_its_body() {
+    let begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    let end = "-----END OPENSSH PRIVATE KEY-----";
+    let body = format!("{FAKE_BODY}1\n{FAKE_BODY}2\n{FAKE_BODY}3\n");
+    for text in [
+        // Starts inside: the end line is the first thing seen of the key.
+        format!("{FAKE_BODY}2\n{FAKE_BODY}3\n{end}\n$ ls\n"),
+        // Starts inside, and a whole second key follows.
+        format!("{FAKE_BODY}3\n{end}\nmid\n{begin}\n{body}{end}\n$ "),
+        // Ends inside: the beginning without its end.
+        format!("$ cat k\n{begin}\n{FAKE_BODY}1"),
+        format!("$ cat k\n{begin}\n{body}"),
+        // Starts and ends inside different keys.
+        format!("{FAKE_BODY}3\n{end}\nmid\n{begin}\n{FAKE_BODY}1\n"),
+    ] {
+        let (shown, hidden) = hide_private_keys(&text);
+        assert!(hidden, "{text}");
+        assert!(!shown.contains(FAKE_BODY), "{text} -> {shown}");
+        assert!(shown.contains(KEY_HIDDEN), "{text}");
+    }
+}
+
+#[test]
+fn an_end_line_without_its_beginning_hides_everything_up_to_the_last_such_line() {
+    let end = "-----END OPENSSH PRIVATE KEY-----";
+    // Two end lines without a beginning: what stands between them may be
+    // the body of a key as well.
+    let text = format!("{FAKE_BODY}1\n{end}\n{FAKE_BODY}2\n{end}\nafter\n");
+    let (shown, hidden) = hide_private_keys(&text);
+    assert!(hidden);
+    assert_eq!(shown, format!("{KEY_HIDDEN}\nafter\n"));
+}
+
+#[test]
+fn the_marks_of_key_lines_say_where_each_block_begins() {
+    let lines = [
+        "before",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        FAKE_BODY,
+        "-----END RSA PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----",
+        FAKE_BODY,
+        "-----END EC PRIVATE KEY-----",
+        "after",
+    ];
+    use KeyMark::{First, Inside, Shown};
+    assert_eq!(
+        mark_private_keys(&lines),
+        [Shown, First, Inside, Inside, First, Inside, Inside, Shown]
+    );
+    // A text that starts inside a key: the first line opens the hidden part.
+    assert_eq!(
+        mark_private_keys(&[FAKE_BODY, "-----END RSA PRIVATE KEY-----", "after"]),
+        [First, Inside, Shown]
+    );
+    assert_eq!(mark_private_keys::<&str>(&[]), Vec::<KeyMark>::new());
 }
 
 #[test]

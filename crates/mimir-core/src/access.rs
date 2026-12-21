@@ -121,8 +121,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool,
-    WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
+    AgentInfo, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, ReadWhat, RefusalCode,
+    ServerMessage, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES, PROTOCOL, TEXT_SIZES,
 };
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
@@ -581,11 +581,13 @@ pub struct Refusal {
 pub enum Carried {
     /// Done, with nothing to return.
     Done,
-    /// Text of a pane: terminal content.
+    /// Text of a pane: terminal content. `marker`: where a later read with
+    /// `since` starts, if the rows have lasting numbers.
     Content {
         pane: u64,
         text: String,
         complete: bool,
+        marker: Option<u64>,
     },
     /// The new pane.
     Opened { pane: u64 },
@@ -628,11 +630,13 @@ impl fmt::Debug for Carried {
                 pane,
                 text,
                 complete,
+                marker,
             } => formatter
                 .debug_struct("Content")
                 .field("pane", pane)
                 .field("bytes", &text.len())
                 .field("complete", complete)
+                .field("marker", marker)
                 .finish(),
             Carried::Opened { pane } => formatter
                 .debug_struct("Opened")
@@ -1410,6 +1414,7 @@ impl Gate {
                     pane,
                     text,
                     complete,
+                    marker,
                 },
             ) if pane == asked => {
                 // The user may have isolated the pane while it was read:
@@ -1418,13 +1423,16 @@ impl Gate {
                     return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
                 }
                 // No private key goes to a client, also not one the user
-                // showed in the pane themselves.
+                // showed in the pane themselves. The core has hidden them
+                // on the whole pane before it cut a piece out (`reading`);
+                // this is the second layer.
                 let (text, _) = command::hide_private_keys(&text);
                 Ok(ServerMessage::Content {
                     id,
                     pane,
                     text,
                     complete,
+                    marker,
                 })
             }
             // A pane the executor has just opened is not isolated. If it is
@@ -2067,6 +2075,14 @@ fn level_off(tool: &Tool, level: Level) -> &'static str {
     }
 }
 
+/// What `Tool::ReadPane` is told when it asks for a number of lines out of
+/// range. Says `MAX_READ_LINES`.
+const BAD_LINES: &str = "The number of lines to read is a whole number from 1 to 2000.";
+
+/// What `Tool::ReadPane` is told when it gives a marker for the last output.
+const SINCE_FOR_LAST_OUTPUT: &str =
+    "A marker (since) is for the screen and the scrollback, not for the last output.";
+
 /// What `Tool::SetTextSize` is told when its number is no text size.
 const NOT_A_TEXT_SIZE: &str = "A text size is one of 12, 14, 16, 18 and 20 (pixels).";
 
@@ -2132,6 +2148,15 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
             NO_SESSION_OF_PROFILE
         }
         Tool::SetTextSize { size } if !TEXT_SIZES.contains(size) => NOT_A_TEXT_SIZE,
+        Tool::ReadPane {
+            lines: Some(lines), ..
+        } if !(1..=MAX_READ_LINES).contains(lines) => BAD_LINES,
+        // The output of the last command has no lasting row numbers.
+        Tool::ReadPane {
+            what: ReadWhat::LastOutput,
+            since: Some(_),
+            ..
+        } => SINCE_FOR_LAST_OUTPUT,
         // The one rule for a name, the same as for a name the user types.
         Tool::NamePane { name, .. }
         | Tool::OpenPane {

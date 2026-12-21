@@ -7,13 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::{ClipboardText, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
-use mimir_term::{
-    clean_paste, encode_paste, host_may_write, GridPoint, Paste, Terminal, TerminalEvent,
-};
+use mimir_term::{clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep_until, timeout, Instant};
 
 use crate::pty::{Kept, ProcessNumber, Pty, PtyError, PtyEvent, PtySize};
+use crate::reading;
 use crate::tmux::{PasteError, Tmux};
 
 /// Commands waiting for a pane.
@@ -44,6 +43,8 @@ pub(crate) enum Command {
     },
     Read {
         scope: ReadScope,
+        lines: Option<u32>,
+        since: Option<u64>,
         reply: oneshot::Sender<Response>,
     },
 }
@@ -593,22 +594,20 @@ impl Pane {
                 }
                 let _ = reply.send(Response::Done);
             }
-            Command::Read { scope, reply } => {
-                let text = match scope {
-                    ReadScope::Screen => {
-                        let last = GridPoint::new(
-                            self.terminal.screen_lines() as i32 - 1,
-                            self.terminal.columns() - 1,
-                        );
-                        let text = self.terminal.text_between(GridPoint::new(0, 0), last);
-                        text.trim_end_matches('\n').to_owned()
-                    }
-                    ReadScope::All => self.terminal.all_text(),
-                };
+            Command::Read {
+                scope,
+                lines,
+                since,
+                reply,
+            } => {
+                // Cut on rows, with private keys found on all the pane keeps.
+                let piece = reading::read(&self.terminal, scope, lines, since);
                 let _ = reply.send(Response::PaneContent {
-                    text,
+                    text: piece.text,
                     columns: self.terminal.columns() as u16,
                     rows: self.terminal.screen_lines() as u16,
+                    complete: piece.complete,
+                    marker: piece.marker,
                 });
             }
         }

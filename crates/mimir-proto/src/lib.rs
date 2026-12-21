@@ -847,8 +847,18 @@ pub enum Request {
         #[serde(default)]
         cell_height: u16,
     },
-    /// Returns the text of the pane.
-    ReadPane { pane: PaneId, scope: ReadScope },
+    /// Returns the text of the pane. `lines`: only the last so many lines
+    /// of the scope. `since`: a `marker` of an earlier answer; only what
+    /// comes after it. Lines inside a private key are replaced by a hint
+    /// in every answer, however it is cut.
+    ReadPane {
+        pane: PaneId,
+        scope: ReadScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
+    },
     /// Returns the panes there are. (Written with braces so that fields
     /// that do not belong are refused here as everywhere.)
     ListPanes {},
@@ -1083,10 +1093,16 @@ pub enum Response {
     /// tell pasted text from typed text. Ask the user, then repeat the
     /// request with `confirmed`.
     PasteNeedsConfirmation,
+    /// The text of a pane. `complete` is false if a part of what was asked
+    /// for was left out. `marker` is what to give as `since` next time;
+    /// missing on the alternate screen, where rows have no lasting numbers.
     PaneContent {
         text: String,
         columns: u16,
         rows: u16,
+        complete: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker: Option<u64>,
     },
     /// The panes in the order they were opened.
     Panes {

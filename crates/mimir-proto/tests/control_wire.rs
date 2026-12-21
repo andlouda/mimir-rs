@@ -80,6 +80,8 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             Tool::ReadPane {
                 pane: 3,
                 what: ReadWhat::Screen,
+                lines: None,
+                since: None,
             },
             r#"{"type":"read_pane","pane":3,"what":"screen"}"#,
         ),
@@ -281,6 +283,8 @@ fn the_other_forms_of_the_tools() {
         &Tool::ReadPane {
             pane: 0,
             what: ReadWhat::Scrollback,
+            lines: None,
+            since: None,
         },
         r#"{"type":"read_pane","pane":0,"what":"scrollback"}"#,
     );
@@ -288,8 +292,20 @@ fn the_other_forms_of_the_tools() {
         &Tool::ReadPane {
             pane: u64::MAX,
             what: ReadWhat::LastOutput,
+            lines: None,
+            since: None,
         },
         r#"{"type":"read_pane","pane":18446744073709551615,"what":"last_output"}"#,
+    );
+    // Only the last lines, and only after a marker.
+    pinned(
+        &Tool::ReadPane {
+            pane: 2,
+            what: ReadWhat::Scrollback,
+            lines: Some(40),
+            since: Some(1234),
+        },
+        r#"{"type":"read_pane","pane":2,"what":"scrollback","lines":40,"since":1234}"#,
     );
     // A pane that is opened without saying where.
     pinned(
@@ -362,7 +378,12 @@ fn the_names_are_those_of_all_variants() {
 
 #[test]
 fn the_level_of_every_tool() {
-    let screen = |what| Tool::ReadPane { pane: 1, what };
+    let screen = |what| Tool::ReadPane {
+        pane: 1,
+        what,
+        lines: None,
+        since: None,
+    };
     let table = [
         (Tool::ListPanes {}, Level::Read),
         (screen(ReadWhat::Screen), Level::Read),
@@ -727,6 +748,8 @@ fn what_a_client_says() {
             tool: Tool::ReadPane {
                 pane: 3,
                 what: ReadWhat::Screen,
+                lines: None,
+                since: None,
             },
         },
         r#"{"type":"call","id":7,"tool":{"type":"read_pane","pane":3,"what":"screen"}}"#,
@@ -809,6 +832,7 @@ fn what_mimir_answers() {
             pane: 3,
             text: "$ ls\nCargo.toml".into(),
             complete: true,
+            marker: None,
         },
         r#"{"type":"content","id":7,"pane":3,"text":"$ ls\nCargo.toml","complete":true}"#,
     );
@@ -818,8 +842,20 @@ fn what_mimir_answers() {
             pane: 3,
             text: String::new(),
             complete: false,
+            marker: None,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"","complete":false}"#,
+    );
+    // With the marker to read on from.
+    pinned(
+        &ServerMessage::Content {
+            id: 9,
+            pane: 3,
+            text: "b".into(),
+            complete: false,
+            marker: Some(17),
+        },
+        r#"{"type":"content","id":9,"pane":3,"text":"b","complete":false,"marker":17}"#,
     );
     pinned(
         &ServerMessage::Opened { id: 7, pane: 9 },
@@ -903,6 +939,8 @@ fn unknown_fields_are_refused() {
     refused::<Tool>(r#"{"type":"list_panes","all":true}"#);
     refused::<Tool>(r#"{"type":"focus_pane","pane":1,"force":true}"#);
     refused::<Tool>(r#"{"type":"read_pane","pane":1,"what":"screen","isolated":true}"#);
+    refused::<Tool>(r#"{"type":"read_pane","pane":1,"what":"screen","lines":-1}"#);
+    refused::<Tool>(r#"{"type":"read_pane","pane":1,"what":"screen","since":"x"}"#);
     refused::<Tool>(r#"{"type":"write_text","pane":1,"text":"x","confirmed":true}"#);
     refused::<Tool>(r#"{"type":"open_pane","command":["sh"]}"#);
     refused::<ClientMessage>(
@@ -995,6 +1033,7 @@ fn a_message_is_one_line_whatever_its_text() {
         pane: 2,
         text: "a\nb\r\nc\u{2028}d\u{85}e\u{0}f".into(),
         complete: true,
+        marker: None,
     };
     let call = ClientMessage::Call {
         id: 1,
@@ -1096,6 +1135,8 @@ fn the_agent_of_a_pane_is_asked_for_by_the_pane_and_by_nothing_else() {
     let read = Tool::ReadPane {
         pane: 3,
         what: ReadWhat::Screen,
+        lines: None,
+        since: None,
     };
     assert_eq!(tool.level(), read.level());
     assert_eq!(tool.level(), Level::Read);

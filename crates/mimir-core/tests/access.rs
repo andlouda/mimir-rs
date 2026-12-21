@@ -11,9 +11,11 @@ use mimir_core::access::{
     Service, CONFIRM_PATIENCE, MAX_TEXT,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_core::command::KEY_HIDDEN;
 use mimir_proto::control::{
     AgentInfo, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
+    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_READ_LINES,
+    PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::AgentKind;
 use tokio::sync::{mpsc, oneshot};
@@ -301,6 +303,7 @@ impl Executor for Window {
                 pane: *pane,
                 text: SHOWN.to_owned(),
                 complete: true,
+                marker: None,
             },
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Carried::Opened { pane: OPENED }
@@ -468,6 +471,8 @@ fn read(pane: u64) -> Tool {
     Tool::ReadPane {
         pane,
         what: ReadWhat::Screen,
+        lines: None,
+        since: None,
     }
 }
 
@@ -521,6 +526,8 @@ fn tools_on(pane: u64) -> Vec<Tool> {
         Tool::ReadPane {
             pane,
             what: ReadWhat::Scrollback,
+            lines: None,
+            since: None,
         },
         agent_of(pane),
         Tool::FocusPane { pane },
@@ -1672,6 +1679,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
         pane: 3,
         text: SHOWN.to_owned(),
         complete: false,
+        marker: None,
     }));
     let cut = call(&setup, read(3)).await;
 
@@ -1682,6 +1690,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
             pane: 3,
             text: SHOWN.to_owned(),
             complete: true,
+            marker: None,
         }
     );
     assert_eq!(
@@ -1698,6 +1707,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
             pane: 3,
             text: SHOWN.to_owned(),
             complete: false,
+            marker: None,
         }
     );
 }
@@ -1708,6 +1718,7 @@ async fn an_answer_that_does_not_fit_the_call_is_not_passed_on() {
         pane,
         text: SHOWN.to_owned(),
         complete: true,
+        marker: None,
     };
     let open = Tool::OpenPane {
         beside: None,
@@ -1867,6 +1878,7 @@ async fn neither_the_log_nor_a_refusal_holds_the_text_of_a_call_or_of_a_pane() {
         pane: 1,
         text: SHOWN.to_owned(),
         complete: true,
+        marker: None,
     }));
     answers.push(call(&setup, write(1, TYPED)).await);
     // With the level switched off, and with access switched off.
@@ -1937,6 +1949,7 @@ fn what_a_tool_gave_does_not_show_the_content_when_it_is_printed() {
         pane: 4,
         text: SHOWN.to_owned(),
         complete: true,
+        marker: None,
     };
 
     let printed = format!("{carried:?}");
@@ -2002,6 +2015,8 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "Call `list_panes` first",
         "Read before you write",
         "Prefer `read_pane` with `last_output` over `scrollback`",
+        // Reading in pieces instead of all of it each time.
+        "`lines` (the last N) or `since` (the `marker` of your last read)",
         "name the pane and the purpose",
         "is the user's to answer",
         // Which agent runs in a pane is told, what it said is not; and
@@ -2027,6 +2042,152 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // four lines.
     assert!(Gate::guide().lines().count() <= 61);
     assert!(Gate::guide().is_ascii());
+}
+
+// Reading a pane in pieces.
+
+/// A read of the last `lines` lines after the marker `since`.
+fn read_piece(pane: u64, what: ReadWhat, lines: Option<u32>, since: Option<u64>) -> Tool {
+    Tool::ReadPane {
+        pane,
+        what,
+        lines,
+        since,
+    }
+}
+
+#[tokio::test]
+async fn a_read_in_pieces_reaches_the_window_with_its_bounds_and_brings_back_the_marker() {
+    let setup = setup(ALL);
+    let tool = read_piece(3, ReadWhat::Scrollback, Some(MAX_READ_LINES), Some(0));
+    setup.window.answers(Ok(Carried::Content {
+        pane: 3,
+        text: SHOWN.to_owned(),
+        complete: false,
+        marker: Some(41),
+    }));
+
+    let answer = call(&setup, tool.clone()).await;
+
+    assert_eq!(
+        answer,
+        ServerMessage::Content {
+            id: ID,
+            pane: 3,
+            text: SHOWN.to_owned(),
+            complete: false,
+            marker: Some(41),
+        }
+    );
+    assert_eq!(setup.window.carried(), [tool]);
+    // The log names tool and pane, not the bounds and not the marker.
+    let entries = setup.log.entries();
+    let last = entries.last().expect("an entry");
+    assert_eq!((last.tool, last.pane), ("read_pane", Some(3)));
+    let printed = format!("{last:?}");
+    assert!(
+        !printed.contains("41") && !printed.contains(SHOWN),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn bounds_out_of_their_range_are_refused_before_the_window_hears_of_them() {
+    let setup = setup(ALL);
+    let wrong = [
+        read_piece(1, ReadWhat::Screen, Some(0), None),
+        read_piece(1, ReadWhat::Scrollback, Some(MAX_READ_LINES + 1), None),
+        read_piece(1, ReadWhat::Scrollback, Some(u32::MAX), Some(3)),
+        // The last output has no lasting row numbers to go on from.
+        read_piece(1, ReadWhat::LastOutput, None, Some(0)),
+        read_piece(1, ReadWhat::LastOutput, Some(5), Some(9)),
+    ];
+
+    for tool in wrong {
+        let answer = call(&setup, tool.clone()).await;
+        let (code, message) = refused(&answer);
+        assert_eq!(code, RefusalCode::Invalid, "{tool:?}");
+        assert!(message.len() < 100, "{message}");
+    }
+    let answer = call(&setup, read_piece(1, ReadWhat::Screen, Some(0), None)).await;
+    let (_, message) = refused(&answer);
+    assert!(message.contains(&MAX_READ_LINES.to_string()), "{message}");
+
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    assert!(setup
+        .log
+        .outcomes()
+        .iter()
+        .all(|outcome| *outcome == AuditOutcome::Refused(RefusalCode::Invalid)));
+
+    // The edges are carried out.
+    for tool in [
+        read_piece(1, ReadWhat::Screen, Some(1), None),
+        read_piece(
+            1,
+            ReadWhat::Scrollback,
+            Some(MAX_READ_LINES),
+            Some(u64::MAX),
+        ),
+        read_piece(1, ReadWhat::LastOutput, Some(MAX_READ_LINES), None),
+    ] {
+        let answer = call(&setup, tool.clone()).await;
+        assert!(
+            matches!(answer, ServerMessage::Content { pane: 1, .. }),
+            "{tool:?}: {answer:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_read_in_pieces_of_an_isolated_pane_is_refused_like_one_of_no_pane() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+
+    for what in [ReadWhat::Screen, ReadWhat::Scrollback, ReadWhat::LastOutput] {
+        let isolated = call(&setup, read_piece(2, what, Some(5), None)).await;
+        let missing = call(&setup, read_piece(404, what, Some(5), None)).await;
+        assert_eq!(refused(&isolated), refused(&missing), "{what:?}");
+        assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+    }
+    // Wrong bounds on an isolated pane say nothing about the pane either.
+    let isolated = call(&setup, read_piece(2, ReadWhat::Screen, Some(0), None)).await;
+    let missing = call(&setup, read_piece(404, ReadWhat::Screen, Some(0), None)).await;
+    assert_eq!(refused(&isolated), refused(&missing));
+    assert_eq!(setup.window.carried(), Vec::<Tool>::new());
+}
+
+#[tokio::test]
+async fn a_piece_that_starts_or_ends_inside_a_private_key_reaches_no_client_with_it() {
+    // What a window that cut on text alone would give: the second layer in
+    // the gate still hides the key. (The first, in the core, is tested in
+    // tests/reading.rs and tests/core.rs.)
+    let begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    let end = "-----END OPENSSH PRIVATE KEY-----";
+    let fake = "AAAAFAKEBODY";
+    let setup = setup(ALL);
+    for text in [
+        format!("{fake}1\n{fake}2\n{end}\n$ ls"),
+        format!("$ cat k\n{begin}\n{fake}1"),
+        format!("{fake}3\n{end}\nmid\n{begin}\n{fake}1"),
+    ] {
+        for what in [ReadWhat::Screen, ReadWhat::Scrollback, ReadWhat::LastOutput] {
+            setup.window.answers(Ok(Carried::Content {
+                pane: 1,
+                text: text.clone(),
+                complete: false,
+                marker: None,
+            }));
+            let answer = call(&setup, read_piece(1, what, Some(3), None)).await;
+            match answer {
+                ServerMessage::Content { text: shown, .. } => {
+                    assert!(!shown.contains(fake), "{what:?}: {shown}");
+                    assert!(shown.contains(KEY_HIDDEN), "{what:?}: {shown}");
+                }
+                other => panic!("{what:?}: {other:?}"),
+            }
+        }
+    }
 }
 
 // The tools for SSH.
@@ -2128,6 +2289,7 @@ async fn an_answer_that_is_no_list_of_profiles_is_not_passed_on_as_one() {
         pane: 1,
         text: SHOWN.to_owned(),
         complete: true,
+        marker: None,
     }));
 
     let answer = call(&setup, Tool::ListProfiles {}).await;
@@ -2447,6 +2609,7 @@ async fn an_answer_about_an_agent_that_does_not_fit_the_call_is_not_passed_on() 
         pane: 1,
         text: SHOWN.to_owned(),
         complete: true,
+        marker: None,
     };
     let cases = [
         // The agent of another pane than the one that was asked about.

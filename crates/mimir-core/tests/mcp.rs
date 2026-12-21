@@ -15,7 +15,7 @@ use std::time::Duration;
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
     AgentInfo, ClientMessage, FolderInfo, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode,
-    ServerMessage, Side, Tool, WaitingInfo, MAX_LINE, PROTOCOL,
+    ServerMessage, Side, Tool, WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde_json::{json, Map, Value};
@@ -243,6 +243,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             pane: *pane,
             text: SCREEN.into(),
             complete: true,
+            marker: None,
         },
         Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
             ServerMessage::Opened { id, pane: 9 }
@@ -570,6 +571,8 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::ReadPane {
                 pane: 3,
                 what: ReadWhat::LastOutput,
+                lines: None,
+                since: None,
             },
         ),
         (
@@ -896,6 +899,8 @@ fn after_initialize_the_older_methods_work_on_one_connection() {
             Tool::ReadPane {
                 pane: 3,
                 what: ReadWhat::Screen,
+                lines: None,
+                since: None,
             },
             Tool::ZoomPane { pane: 3 },
         ]
@@ -1325,14 +1330,20 @@ fn the_values_of_the_schemas_are_those_of_the_control_interface() {
             Tool::ReadPane {
                 pane: 2,
                 what: ReadWhat::Screen,
+                lines: None,
+                since: None,
             },
             Tool::ReadPane {
                 pane: 2,
                 what: ReadWhat::Scrollback,
+                lines: None,
+                since: None,
             },
             Tool::ReadPane {
                 pane: 2,
                 what: ReadWhat::LastOutput,
+                lines: None,
+                since: None,
             },
             Tool::OpenPane {
                 beside: Some(2),
@@ -1665,6 +1676,74 @@ fn the_structure_of_a_pane_has_exactly_the_fields_of_its_schema() {
 }
 
 #[test]
+fn a_pane_is_read_in_pieces_and_the_marker_to_go_on_from_comes_back() {
+    let tools = listed_tools();
+    let reading = &tools["read_pane"];
+    let arguments = &reading["inputSchema"]["properties"];
+    assert_eq!(arguments["lines"]["type"], "integer");
+    assert_eq!(arguments["lines"]["minimum"], 1);
+    assert_eq!(arguments["lines"]["maximum"], MAX_READ_LINES);
+    assert_eq!(arguments["since"]["type"], "integer");
+    assert_eq!(arguments["since"]["minimum"], 0);
+    // Both are free to leave out.
+    assert_eq!(reading["inputSchema"]["required"], json!(["pane", "what"]));
+    assert!(reading["outputSchema"]["properties"]["marker"].is_object());
+    let words = reading["description"].as_str().expect("a description");
+    assert!(
+        words.contains("lines") && words.contains("since"),
+        "{words}"
+    );
+
+    let read = |arguments: Value, marker: Option<u64>| {
+        let served = run_with(
+            input(&[tool_call(1, "read_pane", arguments)]),
+            welcome,
+            move |id: u64, _: &Tool| {
+                Ok(ServerMessage::Content {
+                    id,
+                    pane: 3,
+                    text: "new\nlines".into(),
+                    complete: false,
+                    marker,
+                })
+            },
+        );
+        (served.calls(), result_of(served.only()).clone())
+    };
+
+    let (calls, result) = read(
+        json!({"pane": 3, "what": "scrollback", "lines": 50, "since": 17}),
+        Some(99),
+    );
+    assert_eq!(
+        calls,
+        [Tool::ReadPane {
+            pane: 3,
+            what: ReadWhat::Scrollback,
+            lines: Some(50),
+            since: Some(17),
+        }]
+    );
+    let structured = &result["structuredContent"];
+    fits(&reading["outputSchema"], structured).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(structured["marker"], 99);
+    assert_eq!(structured["complete"], false);
+    // The text says it too, on Mimir's line before the data.
+    let (intro, shown) = unwrapped(text_of(&result));
+    assert!(intro.contains("Its marker is 99"), "{intro}");
+    assert!(intro.contains("since"), "{intro}");
+    assert!(intro.contains("It is not complete"), "{intro}");
+    assert_eq!(shown, "new\nlines");
+
+    // Without a marker (the last output), none is named.
+    let (_, result) = read(json!({"pane": 3, "what": "last_output", "lines": 2}), None);
+    let structured = &result["structuredContent"];
+    fits(&reading["outputSchema"], structured).unwrap_or_else(|why| panic!("{why}"));
+    assert!(structured.get("marker").is_none(), "{structured}");
+    assert!(!unwrapped(text_of(&result)).0.contains("marker"));
+}
+
+#[test]
 fn text_of_a_pane_cannot_be_mistaken_for_anything_but_data() {
     let read = |text: &str, complete: bool| {
         let text = text.to_owned();
@@ -1681,6 +1760,7 @@ fn text_of_a_pane_cannot_be_mistaken_for_anything_but_data() {
                     pane: 3,
                     text: text.clone(),
                     complete,
+                    marker: None,
                 })
             },
         );
@@ -2039,6 +2119,7 @@ fn an_answer_about_an_agent_that_does_not_fit_the_call_is_not_passed_on() {
                     pane: 3,
                     text: SCREEN.into(),
                     complete: true,
+                    marker: None,
                 },
                 // Nothing is known, and an agent is named all the same.
                 3 => ServerMessage::Agent {
@@ -2362,6 +2443,7 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     pane: 4,
                     text: "of another pane".into(),
                     complete: true,
+                    marker: None,
                 },
                 3 => ServerMessage::Opened { id, pane: 3 },
                 _ => ServerMessage::Content {
@@ -2369,6 +2451,7 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     pane: 1,
                     text: "no list".into(),
                     complete: true,
+                    marker: None,
                 },
             })
         },
@@ -2736,6 +2819,8 @@ fn reading_a_resource_is_the_same_call_as_the_tool() {
         .map(|(_, pane, what)| Tool::ReadPane {
             pane: *pane,
             what: *what,
+            lines: None,
+            since: None,
         })
         .collect();
     assert_eq!(served.calls(), expected);
@@ -2779,6 +2864,8 @@ fn a_resource_mimir_refuses_is_an_error_that_says_why() {
             [Tool::ReadPane {
                 pane: 7,
                 what: ReadWhat::Screen,
+                lines: None,
+                since: None,
             }]
         );
     }
@@ -2799,6 +2886,7 @@ fn text_of_a_resource_that_does_not_fit_the_request_is_not_passed_on() {
                     pane: 8,
                     text: "of another pane".into(),
                     complete: true,
+                    marker: None,
                 })
             } else {
                 Ok(ServerMessage::Done { id })
@@ -3205,6 +3293,7 @@ fn every_answer_is_one_line_whatever_a_pane_shows() {
                 pane: *pane,
                 text: shown.into(),
                 complete: true,
+                marker: None,
             }),
             // Whatever a host called a directory: the adapter passes it
             // on as it got it, and still in one line.

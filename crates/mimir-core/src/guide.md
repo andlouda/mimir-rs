@@ -51,8 +51,8 @@ each on its own: a higher level does not include a lower one.
   directory, not what it said or does: the user sees that in the agent panel.
   `read_inbox` says only who waits for the user.
 - Read before you write: look at what a pane shows before you put text into it.
-- Prefer `read_pane` with `last_output` over `scrollback`. Read the whole
-  scrollback only if the last output and the screen do not hold the answer.
+- Prefer `read_pane` with `last_output` over `scrollback`, and read only what
+  you need: `lines` (the last N) or `since` (the `marker` of your last read).
 - Before a call of level 3 or 4, name the pane and the purpose to the user, so
   that the question in Mimir's window does not come as a surprise.
 - Change the text size only when asked. Name a pane as you open it (`open_pane`

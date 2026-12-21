@@ -88,6 +88,7 @@ impl Executor for Window {
                     pane,
                     text: content,
                     complete: true,
+                    marker: None,
                 },
                 Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                     Carried::Opened { pane: 9 }
@@ -723,7 +724,13 @@ async fn read_pane_hands_out_no_private_key_even_one_the_user_showed() {
         "$ cat key\n-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETBODY\n-----END OPENSSH PRIVATE KEY-----\n$ "
             .to_owned();
     for what in [ReadWhat::Screen, ReadWhat::Scrollback, ReadWhat::LastOutput] {
-        let answer = call(&setup, Tool::ReadPane { pane: 1, what }).await;
+        let tool = Tool::ReadPane {
+            pane: 1,
+            what,
+            lines: None,
+            since: None,
+        };
+        let answer = call(&setup, tool).await;
         match answer {
             ServerMessage::Content { text, .. } => {
                 assert!(!text.contains("SECRETBODY"), "{what:?}");

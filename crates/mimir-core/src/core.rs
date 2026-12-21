@@ -751,7 +751,20 @@ impl State {
                     },
                 )
             }
-            Request::ReadPane { pane, scope } => (pane, Command::Read { scope, reply }),
+            Request::ReadPane {
+                pane,
+                scope,
+                lines,
+                since,
+            } => (
+                pane,
+                Command::Read {
+                    scope,
+                    lines,
+                    since,
+                    reply,
+                },
+            ),
             Request::ListSessions {} => {
                 // Asking the host takes a moment; the core does not wait.
                 let host = Arc::clone(&self.host);

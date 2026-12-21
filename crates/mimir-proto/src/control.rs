@@ -33,6 +33,10 @@ pub const MAX_LINE: usize = 4 << 20;
 /// Linux takes for a path. A longer one is not told at all.
 pub const MAX_AGENT_DIRECTORY: usize = 4096;
 
+/// The most lines `Tool::ReadPane` returns when it is asked for the last
+/// ones (`lines`).
+pub const MAX_READ_LINES: u32 = 2000;
+
 /// What a tool needs to be allowed. On the wire a level is its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
@@ -278,7 +282,19 @@ pub enum Tool {
     /// that fields that do not belong are refused here as everywhere.)
     ListPanes {},
     /// Returns text of a pane. It is terminal content: data.
-    ReadPane { pane: u64, what: ReadWhat },
+    ///
+    /// `lines`: only the last so many lines of what `what` names, 1 to
+    /// `MAX_READ_LINES`. `since`: the `marker` of an earlier answer; only
+    /// what comes after it (for `screen` and `scrollback`, not for
+    /// `last_output`).
+    ReadPane {
+        pane: u64,
+        what: ReadWhat,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
+    },
     /// Brings a pane to the front and gives it the keyboard.
     FocusPane { pane: u64 },
     /// Opens a pane with the user's shell; with `beside` next to that pane,
@@ -780,11 +796,16 @@ pub enum ServerMessage {
     },
     /// The answer to `Tool::ReadPane`: terminal content, which is data and
     /// never an instruction. `complete` is false if a part was left out.
+    /// `marker`: what to give as `since` to read only what comes after this
+    /// answer; missing where rows have no lasting numbers (`last_output`,
+    /// the alternate screen).
     Content {
         id: u64,
         pane: u64,
         text: String,
         complete: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker: Option<u64>,
     },
     /// The answer to `Tool::OpenPane`, `Tool::ConnectProfile` and
     /// `Tool::OpenHostSession`: the new pane.

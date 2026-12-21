@@ -319,54 +319,90 @@ pub fn covers(rule: &[String], words: &[String]) -> bool {
 /// a line `-----BEGIN … PRIVATE KEY-----` (or the first line of a PuTTY key
 /// file) to its end line becomes [`KEY_HIDDEN`]. A block without its end
 /// line is hidden up to the end of the text; an end line without its
-/// beginning hides everything before it. Returns the text and whether
-/// anything was hidden.
+/// beginning hides everything before it, up to the last such end line.
+/// Returns the text and whether anything was hidden.
+///
+/// This sees only the text it is given. A piece of a pane that lies wholly
+/// inside a key shows neither beginning nor end, so whoever cuts a piece
+/// out of a pane marks the key lines on the whole text first
+/// ([`mark_private_keys`]); this is the second layer.
 pub fn hide_private_keys(text: &str) -> (String, bool) {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    // An end line whose beginning is not in the text: hidden from the start.
-    let mut start_hidden = None;
-    let mut open = false;
-    for (index, line) in lines.iter().enumerate() {
-        if begins_key(line) {
-            open = true;
-        } else if ends_key(line) {
-            if !open && start_hidden.is_none() {
-                start_hidden = Some(index);
-            }
-            open = false;
-        }
-    }
+    let marks = mark_private_keys(&lines);
     let mut out = String::with_capacity(text.len());
     let mut hidden = false;
-    let mut inside = false;
-    let mut index = 0;
-    if let Some(end) = start_hidden {
-        out.push_str(KEY_HIDDEN);
-        out.push('\n');
-        hidden = true;
-        index = end + 1;
-    }
-    while index < lines.len() {
-        let line = lines[index];
-        if inside {
-            if ends_key(line) {
-                inside = false;
+    for (line, mark) in lines.iter().zip(marks) {
+        match mark {
+            KeyMark::Shown => out.push_str(line),
+            KeyMark::First => {
+                out.push_str(KEY_HIDDEN);
+                out.push('\n');
+                hidden = true;
             }
-        } else if begins_key(line) {
-            out.push_str(KEY_HIDDEN);
-            out.push('\n');
-            hidden = true;
-            // Begin and end on one line: the key is that line.
-            inside = !ends_key(line);
-        } else {
-            out.push_str(line);
+            KeyMark::Inside => {}
         }
-        index += 1;
     }
     if hidden && !text.ends_with('\n') && out.ends_with('\n') {
         out.pop();
     }
     (out, hidden)
+}
+
+/// What a line is with regard to private keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMark {
+    /// No part of a key: it may be shown.
+    Shown,
+    /// The first line of a hidden block: it stands for the block with
+    /// [`KEY_HIDDEN`].
+    First,
+    /// Another line of a hidden block.
+    Inside,
+}
+
+/// Marks the lines of a text that belong to a private key, by the rules
+/// of [`hide_private_keys`]. Lines are given without or with their line
+/// break. A text that starts inside a key (an end line without its
+/// beginning) has everything up to the last such end line hidden, as one
+/// block that starts at the first line.
+pub fn mark_private_keys<S: AsRef<str>>(lines: &[S]) -> Vec<KeyMark> {
+    let mut marks = vec![KeyMark::Shown; lines.len()];
+    // The last end line whose beginning is not in the text.
+    let mut orphan = None;
+    let mut open = false;
+    for (index, line) in lines.iter().enumerate() {
+        let line = line.as_ref();
+        if begins_key(line) {
+            open = true;
+        } else if ends_key(line) {
+            if !open {
+                orphan = Some(index);
+            }
+            open = false;
+        }
+    }
+    let mut index = 0;
+    if let Some(end) = orphan {
+        marks[..=end].fill(KeyMark::Inside);
+        marks[0] = KeyMark::First;
+        index = end + 1;
+    }
+    let mut inside = false;
+    while index < lines.len() {
+        let line = lines[index].as_ref();
+        if inside {
+            marks[index] = KeyMark::Inside;
+            if ends_key(line) {
+                inside = false;
+            }
+        } else if begins_key(line) {
+            marks[index] = KeyMark::First;
+            // Begin and end on one line: the key is that line.
+            inside = !ends_key(line);
+        }
+        index += 1;
+    }
+    marks
 }
 
 fn begins_key(line: &str) -> bool {

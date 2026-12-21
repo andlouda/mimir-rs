@@ -457,6 +457,8 @@ impl CoreClient for FakeCore {
                 text: self.content.borrow().clone(),
                 columns: 80,
                 rows: 24,
+                complete: true,
+                marker: None,
             },
             Request::Agents {} => {
                 self.states_asked.set(self.states_asked.get() + 1);
@@ -6608,6 +6610,8 @@ fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext)
         Tool::ReadPane {
             pane: 1,
             what: ReadWhat::Screen,
+            lines: None,
+            since: None,
         },
     );
     let all = carry(
@@ -6615,6 +6619,8 @@ fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext)
         Tool::ReadPane {
             pane: 1,
             what: ReadWhat::Scrollback,
+            lines: None,
+            since: None,
         },
     );
 
@@ -6622,6 +6628,7 @@ fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext)
         pane: 1,
         text: "$ ls\nCargo.toml".to_owned(),
         complete: true,
+        marker: None,
     });
     assert_eq!(screen, content);
     assert_eq!(all, content);
@@ -6630,11 +6637,15 @@ fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext)
         [
             Request::ReadPane {
                 pane: PaneId(1),
-                scope: ReadScope::Screen
+                scope: ReadScope::Screen,
+                lines: None,
+                since: None,
             },
             Request::ReadPane {
                 pane: PaneId(1),
-                scope: ReadScope::All
+                scope: ReadScope::All,
+                lines: None,
+                since: None,
             },
         ]
     );
@@ -6644,11 +6655,48 @@ fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext)
         Tool::ReadPane {
             pane: 1,
             what: ReadWhat::LastOutput,
+            lines: None,
+            since: None,
         },
     );
     assert!(
         matches!(&last, Err(refusal) if refusal.code == RefusalCode::Busy),
         "{last:?}"
+    );
+}
+
+#[gpui::test]
+fn a_read_in_pieces_reaches_the_core_with_its_bounds(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.content.borrow_mut() = "Cargo.toml".to_owned();
+
+    let piece = carry(
+        &mut setup,
+        Tool::ReadPane {
+            pane: 1,
+            what: ReadWhat::Scrollback,
+            lines: Some(40),
+            since: Some(12),
+        },
+    );
+
+    assert_eq!(
+        piece,
+        Ok(Carried::Content {
+            pane: 1,
+            text: "Cargo.toml".to_owned(),
+            complete: true,
+            marker: None,
+        })
+    );
+    assert_eq!(
+        setup.core.take(),
+        [Request::ReadPane {
+            pane: PaneId(1),
+            scope: ReadScope::All,
+            lines: Some(40),
+            since: Some(12),
+        }]
     );
 }
 
@@ -6858,6 +6906,8 @@ fn a_pane_that_is_isolated_or_not_there_is_refused_alike_and_nothing_happens(
             Tool::ReadPane {
                 pane,
                 what: ReadWhat::Screen,
+                lines: None,
+                since: None,
             },
             Tool::ReadAgent { pane },
             Tool::FocusPane { pane },

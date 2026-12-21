@@ -19,6 +19,7 @@
 //! of an isolated pane (see `Workspace::waiting_for_client`).
 
 use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
+use mimir_core::reading;
 use mimir_proto::control::{
     AgentInfo, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
     MAX_AGENT_DIRECTORY,
@@ -1022,7 +1023,12 @@ impl Workspace {
             }
             // The program runs on; only a pane held in a session can go so.
             Tool::DetachPane { pane } => self.detach(PaneId(pane), Some(reply), window, cx),
-            Tool::ReadPane { pane, what } => self.read_for(pane, what, reply, window, cx),
+            Tool::ReadPane {
+                pane,
+                what,
+                lines,
+                since,
+            } => self.read_for(pane, what, (lines, since), reply, window, cx),
             Tool::ReadAgent { pane } => self.agent_for(pane, reply, window, cx),
             Tool::ReadInbox {} => {
                 let _ = reply.send(Ok(Carried::Inbox(self.waiting_for_client())));
@@ -1188,30 +1194,40 @@ impl Workspace {
         .detach();
     }
 
+    /// `Tool::ReadPane`. `bounds`: the last so many lines, and the marker
+    /// to read after; the gate has checked both.
     fn read_for(
         &mut self,
         pane: u64,
         what: ReadWhat,
+        bounds: (Option<u32>, Option<u64>),
         reply: Answer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (lines, since) = bounds;
         let scope = match what {
             ReadWhat::Screen => ReadScope::Screen,
             ReadWhat::Scrollback => ReadScope::All,
             ReadWhat::LastOutput => {
                 // What the last command wrote is known to the view of the
-                // pane, which follows the marks of the shell.
+                // pane, which follows the marks of the shell. It has no
+                // lasting row numbers, so no marker; private keys are
+                // hidden on all of it before the last lines are taken.
                 let output = self
                     .panes
                     .get(&PaneId(pane))
                     .and_then(|held| held.view.read(cx).terminal().last_command_output());
                 let _ = reply.send(match output {
-                    Some(output) => Ok(Carried::Content {
-                        pane,
-                        text: output.text,
-                        complete: output.complete,
-                    }),
+                    Some(output) => {
+                        let (text, whole) = reading::last_lines(&output.text, lines);
+                        Ok(Carried::Content {
+                            pane,
+                            text,
+                            complete: output.complete && whole,
+                            marker: None,
+                        })
+                    }
                     None => Err(refusal(
                         RefusalCode::Busy,
                         "No command has finished in this pane that could be read.",
@@ -1223,13 +1239,21 @@ impl Workspace {
         let response = self.client.send(Request::ReadPane {
             pane: PaneId(pane),
             scope,
+            lines,
+            since,
         });
         cx.spawn_in(window, async move |_, _| {
             let answer = match response.await {
-                Response::PaneContent { text, .. } => Ok(Carried::Content {
+                Response::PaneContent {
+                    text,
+                    complete,
+                    marker,
+                    ..
+                } => Ok(Carried::Content {
                     pane,
                     text,
-                    complete: true,
+                    complete,
+                    marker,
                 }),
                 _ => Err(refusal(RefusalCode::Busy, "The pane could not be read.")),
             };
