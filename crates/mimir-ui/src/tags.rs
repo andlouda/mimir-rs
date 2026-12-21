@@ -1,13 +1,16 @@
 //! The small tags beside the name of a pane: which agent runs in it and
 //! what it does, how many subagents it has started, whether the pane is
 //! held in a tmux session, and in the header of a pane its host where the
-//! header does not name it already.
+//! header does not name it already, and last how loaded that host is.
 //!
 //! A tag is a quiet chip: the terminal's type, small and faint, inside a
 //! hairline. Nothing is filled but the tag of an agent that waits for the
 //! user, which is a lit amber tile like every other place where someone
 //! waits. An agent that waits for its own subagents is at work and lights
-//! nothing; one that is done is never told as waiting.
+//! nothing; one that is done is never told as waiting. The load of a host
+//! above its threshold is amber too, but only its hairline and its words,
+//! and bold, so that it says so without the colour and is never taken for
+//! someone who waits.
 //!
 //! What a tag says comes from the core and the user: data. The words are
 //! the interface's own (`locales/`), the host is a name from a profile.
@@ -19,8 +22,8 @@
 //! counted in cells of the terminal's type, so that no tag is ever cut in
 //! half.
 
-use gpui::{div, prelude::*, rgb, Div};
-use mimir_proto::{AgentKind, AgentState, PaneAgent, WaitsFor};
+use gpui::{div, prelude::*, rgb, Div, FontWeight};
+use mimir_proto::{AgentKind, AgentState, HostLoad, PaneAgent, WaitsFor};
 use rust_i18n::t;
 
 use crate::theme::{
@@ -40,6 +43,9 @@ pub enum TagLook {
     /// and words a step stronger than the quiet tags, no fill. It never
     /// gives way where the others do.
     Unasked,
+    /// Amber words in an amber hairline, bold, without a fill: the host is
+    /// loaded above its threshold ([`load_tag`]).
+    Strained,
 }
 
 /// One tag.
@@ -112,6 +118,60 @@ pub fn agent_tags(agent: Option<&PaneAgent>, held: bool, host: Option<&str>) -> 
     tags
 }
 
+/// The load per processor above which a host is strained, in hundredths:
+/// more than 1.0 per processor.
+pub const LOAD_PER_CPU_LIMIT: u64 = 100;
+/// The share of memory in use above which a host is strained, in whole
+/// percent: more than 90 %, which is from 91 % on.
+pub const MEMORY_LIMIT_PERCENT: u8 = 90;
+
+/// The tag of how loaded the host of a pane is: the load average over one
+/// minute on the processors ("load 2.4/4") and the memory in use
+/// ("RAM 52%"), what the host said of them. Strained above either limit,
+/// else quiet. Numbers no host can have (no processor, more than all of
+/// the memory) are not shown, whoever sent them; `None` if nothing is left
+/// to show.
+pub fn load_tag(load: &HostLoad) -> Option<Tag> {
+    let cpu = load.cpu.filter(|cpu| cpu.cpus >= 1);
+    let memory = load.memory_percent.filter(|share| *share <= 100);
+    let cpu_text = cpu.map(|cpu| {
+        t!(
+            "tag.load_cpu",
+            load = load_number(cpu.hundredths),
+            cpus = cpu.cpus
+        )
+        .into_owned()
+    });
+    let memory_text = memory.map(|share| t!("tag.load_memory", percent = share).into_owned());
+    let text = match (cpu_text, memory_text) {
+        (Some(cpu), Some(memory)) => t!("tag.load_both", cpu = cpu, memory = memory).into_owned(),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => return None,
+    };
+    let strained = cpu
+        .is_some_and(|cpu| u64::from(cpu.hundredths) > LOAD_PER_CPU_LIMIT * u64::from(cpu.cpus))
+        || memory.is_some_and(|share| share > MEMORY_LIMIT_PERCENT);
+    let look = if strained {
+        TagLook::Strained
+    } else {
+        TagLook::Quiet
+    };
+    Some(Tag { text, look })
+}
+
+/// A load average as a tag says it: below 10 with one decimal ("2.4", in
+/// the decimal sign of the language), from 10 on as a whole number; both
+/// rounded.
+fn load_number(hundredths: u32) -> String {
+    let hundredths = u64::from(hundredths);
+    let tenths = (hundredths + 5) / 10;
+    if tenths < 100 {
+        format!("{}{}{}", tenths / 10, t!("tag.decimal_sign"), tenths % 10)
+    } else {
+        ((hundredths + 50) / 100).to_string()
+    }
+}
+
 /// One cell of the small type in pixels at the default text size, as a
 /// tag is counted: a little more than the typeface takes, so that what is
 /// counted to fit does fit.
@@ -166,5 +226,11 @@ pub fn chip(tag: &Tag, selector: String) -> Div {
             .border_color(rgb(WAITING))
             .bg(rgb(WAITING))
             .text_color(rgb(ON_LAMP)),
+        // A warning, not a lamp: no fill, and the weight says it without
+        // the colour.
+        TagLook::Strained => chip
+            .border_color(rgb(WAITING))
+            .text_color(rgb(WAITING))
+            .font_weight(FontWeight::BOLD),
     }
 }

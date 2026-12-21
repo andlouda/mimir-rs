@@ -2006,6 +2006,19 @@ impl Host for SshHost {
         })
     }
 
+    /// Read with a fixed script over the connection that stands; it takes
+    /// no word of the caller and writes nothing. A host that sends more
+    /// than an answer can be is refused as the side channel refuses it.
+    fn load(&self) -> Answer<'_, Result<Option<mimir_proto::HostLoad>, HostError>> {
+        Box::pin(async move {
+            let most = Most::Whole(crate::host_load::MAX_LOAD_TOLD);
+            let told = self
+                .side_within(crate::host_load::LOAD_SCRIPT, &[], None, most)
+                .await?;
+            Ok(crate::host_load::load_in(&told))
+        })
+    }
+
     /// What the system of the host says of the shell and its children.
     /// Whatever keeps it from saying it is no: only a connection that is
     /// not there is said as such.

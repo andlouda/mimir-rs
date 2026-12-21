@@ -391,6 +391,15 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say whether a shell waits")) })
     }
 
+    /// How loaded the host is: the load average over one minute with the
+    /// processors its system uses, and the share of its memory in use, as
+    /// [`crate::host_load`] reads them. `None` if the host said nothing that
+    /// reads. Asked again and again: nothing is written on the host, and on
+    /// a host over SSH only the connection that stands is used.
+    fn load(&self) -> Answer<'_, Result<Option<mimir_proto::HostLoad>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say how loaded it is")) })
+    }
+
     /// The number of the shell that was started without a session with
     /// this mark in its environment ([`crate::pane_mark`]): of the
     /// processes of the login user whose environment holds exactly the
@@ -835,6 +844,15 @@ impl Host for LocalHost {
         Box::pin(async move {
             let told = on_disk(move || Ok(shell_listing(process))).await?;
             Ok(shell_waits_in(&told))
+        })
+    }
+
+    /// Read from this machine's own files, the same files a host over SSH
+    /// reads, and held to the same rules.
+    fn load(&self) -> Answer<'_, Result<Option<mimir_proto::HostLoad>, HostError>> {
+        Box::pin(async move {
+            let told = on_disk(|| Ok(crate::host_load::told_here())).await?;
+            Ok(crate::host_load::load_in(&told))
         })
     }
 

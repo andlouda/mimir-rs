@@ -838,3 +838,36 @@ async fn a_program_on_this_machine_never_writes_to_the_clipboard() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_load_of_this_machine_is_told_for_each_of_its_panes_and_none_without_panes() {
+    let (core, _events) = start();
+    // No pane: no host to ask.
+    assert_eq!(
+        timeout(PATIENCE, core.request(Request::PaneLoads {}))
+            .await
+            .expect("an answer in time"),
+        Response::PaneLoads { loads: Vec::new() }
+    );
+
+    let first = open(&core, "sleep 30").await;
+    let second = open(&core, "sleep 30").await;
+    let answer = timeout(PATIENCE, core.request(Request::PaneLoads {}))
+        .await
+        .expect("an answer in time");
+
+    let Response::PaneLoads { loads } = answer else {
+        panic!("no answer about the load: {answer:?}");
+    };
+    // In the order of the panes; both on this machine, which was asked
+    // once, so both have the same answer.
+    let panes: Vec<PaneId> = loads.iter().map(|load| load.pane).collect();
+    assert_eq!(panes, [first, second]);
+    assert_eq!(loads[0].load, loads[1].load);
+    let cpu = loads[0].load.cpu.expect("the load on the processors");
+    assert!(cpu.cpus >= 1);
+    assert!(loads[0]
+        .load
+        .memory_percent
+        .is_some_and(|share| share <= 100));
+}

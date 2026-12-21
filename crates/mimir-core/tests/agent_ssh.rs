@@ -22,7 +22,7 @@ use std::time::Duration;
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshAuth, SshProfile};
-use mimir_proto::{AgentKind, AgentState, Event, PaneAgent, PaneId, Request, Response};
+use mimir_proto::{AgentKind, AgentState, Event, PaneAgent, PaneId, PaneLoad, Request, Response};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -413,6 +413,85 @@ async fn a_host_whose_profile_does_not_ask_for_it_is_not_asked_about_agents() {
         other => panic!("the agent of the pane was not found: {other:?}"),
     }
     assert!(server.calls() > before, "the host was asked for the panel");
+    assert_eq!(server.logins(), 1);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+/// Opens a pane on the host of a stored profile and waits until it is in
+/// its session there.
+async fn pane_on_host(
+    core: &Core,
+    events: &mut tokio::sync::mpsc::Receiver<Event>,
+    profile: &SshProfile,
+) -> PaneId {
+    let request = Request::OpenSshPane {
+        profile: profile.id.clone(),
+        session: None,
+        columns: 100,
+        rows: 30,
+    };
+    let opened = timeout(PATIENCE, core.request(request)).await;
+    let Ok(Response::PaneOpened { pane }) = opened else {
+        panic!("no pane: {opened:?}");
+    };
+    kept(events, pane).await;
+    pane
+}
+
+/// The load of the hosts of all panes, as the core tells it.
+async fn loads_of(core: &Core) -> Vec<PaneLoad> {
+    match timeout(PATIENCE, core.request(Request::PaneLoads {})).await {
+        Ok(Response::PaneLoads { loads }) => loads,
+        other => panic!("no answer about the load: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_load_of_a_host_is_told_for_its_panes_over_the_connection_that_stands() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, true).await;
+    let first = pane_on_host(&core, &mut events, &profile).await;
+    let second = pane_on_host(&core, &mut events, &profile).await;
+    let before = server.calls();
+
+    let loads = loads_of(&core).await;
+
+    // Both panes, with the one answer of their host.
+    let panes: Vec<PaneId> = loads.iter().map(|load| load.pane).collect();
+    assert_eq!(panes, [first, second]);
+    assert_eq!(loads[0].load, loads[1].load);
+    let cpu = loads[0].load.cpu.expect("the load on the processors");
+    assert!(cpu.cpus >= 1);
+    assert!(loads[0]
+        .load
+        .memory_percent
+        .is_some_and(|share| share <= 100));
+    // The host was asked once for both panes, beside the sessions and over
+    // the connection they made: nobody logged in for it.
+    assert_eq!(server.calls() - before, 1, "one question for the host");
+    assert_eq!(server.logins(), 1, "nobody logged in beside the session");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_host_whose_profile_does_not_ask_for_agents_is_not_asked_for_its_load() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored(&core, &server, false).await;
+    let _pane = pane_on_host(&core, &mut events, &profile).await;
+    let before = server.calls();
+
+    // The question is asked all the time: on a host only by the user's
+    // wish, as the question about the agents. Nothing went to the host.
+    assert_eq!(loads_of(&core).await, Vec::<PaneLoad>::new());
+    assert_eq!(server.calls(), before, "nothing went to the host");
     assert_eq!(server.logins(), 1);
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }

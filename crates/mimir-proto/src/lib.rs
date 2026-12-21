@@ -82,6 +82,7 @@ impl Request {
             | Request::Agents {}
             | Request::PaneBranches {}
             | Request::PaneForegrounds {}
+            | Request::PaneLoads {}
             | Request::ListSessions {}
             | Request::ListSessionsWithoutPane {}
             | Request::EndSession { .. }
@@ -552,6 +553,39 @@ pub struct PaneForeground {
     pub directory: Option<String>,
 }
 
+/// How loaded the host of a pane is, as the host said it: data. Only
+/// numbers, each in its range; a part the host did not say is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostLoad {
+    /// The load average over one minute with the processors that carry it;
+    /// missing unless the host said both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<CpuLoad>,
+    /// The share of memory in use (all but what the kernel says is
+    /// available), in whole percent rounded down: 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_percent: Option<u8>,
+}
+
+/// The load average of a host over one minute and its processors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuLoad {
+    /// The load average in hundredths, as the kernel keeps it (2.43 is 243).
+    pub hundredths: u32,
+    /// The processors the system uses, at least 1.
+    pub cpus: u32,
+}
+
+/// The load of the host of a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneLoad {
+    pub pane: PaneId,
+    pub load: HostLoad,
+}
+
 /// Where in Git a pane works.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -913,6 +947,12 @@ pub enum Request {
     /// whose program sets no title. The same panes on the same hosts as
     /// `PaneBranches`, never over a new connection.
     PaneForegrounds {},
+    /// How loaded the host of each pane is: the load average per processor
+    /// and the memory in use. Each host is asked once for all of its panes,
+    /// the same hosts as for `PaneBranches`, never over a new connection.
+    /// For the headers of the window: no tool of the control interface
+    /// asks it.
+    PaneLoads {},
     /// The Git remote `origin` of the directory a pane works in: the
     /// agent's directory if one runs there, else the first process's. It is
     /// asked of the pane's host with a fixed command; a host without Git,
@@ -1189,6 +1229,13 @@ pub enum Response {
     /// comes from a host: data.
     PaneForegrounds {
         foregrounds: Vec<PaneForeground>,
+    },
+    /// The answer to `Request::PaneLoads`: the panes whose host said how
+    /// loaded it is, in the order of their numbers. A pane on a host that
+    /// was not asked, did not answer in time or said nothing that reads is
+    /// not in the list.
+    PaneLoads {
+        loads: Vec<PaneLoad>,
     },
     /// The names of the tmux sessions, sorted.
     Sessions {

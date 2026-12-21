@@ -15,6 +15,7 @@ pub mod hardware_key;
 pub mod hook_server;
 pub mod hooks;
 pub mod host;
+pub mod host_load;
 mod host_sessions;
 pub mod mcp;
 mod pane;

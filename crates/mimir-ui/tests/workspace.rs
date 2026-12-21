@@ -31,8 +31,8 @@ use mimir_proto::{
     Event, Exit, GitAt, GitHead, HookSenderKind, HostFileAfter, HostHookEntry, HostHooks,
     HostHooksChange, HostHooksForward, HostHooksPlan, HostSession, HostSettingsFile, KeptSecret,
     KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneAgent, PaneBranch, PaneForeground, PaneId,
-    ReadScope, Request, Response, Said, SecretSlot, SecretText, SessionOnHost, UploadSource,
-    VaultProof, VaultStatus, VaultWay, VaultWayKind,
+    PaneLoad, ReadScope, Request, Response, Said, SecretSlot, SecretText, SessionOnHost,
+    UploadSource, VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
@@ -153,6 +153,8 @@ struct FakeCore {
     branches_asked: Cell<usize>,
     /// What the core says runs in the foreground of the panes.
     foregrounds: RefCell<Vec<PaneForeground>>,
+    /// What the core says of the load of the hosts of the panes.
+    loads: RefCell<Vec<PaneLoad>>,
     /// What the core says about the hooks of the SSH hosts.
     host_hooks: RefCell<Vec<HostHooks>>,
     /// Whether the core says the hooks of this machine reach it; without
@@ -229,6 +231,8 @@ impl FakeCore {
                         | Request::PaneBranches {}
                         // Nor what runs in their foreground, asked with it.
                         | Request::PaneForegrounds {}
+                        // Nor the load of their hosts, asked with it too.
+                        | Request::PaneLoads {}
                         // Nor the question what can be offered for a host
                         // that keeps no session, which comes with every
                         // such pane: it changes nothing (counted in
@@ -532,6 +536,9 @@ impl CoreClient for FakeCore {
             }
             Request::PaneForegrounds {} => Response::PaneForegrounds {
                 foregrounds: self.foregrounds.borrow().clone(),
+            },
+            Request::PaneLoads {} => Response::PaneLoads {
+                loads: self.loads.borrow().clone(),
             },
             Request::PaneBranches {} => {
                 self.branches_asked.set(self.branches_asked.get() + 1);
@@ -12800,6 +12807,222 @@ fn a_plain_shell_without_a_session_has_no_tags(cx: &mut TestAppContext) {
     let mut setup = open(cx);
     assert!(row_tags(&mut setup, 1).is_empty());
     assert!(setup.cx.debug_bounds("pane-tag-1-0").is_none());
+}
+
+// The load of the host in the header.
+
+/// What the core says of the load of the host of a pane.
+fn loaded(pane: u64, hundredths: u32, cpus: u32, memory_percent: u8) -> PaneLoad {
+    PaneLoad {
+        pane: PaneId(pane),
+        load: mimir_proto::HostLoad {
+            cpu: Some(mimir_proto::CpuLoad { hundredths, cpus }),
+            memory_percent: Some(memory_percent),
+        },
+    }
+}
+
+/// The tags in the header of a pane, as the window draws them now.
+fn header_tags_of(setup: &mut Setup, pane: u64) -> Vec<(String, mimir_ui::tags::TagLook)> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .header_tags(PaneId(pane))
+            .into_iter()
+            .map(|tag| (tag.text, tag.look))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn the_header_shows_the_load_of_the_host_quietly_and_warns_above_the_threshold(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::tags::TagLook::{Quiet, Strained};
+    /// The tags of pane 1 after the core said this of its host.
+    fn told(setup: &mut Setup, load: PaneLoad) -> Vec<(String, mimir_ui::tags::TagLook)> {
+        *setup.core.loads.borrow_mut() = vec![load];
+        a_branch_round(setup);
+        header_tags_of(setup, 1)
+    }
+    let mut setup = open(cx);
+    // Nothing known: no tag.
+    a_branch_round(&mut setup);
+    assert!(header_tags_of(&mut setup, 1).is_empty());
+    assert!(setup.cx.debug_bounds("pane-tag-1-0").is_none());
+
+    // A quiet tag with the load on the processors and the memory in use,
+    // drawn in the header and not in the row of the sidebar.
+    assert_eq!(
+        told(&mut setup, loaded(1, 243, 4, 52)),
+        [("load 2.4/4 · RAM 52%".to_owned(), Quiet)]
+    );
+    assert!(setup.cx.debug_bounds("pane-tag-1-0").is_some());
+    assert!(row_tags(&mut setup, 1).is_empty());
+
+    // Exactly at the threshold it stays quiet.
+    assert_eq!(
+        told(&mut setup, loaded(1, 400, 4, 90)),
+        [("load 4.0/4 · RAM 90%".to_owned(), Quiet)]
+    );
+    // Above it, for the processors or for the memory, it warns.
+    assert_eq!(
+        told(&mut setup, loaded(1, 410, 4, 10)),
+        [("load 4.1/4 · RAM 10%".to_owned(), Strained)]
+    );
+    assert_eq!(
+        told(&mut setup, loaded(1, 10, 4, 91)),
+        [("load 0.1/4 · RAM 91%".to_owned(), Strained)]
+    );
+    // From 10 on the load is a whole number, rounded.
+    assert_eq!(
+        told(&mut setup, loaded(1, 1250, 16, 30)),
+        [("load 13/16 · RAM 30%".to_owned(), Quiet)]
+    );
+    assert_eq!(
+        told(&mut setup, loaded(1, 995, 8, 30)),
+        [("load 10/8 · RAM 30%".to_owned(), Strained)]
+    );
+
+    // What the host does not say is missing.
+    let memory_only = PaneLoad {
+        pane: PaneId(1),
+        load: mimir_proto::HostLoad {
+            cpu: None,
+            memory_percent: Some(40),
+        },
+    };
+    assert_eq!(
+        told(&mut setup, memory_only),
+        [("RAM 40%".to_owned(), Quiet)]
+    );
+    let cpu_only = PaneLoad {
+        pane: PaneId(1),
+        load: mimir_proto::HostLoad {
+            cpu: Some(mimir_proto::CpuLoad {
+                hundredths: 250,
+                cpus: 2,
+            }),
+            memory_percent: None,
+        },
+    };
+    assert_eq!(
+        told(&mut setup, cpu_only),
+        [("load 2.5/2".to_owned(), Strained)]
+    );
+    // Numbers no host can have are not shown, whoever sent them.
+    assert!(told(&mut setup, loaded(1, 100, 0, 101)).is_empty());
+    assert_eq!(
+        told(&mut setup, loaded(1, 100, 0, 50)),
+        [("RAM 50%".to_owned(), Quiet)]
+    );
+
+    // A pane the window does not have shows nothing, and when the core no
+    // longer says it, the tag is gone.
+    assert!(told(&mut setup, loaded(9, 100, 4, 50)).is_empty());
+    assert_eq!(told(&mut setup, loaded(1, 100, 4, 50)).len(), 1);
+    *setup.core.loads.borrow_mut() = Vec::new();
+    a_branch_round(&mut setup);
+    assert!(header_tags_of(&mut setup, 1).is_empty());
+    assert!(setup.cx.debug_bounds("pane-tag-1-0").is_none());
+}
+
+/// Draws the window twice, so that what a header shows was counted with
+/// the size of this frame.
+fn redraw(setup: &mut Setup) {
+    for _ in 0..2 {
+        setup.cx.update(|window, _| window.refresh());
+        setup.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_load_gives_way_first_in_a_narrow_header_at_text_sizes_12_and_20(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &[], false);
+    setup.announce(1);
+    *setup.core.loads.borrow_mut() = vec![loaded(1, 243, 4, 52)];
+    a_branch_round(&mut setup);
+    let wanted = ["tx".to_owned(), "load 2.4/4 · RAM 52%".to_owned()];
+    let chips = ["pane-tag-1-0", "pane-tag-1-1", "pane-tag-1-2"];
+    let buttons = [
+        HeaderButton::AgentPanel,
+        HeaderButton::SplitRight,
+        HeaderButton::SplitDown,
+        HeaderButton::Zoom,
+        HeaderButton::Minimize,
+        HeaderButton::Close,
+    ];
+
+    for pixels in [12, 20] {
+        let text = mimir_ui::theme::TextSize::from_pixels(pixels).expect("a step");
+        setup
+            .workspace
+            .update_in(setup.cx, |workspace, window, cx| {
+                workspace.set_text_size(text, window, cx)
+            });
+        let mut tmux_alone = false;
+        for width in (200..=1800).rev().step_by(20) {
+            setup.cx.simulate_resize(size(px(width as f32), px(700.)));
+            redraw(&mut setup);
+            let shown: Vec<String> = header_tags_of(&mut setup, 1)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect();
+            // Whole tags from the front: the load is never shown without
+            // the tag before it.
+            assert!(
+                wanted.starts_with(&shown),
+                "{shown:?} at {width} px, text size {pixels}"
+            );
+            if width == 1800 {
+                assert_eq!(shown, wanted, "text size {pixels}");
+            }
+            tmux_alone |= shown == wanted[..1];
+
+            // Drawn as counted: inside the header, after the name and
+            // before every button that is there.
+            let header = setup.header_bounds(1);
+            let name = setup.workspace.read_with(setup.cx, |workspace, _| {
+                workspace.header_name_bounds(PaneId(1))
+            });
+            let placed: Vec<Bounds<Pixels>> = buttons
+                .iter()
+                .filter_map(|button| {
+                    setup.workspace.read_with(setup.cx, |workspace, _| {
+                        workspace.header_button_bounds(PaneId(1), *button)
+                    })
+                })
+                .collect();
+            for (place, chip) in chips.iter().enumerate() {
+                let drawn = setup.cx.debug_bounds(chip);
+                assert_eq!(
+                    drawn.is_some(),
+                    place < shown.len(),
+                    "{chip} at {width} px, text size {pixels}"
+                );
+                let Some(drawn) = drawn else {
+                    continue;
+                };
+                let at = format!("{chip} at {width} px, text size {pixels}");
+                assert!(drawn.left() >= header.left() - px(0.5), "{at}");
+                assert!(drawn.right() <= header.right() + px(0.5), "{at}");
+                assert!(drawn.top() >= header.top() - px(0.5), "{at}");
+                assert!(drawn.bottom() <= header.bottom() + px(0.5), "{at}");
+                if let Some(name) = name {
+                    assert!(drawn.left() >= name.right() - px(1.), "{at}: over the name");
+                }
+                for button in &placed {
+                    assert!(
+                        drawn.right() <= button.left() + px(1.),
+                        "{at}: over a button"
+                    );
+                }
+            }
+        }
+        assert!(
+            tmux_alone,
+            "at text size {pixels} some header had room for tx and not for the load"
+        );
+    }
 }
 
 // Folders in the sidebar.

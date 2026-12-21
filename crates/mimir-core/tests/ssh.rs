@@ -508,6 +508,62 @@ async fn a_connected_host_says_what_it_can_do() {
     );
 }
 
+/// Every path below a directory, sorted.
+fn everything_in(directory: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut waiting = vec![directory.to_owned()];
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                waiting.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn a_connected_host_says_how_loaded_it_is_over_the_side_channel_and_writes_nothing() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    // Without the connection it is not asked, and nobody logs in for it.
+    let refused = timeout(Duration::from_secs(5), host.load())
+        .await
+        .expect("it answers at once")
+        .unwrap_err();
+    assert!(matches!(refused, HostError::NotConnected), "{refused:?}");
+    assert_eq!(server.logins(), 0);
+
+    connect(&host).await;
+    let home = everything_in(&server.path("home"));
+
+    let load = host
+        .load()
+        .await
+        .expect("the host answers")
+        .expect("a Linux host has all three files");
+
+    // The "host" is this machine: as many processors as it uses.
+    let online = std::fs::read_to_string("/sys/devices/system/cpu/online").unwrap();
+    let here = mimir_core::host_load::load_in(
+        format!("online {online}loadavg 0.00 0.00 0.00 1/1 1\n").as_bytes(),
+    )
+    .and_then(|load| load.cpu)
+    .map(|cpu| cpu.cpus);
+    let cpu = load.cpu.expect("the load on the processors");
+    assert_eq!(Some(cpu.cpus), here);
+    assert!(load.memory_percent.is_some_and(|share| share <= 100));
+    // Over the connection that stands, and nothing was left on the host.
+    assert_eq!(server.logins(), 1);
+    assert_eq!(everything_in(&server.path("home")), home);
+}
+
 #[tokio::test]
 async fn an_unknown_host_is_asked_about_in_the_terminal_and_nowhere_else() {
     let Some(server) = Server::start_unknown() else {

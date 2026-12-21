@@ -575,6 +575,12 @@ fn control_handler(
                     {
                         foregrounds.retain(|front| !access.gate.is_isolated(front.pane.0));
                     }
+                    // Nor how loaded the host of an isolated pane is: that
+                    // it is open, and where, is not told either.
+                    if let (Response::PaneLoads { loads }, Some(access)) = (&mut response, &access)
+                    {
+                        loads.retain(|load| !access.gate.is_isolated(load.pane.0));
+                    }
                     // Nor where in Git an isolated pane works.
                     if let (Response::PaneBranches { branches }, Some(access)) =
                         (&mut response, &access)

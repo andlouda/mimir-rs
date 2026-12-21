@@ -1237,3 +1237,28 @@ async fn whether_a_shell_waits_is_told_from_the_system_and_no_for_any_other_prog
     assert_eq!(host.shell_waits(number).await.unwrap(), None);
     assert_eq!(host.shell_waits(u32::MAX).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn this_machine_says_how_loaded_it_is_from_its_own_system() {
+    let place = Place::new();
+
+    let load = place
+        .host()
+        .load()
+        .await
+        .expect("this machine can say it")
+        .expect("a Linux machine has all three files");
+
+    // As many processors as the system uses, at least those this test may
+    // run on; a load average that a machine can have.
+    let cpu = load.cpu.expect("the load on the processors");
+    let usable = std::thread::available_parallelism().map_or(1, |count| count.get() as u32);
+    assert!(cpu.cpus >= usable, "{} < {usable}", cpu.cpus);
+    assert!(cpu.cpus <= mimir_core::host_load::MAX_CPUS);
+    assert!(cpu.hundredths < 100_000_000);
+    // Memory is in use, and never more than there is.
+    let memory = load.memory_percent.expect("the memory in use");
+    assert!((1..=100).contains(&memory), "{memory}");
+    // Asked again, it is asked again: nothing is kept between two answers.
+    assert!(place.host().load().await.unwrap().is_some());
+}

@@ -729,6 +729,9 @@ pub struct Workspace {
     /// What runs in the foreground of each pane and where, as the core
     /// said last: what the header says where nothing better is known.
     foregrounds: HashMap<PaneId, mimir_proto::PaneForeground>,
+    /// How loaded the host of each pane is, as the core said last: the
+    /// last tag of its header.
+    loads: HashMap<PaneId, mimir_proto::HostLoad>,
     /// Asks the core where in Git the panes work, for as long as the
     /// window is there.
     _branches_watch: Option<Task<()>>,
@@ -874,6 +877,7 @@ impl Workspace {
             detaching: HashSet::new(),
             branches: HashMap::new(),
             foregrounds: HashMap::new(),
+            loads: HashMap::new(),
             _branches_watch: None,
             host_details: HashMap::new(),
             _hosts_watch: None,
@@ -2371,6 +2375,7 @@ impl Workspace {
         self.tmux_offers.retain(|shown| shown.pane != id);
         self.unreached.remove(&id);
         self.branches.remove(&id);
+        self.loads.remove(&id);
         if self.panes.remove(&id).is_none() {
             return;
         }
@@ -5095,6 +5100,46 @@ impl Workspace {
             .map(|(_, bounds)| *bounds)
     }
 
+    /// The tags in the header of a pane as the window draws it now: those
+    /// of [`tags::agent_tags`], then the load of its host, as many as fit.
+    /// They stand at the right end, before the buttons, and give way
+    /// first: whole or not at all, from the end, in the room the name
+    /// leaves, so the load goes first. Counted in measures of the default
+    /// text size. None before the pane was laid out.
+    pub fn header_tags(&self, pane: PaneId) -> Vec<tags::Tag> {
+        let Some(rect) = self.pane_rect(pane) else {
+            return Vec::new();
+        };
+        let scale = self.scale();
+        let agent = self.has_agent_action(pane);
+        let buttons: f32 = header_buttons(header_of(rect, scale), scale, agent)
+            .iter()
+            .map(|(_, place)| place.width)
+            .sum();
+        let heading = self.pane_heading(pane).unwrap_or_default();
+        // The mark that the user lets simple AI commands run unasked here
+        // stands first and never gives way: the others give way before it.
+        let unasked_room = self
+            .simple_commands_tag(pane)
+            .as_ref()
+            .map_or(0., |tag| tags::TAG_GAP + tags::tag_width(tag));
+        let room = (rect.width - buttons) / scale
+            - 2. * theme::PAD
+            - heading.chars().count() as f32 * CELL
+            - unasked_room;
+        // The host where the header does not name it already: a pane on a
+        // host that the user named. A pane of this machine names none, as
+        // its heading does not.
+        let host = self
+            .pane_hosts
+            .get(&pane)
+            .filter(|_| self.names.contains_key(&pane))
+            .map(String::as_str);
+        let mut wanted = tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host);
+        wanted.extend(self.loads.get(&pane).and_then(tags::load_tag));
+        tags::fitting(&wanted, room)
+    }
+
     /// The pointer moved with the left button held.
     fn pointer_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else {
@@ -5323,29 +5368,9 @@ impl Workspace {
         // The mark that the user lets simple AI commands run unasked here
         // stands first and never gives way: the name is cut before it.
         let unasked = self.simple_commands_tag(id);
-        let unasked_room = unasked
-            .as_ref()
-            .map_or(0., |tag| tags::TAG_GAP + tags::tag_width(tag));
         // The tags stand at the right end, before the buttons, and give way
-        // first: whole or not at all, in the room the name leaves. Counted
-        // in measures of the default text size.
-        let tags = self.pane_rect(id).map_or_else(Vec::new, |rect| {
-            let heading = self.pane_heading(id).unwrap_or_default();
-            let room = (rect.width - buttons) / scale
-                - 2. * theme::PAD
-                - heading.chars().count() as f32 * CELL
-                - unasked_room;
-            // The host where the header does not name it already: a pane
-            // on a host that the user named. A pane of this machine names
-            // none, as its heading does not.
-            let host = self
-                .pane_hosts
-                .get(&id)
-                .filter(|_| self.names.contains_key(&id))
-                .map(String::as_str);
-            let wanted = tags::agent_tags(self.agents.get(&id), self.can_detach(id), host);
-            tags::fitting(&wanted, room)
-        });
+        // first: whole or not at all, in the room the name leaves.
+        let tags = self.header_tags(id);
         let tag_row = ((!tags.is_empty() || unasked.is_some())
             && self.naming.as_ref().is_none_or(|n| n.pane != id))
         .then(|| {

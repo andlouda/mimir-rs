@@ -1363,6 +1363,16 @@ impl State {
                 });
                 return;
             }
+            Request::PaneLoads {} => {
+                // Each host once for all of its panes, the same hosts as
+                // for the branches.
+                let hosts = self.load_questions();
+                tokio::spawn(async move {
+                    let loads = crate::host_load::loads(hosts, BRANCH_PATIENCE).await;
+                    let _ = reply.send(Response::PaneLoads { loads });
+                });
+                return;
+            }
             Request::ListHostHooks {} => {
                 let mut hosts: Vec<(String, bool, Arc<SshHost>)> = self
                     .ssh_hosts
@@ -1618,6 +1628,47 @@ impl State {
                 .filter(|_| !self.agents_unwanted.contains(profile));
             if let Some((_, host)) = wanted {
                 hosts.push(agent::OnHost {
+                    host: Arc::clone(host) as Arc<dyn Host>,
+                    panes,
+                });
+            }
+        }
+        hosts
+    }
+
+    /// Whose load is asked: this machine for all of its panes, if it has
+    /// any, and each SSH host for its panes, on the same terms as the
+    /// question about the agents ([`Self::agent_questions`]): only if the
+    /// profile of that host says so and the user did not decline it, and
+    /// the host the core has for the profile now. Nothing here makes a
+    /// connection. Unlike the agents, a pane needs no first process: the
+    /// load is the host's.
+    fn load_questions(&self) -> Vec<crate::host_load::LoadOf> {
+        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        panes.sort_unstable();
+        let mut here = Vec::new();
+        let mut there: HashMap<&str, Vec<PaneId>> = HashMap::new();
+        for pane in panes {
+            match self.pane_hosts.get(&pane) {
+                Some(host) => there.entry(host.profile_id()).or_default().push(pane),
+                None => here.push(pane),
+            }
+        }
+        let mut hosts = Vec::new();
+        if !here.is_empty() {
+            hosts.push(crate::host_load::LoadOf {
+                host: Arc::clone(&self.host),
+                panes: here,
+            });
+        }
+        for (profile, panes) in there {
+            let wanted = self
+                .ssh_hosts
+                .get(profile)
+                .filter(|(made_from, _)| made_from.agent_host)
+                .filter(|_| !self.agents_unwanted.contains(profile));
+            if let Some((_, host)) = wanted {
+                hosts.push(crate::host_load::LoadOf {
                     host: Arc::clone(host) as Arc<dyn Host>,
                     panes,
                 });

@@ -14,6 +14,10 @@
 //! sidebar is the user's view. No tool of the control interface is told
 //! any of this.
 //!
+//! In the same round the window asks how loaded the hosts of the panes
+//! are ([`Request::PaneLoads`]), for the last tag of each header
+//! (`tags::load_tag`).
+//!
 //! What the core hands on comes from a host and is data; it was held to
 //! one line of plain text there. An answer that is none leaves no branch
 //! standing: the rows show their titles until the core can say again.
@@ -22,7 +26,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::Context;
-use mimir_proto::{GitAt, GitHead, PaneForeground, PaneId, Request, Response};
+use mimir_proto::{GitAt, GitHead, HostLoad, PaneForeground, PaneId, Request, Response};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -71,6 +75,19 @@ impl Workspace {
             {
                 break;
             }
+            // How loaded the hosts of the panes are, in the same while:
+            // each host is asked once, however many panes it has.
+            let Ok(response) = this.update(cx, |this, _| this.client.send(Request::PaneLoads {}))
+            else {
+                break;
+            };
+            let response = response.await;
+            if this
+                .update(cx, |this, cx| this.loads_answered(response, cx))
+                .is_err()
+            {
+                break;
+            }
             // The next question waits for the answer and then a while.
             cx.background_executor().timer(BRANCHES_EVERY).await;
         }));
@@ -106,6 +123,22 @@ impl Workspace {
         if heard != self.foregrounds {
             self.foregrounds = heard;
             self.update_sidebar(cx);
+            cx.notify();
+        }
+    }
+
+    fn loads_answered(&mut self, response: Response, cx: &mut Context<Self>) {
+        let heard: HashMap<PaneId, HostLoad> = match response {
+            Response::PaneLoads { loads } => loads
+                .into_iter()
+                .filter(|load| self.panes.contains_key(&load.pane))
+                .map(|load| (load.pane, load.load))
+                .collect(),
+            // The core could not say: no load stands as if it were known.
+            _ => HashMap::new(),
+        };
+        if heard != self.loads {
+            self.loads = heard;
             cx.notify();
         }
     }

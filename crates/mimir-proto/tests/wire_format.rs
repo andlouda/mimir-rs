@@ -1905,3 +1905,80 @@ fn the_sessions_on_a_host_are_described_for_the_window_alone() {
         );
     }
 }
+#[test]
+fn the_question_about_the_load_of_the_hosts_of_all_panes_and_its_answer() {
+    use mimir_proto::{CpuLoad, HostLoad, PaneLoad};
+
+    let asked = Request::PaneLoads {};
+    assert_eq!(as_json(&asked), json!({"type": "pane_loads"}));
+    assert_eq!(request(json!({"type": "pane_loads"})), asked);
+    // It asks about every pane and names none; nothing can be asked along
+    // with it, not one pane and not one host.
+    assert_eq!(asked.pane(), None);
+    for more in ["pane", "host", "profile"] {
+        let mut with_more = json!({"type": "pane_loads"});
+        with_more[more] = json!(1);
+        assert!(
+            serde_json::from_value::<Request>(with_more).is_err(),
+            "{more}"
+        );
+    }
+
+    let answer = Response::PaneLoads {
+        loads: vec![
+            PaneLoad {
+                pane: PaneId(1),
+                load: HostLoad {
+                    cpu: Some(CpuLoad {
+                        hundredths: 243,
+                        cpus: 4,
+                    }),
+                    memory_percent: Some(52),
+                },
+            },
+            PaneLoad {
+                pane: PaneId(3),
+                load: HostLoad {
+                    cpu: None,
+                    memory_percent: Some(91),
+                },
+            },
+            PaneLoad {
+                pane: PaneId(4),
+                load: HostLoad {
+                    cpu: Some(CpuLoad {
+                        hundredths: 0,
+                        cpus: 1,
+                    }),
+                    memory_percent: None,
+                },
+            },
+        ],
+    };
+    let sent = json!({
+        "type": "pane_loads",
+        "loads": [
+            {"pane": 1, "load": {"cpu": {"hundredths": 243, "cpus": 4}, "memory_percent": 52}},
+            {"pane": 3, "load": {"memory_percent": 91}},
+            {"pane": 4, "load": {"cpu": {"hundredths": 0, "cpus": 1}}},
+        ],
+    });
+    assert_eq!(as_json(&answer), sent);
+    assert_eq!(serde_json::from_value::<Response>(sent).unwrap(), answer);
+    // A field that does not belong is refused, here as everywhere: not the
+    // name of a host, not a number of its own.
+    for odd in [
+        json!({"type": "pane_loads", "loads": [{"pane": 1, "load": {}, "host": "x"}]}),
+        json!({"type": "pane_loads", "loads": [{"pane": 1, "load": {"swap_percent": 1}}]}),
+        json!({"type": "pane_loads", "loads": [{"pane": 1, "load": {"cpu": {"hundredths": 1, "cpus": 1, "five": 2}}}]}),
+        // A share is a whole percent that fits in a byte.
+        json!({"type": "pane_loads", "loads": [{"pane": 1, "load": {"memory_percent": 256}}]}),
+        json!({"type": "pane_loads", "loads": [{"pane": 1, "load": {"memory_percent": -1}}]}),
+        json!({"type": "pane_loads", "loads": [{"pane": 1, "load": {"cpu": {"hundredths": 1.5, "cpus": 1}}}]}),
+    ] {
+        assert!(
+            serde_json::from_value::<Response>(odd.clone()).is_err(),
+            "{odd}"
+        );
+    }
+}
