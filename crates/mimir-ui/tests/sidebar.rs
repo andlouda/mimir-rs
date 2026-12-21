@@ -14,14 +14,15 @@ use std::time::Duration;
 
 use gpui::{
     point, px, size, Bounds, Entity, Focusable, Hsla, Modifiers, MouseButton, MouseDownEvent,
-    Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualContext, VisualTestContext,
+    MouseMoveEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualContext, VisualTestContext,
 };
 use mimir_proto::{PaneId, WaitsFor};
 use mimir_ui::sidebar::{
     self, foot_plan, format_duration, lamp_text, lamp_text_in, session_tail, visible_lines,
-    waiting_count, without_pane_text, AgentRow, DirectoryGroup, Folded, FolderGroup, FootTexts,
-    HostGroup, Line, Manager, Overview, PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent,
-    Tally, Target, ToolCall, PROFILE_MARK,
+    waiting_count, without_pane_text, AgentRow, DirectoryGroup, DropTarget, Folded, FolderGroup,
+    FootTexts, HostGroup, Line, Manager, Overview, PageKind, ProfileRow, SessionRow, Sidebar,
+    SidebarEvent, Tally, Target, ToolCall, PROFILE_MARK,
 };
 use mimir_ui::theme::{
     AgentKind, AgentState, FAILED, GAP, LINE, PAD, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
@@ -4895,4 +4896,382 @@ fn the_heading_of_a_host_says_whether_its_hooks_are_on_on_without_events_or_off(
     });
     cx.run_until_parked();
     assert!(named(cx, "sidebar-host-hooks-0".into()).is_none());
+}
+
+// Dragging rows of the list: panes into and out of folders, folders among
+// each other. The lines of `with_folders`:
+//
+//   0  ▭ mimir (A)
+//   1      fix-paste    pane 2, in A
+//   2  ▭ notes (B)      empty
+//   3  pi5
+//   4    ~/mimir
+//   5      main         pane 1
+//   6    ~/notes
+//   7      zsh          pane 3
+//   8  build
+//   9    /srv/app
+//  10      release      pane 4
+
+/// Moves the pointer with the left button held through these places
+/// without a frame being painted between them, as a pointer does that
+/// reports more often than the window is drawn; then lets a frame come.
+fn drag_through(cx: &mut VisualTestContext, positions: &[Point<Pixels>]) {
+    cx.update(|window, cx| {
+        for position in positions {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: *position,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+        }
+    });
+    cx.run_until_parked();
+}
+
+/// The way from one place to another in eight steps, as a hand moves.
+fn steps(from: Point<Pixels>, to: Point<Pixels>) -> Vec<Point<Pixels>> {
+    (1..=8)
+        .map(|step| {
+            let part = step as f32 / 8.;
+            point(
+                from.x + (to.x - from.x) * part,
+                from.y + (to.y - from.y) * part,
+            )
+        })
+        .collect()
+}
+
+fn press_at(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+}
+
+fn release_at(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+}
+
+/// Where a press on the heading of a folder misses its name: at the right
+/// end of the heading.
+fn beside_the_name(heading: Bounds<Pixels>) -> Point<Pixels> {
+    point(heading.right() - px(12.), heading.center().y)
+}
+
+fn drop_target(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Option<DropTarget> {
+    sidebar.read_with(cx, |sidebar, _| sidebar.drop_target())
+}
+
+/// Whether two rectangles are the same but for rounding to device pixels.
+fn about_the_same(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() < 1.;
+    near(a.left(), b.left())
+        && near(a.top(), b.top())
+        && near(a.right(), b.right())
+        && near(a.bottom(), b.bottom())
+}
+
+/// Whether a mark lies over a row: inside it, and as high as the row but
+/// for its outline.
+fn lies_over(mark: Bounds<Pixels>, row: Bounds<Pixels>) -> bool {
+    inside(mark, row) && f32::from(mark.size.height) >= f32::from(row.size.height) - 3.
+}
+
+fn folder_events(events: &Events) -> Vec<SidebarEvent> {
+    events
+        .borrow()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SidebarEvent::PaneFolderRequested { .. }
+                    | SidebarEvent::FolderPlaceRequested { .. }
+                    | SidebarEvent::FolderMoveRequested { .. }
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+#[gpui::test]
+fn the_sidebar_says_where_it_painted_each_line_and_which_folder_it_belongs_to(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, _events) = open(cx, with_folders());
+    cx.run_until_parked();
+    let rows = sidebar.read_with(cx, |sidebar, _| sidebar.painted_rows());
+    assert_eq!(rows.len(), 11);
+    for (index, row) in rows.iter().enumerate() {
+        assert!(
+            about_the_same(row.bounds, line_row(cx, index)),
+            "line {index}: {:?}",
+            row.bounds
+        );
+    }
+    assert_eq!(rows[0].folder.as_deref(), Some(FOLDER_A));
+    assert_eq!(rows[1].folder.as_deref(), Some(FOLDER_A));
+    assert_eq!(rows[2].folder.as_deref(), Some(FOLDER_B));
+    assert_eq!(rows[3].folder, None);
+    assert_eq!(rows[5].folder, None);
+}
+
+#[gpui::test]
+fn a_pane_dragged_onto_a_folder_goes_into_it_and_the_folder_is_marked_meanwhile(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.run_until_parked();
+    let pane = line_row(cx, 5).center();
+    let mimir = line_row(cx, 0);
+    let notes = line_row(cx, 2);
+
+    press_at(cx, pane);
+    // Over the first folder and on to the second, all before a frame: what
+    // counts is where the pointer is, not what the last frame marked.
+    let mut way = steps(pane, mimir.center());
+    way.extend(steps(mimir.center(), notes.center()));
+    drag_through(cx, &way);
+
+    assert_eq!(
+        drop_target(&sidebar, cx),
+        Some(DropTarget::Into(FOLDER_B.into()))
+    );
+    let mark = shown_at(cx, "sidebar-drop-into".into()).expect("the folder is marked");
+    assert!(lies_over(mark, notes), "{mark:?} {notes:?}");
+    assert!(shown_at(cx, "sidebar-drag-ghost".into()).is_some());
+    // Nothing is asked before the button is let go.
+    assert!(folder_events(&events).is_empty());
+
+    release_at(cx, notes.center());
+    assert_eq!(
+        folder_events(&events),
+        [SidebarEvent::PaneFolderRequested {
+            pane: PaneId(1),
+            folder: Some(FOLDER_B.into()),
+        }]
+    );
+    // The marks and the ghost are gone with the drag.
+    assert_eq!(drop_target(&sidebar, cx), None);
+    assert!(shown_at(cx, "sidebar-drop-into".into()).is_none());
+    assert!(shown_at(cx, "sidebar-drag-ghost".into()).is_none());
+
+    // Onto any row in a folder is into that folder: pane 3 onto the row of
+    // pane 2 goes into "mimir".
+    let zsh = line_row(cx, 7).center();
+    let fix_paste = line_row(cx, 1).center();
+    press_at(cx, zsh);
+    drag_through(cx, &steps(zsh, fix_paste));
+    release_at(cx, fix_paste);
+    assert_eq!(
+        folder_events(&events).last(),
+        Some(&SidebarEvent::PaneFolderRequested {
+            pane: PaneId(3),
+            folder: Some(FOLDER_A.into()),
+        })
+    );
+}
+
+#[gpui::test]
+fn a_pane_dragged_out_of_its_folder_goes_back_under_its_host(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.run_until_parked();
+    let pane = line_row(cx, 1).center();
+    let host = line_row(cx, 3);
+
+    press_at(cx, pane);
+    drag_through(cx, &steps(pane, host.center()));
+    assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Out));
+    // The host it goes back to is marked.
+    let mark = shown_at(cx, "sidebar-drop-out".into()).expect("the host is marked");
+    assert!(lies_over(mark, host), "{mark:?} {host:?}");
+    release_at(cx, host.center());
+    assert_eq!(
+        folder_events(&events),
+        [SidebarEvent::PaneFolderRequested {
+            pane: PaneId(2),
+            folder: None,
+        }]
+    );
+
+    // Into the room under the last line is out as well.
+    let below = point(
+        line_row(cx, 10).center().x,
+        line_row(cx, 10).bottom() + px(30.),
+    );
+    press_at(cx, pane);
+    drag_through(cx, &steps(pane, below));
+    assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Out));
+    release_at(cx, below);
+    assert_eq!(folder_events(&events).len(), 2);
+
+    // Onto its own folder changes nothing, and asks nothing.
+    let own = line_row(cx, 0).center();
+    press_at(cx, pane);
+    drag_through(cx, &steps(pane, point(own.x, own.y + px(2.))));
+    assert_eq!(drop_target(&sidebar, cx), None);
+    release_at(cx, own);
+    assert_eq!(folder_events(&events).len(), 2);
+}
+
+#[gpui::test]
+fn a_folder_dragged_below_another_takes_its_place(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.run_until_parked();
+    let from = beside_the_name(line_row(cx, 0));
+    let notes = line_row(cx, 2);
+    let to = point(from.x, notes.bottom() - px(2.));
+
+    press_at(cx, from);
+    drag_through(cx, &steps(from, to));
+    assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Place(1)));
+    assert!(shown_at(cx, "sidebar-drop-line".into()).is_some());
+    release_at(cx, to);
+    assert_eq!(
+        folder_events(&events),
+        [SidebarEvent::FolderPlaceRequested {
+            folder: FOLDER_A.into(),
+            place: 1,
+        }]
+    );
+    // Holding the heading folded nothing.
+    assert!(shown(&sidebar, cx).contains(&"  fix-paste".to_owned()));
+
+    // Back above "mimir": "notes" goes first.
+    let from = beside_the_name(notes);
+    let to = point(from.x, line_row(cx, 0).top() + px(2.));
+    press_at(cx, from);
+    drag_through(cx, &steps(from, to));
+    assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Place(0)));
+    release_at(cx, to);
+    assert_eq!(
+        folder_events(&events).last(),
+        Some(&SidebarEvent::FolderPlaceRequested {
+            folder: FOLDER_B.into(),
+            place: 0,
+        })
+    );
+}
+
+#[gpui::test]
+fn a_drag_that_ends_nowhere_changes_nothing(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.focus(&sidebar);
+    cx.run_until_parked();
+    let pane = line_row(cx, 5).center();
+    let notes = line_row(cx, 2).center();
+
+    // Let go beside the sidebar.
+    let outside = point(px(SIDEBAR_WIDTH + 200.), notes.y);
+    press_at(cx, pane);
+    drag_through(cx, &[steps(pane, notes), steps(notes, outside)].concat());
+    assert_eq!(drop_target(&sidebar, cx), None);
+    release_at(cx, outside);
+
+    // Escape while the row is held.
+    press_at(cx, pane);
+    drag_through(cx, &steps(pane, notes));
+    assert!(drop_target(&sidebar, cx).is_some());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(drop_target(&sidebar, cx), None);
+    assert!(shown_at(cx, "sidebar-drop-into".into()).is_none());
+    release_at(cx, notes);
+
+    // The button let go where the window did not see it: the next move
+    // comes without it.
+    press_at(cx, pane);
+    drag_through(cx, &steps(pane, notes));
+    cx.simulate_mouse_move(notes, None, Modifiers::none());
+    assert_eq!(drop_target(&sidebar, cx), None);
+
+    assert!(folder_events(&events).is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_a_row_does_what_it_did_and_a_wobble_is_a_click(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.run_until_parked();
+
+    // A click on a pane chooses it.
+    let pane = line_row(cx, 5).center();
+    press_at(cx, pane);
+    drag_through(cx, &[point(pane.x + px(2.), pane.y + px(1.))]);
+    release_at(cx, point(pane.x + px(2.), pane.y + px(1.)));
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::PaneChosen(PaneId(1)))
+    );
+
+    // A click on the heading of a folder, beside its name, folds it and
+    // unfolds it.
+    let heading = beside_the_name(line_row(cx, 0));
+    cx.simulate_click(heading, Modifiers::none());
+    assert!(!shown(&sidebar, cx).contains(&"  fix-paste".to_owned()));
+    cx.simulate_click(heading, Modifiers::none());
+    assert!(shown(&sidebar, cx).contains(&"  fix-paste".to_owned()));
+
+    // A click on its name opens the field for it.
+    click_painted(cx, "sidebar-folder-name-0".into());
+    assert_eq!(
+        sidebar.read_with(cx, |sidebar, _| sidebar
+            .naming_folder()
+            .map(|folder| folder.map(str::to_owned))),
+        Some(Some(FOLDER_A.to_owned()))
+    );
+    assert!(folder_events(&events).is_empty());
+}
+
+#[gpui::test]
+fn a_drag_that_starts_on_the_name_of_a_folder_moves_the_folder(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.run_until_parked();
+    let name = shown_at(cx, "sidebar-folder-name-0".into())
+        .expect("the name is shown")
+        .center();
+    let to = point(name.x, line_row(cx, 2).bottom() - px(2.));
+    press_at(cx, name);
+    drag_through(cx, &steps(name, to));
+    release_at(cx, to);
+    assert_eq!(
+        folder_events(&events),
+        [SidebarEvent::FolderPlaceRequested {
+            folder: FOLDER_A.into(),
+            place: 1,
+        }]
+    );
+    // No field was opened on the way.
+    assert!(sidebar.read_with(cx, |sidebar, _| sidebar.naming_folder().is_none()));
+}
+
+#[gpui::test]
+fn alt_up_and_down_move_the_folder_the_cursor_is_on(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.focus(&sidebar);
+    assert_eq!(cursor(&sidebar, cx), Some(Target::Folder(FOLDER_A.into())));
+
+    // The first folder cannot go further up.
+    cx.simulate_keystrokes("alt-up");
+    assert!(folder_events(&events).is_empty());
+    cx.simulate_keystrokes("alt-down");
+    assert_eq!(
+        folder_events(&events),
+        [SidebarEvent::FolderMoveRequested {
+            folder: FOLDER_A.into(),
+            up: false,
+        }]
+    );
+
+    // On "notes": up, and not down past the last.
+    cx.simulate_keystrokes("down down");
+    assert_eq!(cursor(&sidebar, cx), Some(Target::Folder(FOLDER_B.into())));
+    cx.simulate_keystrokes("alt-down");
+    cx.simulate_keystrokes("alt-up");
+    assert_eq!(
+        folder_events(&events).last(),
+        Some(&SidebarEvent::FolderMoveRequested {
+            folder: FOLDER_B.into(),
+            up: true,
+        })
+    );
+    assert_eq!(folder_events(&events).len(), 2);
 }

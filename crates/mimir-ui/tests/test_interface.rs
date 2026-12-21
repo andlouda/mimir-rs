@@ -8,11 +8,11 @@ use gpui::{px, size, ClipboardItem, Entity, TestAppContext, VisualTestContext};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentShown, AgentStamp, AgentState, AgentTurn,
     ControlResponse, ErrorCode, Event, PaneAgent, PaneId, PaneShown, Request, Response, Said,
-    TestPage, UiRequest, UiResponse,
+    SidebarPane, TestPage, UiRequest, UiResponse,
 };
 use mimir_ui::client::CoreClient;
 use mimir_ui::test_interface::answer;
-use mimir_ui::workspace::{self, FirstPanes, Workspace};
+use mimir_ui::workspace::{self, FirstPanes, ToggleIsolation, Workspace};
 
 /// A core that opens pane 1 and agrees to everything.
 struct AgreeingCore;
@@ -431,4 +431,57 @@ fn the_window_tells_what_its_rows_say_of_each_pane_in_fixed_words(cx: &mut TestA
     cx.simulate_keystrokes("ctrl-shift-i");
     cx.run_until_parked();
     assert_eq!(panes_shown(&workspace, cx).panes, Vec::<PaneShown>::new());
+}
+
+#[gpui::test]
+fn the_window_tells_where_the_sidebar_painted_its_lines_and_no_isolated_pane(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = open(cx);
+    cx.run_until_parked();
+    let rows = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| match ask(
+        workspace,
+        cx,
+        UiRequest::SidebarRows {},
+    ) {
+        ControlResponse::Ui(UiResponse::SidebarRows { lines, panes }) => (lines, panes),
+        other => panic!("{other:?}"),
+    };
+
+    let (lines, panes) = rows(&workspace, cx);
+    assert_eq!(
+        panes,
+        [SidebarPane {
+            pane: PaneId(1),
+            folder: None,
+        }]
+    );
+    // This machine, and pane 1 under it, where the frame has them.
+    let kinds: Vec<&str> = lines.iter().map(|line| line.kind.as_str()).collect();
+    assert_eq!(kinds, ["host", "pane"]);
+    let pane = &lines[1];
+    assert_eq!(pane.pane, Some(PaneId(1)));
+    assert_eq!(pane.folder, None);
+    let painted = cx
+        .debug_bounds("sidebar-line-1")
+        .expect("the row of pane 1");
+    let near = |a: f32, b: gpui::Pixels| (a - f32::from(b)).abs() < 1.;
+    assert!(near(pane.x, painted.left()), "{pane:?} {painted:?}");
+    assert!(near(pane.y, painted.top()), "{pane:?} {painted:?}");
+    assert!(near(pane.width, painted.size.width), "{pane:?} {painted:?}");
+    assert!(
+        near(pane.height, painted.size.height),
+        "{pane:?} {painted:?}"
+    );
+
+    // An isolated pane is not there for this interface, as anywhere else.
+    cx.dispatch_action(ToggleIsolation);
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.isolated_panes()),
+        [PaneId(1)]
+    );
+    let (lines, panes) = rows(&workspace, cx);
+    assert!(panes.is_empty(), "{panes:?}");
+    assert!(lines.iter().all(|line| line.pane.is_none()), "{lines:?}");
 }

@@ -5,10 +5,12 @@
 //! server do not reach (see `crate::workspace`, module `shown`).
 
 use gpui::{px, size, Context, Window};
-use mimir_proto::{ControlResponse, ErrorCode, Response, UiRequest, UiResponse};
+use mimir_proto::{
+    ControlResponse, ErrorCode, PaneId, Response, SidebarLine, SidebarPane, UiRequest, UiResponse,
+};
 
 use crate::agent_panel::PanelState;
-use crate::sidebar::waiting_count;
+use crate::sidebar::{waiting_count, Line};
 use crate::workspace::Workspace;
 
 /// The largest width or height a test may give the window, in pixels.
@@ -120,6 +122,50 @@ pub fn answer(
                 error(ErrorCode::Invalid, "no offer stands in a pane")
             }
         }
+        UiRequest::SidebarRows {} => {
+            // A pane the user isolated is not there for this interface, as
+            // for every other way in.
+            let isolated = workspace.isolated_panes();
+            let sidebar = workspace.sidebar().read(cx);
+            let lines = sidebar
+                .painted_rows()
+                .into_iter()
+                .filter_map(|row| {
+                    let pane = row_pane(&row.line);
+                    if pane.is_some_and(|pane| isolated.contains(&pane)) {
+                        return None;
+                    }
+                    Some(SidebarLine {
+                        kind: line_kind(&row.line).to_owned(),
+                        pane,
+                        folder: row.folder,
+                        x: row.bounds.origin.x.into(),
+                        y: row.bounds.origin.y.into(),
+                        width: row.bounds.size.width.into(),
+                        height: row.bounds.size.height.into(),
+                    })
+                })
+                .collect();
+            let overview = sidebar.overview();
+            let in_folders = overview.folders.iter().flat_map(|folder| {
+                folder
+                    .rows
+                    .iter()
+                    .map(move |row| (row.pane, Some(folder.id.clone())))
+            });
+            let outside = overview
+                .hosts
+                .iter()
+                .flat_map(|host| &host.directories)
+                .flat_map(|directory| &directory.rows)
+                .map(|row| (row.pane, None));
+            let panes = in_folders
+                .chain(outside)
+                .filter(|(pane, _)| !isolated.contains(pane))
+                .map(|(pane, folder)| SidebarPane { pane, folder })
+                .collect();
+            ControlResponse::Ui(UiResponse::SidebarRows { lines, panes })
+        }
         UiRequest::ReadClipboard { primary } => {
             let item = if *primary {
                 cx.read_from_primary()
@@ -130,5 +176,28 @@ pub fn answer(
                 text: item.and_then(|item| item.text()),
             })
         }
+    }
+}
+
+/// What a line of the sidebar is, in a fixed word.
+fn line_kind(line: &Line) -> &'static str {
+    match line {
+        Line::Folder { .. } => "folder",
+        Line::Agent(_) | Line::Pane(_) | Line::InFolder(_) => "pane",
+        Line::Host { .. } => "host",
+        Line::Directory { .. } => "directory",
+        Line::Session { .. } => "session",
+        Line::End { .. } => "end",
+        Line::Profile { .. } => "profile",
+        Line::Choice { .. } => "choice",
+        Line::NewFolder => "new_folder",
+    }
+}
+
+/// The pane of the line of a pane.
+fn row_pane(line: &Line) -> Option<PaneId> {
+    match line {
+        Line::Agent(row) | Line::Pane(row) | Line::InFolder(row) => Some(row.pane),
+        _ => None,
     }
 }

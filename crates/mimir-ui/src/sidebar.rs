@@ -133,6 +133,18 @@
 //!   under it; only choosing that removes it, and its panes go back under
 //!   their hosts.
 //! - **Folding a folder hides nothing that waits**, as for a host.
+//! - **Rows are dragged with the pointer.** A pane's row dragged onto a
+//!   folder (its heading or a row in it) goes into it, onto the rest of the
+//!   list out of its folder; a folder's heading dragged among the folders
+//!   takes the place over whose middle it is let go. A row follows the
+//!   pointer only after it has moved a few pixels with the button held:
+//!   until then letting go is a click, and on a folder's heading a click
+//!   folds it or, on its name, opens the field for the name, both when the
+//!   button is let go. While a row is dragged nothing in the list moves: it
+//!   stays where it is, faint, a ghost of it follows the pointer, and the
+//!   place it would go is marked over the rows. Letting go outside the
+//!   list, or Escape, changes nothing. Alt+Up and Alt+Down move the folder
+//!   the cursor is on.
 //!
 //! # The foot: the way to the pages
 //!
@@ -198,9 +210,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
-    Entity, EventEmitter, FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding,
-    MouseButton, MouseDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window,
+    actions, anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, rgba,
+    transparent_black, AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Div, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, Subscription, Window,
 };
 use mimir_proto::{PaneId, WaitsFor};
 use rust_i18n::t;
@@ -210,9 +224,9 @@ use crate::shortcuts;
 use crate::tags::{self, Tag};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{
-    m, raster, scale, AgentKind, AgentState, FAILED, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD,
-    PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
-    TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
+    m, raster, scale, AgentKind, AgentState, DROP_VEIL, FAILED, GAP, INDENT, LINE, MONO_FONT,
+    ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT,
+    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
 };
 
 actions!(
@@ -237,6 +251,10 @@ actions!(
         ShowChoices,
         /// Opens the field with the name of the folder the cursor is on.
         RenameFolder,
+        /// Moves the folder the cursor is on one place up.
+        FolderUp,
+        /// Moves the folder the cursor is on one place down.
+        FolderDown,
     ]
 );
 
@@ -261,6 +279,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-f10", ShowChoices, Some(KEY_CONTEXT)),
         KeyBinding::new("menu", ShowChoices, Some(KEY_CONTEXT)),
         KeyBinding::new("f2", RenameFolder, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-up", FolderUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("alt-down", FolderDown, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -987,6 +1007,151 @@ pub enum SidebarEvent {
         pane: PaneId,
         folder: Option<String>,
     },
+    /// The user dragged this folder to this place among the folders,
+    /// counted from 0 in the order the others have without it.
+    FolderPlaceRequested { folder: String, place: usize },
+}
+
+/// What the left button holds in the list: the row of a pane or the
+/// heading of a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dragged {
+    Pane(PaneId),
+    /// A folder, by its id.
+    Folder(String),
+}
+
+impl Dragged {
+    /// Whether this is the line that is held.
+    fn holds(&self, line: &Line) -> bool {
+        match (self, line) {
+            (Dragged::Pane(pane), Line::Agent(row) | Line::Pane(row) | Line::InFolder(row)) => {
+                row.pane == *pane
+            }
+            (Dragged::Folder(folder), Line::Folder { id, .. }) => folder == id,
+            _ => false,
+        }
+    }
+}
+
+/// What letting go of a dragged row where the pointer is would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropTarget {
+    /// The pane goes into the folder with this id.
+    Into(String),
+    /// The pane leaves its folder and stands under its host again.
+    Out,
+    /// The folder goes to this place among the folders, counted from 0 in
+    /// the order the others have without it.
+    Place(usize),
+}
+
+/// A line of the list as the last frame painted it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintedRow {
+    pub line: Line,
+    /// The folder the line belongs to: the folder of a heading, the folder
+    /// a pane stands in, the folder choices are about. `None` outside the
+    /// folders.
+    pub folder: Option<String>,
+    /// Where it was painted, in pixels of the window.
+    pub bounds: Bounds<Pixels>,
+}
+
+/// A row the left button holds since it went down on it.
+///
+/// Where the pointer drops it is read from the lines the last frame
+/// painted and where it painted them (the field `painted` of the sidebar). A drag
+/// changes nothing in the layout of the list: its marks lie over the rows
+/// and its ghost over the window. So every move, however many come before
+/// the next frame, is read against the frame the user sees.
+#[derive(Debug, Clone, PartialEq)]
+struct RowDrag {
+    dragged: Dragged,
+    /// Where the button went down.
+    pressed: Point<Pixels>,
+    /// Where the pointer is now.
+    pointer: Point<Pixels>,
+    /// Whether the pointer has moved far enough for the row to follow it.
+    /// Until then a release is a click.
+    moved: bool,
+    /// Whether the press was on the name of a folder: a click there opens
+    /// the field for its name.
+    on_name: bool,
+    /// What letting go here would do.
+    target: Option<DropTarget>,
+}
+
+/// How far the pointer has to move with the button held before a row
+/// follows it, in pixels: a click may wobble that much. As far as for the
+/// header of a pane.
+const DRAG_DISTANCE: f32 = 4.;
+
+/// The names of the drop marks for tests and the frame.
+const DROP_INTO: &str = "sidebar-drop-into";
+const DROP_OUT: &str = "sidebar-drop-out";
+const DROP_LINE: &str = "sidebar-drop-line";
+
+/// How the place where a dragged row would go is marked on a row. Every
+/// mark lies over the row and takes no room, so that nothing in the list
+/// moves while a row is dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// The veil of a pane that is dragged onto another, over the row: the
+    /// folder a pane goes into, the host it goes back to. The name, if any,
+    /// is the mark's for tests.
+    Veil(Option<&'static str>),
+    /// A line along the top of the row: a folder goes in above it.
+    Above(&'static str),
+    /// A line along the bottom of the row: a folder or a pane goes in
+    /// below it.
+    Below(&'static str),
+}
+
+/// Where a line of the list stands as far as folders go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spot<'a> {
+    /// In the folder with this id: its heading, a pane in it, a choice
+    /// about it or about a pane in it.
+    Folder(&'a str),
+    /// Outside the folders: a host and its lines, a profile.
+    Outside,
+    /// Neither: the field for the name of a new folder.
+    Nothing,
+}
+
+/// Where line `index` stands as far as folders go.
+fn spot_of(lines: &[Line], index: usize) -> Spot<'_> {
+    match &lines[index] {
+        Line::Folder { id, .. } => Spot::Folder(id),
+        Line::InFolder(_) | Line::Choice { .. } => {
+            // The heading above it, over the panes and choices between.
+            for line in lines[..index].iter().rev() {
+                match line {
+                    Line::Folder { id, .. } => return Spot::Folder(id),
+                    Line::InFolder(_) | Line::Choice { .. } => {}
+                    _ => break,
+                }
+            }
+            Spot::Outside
+        }
+        Line::NewFolder => Spot::Nothing,
+        Line::Host { .. }
+        | Line::Directory { .. }
+        | Line::Agent(_)
+        | Line::Pane(_)
+        | Line::Session { .. }
+        | Line::End { .. }
+        | Line::Profile { .. } => Spot::Outside,
+    }
+}
+
+/// Whether the pointer has left the place where the button went down by
+/// more than a click allows.
+fn has_left(pressed: Point<Pixels>, position: Point<Pixels>) -> bool {
+    let across = f32::from(position.x - pressed.x);
+    let down = f32::from(position.y - pressed.y);
+    across.hypot(down) > DRAG_DISTANCE
 }
 
 /// The mark of a folder: an outline that holds something, in the
@@ -1363,6 +1528,12 @@ pub struct Sidebar {
     /// the list, as the core said last. A host that is not in it says
     /// nothing about its hooks.
     host_hooks: BTreeMap<String, crate::hooks_page::HooksTag>,
+    /// The lines as the last frame painted them, child by child of the
+    /// list. With the bounds the scroll handle kept of the same frame they
+    /// say what is where on the screen: what a drag is read against.
+    painted: Vec<Line>,
+    /// A row the left button holds.
+    row_drag: Option<RowDrag>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -1387,6 +1558,8 @@ impl Sidebar {
             naming: None,
             width: SIDEBAR_WIDTH,
             host_hooks: BTreeMap::new(),
+            painted: Vec::new(),
+            row_drag: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
@@ -1507,6 +1680,443 @@ impl Sidebar {
 
     pub fn active(&self) -> Option<PaneId> {
         self.active
+    }
+
+    /// The lines the last frame painted, each with where it was painted
+    /// and the folder it belongs to. Empty before the first frame.
+    pub fn painted_rows(&self) -> Vec<PaintedRow> {
+        (0..self.painted.len())
+            .filter_map(|index| {
+                let bounds = self.painted_bounds(index)?;
+                let folder = match spot_of(&self.painted, index) {
+                    Spot::Folder(id) => Some(id.to_owned()),
+                    Spot::Outside | Spot::Nothing => None,
+                };
+                Some(PaintedRow {
+                    line: self.painted[index].clone(),
+                    folder,
+                    bounds,
+                })
+            })
+            .collect()
+    }
+
+    /// Where line `index` of the last frame was painted, in pixels of the
+    /// window: where the list laid it out, moved by how far the list was
+    /// scrolled in that frame.
+    fn painted_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let laid_out = self.scroll.bounds_for_item(index)?;
+        let offset = self.scroll.offset();
+        Some(Bounds {
+            origin: point(laid_out.origin.x + offset.x, laid_out.origin.y + offset.y),
+            size: laid_out.size,
+        })
+    }
+
+    /// What letting go of the dragged row where the pointer is would do;
+    /// `None` while no row follows the pointer, and where letting go would
+    /// change nothing.
+    pub fn drop_target(&self) -> Option<DropTarget> {
+        self.row_drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .and_then(|drag| drag.target.clone())
+    }
+
+    /// Whether the left button holds a row of the list, moved or not.
+    pub fn is_dragging(&self) -> bool {
+        self.row_drag.is_some()
+    }
+
+    /// Gives up a drag: the row stays where it was, and a release that
+    /// follows is no click. Returns whether there was one.
+    pub fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.row_drag.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The left button went down on a row that can be dragged. Nothing
+    /// follows the pointer yet: until it has moved a few pixels, letting go
+    /// is a click.
+    fn hold_row(&mut self, dragged: Dragged, position: Point<Pixels>, on_name: bool) {
+        self.row_drag = Some(RowDrag {
+            dragged,
+            pressed: position,
+            pointer: position,
+            moved: false,
+            on_name,
+            target: None,
+        });
+    }
+
+    /// The pointer moved with the left button held.
+    fn row_pointer_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = &self.row_drag else {
+            return;
+        };
+        if !drag.moved && !has_left(drag.pressed, position) {
+            return;
+        }
+        // Read against the frame the user sees; the drag has changed
+        // nothing in it, however many moves came since it was painted.
+        let target = self.drop_at(&drag.dragged, position);
+        if let Some(drag) = &mut self.row_drag {
+            drag.moved = true;
+            drag.pointer = position;
+            drag.target = target;
+        }
+        // The ghost follows the pointer.
+        cx.notify();
+    }
+
+    /// The left button was let go: a row that was dragged goes where the
+    /// pointer is, a row that was not was clicked.
+    fn release_row(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.row_drag.take() else {
+            return;
+        };
+        if !drag.moved {
+            // A pane was chosen when the button went down. A folder folds
+            // or unfolds now, or has its name opened: on letting go, so
+            // that a drag can start on its heading and on its name.
+            if let Dragged::Folder(folder) = drag.dragged {
+                if drag.on_name {
+                    self.start_naming(Some(folder), None, window, cx);
+                } else {
+                    self.clicked(Target::Folder(folder), window, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        // Where it is let go counts, also if no move was reported there.
+        let target = self.drop_at(&drag.dragged, position);
+        match (drag.dragged, target) {
+            (Dragged::Pane(pane), Some(DropTarget::Into(folder))) => {
+                self.cursor = Some(Target::Pane(pane));
+                cx.emit(SidebarEvent::PaneFolderRequested {
+                    pane,
+                    folder: Some(folder),
+                });
+            }
+            (Dragged::Pane(pane), Some(DropTarget::Out)) => {
+                self.cursor = Some(Target::Pane(pane));
+                cx.emit(SidebarEvent::PaneFolderRequested { pane, folder: None });
+            }
+            (Dragged::Folder(folder), Some(DropTarget::Place(place))) => {
+                self.cursor = Some(Target::Folder(folder.clone()));
+                cx.emit(SidebarEvent::FolderPlaceRequested { folder, place });
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The button was let go where the window did not see it: nobody
+    /// knows where, so nothing moves.
+    fn release_missed(&mut self, cx: &mut Context<Self>) {
+        if self.row_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// What letting go of `dragged` at `position` would do, read against
+    /// the lines of the last frame and where it painted them. Nothing
+    /// outside the list, and nothing where nothing would change.
+    fn drop_at(&self, dragged: &Dragged, position: Point<Pixels>) -> Option<DropTarget> {
+        if !self.scroll.bounds().contains(&position) {
+            return None;
+        }
+        match dragged {
+            Dragged::Pane(pane) => {
+                let row = (0..self.painted.len()).find(|index| {
+                    self.painted_bounds(*index).is_some_and(|bounds| {
+                        bounds.top() <= position.y && position.y < bounds.bottom()
+                    })
+                });
+                // The room under the last line is outside the folders.
+                let spot = row.map_or(Spot::Outside, |index| spot_of(&self.painted, index));
+                let home = self.folder_of(*pane);
+                match spot {
+                    Spot::Folder(folder) if home != Some(folder) => {
+                        Some(DropTarget::Into(folder.to_owned()))
+                    }
+                    Spot::Outside if home.is_some() => Some(DropTarget::Out),
+                    Spot::Folder(_) | Spot::Outside | Spot::Nothing => None,
+                }
+            }
+            Dragged::Folder(folder) => self.folder_place_at(folder, position.y),
+        }
+    }
+
+    /// The place among the folders a folder dragged to the height `y` goes
+    /// to: after every other folder whose middle is above the pointer.
+    /// Only over the folders, and half a row under the last of them.
+    fn folder_place_at(&self, folder: &str, y: Pixels) -> Option<DropTarget> {
+        let blocks = self.folder_blocks();
+        let now = blocks.iter().position(|(id, _)| id == folder)?;
+        let others: Vec<&Bounds<Pixels>> = blocks
+            .iter()
+            .filter(|(id, _)| id != folder)
+            .map(|(_, block)| block)
+            .collect();
+        let (first, last) = (blocks.first()?.1, blocks.last()?.1);
+        // Half a row under the last folder still counts, so that "after
+        // the last" is easy to hit.
+        let half_row = self
+            .painted_bounds(0)
+            .map_or(px(0.), |row| row.size.height / 2.);
+        if others.is_empty() || y < first.top() || y > last.bottom() + half_row {
+            return None;
+        }
+        let place = others.iter().filter(|block| block.center().y < y).count();
+        (place != now).then_some(DropTarget::Place(place))
+    }
+
+    /// Every folder of the last frame with the room its heading and its
+    /// lines took, in their order.
+    fn folder_blocks(&self) -> Vec<(String, Bounds<Pixels>)> {
+        let mut blocks: Vec<(String, Bounds<Pixels>)> = Vec::new();
+        for (index, line) in self.painted.iter().enumerate() {
+            let (Spot::Folder(id), Some(bounds)) =
+                (spot_of(&self.painted, index), self.painted_bounds(index))
+            else {
+                continue;
+            };
+            match blocks.last_mut() {
+                Some((last, block))
+                    if last.as_str() == id && !matches!(line, Line::Folder { .. }) =>
+                {
+                    *block = block.union(&bounds);
+                }
+                _ => blocks.push((id.to_owned(), bounds)),
+            }
+        }
+        blocks
+    }
+
+    /// The folder a pane is in, as the owner said.
+    fn folder_of(&self, pane: PaneId) -> Option<&str> {
+        self.overview
+            .folders
+            .iter()
+            .find(|folder| folder.rows.iter().any(|row| row.pane == pane))
+            .map(|folder| folder.id.as_str())
+    }
+
+    /// The host a pane in a folder goes back to, as its row says.
+    fn host_of(&self, pane: PaneId) -> Option<&str> {
+        self.overview
+            .folders
+            .iter()
+            .flat_map(|folder| &folder.rows)
+            .find(|row| row.pane == pane)
+            .and_then(|row| row.host.as_deref())
+    }
+
+    /// The marks of where the dragged row would go, by the line they lie
+    /// on: the folder a pane goes into, all of it; the host a pane goes back
+    /// to; a line where a folder goes in. None while no row follows the
+    /// pointer or letting go would change nothing.
+    fn drop_marks(&self, lines: &[Line]) -> BTreeMap<usize, Mark> {
+        let mut marks = BTreeMap::new();
+        let Some(drag) = self.row_drag.as_ref().filter(|drag| drag.moved) else {
+            return marks;
+        };
+        let Some(target) = &drag.target else {
+            return marks;
+        };
+        match (target, &drag.dragged) {
+            (DropTarget::Into(folder), _) => {
+                for (index, line) in lines.iter().enumerate() {
+                    if spot_of(lines, index) == Spot::Folder(folder) {
+                        let heading = matches!(line, Line::Folder { .. });
+                        marks.insert(index, Mark::Veil(heading.then_some(DROP_INTO)));
+                    }
+                }
+            }
+            (DropTarget::Out, Dragged::Pane(pane)) => {
+                let host = self.host_of(*pane);
+                let heading = lines.iter().position(|line| {
+                    matches!(line, Line::Host { host: name, .. } if Some(name.as_str()) == host)
+                });
+                match heading {
+                    Some(index) => {
+                        marks.insert(index, Mark::Veil(Some(DROP_OUT)));
+                    }
+                    // The host has no line while all its panes are in
+                    // folders: it comes back after the hosts that have one.
+                    None => {
+                        let last = lines
+                            .iter()
+                            .rposition(|line| !matches!(line, Line::Profile { .. }));
+                        if let Some(last) = last {
+                            marks.insert(last, Mark::Below(DROP_OUT));
+                        }
+                    }
+                }
+            }
+            (DropTarget::Place(place), Dragged::Folder(dragged)) => {
+                let headings: Vec<usize> = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| matches!(line, Line::Folder { id, .. } if id != dragged))
+                    .map(|(index, _)| index)
+                    .collect();
+                match headings.get(*place) {
+                    Some(index) => {
+                        marks.insert(*index, Mark::Above(DROP_LINE));
+                    }
+                    // After the last folder: under the last of its lines.
+                    None => {
+                        let last = (0..lines.len()).rev().find(|index| {
+                            matches!(
+                                spot_of(lines, *index),
+                                Spot::Folder(id) if id != dragged.as_str()
+                            )
+                        });
+                        if let Some(last) = last {
+                            marks.insert(last, Mark::Below(DROP_LINE));
+                        }
+                    }
+                }
+            }
+            // A pane has no place among the folders, a folder no folder.
+            (DropTarget::Out, Dragged::Folder(_)) | (DropTarget::Place(_), Dragged::Pane(_)) => {}
+        }
+        marks
+    }
+
+    /// What the ghost of the dragged row says: the label of the pane, or
+    /// the mark and the name of the folder.
+    fn ghost_words(&self, dragged: &Dragged) -> Option<String> {
+        match dragged {
+            Dragged::Pane(pane) => self
+                .overview
+                .folders
+                .iter()
+                .flat_map(|folder| &folder.rows)
+                .chain(
+                    self.overview
+                        .hosts
+                        .iter()
+                        .flat_map(|host| &host.directories)
+                        .flat_map(|directory| &directory.rows),
+                )
+                .find(|row| row.pane == *pane)
+                .map(|row| row.label.clone()),
+            Dragged::Folder(id) => self
+                .overview
+                .folders
+                .iter()
+                .find(|folder| folder.id == *id)
+                .map(|folder| format!("{FOLDER_MARK} {}", folder.name)),
+        }
+    }
+
+    /// The dragged row as a quiet ghost beside the pointer, over
+    /// everything else in the window. It takes no room in the list.
+    fn ghost(&self, scale: f32) -> Option<impl IntoElement> {
+        let drag = self.row_drag.as_ref().filter(|drag| drag.moved)?;
+        let words = self.ghost_words(&drag.dragged)?;
+        let at = point(
+            drag.pointer.x + px(PAD * scale),
+            drag.pointer.y + px(PAD_SMALL * scale),
+        );
+        Some(deferred(
+            anchored().position(at).child(
+                div()
+                    .debug_selector(|| "sidebar-drag-ghost".into())
+                    .h(m(ROW_HEIGHT))
+                    .max_w(px(self.width))
+                    .px(m(PAD))
+                    .flex()
+                    .items_center()
+                    .bg(rgb(SURFACE_RAISED))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded(m(RADIUS))
+                    .opacity(0.85)
+                    .font_family(MONO_FONT)
+                    .text_size(m(TEXT_SIZE))
+                    .line_height(m(TEXT_LINE))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(div().min_w_0().truncate().child(words)),
+            ),
+        ))
+    }
+
+    /// Lies over the sidebar and listens to the pointer in the whole
+    /// window while a row is held, so that a drag goes on wherever the
+    /// pointer goes. It paints nothing. Its listeners are there in every
+    /// frame, so that a press and its release within one frame are still
+    /// a click.
+    fn pointer_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let moved = self.row_drag.as_ref().is_some_and(|drag| drag.moved);
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                if moved {
+                    window.set_window_cursor_style(CursorStyle::ClosedHand);
+                }
+                window.on_mouse_event({
+                    let view = view.clone();
+                    move |event: &MouseMoveEvent, phase, _window, cx| {
+                        // No hitbox test: a drag goes on outside the list
+                        // and outside the window.
+                        if phase != DispatchPhase::Bubble || view.read(cx).row_drag.is_none() {
+                            return;
+                        }
+                        view.update(cx, |sidebar, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                sidebar.row_pointer_moved(event.position, cx);
+                            } else {
+                                sidebar.release_missed(cx);
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event({
+                    let view = view.clone();
+                    move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || event.button != MouseButton::Left
+                            || view.read(cx).row_drag.is_none()
+                        {
+                            return;
+                        }
+                        view.update(cx, |sidebar, cx| {
+                            sidebar.release_row(event.position, window, cx)
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// Escape gives up a drag. Taken before anything in the sidebar sees
+    /// the key.
+    fn cancel_on_escape(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" && self.cancel_drag(cx) {
+            cx.stop_propagation();
+        }
     }
 
     /// The lines of the list as they are shown now: those of the overview,
@@ -2184,6 +2794,40 @@ impl Sidebar {
         }
     }
 
+    fn folder_up(&mut self, _: &FolderUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_folder_at_cursor(true, cx);
+    }
+
+    fn folder_down(&mut self, _: &FolderDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_folder_at_cursor(false, cx);
+    }
+
+    /// Alt+Up and Alt+Down on a folder: the way of the keyboard to what a
+    /// drag of its heading does, one place at a time. At the top and at
+    /// the bottom nothing is asked.
+    fn move_folder_at_cursor(&mut self, up: bool, cx: &mut Context<Self>) {
+        if self.naming.is_some() {
+            return;
+        }
+        let Some(Target::Folder(folder)) = self.cursor() else {
+            return;
+        };
+        let folders = &self.overview.folders;
+        let Some(place) = folders.iter().position(|known| known.id == folder) else {
+            return;
+        };
+        let can = if up {
+            place > 0
+        } else {
+            place + 1 < folders.len()
+        };
+        if can {
+            self.cursor = Some(Target::Folder(folder.clone()));
+            cx.emit(SidebarEvent::FolderMoveRequested { folder, up });
+            cx.notify();
+        }
+    }
+
     fn fold_cursor(&mut self, _: &Fold, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(cursor) = self.cursor() {
             self.set_folded(&cursor, true, cx);
@@ -2607,11 +3251,16 @@ impl Sidebar {
                     .children(right_end(agent))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             // The owner gives the keyboard to the pane; it
                             // does not stop at the sidebar on the way.
                             window.prevent_default();
                             this.clicked(Target::Pane(pane), window, cx);
+                            // And the row may follow the pointer into a
+                            // folder or out of one.
+                            if event.click_count <= 1 {
+                                this.hold_row(Dragged::Pane(pane), event.position, false);
+                            }
                         }),
                     )
                     // What can be done with the pane: its folder.
@@ -2655,10 +3304,17 @@ impl Sidebar {
                             .child(name.clone())
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     window.prevent_default();
                                     cx.stop_propagation();
-                                    this.start_naming(Some(folder.clone()), None, window, cx);
+                                    // The field opens when the button is
+                                    // let go without a move: a drag that
+                                    // starts here moves the folder.
+                                    this.hold_row(
+                                        Dragged::Folder(folder.clone()),
+                                        event.position,
+                                        true,
+                                    );
                                 }),
                             )
                             .into_any_element()
@@ -2679,7 +3335,9 @@ impl Sidebar {
                         .text_color(rgb(TEXT_FAINT))
                         .child(count)
                 });
+                let held = Dragged::Folder(folder.clone());
                 let about = About::Folder(folder);
+                let renamed_here = renaming.is_some();
                 row.pl(m(left))
                     .text_color(rgb(TEXT_MUTED))
                     .child(
@@ -2696,8 +3354,16 @@ impl Sidebar {
                     .children(folded_mark(*folded, *tally))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.clicked(target.clone(), window, cx)
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // While its name is being edited the heading is
+                            // the field's and does what it always did.
+                            if renamed_here || event.click_count > 1 {
+                                this.clicked(target.clone(), window, cx);
+                                return;
+                            }
+                            // Folding waits for the button to be let go
+                            // without a move: a drag moves the folder.
+                            this.hold_row(held.clone(), event.position, false);
                         }),
                     )
                     .on_mouse_down(
@@ -3312,13 +3978,32 @@ impl Render for Sidebar {
         // Whatever counts what fits counts in measures of the default text
         // size: at a larger one the sidebar is as much narrower in them.
         let scale = scale(window);
+        // Where a dragged row would go, and the row itself, faint: over
+        // the rows, so that nothing in the list moves while it is dragged.
+        let marks = self.drop_marks(&lines);
+        let held = self
+            .row_drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .map(|drag| drag.dragged.clone());
         let mut rows = Vec::with_capacity(lines.len());
         for (index, line) in lines.iter().enumerate() {
             let on_cursor = cursor
                 .as_ref()
                 .is_some_and(|cursor| line.target() == *cursor);
-            rows.push(self.line_row(index, line, on_cursor, self.width / scale, cx));
+            let lifted = held.as_ref().is_some_and(|held| held.holds(line));
+            let row = self
+                .line_row(index, line, on_cursor, self.width / scale, cx)
+                .relative()
+                .when(lifted, |row| row.opacity(LIFTED))
+                .children(marks.get(&index).map(|mark| mark_element(*mark)));
+            rows.push(row);
         }
+        // What this frame paints, line by line: a drag is read against it
+        // and against where the list lays these lines out.
+        self.painted = lines;
+        let ghost = self.ghost(scale);
+        let pointer = self.pointer_listener(cx);
         let lamp = Self::lamp_row(
             waiting,
             self.width / scale,
@@ -3351,6 +4036,9 @@ impl Render for Sidebar {
             )
             .on_action(cx.listener(Self::show_choices_at_cursor))
             .on_action(cx.listener(Self::rename_folder_at_cursor))
+            .on_action(cx.listener(Self::folder_up))
+            .on_action(cx.listener(Self::folder_down))
+            .capture_key_down(cx.listener(Self::cancel_on_escape))
             .bg(rgb(SURFACE))
             .border_r_1()
             .border_color(rgb(LINE))
@@ -3375,5 +4063,34 @@ impl Render for Sidebar {
             // The hairline under the list is the foot's own: its first row
             // draws it.
             .child(foot)
+            .child(pointer)
+            .children(ghost)
+    }
+}
+
+/// How visible the row is that is being dragged: it is still there, and
+/// its ghost is the one that moves.
+const LIFTED: f32 = 0.4;
+
+/// A mark of where a dragged row would go, laid over a row: it takes no
+/// room. The veil is the one laid over a pane where a dragged pane would
+/// go; the line is as thick as two hairlines, in the colour of text.
+fn mark_element(mark: Mark) -> Div {
+    let line = || div().absolute().left_0().w_full().h(px(2.)).bg(rgb(TEXT));
+    match mark {
+        Mark::Veil(selector) => {
+            let veil = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(rgba(DROP_VEIL));
+            match selector {
+                Some(selector) => veil.debug_selector(move || selector.into()),
+                None => veil,
+            }
+        }
+        Mark::Above(selector) => line().top_0().debug_selector(move || selector.into()),
+        Mark::Below(selector) => line().bottom_0().debug_selector(move || selector.into()),
     }
 }

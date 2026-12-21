@@ -1362,7 +1362,24 @@ impl Workspace {
             Some(place + 1).filter(|to| *to < self.folders.len())
         };
         if let Some(to) = to {
-            self.folders.swap(place, to);
+            self.place_folder(id, to, cx);
+        }
+        true
+    }
+
+    /// Puts a folder at this place among the folders, counted from 0 in
+    /// the order the others have without it; a place past the end is the
+    /// end. This is where a folder dragged in the sidebar goes, and what
+    /// moving it up or down does one place at a time. `false` if there is
+    /// no such folder.
+    pub fn place_folder(&mut self, id: &str, place: usize, cx: &mut Context<Self>) -> bool {
+        let Some(from) = self.folders.iter().position(|folder| folder.id == id) else {
+            return false;
+        };
+        let to = place.min(self.folders.len() - 1);
+        if from != to {
+            let folder = self.folders.remove(from);
+            self.folders.insert(to, folder);
             if let Some(store) = &self.pane_folders {
                 let order: Vec<String> = self.folders.iter().map(|f| f.id.clone()).collect();
                 if store.reorder(&order).is_err() {
@@ -4066,6 +4083,9 @@ impl Workspace {
             SidebarEvent::PaneFolderRequested { pane, folder } => {
                 self.put_in_folder(*pane, folder.clone(), cx);
             }
+            SidebarEvent::FolderPlaceRequested { folder, place } => {
+                self.place_folder(folder, *place, cx);
+            }
         }
     }
 
@@ -5123,6 +5143,16 @@ impl Workspace {
     ) {
         if self.drag.is_some() && event.keystroke.key == "escape" {
             self.cancel_drag(cx);
+            cx.stop_propagation();
+            return;
+        }
+        // A row dragged in the sidebar: the keyboard is in a pane then, and
+        // the key is not input for its program.
+        if event.keystroke.key == "escape"
+            && self
+                .sidebar
+                .update(cx, |sidebar, cx| sidebar.cancel_drag(cx))
+        {
             cx.stop_propagation();
             return;
         }

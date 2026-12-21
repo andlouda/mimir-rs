@@ -3,8 +3,8 @@
 
 use mimir_proto::{
     AgentShown, ControlRequest, ControlResponse, ErrorCode, Event, Exit, HostCapabilities,
-    KeptSecret, PaneId, PaneShown, ReadScope, Request, Response, SecretSlot, SecretText, TestPage,
-    UiRequest, UiResponse, VaultStatus,
+    KeptSecret, PaneId, PaneShown, ReadScope, Request, Response, SecretSlot, SecretText,
+    SidebarLine, SidebarPane, TestPage, UiRequest, UiResponse, VaultStatus,
 };
 use serde_json::{json, Value};
 
@@ -465,6 +465,10 @@ fn the_test_interface_takes_requests_for_the_core_and_for_the_window() {
         control(json!({"type": "agents_shown"})),
         ControlRequest::Ui(UiRequest::AgentsShown {})
     );
+    assert_eq!(
+        control(json!({"type": "sidebar_rows"})),
+        ControlRequest::Ui(UiRequest::SidebarRows {})
+    );
     let unknown: Result<ControlRequest, _> = serde_json::from_value(json!({"type": "reboot"}));
     assert!(unknown.is_err());
     let extra: Result<ControlRequest, _> =
@@ -582,6 +586,51 @@ fn the_answers_of_the_window() {
     assert_eq!(
         as_json(&ControlResponse::Ui(UiResponse::Clipboard { text: None })),
         json!({"type": "clipboard", "text": null})
+    );
+    // Where the sidebar painted its lines: fixed words, ids and numbers.
+    // A line outside the folders and a pane in none leave the folder out.
+    let folder = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert_eq!(
+        as_json(&ControlResponse::Ui(UiResponse::SidebarRows {
+            lines: vec![
+                SidebarLine {
+                    kind: "folder".into(),
+                    pane: None,
+                    folder: Some(folder.into()),
+                    x: 0.,
+                    y: 70.,
+                    width: 186.,
+                    height: 24.,
+                },
+                SidebarLine {
+                    kind: "pane".into(),
+                    pane: Some(PaneId(2)),
+                    folder: None,
+                    x: 0.,
+                    y: 94.,
+                    width: 186.,
+                    height: 24.,
+                },
+            ],
+            panes: vec![
+                SidebarPane {
+                    pane: PaneId(1),
+                    folder: Some(folder.into()),
+                },
+                SidebarPane {
+                    pane: PaneId(2),
+                    folder: None,
+                },
+            ],
+        })),
+        json!({
+            "type": "sidebar_rows",
+            "lines": [
+                {"kind": "folder", "folder": folder, "x": 0.0, "y": 70.0, "width": 186.0, "height": 24.0},
+                {"kind": "pane", "pane": 2, "x": 0.0, "y": 94.0, "width": 186.0, "height": 24.0},
+            ],
+            "panes": [{"pane": 1, "folder": folder}, {"pane": 2}],
+        })
     );
     // Answers of the core look the same on this interface as anywhere.
     assert_eq!(

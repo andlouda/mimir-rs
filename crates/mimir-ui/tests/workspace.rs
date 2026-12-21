@@ -13309,3 +13309,242 @@ fn a_profile_with_its_hooks_switched_on_is_on_the_page_before_it_connects(cx: &m
 /// What the gate heard of the agents at one time: the panes with an agent
 /// and the panes on SSH hosts.
 type HeardAgents = (Vec<u64>, Vec<u64>);
+
+// Dragging rows of the sidebar: what the window makes of a drop, and that it
+// is kept as a choice from the menu of a row is.
+
+/// Where the sidebar painted the first line that answers `which`, in
+/// pixels of the window.
+fn sidebar_line(
+    setup: &mut Setup,
+    which: impl Fn(&mimir_ui::sidebar::Line) -> bool,
+) -> Bounds<Pixels> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, cx| {
+            workspace
+                .sidebar()
+                .read(cx)
+                .painted_rows()
+                .into_iter()
+                .find(|row| which(&row.line))
+                .map(|row| row.bounds)
+        })
+        .expect("the line is painted")
+}
+
+/// The row of a pane in the sidebar.
+fn pane_line(setup: &mut Setup, pane: u64) -> Bounds<Pixels> {
+    use mimir_ui::sidebar::Line;
+    sidebar_line(setup, |line| {
+        matches!(line, Line::Agent(row) | Line::Pane(row) | Line::InFolder(row)
+            if row.pane == PaneId(pane))
+    })
+}
+
+/// The heading of a folder in the sidebar.
+fn folder_line(setup: &mut Setup, folder: &str) -> Bounds<Pixels> {
+    use mimir_ui::sidebar::Line;
+    sidebar_line(
+        setup,
+        |line| matches!(line, Line::Folder { id, .. } if id == folder),
+    )
+}
+
+/// Presses the left button at `from`, drags in small steps to `to` with no
+/// frame painted between the steps, and lets go there.
+fn drag_row(setup: &mut Setup, from: Point<Pixels>, to: Point<Pixels>) {
+    setup.press(from);
+    let steps: Vec<Point<Pixels>> = (1..=8)
+        .map(|step| {
+            let part = step as f32 / 8.;
+            point(
+                from.x + (to.x - from.x) * part,
+                from.y + (to.y - from.y) * part,
+            )
+        })
+        .collect();
+    setup.drag_through_within_a_frame(&steps);
+    setup.cx.run_until_parked();
+    setup.release(to);
+    setup.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_pane_dragged_onto_a_folder_in_the_sidebar_is_kept_there_after_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a directory");
+    {
+        let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+        setup.announce(1);
+        setup.split_right(2);
+        let proj = setup
+            .workspace
+            .update(setup.cx, |workspace, cx| {
+                workspace.create_folder("proj", None, cx)
+            })
+            .expect("made");
+        setup.cx.run_until_parked();
+
+        let from = pane_line(&mut setup, 1).center();
+        let to = folder_line(&mut setup, &proj).center();
+        drag_row(&mut setup, from, to);
+        assert_eq!(shown_folders(&mut setup), [("proj".to_owned(), vec![1])]);
+        let still = setup.workspace.read_with(setup.cx, |workspace, _| {
+            workspace.pane_folder(PaneId(1)).map(str::to_owned)
+        });
+        assert_eq!(still, Some(proj.clone()));
+        // It no longer stands under its host.
+        assert_eq!(
+            sidebar_of(&mut setup)
+                .0
+                .iter()
+                .map(|(pane, _)| *pane)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+
+        // A plain click on the row of the other pane gives it the keyboard
+        // and moves nothing.
+        let other = pane_line(&mut setup, 2).center();
+        setup.cx.simulate_click(other, Modifiers::none());
+        assert_eq!(setup.active(), Some(PaneId(2)));
+        assert_eq!(shown_folders(&mut setup), [("proj".to_owned(), vec![1])]);
+
+        // Out onto the host, and in once more.
+        let from = pane_line(&mut setup, 1).center();
+        let host = sidebar_line(&mut setup, |line| {
+            matches!(line, mimir_ui::sidebar::Line::Host { .. })
+        })
+        .center();
+        drag_row(&mut setup, from, host);
+        assert_eq!(shown_folders(&mut setup), [("proj".to_owned(), vec![])]);
+        let from = pane_line(&mut setup, 1).center();
+        let to = folder_line(&mut setup, &proj).center();
+        drag_row(&mut setup, from, to);
+        assert_eq!(shown_folders(&mut setup), [("proj".to_owned(), vec![1])]);
+    }
+
+    let mut setup = open_with_folders(
+        cx,
+        FirstPanes::Sessions(vec!["pane-1".to_owned()]),
+        directory.path(),
+    );
+    setup.announce(1);
+    assert_eq!(shown_folders(&mut setup), [("proj".to_owned(), vec![1])]);
+}
+
+#[gpui::test]
+fn a_folder_dragged_in_the_sidebar_takes_its_new_place_and_keeps_it(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    let (a, _b, c) = setup.workspace.update(setup.cx, |workspace, cx| {
+        (
+            workspace.create_folder("a", None, cx).expect("made"),
+            workspace.create_folder("b", None, cx).expect("made"),
+            workspace.create_folder("c", None, cx).expect("made"),
+        )
+    });
+    setup.cx.run_until_parked();
+
+    // "a" by the end of its heading, down to the lower half of "c".
+    let heading = folder_line(&mut setup, &a);
+    let from = point(heading.right() - px(12.), heading.center().y);
+    let to = point(from.x, folder_line(&mut setup, &c).bottom() - px(2.));
+    drag_row(&mut setup, from, to);
+
+    assert_eq!(folders_of(&mut setup), ["b", "c", "a"]);
+    let kept = mimir_ui::pane_folders::PaneFolders::new(
+        mimir_core::store::Store::open(directory.path()).expect("the store opens"),
+    )
+    .folders()
+    .expect("read")
+    .into_iter()
+    .map(|folder| folder.name)
+    .collect::<Vec<_>>();
+    assert_eq!(kept, ["b", "c", "a"]);
+
+    // The place a folder is given beyond the end is the end; a folder that
+    // is not there is no folder.
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        assert!(workspace.place_folder(&c, 9, cx));
+        assert!(!workspace.place_folder(&"0".repeat(32), 0, cx));
+    });
+    assert_eq!(folders_of(&mut setup), ["b", "a", "c"]);
+}
+
+#[gpui::test]
+fn an_isolated_pane_can_be_dragged_into_a_folder_and_no_client_sees_it_there(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    let folder = setup
+        .workspace
+        .update(setup.cx, |workspace, cx| {
+            workspace.create_folder("mimir", Some(PaneId(1)), cx)
+        })
+        .expect("made");
+    // Pane 2 has the keyboard: it is isolated.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    setup.cx.run_until_parked();
+
+    let from = pane_line(&mut setup, 2).center();
+    let to = folder_line(&mut setup, &folder).center();
+    drag_row(&mut setup, from, to);
+    let home = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_folder(PaneId(2)).map(str::to_owned)
+    });
+    assert_eq!(home, Some(folder.clone()));
+
+    match carry(&mut setup, Tool::ListFolders {}) {
+        Ok(Carried::Folders(folders)) => {
+            assert_eq!(folders.len(), 1);
+            assert_eq!(folders[0].panes, [1]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui::test]
+fn escape_gives_up_a_drag_in_the_sidebar_and_does_not_reach_the_pane(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    let folder = setup
+        .workspace
+        .update(setup.cx, |workspace, cx| {
+            workspace.create_folder("mimir", None, cx)
+        })
+        .expect("made");
+    setup.cx.run_until_parked();
+    setup.core.take();
+
+    let from = pane_line(&mut setup, 1).center();
+    let to = folder_line(&mut setup, &folder).center();
+    setup.press(from);
+    setup.drag_through_within_a_frame(&[point(from.x, from.y - px(8.)), to]);
+    setup.cx.run_until_parked();
+    let held = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).drop_target()
+    });
+    assert_eq!(
+        held,
+        Some(mimir_ui::sidebar::DropTarget::Into(folder.clone()))
+    );
+    setup.cx.simulate_keystrokes("escape");
+    setup.release(to);
+    setup.cx.run_until_parked();
+
+    assert_eq!(shown_folders(&mut setup), [("mimir".to_owned(), vec![])]);
+    // The key was the drag's: the program in the pane got no Escape.
+    assert!(!setup.core.take().iter().any(|request| matches!(
+        request,
+        Request::Input { bytes, .. } if bytes.contains(&0x1b)
+    )));
+}

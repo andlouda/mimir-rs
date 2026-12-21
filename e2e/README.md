@@ -70,3 +70,16 @@ e2e/ssh-hooks.sh [x11|wayland|all] [Arbeitsverzeichnis]   # MIMIR=<Programm> üb
 Startet je Lauf einen Wegwerf-`sshd` dieses Nutzers auf 127.0.0.1 und einem freien Port (Schlüssel mit `ssh-keygen` im Arbeitsverzeichnis, eigene Prozessgruppe, nach zehn Minuten in jedem Fall beendet) als "Agenten-VM", deren Home ein Verzeichnis des Tests ist. Das Programm verbindet sich mit `--test-ssh-config` (nur die Konfiguration des Tests: eigene Known-Hosts, eigener Schlüssel, kein Agent; `~/.ssh` wird weder gelesen noch geschrieben) und eigenem HOME und XDG. Ablauf: Profil mit Hooks aus, Angebot im Pane, Plan auf der Seite Hooks, "Ja, genau so schreiben" mit echten Tasten (Tab bis zur Bestätigung, Enter), ein neues Pane, darin ein nachgestelltes Claude Code (`sh ~/bin/claude`), das aus einem FIFO Auslöser liest und genau die Hook-Befehle aus `~/.claude/settings.json` des Hosts so ausführt wie Claude Code (`sh -c`, JSON auf der Eingabe); nach jedem Ereignis müssen Sidebar, Übersicht und Agent-Panel übereinstimmen (Testanfragen `panes_shown` und `agents_shown`). Zuletzt Entfernen über die Seite Hooks; die Datei auf dem Host und Mimirs Einstellungsdateien müssen Byte für Byte sein wie vorher.
 
 Zwei Läufe je Anzeige: ohne tmux auf Deutsch, mit tmux auf Englisch. Bildschirmfotos mit 1200x800 und 640x800 Pixeln liegen im Verzeichnis des Laufs (`offer-*`, `plan-*`, `hooks-page-*`, `overview-agents-*`). Die Läufe liegen unter dem kurzen Verweis `target/esh` auf das Arbeitsverzeichnis (Standard `target/e2e-ssh-hooks`), weil Unix-Sockets nur kurze Pfade fassen; ein Repository an einem längeren Pfad als `/srv/nvme/mimir/mimir-rs` meldet das als Fehler, statt zu laufen.
+
+## Gesamttests
+
+### Ziehen in der Sidebar: `sidebar-folders.sh`
+
+Prüft, ob sich Panes in der Sidebar mit der Maus in Ordner verteilen lassen (`docs/SPEC.md`, "Sidebar", "Ordner", "Ziehen"). Ein Lauf je Anzeigeserver (X11, Wayland), mit `persistence: tmux`, zwei lokale Panes, kein SSH.
+
+```sh
+cargo build -p mimir-ui --bin mimir
+e2e/sidebar-folders.sh [x11|wayland|all] [Arbeitsordner, Standard target/e2e-sidebar-folders]
+```
+
+Ablauf: zweites Pane mit Strg+Shift+D; Ordner "proj" über das Menü der Zeile von Pane 1 (Rechtsklick, "In einen neuen Ordner", Name, Enter); Pane 2 in 24 kleinen Schritten auf die Kopfzeile des Ordners ziehen (Bild `drag-into.png` mitten im Ziehen, bei gedrückter Taste); wieder heraus auf die Zeile dieses Rechners (`drag-out.png`); ein Ziehen, das auf den Panes endet, ändert nichts; nach einem Neustart sind beide Panes wieder im Ordner. Wohin gezogen wird, sagt die Testschnittstelle mit `{"type":"sidebar_rows"}`: jede gezeichnete Zeile mit Art (`folder`, `pane`, `host`, ...), Pane-Nummer, Ordner-ID und Lage im Fenster, dazu jedes Pane mit seinem Ordner. Das Fenster steht bei 0,0, Fensterpixel sind also Bildschirmpixel.

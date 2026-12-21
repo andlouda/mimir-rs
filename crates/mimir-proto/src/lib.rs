@@ -1367,6 +1367,11 @@ pub enum UiRequest {
     /// stands in a pane, as its two buttons do: "Set up" leads to the page
     /// "Hooks" with the plan, and writes nothing.
     AnswerHooksOffer { set_up: bool },
+    /// Where the sidebar painted its lines in the last frame, and which
+    /// folder each pane is in: what a test aims at when it drags a row.
+    /// Fixed words, ids and numbers only, never a name or a title. An
+    /// isolated pane is not in it.
+    SidebarRows {},
 }
 
 /// The pages a test may show with [`UiRequest::ShowPage`].
@@ -1475,6 +1480,40 @@ pub enum UiResponse {
         /// Every pane, in the order of the sidebar.
         panes: Vec<PaneShown>,
     },
+    /// The lines of the sidebar as the last frame painted them, top to
+    /// bottom, and every pane of the sidebar with its folder.
+    SidebarRows {
+        lines: Vec<SidebarLine>,
+        panes: Vec<SidebarPane>,
+    },
+}
+
+/// A line of the sidebar and where it was painted, in pixels of the window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidebarLine {
+    /// What the line is: `folder`, `pane`, `host`, `directory`,
+    /// `session`, `end`, `profile`, `choice` or `new_folder`.
+    pub kind: String,
+    /// The pane of a line of kind `pane`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// The id of the folder the line belongs to: the folder of a heading,
+    /// the folder a pane stands in. Left out outside the folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A pane of the sidebar and the folder it is in, shown or folded away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarPane {
+    pub pane: PaneId,
+    /// The id of its folder; left out for a pane in no folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What the test interface of the program takes: a line of JSON that is a

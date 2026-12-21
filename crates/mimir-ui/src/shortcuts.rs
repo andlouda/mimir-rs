@@ -82,6 +82,8 @@ const ALL: &[Shortcut] = &[
     shortcut("right", "keys.sidebar_unfold", Scope::Sidebar),
     shortcut("delete", "keys.sidebar_end", Scope::Sidebar),
     shortcut("escape", "keys.sidebar_keep", Scope::Sidebar),
+    shortcut("alt-up", "keys.sidebar_folder_up", Scope::Sidebar),
+    shortcut("alt-down", "keys.sidebar_folder_down", Scope::Sidebar),
     shortcut("tab", "keys.agent_panel_next", Scope::AgentPanel),
     shortcut("shift-tab", "keys.agent_panel_previous", Scope::AgentPanel),
     shortcut("enter", "keys.agent_panel_choose", Scope::AgentPanel),

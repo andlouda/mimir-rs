@@ -80,7 +80,9 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
     );
     assert_eq!(
         keys_in(Scope::Sidebar),
-        ["up", "down", "enter", "left", "right", "delete", "escape"]
+        // Alt+Up and Alt+Down move the folder under the cursor (21 December
+        // 2026, with dragging in the sidebar).
+        ["up", "down", "enter", "left", "right", "delete", "escape", "alt-up", "alt-down"]
     );
     // The agent panel: walking its links and copy actions, reading on,
     // copying, the way back to the pane, and the way out last.
