@@ -126,6 +126,11 @@ struct FakeCore {
     detach_fails: RefCell<Option<String>>,
     /// The Git remote the core tells for every pane; without a word none.
     remote: RefCell<Option<String>>,
+    /// The sessions on Mimir's tmux server of this machine that the core
+    /// says no pane shows.
+    here: RefCell<Vec<String>>,
+    /// How often the core was asked for them.
+    here_questions: Cell<usize>,
 }
 
 impl FakeCore {
@@ -173,6 +178,10 @@ impl FakeCore {
                     request,
                     Request::Resize { .. }
                         | Request::ListSessionsOnHost { .. }
+                        // Nor those about the sessions of this machine
+                        // without a pane, for the same reason (counted in
+                        // `here_questions`).
+                        | Request::ListSessionsWithoutPane {}
                         | Request::Vault {}
                         | Request::VaultWays {}
                         | Request::Agents {}
@@ -391,6 +400,19 @@ impl CoreClient for FakeCore {
                     sessions: self.on_host.borrow().clone(),
                 }
             }
+            Request::ListSessionsWithoutPane {} => {
+                self.here_questions.set(self.here_questions.get() + 1);
+                Response::Sessions {
+                    sessions: self.here.borrow().clone(),
+                }
+            }
+            Request::EndSession { .. } => match self.ending_fails.borrow().clone() {
+                Some(message) => Response::Error {
+                    code: ErrorCode::Unavailable,
+                    message,
+                },
+                None => Response::Done,
+            },
             Request::EndHostSession { .. } => match self.ending_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Unavailable,
@@ -11117,4 +11139,169 @@ fn the_panel_asks_for_the_remote_of_its_pane_where_an_answer_names_a_reference(
     a_while(&mut setup);
     assert_eq!(remote_questions(&setup.core.take()), Vec::<u64>::new());
     assert_eq!(panel.read_with(setup.cx, |panel, _| panel.links()).len(), 3);
+}
+
+// Sessions on Mimir's own tmux server of this machine that no pane shows.
+
+/// The sessions without a pane the sidebar lists under this machine, which
+/// comes first.
+fn here_without_pane(setup: &mut Setup) -> Vec<String> {
+    without_pane(setup)
+        .into_iter()
+        .next()
+        .map(|(_, sessions)| sessions)
+        .unwrap_or_default()
+}
+
+/// A workspace that keeps its panes in tmux sessions, started when the
+/// session `pane-1` was there, and with a core that says that `pane-2` runs
+/// on this machine without a pane. Pane 1 shows `pane-1`.
+fn open_with_a_local_session(cx: &mut TestAppContext) -> Setup<'_> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    *core.here.borrow_mut() = vec!["pane-1".to_owned(), "pane-2".to_owned()];
+    let client: Rc<dyn CoreClient> = core.clone();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        Workspace::new(
+            client,
+            FirstPanes::Sessions(vec!["pane-1".to_owned()]),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let mut setup = Setup {
+        core,
+        workspace,
+        cx,
+    };
+    setup.announce(1);
+    setup
+}
+
+#[gpui::test]
+fn a_session_on_this_machine_without_a_pane_stands_under_it_from_the_start(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_with_a_local_session(cx);
+
+    // Asked when the window starts.
+    assert!(setup.core.here_questions.get() >= 1);
+    // The session a pane shows is not one without a pane.
+    assert_eq!(here_without_pane(&mut setup), ["pane-2"]);
+    // A session that is not of Mimir's making is never listed, whatever
+    // the core says.
+    *setup.core.here.borrow_mut() = vec!["work".to_owned(), "pane-02".to_owned()];
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+    assert!(here_without_pane(&mut setup).is_empty());
+}
+
+#[gpui::test]
+fn choosing_a_session_on_this_machine_opens_a_pane_for_it_once(cx: &mut TestAppContext) {
+    let mut setup = open_with_a_local_session(cx);
+    setup.core.take();
+    let chosen = SidebarEvent::SessionOpenRequested {
+        profile: String::new(),
+        session: "pane-2".to_owned(),
+    };
+
+    // A held Enter asks more than once.
+    choose_in_sidebar(&mut setup, chosen.clone());
+    choose_in_sidebar(&mut setup, chosen);
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::OpenPane {
+            command: None,
+            directory: None,
+            session: Some("pane-2".to_owned()),
+            columns: 80,
+            rows: 24,
+        }]
+    );
+    setup.announce(2);
+    // It has a pane now and is no longer listed as without one.
+    assert!(here_without_pane(&mut setup).is_empty());
+    assert!(sidebar_of(&mut setup).0.iter().any(|(pane, _)| *pane == 2));
+}
+
+#[gpui::test]
+fn ending_a_session_on_this_machine_asks_the_core_and_looks_again(cx: &mut TestAppContext) {
+    let mut setup = open_with_a_local_session(cx);
+    setup.core.take();
+    let asked_before = setup.core.here_questions.get();
+    // The core ends it: afterwards this machine has one session less.
+    *setup.core.here.borrow_mut() = vec!["pane-1".to_owned()];
+
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::SessionEndRequested {
+            profile: String::new(),
+            session: "pane-2".to_owned(),
+        },
+    );
+
+    assert_eq!(
+        setup.core.take(),
+        [Request::EndSession {
+            session: "pane-2".to_owned(),
+        }]
+    );
+    assert!(setup.core.here_questions.get() > asked_before);
+    assert!(here_without_pane(&mut setup).is_empty());
+    assert_eq!(notice_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn a_session_on_this_machine_that_could_not_be_ended_stays_listed_and_the_user_is_told_why(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_with_a_local_session(cx);
+    *setup.core.ending_fails.borrow_mut() = Some("tmux did not answer in time".to_owned());
+
+    choose_in_sidebar(
+        &mut setup,
+        SidebarEvent::SessionEndRequested {
+            profile: String::new(),
+            session: "pane-2".to_owned(),
+        },
+    );
+
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("tmux did not answer"), "{notice}");
+    assert_eq!(here_without_pane(&mut setup), ["pane-2"]);
+}
+
+#[gpui::test]
+fn detaching_a_pane_on_this_machine_lists_its_session_as_one_without_a_pane(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_in_session(cx);
+    assert!(here_without_pane(&mut setup).is_empty());
+    let asked_before = setup.core.here_questions.get();
+    setup.core.shell_waits.set(Some(Some(false)));
+    close_key(&mut setup);
+    setup.core.take();
+    // The core lets the pane go; its session runs on without one.
+    *setup.core.here.borrow_mut() = vec!["pane-1".to_owned()];
+
+    setup.cx.simulate_keystrokes("left enter");
+    setup.cx.run_until_parked();
+    assert_eq!(setup.core.take(), [Request::DetachPane { pane: PaneId(1) }]);
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    assert!(setup.core.here_questions.get() > asked_before);
+    assert_eq!(here_without_pane(&mut setup), ["pane-1"]);
+}
+
+#[gpui::test]
+fn a_pane_on_this_machine_without_a_session_asks_nothing_about_sessions_when_it_goes(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    let asked_before = setup.core.here_questions.get();
+
+    setup.event(Event::PaneClosed { pane: PaneId(1) });
+
+    assert_eq!(setup.core.here_questions.get(), asked_before);
 }

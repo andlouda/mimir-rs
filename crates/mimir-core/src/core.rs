@@ -7,7 +7,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use mimir_proto::{ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, Request, Response};
+use mimir_proto::{
+    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, Request,
+    Response,
+};
 
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
@@ -539,6 +542,51 @@ impl State {
                 tokio::spawn(async move {
                     let sessions = host.sessions().await;
                     let _ = reply.send(Response::Sessions { sessions });
+                });
+                return;
+            }
+            Request::ListSessionsWithoutPane {} => {
+                // Which sessions panes show is known now; the host is asked
+                // away from the core. A session whose pane opens meanwhile
+                // is the asker's to leave out: it knows its panes.
+                let shown: HashSet<String> = self.sessions.values().cloned().collect();
+                let host = Arc::clone(&self.host);
+                tokio::spawn(async move {
+                    let sessions = host
+                        .sessions()
+                        .await
+                        .into_iter()
+                        .filter(|name| pane_session_number(name).is_some() && !shown.contains(name))
+                        .collect();
+                    let _ = reply.send(Response::Sessions { sessions });
+                });
+                return;
+            }
+            Request::EndSession { session } => {
+                // Only a session of Mimir's making, never one of the user's
+                // on the same server, and never one that a pane shows: that
+                // one is ended by closing its pane, with the question first.
+                if pane_session_number(&session).is_none() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "this is no session of Mimir's making on this machine",
+                    ));
+                    return;
+                }
+                if self.sessions.values().any(|shown| *shown == session) {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "a pane shows this session; nothing was ended",
+                    ));
+                    return;
+                }
+                let host = Arc::clone(&self.host);
+                tokio::spawn(async move {
+                    let ended = match host.end_session(&session).await {
+                        Ok(()) => Response::Done,
+                        Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
+                    };
+                    let _ = reply.send(ended);
                 });
                 return;
             }

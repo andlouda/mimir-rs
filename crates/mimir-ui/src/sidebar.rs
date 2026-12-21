@@ -65,7 +65,8 @@
 //!
 //! A session on a host that no pane shows is not lost: it has a line under
 //! the panes of its host, and the host says how many there are, folded or
-//! not.
+//! not. This machine is such a host too: its sessions on Mimir's own tmux
+//! server have no profile, and their short names are shown whole.
 //!
 //! ```text
 //!  build              ⬚ 2     the host: the mark and the number
@@ -235,16 +236,18 @@ pub struct HostGroup {
     pub host: String,
     pub directories: Vec<DirectoryGroup>,
     /// The sessions on this host that run without a pane, in the order of
-    /// their names. Empty for this machine for now.
+    /// their names.
     pub without_pane: Vec<SessionRow>,
 }
 
 /// A session on a host that no pane shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
-    /// The id of the SSH profile the session belongs to.
+    /// The id of the SSH profile the session belongs to; empty for a
+    /// session on this machine.
     pub profile: String,
-    /// The name of the session on the host, e.g. "mimir-0123abcd-0123456789ab".
+    /// The name of the session on the host, e.g. "mimir-0123abcd-0123456789ab",
+    /// or on this machine, e.g. "pane-3".
     pub session: String,
 }
 
@@ -566,7 +569,8 @@ pub enum Line {
     /// its host.
     Session {
         session: SessionRow,
-        /// What the line shows of the name, see [`session_tail`].
+        /// What the line shows of the name, see [`session_tail`]; of a
+        /// session on this machine the whole name.
         tail: String,
     },
     /// The answer that ends a session, under the line of that session. It
@@ -677,9 +681,15 @@ pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
         }
         // Under the panes, whatever their directories: a session without a
         // pane is in none of them as far as the sidebar knows.
+        // A session on this machine has a short name of Mimir's making,
+        // and shows it whole.
         lines.extend(host.without_pane.iter().map(|session| Line::Session {
             session: session.clone(),
-            tail: session_tail(&session.session, &host.without_pane),
+            tail: if session.profile.is_empty() {
+                session.session.clone()
+            } else {
+                session_tail(&session.session, &host.without_pane)
+            },
         }));
     }
     // After the hosts, whatever is folded: such a profile is under none of

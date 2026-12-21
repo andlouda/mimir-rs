@@ -1726,6 +1726,69 @@ fn such_sessions_follow_panes_without_a_directory_and_stand_on_a_host_without_pa
     );
 }
 
+/// A session on this machine that no pane shows: it has no profile.
+fn local(name: &str) -> SessionRow {
+    SessionRow {
+        profile: String::new(),
+        session: name.into(),
+    }
+}
+
+/// This machine with one pane, and a session on Mimir's own tmux server of
+/// this machine that no pane shows: line 2.
+fn with_a_local_session() -> Overview {
+    Overview {
+        hosts: vec![HostGroup {
+            host: "pi5".into(),
+            directories: vec![DirectoryGroup {
+                path: String::new(),
+                rows: vec![shell(1, "zsh")],
+            }],
+            without_pane: vec![local("pane-3")],
+        }],
+        profiles: Vec::new(),
+    }
+}
+
+#[test]
+fn a_session_on_this_machine_without_a_pane_stands_under_it_with_its_whole_name() {
+    let lines = visible_lines(&with_a_local_session(), &Folded::default());
+
+    assert_eq!(listing(&lines), ["pi5", "  zsh", "  session pane-3"]);
+    // The name is short and of Mimir's making: it is shown whole.
+    assert_eq!(
+        lines[2],
+        Line::Session {
+            session: local("pane-3"),
+            tail: "pane-3".into(),
+        }
+    );
+    assert_eq!(lines[2].target(), Target::Session(local("pane-3")));
+}
+
+#[gpui::test]
+fn a_session_on_this_machine_is_opened_and_ended_like_one_on_a_host(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_a_local_session());
+    let opened = SidebarEvent::SessionOpenRequested {
+        profile: String::new(),
+        session: "pane-3".into(),
+    };
+    let ended = SidebarEvent::SessionEndRequested {
+        profile: String::new(),
+        session: "pane-3".into(),
+    };
+
+    click_line(cx, 2);
+    assert_eq!(*events.borrow(), std::slice::from_ref(&opened));
+
+    // Ending it takes the second step: the offer alone ends nothing.
+    right_click_line(cx, 2);
+    assert_eq!(shown(&sidebar, cx)[2..], ["  session pane-3", "    end"]);
+    assert_eq!(*events.borrow(), std::slice::from_ref(&opened));
+    click_line(cx, 3);
+    assert_eq!(*events.borrow(), [opened, ended]);
+}
+
 #[test]
 fn a_folded_host_hides_its_sessions_and_a_folded_directory_does_not() {
     let mut folded = Folded::default();

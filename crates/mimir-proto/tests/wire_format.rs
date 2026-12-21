@@ -511,6 +511,52 @@ fn the_tmux_sessions_can_be_listed() {
 }
 
 #[test]
+fn the_sessions_of_this_machine_without_a_pane_can_be_listed_and_ended() {
+    assert_eq!(
+        request(json!({"type": "list_sessions_without_pane"})),
+        Request::ListSessionsWithoutPane {}
+    );
+    assert_eq!(
+        request(json!({"type": "end_session", "session": "pane-3"})),
+        Request::EndSession {
+            session: "pane-3".into()
+        }
+    );
+    // Neither names a pane: whoever lets requests in from outside has no
+    // pane to refuse them for.
+    assert_eq!(Request::ListSessionsWithoutPane {}.pane(), None);
+    assert_eq!(
+        Request::EndSession {
+            session: "pane-3".into()
+        }
+        .pane(),
+        None
+    );
+}
+
+#[test]
+fn only_the_names_mimir_gives_sessions_on_this_machine_have_a_number() {
+    use mimir_proto::{pane_session_name, pane_session_number};
+
+    assert_eq!(pane_session_name(7), "pane-7");
+    assert_eq!(pane_session_number("pane-7"), Some(7));
+    assert_eq!(pane_session_number("pane-12"), Some(12));
+    for other in [
+        "pane-",
+        "pane-07",
+        "pane-+7",
+        "pane--7",
+        "pane-7a",
+        "Pane-7",
+        "work",
+        "mimir-0123abcd-1",
+        " pane-7",
+    ] {
+        assert_eq!(pane_session_number(other), None, "{other:?}");
+    }
+}
+
+#[test]
 fn the_question_about_the_host_and_its_answer() {
     let request = Request::Host {};
     assert_eq!(

@@ -149,8 +149,6 @@ const NOTICE_TEXT: u32 = theme::TEXT;
 /// transparency so that the pane under it stays readable.
 pub const DROP_ZONE: u32 = theme::DROP_VEIL;
 const HEADER_HEIGHT: f32 = theme::ROW_HEIGHT;
-/// What the names of the tmux sessions of panes begin with.
-const SESSION_PREFIX: &str = "pane-";
 /// The gap between neighbouring panes. The background shows through it as
 /// the divider.
 const GAP: f32 = 1.;
@@ -589,7 +587,11 @@ pub struct Workspace {
     /// The sessions of each profile on its host, as the core found them
     /// last over the connection that stands: with and without a pane.
     host_sessions: HashMap<String, Vec<String>>,
-    /// The sessions for which a pane is being asked for.
+    /// The sessions on Mimir's own tmux server of this machine that no
+    /// pane shows, as the core said last: only those of Mimir's making.
+    local_sessions: Vec<String>,
+    /// The sessions for which a pane is being asked for, on a host or on
+    /// this machine.
     opening: HashSet<String>,
     /// The profiles for which a new pane is being asked for.
     connecting: HashSet<String>,
@@ -739,6 +741,7 @@ impl Workspace {
             coming_back: HashSet::new(),
             connecting: HashSet::new(),
             host_sessions: HashMap::new(),
+            local_sessions: Vec::new(),
             opening: HashSet::new(),
             kept: HashSet::new(),
             no_session: HashSet::new(),
@@ -766,6 +769,9 @@ impl Workspace {
             FirstPanes::Plain => workspace.open_pane(None, window, cx),
             FirstPanes::Sessions(sessions) => workspace.reopen_sessions(&sessions, window, cx),
         }
+        // After the first panes were asked for: their sessions are on their
+        // way to a pane and are not listed as without one.
+        workspace.look_at_this_machine(window, cx);
         workspace.watch_agents(window, cx);
         workspace
     }
@@ -1705,6 +1711,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = session.clone();
+        // While its pane is on its way, a session is not one without a pane.
+        if let Some(name) = &name {
+            self.opening.insert(name.clone());
+        }
         let response = self.client.send(Request::OpenPane {
             command: None,
             directory: None,
@@ -1717,6 +1727,9 @@ impl Workspace {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
+                if let Some(name) = &name {
+                    this.opening.remove(name);
+                }
                 match response {
                     Response::PaneOpened { pane } => {
                         if let Some(name) = name {
@@ -1868,6 +1881,11 @@ impl Workspace {
         if self.panes.remove(&id).is_none() {
             return;
         }
+        // A pane in a session on this machine may leave it behind, let go
+        // or lost: this machine says which of its sessions have no pane.
+        let local_session = !self.pane_hosts.contains_key(&id)
+            && !self.pane_profiles.contains_key(&id)
+            && self.sessions.contains_key(&id);
         self.minimized.retain(|entry| entry.pane != id);
         // A pane that had lost the way to its session goes, and the
         // session does not: closing such a pane ends nothing on the host.
@@ -1973,6 +1991,9 @@ impl Workspace {
         // Minimised panes are not gone: the window stays for them.
         if self.panes.is_empty() {
             cx.emit(WorkspaceEvent::Empty);
+        }
+        if local_session {
+            self.look_at_this_machine(window, cx);
         }
         self.update_sidebar(cx);
         self.update_inbox(cx);
@@ -3301,7 +3322,8 @@ impl Workspace {
         let hosts = self
             .panes_by_host()
             .into_iter()
-            .map(|(host, panes)| {
+            .enumerate()
+            .map(|(place, (host, panes))| {
                 let rows = panes
                     .into_iter()
                     .map(|pane| {
@@ -3320,7 +3342,12 @@ impl Workspace {
                         }
                     })
                     .collect();
-                let without_pane = self.sessions_without_pane(&host);
+                // This machine comes first.
+                let without_pane = if place == 0 {
+                    self.local_sessions_without_pane()
+                } else {
+                    self.sessions_without_pane(&host)
+                };
                 HostGroup {
                     host,
                     directories: vec![DirectoryGroup {
@@ -3375,8 +3402,15 @@ impl Workspace {
             SidebarEvent::SshRequested => self.show_ssh(window, cx),
             SidebarEvent::AuditRequested => self.show_audit(window, cx),
             SidebarEvent::VaultRequested => self.show_vault(window, cx),
+            // A session on this machine has no profile.
+            SidebarEvent::SessionOpenRequested { profile, session } if profile.is_empty() => {
+                self.open_local_session(session.clone(), window, cx);
+            }
             SidebarEvent::SessionOpenRequested { profile, session } => {
                 self.open_session(profile.clone(), session.clone(), window, cx);
+            }
+            SidebarEvent::SessionEndRequested { profile, session } if profile.is_empty() => {
+                self.end_local_session(session.clone(), window, cx);
             }
             SidebarEvent::SessionEndRequested { profile, session } => {
                 self.end_session(profile.clone(), session.clone(), window, cx);
@@ -3415,6 +3449,95 @@ impl Workspace {
             .collect();
         rows.sort_by(|a, b| a.session.cmp(&b.session));
         rows
+    }
+
+    /// The sessions on this machine that no pane shows: what the core
+    /// found on Mimir's own tmux server, without the sessions that have a
+    /// pane or are getting one. They have no profile.
+    fn local_sessions_without_pane(&self) -> Vec<SessionRow> {
+        let mut rows: Vec<SessionRow> = self
+            .local_sessions
+            .iter()
+            .filter(|session| {
+                session_number(session).is_some()
+                    && !self.opening.contains(*session)
+                    && !self.sessions.values().any(|shown| shown == *session)
+            })
+            .map(|session| SessionRow {
+                profile: String::new(),
+                session: session.clone(),
+            })
+            .collect();
+        // In the order they were made: by their numbers.
+        rows.sort_by_key(|row| session_number(&row.session));
+        rows
+    }
+
+    /// Asks the core which sessions on Mimir's own tmux server of this
+    /// machine have no pane. Asked when the window starts and when a
+    /// session of this machine may have lost or got its pane, never in a
+    /// rhythm. An answer that is none lists nothing.
+    fn look_at_this_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::ListSessionsWithoutPane {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                this.local_sessions = match response {
+                    Response::Sessions { sessions } => sessions
+                        .into_iter()
+                        .filter(|name| session_number(name).is_some())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                // A new pane never gets the name of a session that runs.
+                let last = this
+                    .local_sessions
+                    .iter()
+                    .filter_map(|name| session_number(name))
+                    .max();
+                if let Some(last) = last {
+                    this.next_session = this.next_session.max(last.saturating_add(1));
+                }
+                this.update_sidebar(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a pane for a session on this machine that has none. Asked for
+    /// again while the pane is on its way, nothing more happens.
+    fn open_local_session(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.sessions.values().any(|name| *name == session);
+        if shown || self.opening.contains(&session) || session_number(&session).is_none() {
+            return;
+        }
+        self.request_pane(None, Some(session), None, window, cx);
+        self.update_sidebar(cx);
+    }
+
+    /// Ends a session on this machine, and the program in it. The user has
+    /// said so twice in the sidebar.
+    fn end_local_session(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = SessionKey::local(session.clone());
+        let response = self.client.send(Request::EndSession { session });
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match response {
+                    Response::Error { message, .. } => {
+                        this.notice =
+                            Some(t!("notice.session_not_ended", reason = message).into_owned());
+                    }
+                    // A session that has ended keeps no name.
+                    _ => this.forget_name(&key),
+                }
+                // Whatever came of it, this machine says what is there now.
+                this.look_at_this_machine(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Asks the core which sessions of a profile are on its host. It
@@ -4671,14 +4794,14 @@ fn opposite(edge: Edge) -> Edge {
 
 /// The name of the tmux session of the pane with this number.
 fn session_name(number: u64) -> String {
-    format!("{SESSION_PREFIX}{number}")
+    mimir_proto::pane_session_name(number)
 }
 
 /// The number in a session name of Mimir's making; `None` for any other.
+/// Only the name as Mimir writes it: no sign, no zeros in front. The core
+/// goes by the same rule.
 fn session_number(name: &str) -> Option<u64> {
-    let number: u64 = name.strip_prefix(SESSION_PREFIX)?.parse().ok()?;
-    // Only the name as Mimir writes it: no sign, no zeros in front.
-    (session_name(number) == name).then_some(number)
+    mimir_proto::pane_session_number(name)
 }
 
 /// The header at the top of a pane, at a text size of this scale: a row of

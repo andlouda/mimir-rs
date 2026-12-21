@@ -81,6 +81,8 @@ impl Request {
             Request::OpenPane { .. }
             | Request::Agents {}
             | Request::ListSessions {}
+            | Request::ListSessionsWithoutPane {}
+            | Request::EndSession { .. }
             | Request::ListHostSessions {}
             | Request::ListSessionsOnHost { .. }
             | Request::EndHostSession { .. }
@@ -107,6 +109,23 @@ impl Request {
             | Request::ListPanes {} => None,
         }
     }
+}
+
+/// What the names of the tmux sessions of panes on this machine begin with.
+pub const PANE_SESSION_PREFIX: &str = "pane-";
+
+/// The name of the tmux session on this machine of the pane with this
+/// number.
+pub fn pane_session_name(number: u64) -> String {
+    format!("{PANE_SESSION_PREFIX}{number}")
+}
+
+/// The number in the name of a session of Mimir's making on this machine;
+/// `None` for any other name. Only the name as Mimir writes it: no sign,
+/// no zeros in front.
+pub fn pane_session_number(name: &str) -> Option<u64> {
+    let number: u64 = name.strip_prefix(PANE_SESSION_PREFIX)?.parse().ok()?;
+    (pane_session_name(number) == name).then_some(number)
 }
 
 /// Why a host keeps no session although the profile asks for one.
@@ -578,6 +597,16 @@ pub enum Request {
     /// Returns the tmux sessions on Mimir's own tmux server, with or
     /// without a pane that shows them.
     ListSessions {},
+    /// The sessions on Mimir's own tmux server of this machine that are of
+    /// Mimir's making ([`pane_session_number`]) and that no pane shows.
+    /// Sessions of other names on that server, which the user may have
+    /// made, and sessions of other tmux servers are never in the answer,
+    /// which is `Response::Sessions`.
+    ListSessionsWithoutPane {},
+    /// Ends a session on Mimir's own tmux server of this machine, and the
+    /// program in it. Only a session of Mimir's making that no pane shows:
+    /// any other is refused, and nothing is ended.
+    EndSession { session: String },
     /// The sessions on hosts that Mimir remembers: made for a pane, and
     /// nothing has said since that they are over. They are what a new run
     /// opens again.
