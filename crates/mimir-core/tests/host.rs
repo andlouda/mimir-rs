@@ -17,7 +17,7 @@ use mimir_core::host::{
 };
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
-use mimir_proto::{ErrorCode, Request, Response};
+use mimir_proto::{ErrorCode, GitAt, GitHead, Request, Response};
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -1023,6 +1023,196 @@ async fn a_host_that_cannot_say_where_a_directory_has_its_remote_says_so() {
     let told = Silent.remote_origin("/tmp").await;
 
     assert!(matches!(told, Err(HostError::NotSupported(_))), "{told:?}");
+    // Nor where in Git a directory is.
+    let told = Silent.git_head("/tmp").await;
+    assert!(matches!(told, Err(HostError::NotSupported(_))), "{told:?}");
+}
+
+// Where in Git a directory is.
+
+/// What `git` prints in `directory` for a test, without the line break.
+fn git_output(directory: &Path, arguments: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(arguments)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .expect("git starts");
+    assert!(output.status.success(), "git {arguments:?}");
+    String::from_utf8(output.stdout)
+        .expect("text")
+        .trim_end()
+        .to_owned()
+}
+
+/// A throwaway repository called `name` below the directory of the test,
+/// with one commit on the branch `trunk`.
+fn committed(place: &Place, name: &str) -> PathBuf {
+    let directory = repository(place, name, None);
+    git(&directory, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+    git(
+        &directory,
+        &[
+            "-c",
+            "user.name=Mimir",
+            "-c",
+            "user.email=mimir@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    );
+    directory
+}
+
+fn on_branch(name: &str) -> GitHead {
+    GitHead {
+        at: GitAt::Branch {
+            name: name.to_owned(),
+        },
+        worktree: None,
+    }
+}
+
+#[tokio::test]
+async fn the_branch_of_a_repository_is_told_also_from_a_directory_inside_it() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let directory = committed(&place, "project");
+    let inside = directory.join("src").join("deeper");
+    std::fs::create_dir_all(&inside).unwrap();
+
+    for asked in [&directory, &inside] {
+        let told = host.git_head(asked.to_str().unwrap()).await;
+        assert_eq!(told.expect("it is asked"), Some(on_branch("trunk")));
+    }
+    // A repository without a commit stands on the branch it will make.
+    let fresh = repository(&place, "fresh", None);
+    git(&fresh, &["symbolic-ref", "HEAD", "refs/heads/start"]);
+    let told = host.git_head(fresh.to_str().unwrap()).await;
+    assert_eq!(told.expect("it is asked"), Some(on_branch("start")));
+}
+
+#[tokio::test]
+async fn a_linked_worktree_is_told_with_its_name_and_its_branch() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let directory = committed(&place, "project");
+    let linked = place.directory.path().join("hotfix");
+    git(
+        &directory,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "fix/login",
+            linked.to_str().unwrap(),
+        ],
+    );
+
+    let told = host.git_head(linked.to_str().unwrap()).await;
+    assert_eq!(
+        told.expect("it is asked"),
+        Some(GitHead {
+            at: GitAt::Branch {
+                name: "fix/login".to_owned()
+            },
+            worktree: Some("hotfix".to_owned()),
+        })
+    );
+    // The main worktree is no linked one.
+    let told = host.git_head(directory.to_str().unwrap()).await;
+    assert_eq!(told.expect("it is asked"), Some(on_branch("trunk")));
+}
+
+#[tokio::test]
+async fn a_detached_head_is_told_as_such_by_the_short_id_of_its_commit() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let directory = committed(&place, "project");
+    git(&directory, &["checkout", "--quiet", "--detach"]);
+    let full = git_output(&directory, &["rev-parse", "HEAD"]);
+
+    let told = host.git_head(directory.to_str().unwrap()).await;
+
+    match told.expect("it is asked") {
+        Some(GitHead {
+            at: GitAt::Detached { commit },
+            worktree: None,
+        }) => {
+            assert!(commit.len() >= 4 && commit.len() < full.len(), "{commit}");
+            assert!(full.starts_with(&commit), "{commit} {full}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_directory_that_is_no_repository_is_nowhere_in_git_and_no_failure() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    let plain = place.directory.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    for directory in [plain, place.directory.path().join("gone")] {
+        let told = host.git_head(directory.to_str().unwrap()).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+    // Not an absolute path of plain text: not even asked.
+    for directory in ["", "relative", "-C", "/tmp/with\nline break"] {
+        let told = host.git_head(directory).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_branch_with_odd_characters_is_told_as_it_is_and_one_that_hides_something_not_at_all() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    // In a directory whose name would be something else to a shell.
+    let directory = committed(&place, "dollar$HOME and `id`; it's");
+    for name in [
+        "feature/ä-ü_1.2",
+        "it's-$HOME-`id`;&\"x\"",
+        "x--dash",
+        &"b".repeat(mimir_proto::MAX_GIT_NAME_BYTES),
+    ] {
+        git(&directory, &["checkout", "--quiet", "-b", name]);
+        let told = host.git_head(directory.to_str().unwrap()).await;
+        assert_eq!(told.expect("it is asked"), Some(on_branch(name)), "{name}");
+    }
+    // A name that turns the direction of writing, and one that is longer
+    // than a name is shown: no branch, and nothing of it changed.
+    for name in [
+        "safe\u{202e}txt.exe",
+        "zero\u{200b}width",
+        &"b".repeat(mimir_proto::MAX_GIT_NAME_BYTES + 1),
+    ] {
+        git(&directory, &["checkout", "--quiet", "-b", name]);
+        let told = host.git_head(directory.to_str().unwrap()).await;
+        assert!(matches!(told, Ok(None)), "{name:?}: {told:?}");
+    }
 }
 
 #[tokio::test]

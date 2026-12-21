@@ -436,3 +436,24 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachg
 8. **Kein neues Werkzeug der Steuerschnittstelle.** Was der Nutzer hier per Klick tut, kann eine KI schon mit `open_reference` (Stufe 2, Audit-Log, isolierte Panes ausgenommen); dieselbe Stelle des Kerns bildet die Adresse. Die Steuerschnittstelle wurde in diesem Schritt nicht angefasst, weil dort gerade eine andere Änderung zusammengeführt wird.
 
 **Restrisiko:** Zwischen zwei Fragen (höchstens 30 Sekunden) kann das Verzeichnis eines Panes gewechselt haben; ein Verweis führt dann zum Projekt des vorigen Verzeichnisses. Die feste Zeile zeigt die volle Adresse vor dem Öffnen.
+
+## Branch oder Worktree je Zeile der Sidebar: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Übersicht", Sidebar; `crates/mimir-proto/src/lib.rs` (`PaneBranches`, `GitHead`); `crates/mimir-core/src/git_head.rs`, `host.rs`, `ssh.rs`, `agent.rs`, `core.rs`; `crates/mimir-ui/src/workspace/branch.rs`, `workspace.rs`, `main.rs`.
+
+Entschieden nach "Sicherheit und Stabilität zuerst" und in `docs/SPEC.md` nachgetragen:
+
+1. **Eine eigene Frage statt eines Feldes bei den Agenten.** `PaneBranches` fragt für alle Panes auf einmal. Ein Feld in `PaneAgent` hätte den Branch in die Antwort `Agents` gelegt, die auch die Testschnittstelle weitergibt, und hätte nur Panes mit Agent erreicht; die Zeile eines Panes ohne Agent soll den Branch ebenso zeigen. Kein Werkzeug der Steuerschnittstelle stellt die Frage; der Kern kennt sie nur für das Fenster. Die Testschnittstelle lässt isolierte Panes aus der Antwort, wie bei `Agents`.
+2. **Seltener als die Agenten.** Das Fenster fragt beim Start und dann alle zehn Sekunden, jeweils erst nach der Antwort; die Agenten alle zwei Sekunden. Ein Branch wechselt selten, und über SSH kostet die Frage je Pane einige Wege über die Verbindung. Folge: Ein neues Pane oder ein `git checkout` zeigt sich nach höchstens rund zehn Sekunden.
+3. **Dieselben Panes wie bei den Agenten.** Auf einem SSH-Host nur mit "Agenten auf diesem Host suchen" im Profil, und nur für Panes mit Sitzung (die Frage läuft dauernd und auf einem Host nur auf Wunsch des Nutzers). Ein SSH-Pane ohne tmux zeigt deshalb seinen Titel. Je Host eine Prozessliste für alle Panes, Git einmal je Verzeichnis, acht Sekunden je Host; ein Host, der länger braucht, fällt mit seinen Panes aus der Antwort.
+4. **Lokal `git` selbst, über SSH ein festes Skript.** Wie beim Remote: lokal ohne Shell (drei Aufrufe von `git` und ein Blick auf die Datei `commondir`), über SSH ein Skript in einer Zeile mit dem Verzeichnis als eigenem Wort. Beide Wege geben dieselben zwei Zeilen an dieselbe Prüfung (`crates/mimir-core/src/git_head.rs`), damit dieser Rechner nach denselben Regeln gelesen wird wie jeder Host. Ein verknüpfter Worktree wird an der Datei `commondir` in seinem Git-Verzeichnis erkannt; sein Name ist der Name dieses Verzeichnisses, also der, unter dem Git ihn in `.git/worktrees/` führt (meist der letzte Teil seines Pfades). Gebraucht wird `git rev-parse --absolute-git-dir`, also Git ab 2.13; ein älteres Git gibt "kein Branch".
+5. **Prüfen statt säubern.** Genau zwei Zeilen; ein Name höchstens 200 Byte, ohne Rand aus Leerraum, ohne Steuerzeichen, ohne Zeichen ohne Breite und ohne Zeichen, die die Schreibrichtung drehen (dieselbe Liste wie für Pane-Namen); die Commit-ID 4 bis 64 Hexadezimalziffern. Alles andere ist "kein Branch", nichts davon wird gekürzt weitergegeben. Ein Name mit Zeilenumbruch ergibt mehr als zwei Zeilen und fällt damit ganz weg; das Skript schreibt beide Zeilen erst, wenn beide bekannt sind.
+6. **Reihenfolge in der Zeile:** Name des Nutzers, dann Worktree, dann Branch oder losgelöster HEAD, dann Titel. Ein Worktree verdrängt seinen Branch in der Zeile, weil die Spezifikation "Branch oder Worktree" sagt und der Worktree das Verzeichnis genauer nennt. Die Kopfzeile des Panes bleibt bei Name und Titel.
+7. **Ein isoliertes Pane zeigt seinen Branch** mit dem Zusatz "isoliert", wie es seinen Titel zeigte: Die Sidebar ist die Sicht des Nutzers.
+8. **Ein Repository ohne Commit** zeigt den Branch, auf dem sein erster Commit landen wird (so sagt es `git symbolic-ref`).
+
+**Offen:**
+
+- Der Kern begrenzt nicht, wie viele Fragen `PaneBranches` gleichzeitig laufen; das Fenster stellt immer nur eine. Über die Testschnittstelle (nur im Testmodus) könnten viele gleichzeitig laufen, jede höchstens acht Sekunden je Host. Vorschlag, falls nötig: wie bei `Agents` eine Runde, auf die weitere Frager warten.
+- Die Gruppierung nach Git-Verzeichnis im Fenster ist noch nicht gebaut (alle Panes stehen unter einem leeren Verzeichnis ihres Hosts); der Branch je Zeile hängt nicht davon ab.

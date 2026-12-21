@@ -3615,6 +3615,148 @@ async fn without_the_connection_the_remote_is_not_asked_for_and_nobody_logs_in()
     assert_eq!(server.logins(), 0);
 }
 
+/// Runs `git` in a directory on the "host" of a test, which is this
+/// machine: no configuration of the user's is read.
+fn git_on_host(directory: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(arguments)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .expect("git starts");
+    assert!(output.status.success(), "git {arguments:?}");
+    String::from_utf8(output.stdout)
+        .expect("text")
+        .trim_end()
+        .to_owned()
+}
+
+/// A throwaway repository below the home of the "host", with one commit
+/// on the branch `trunk`.
+fn committed_on_host(server: &Server, name: &str) -> PathBuf {
+    let directory = repository_on_host(server, name, None);
+    git_on_host(&directory, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+    git_on_host(
+        &directory,
+        &[
+            "-c",
+            "user.name=Mimir",
+            "-c",
+            "user.email=mimir@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    );
+    directory
+}
+
+#[tokio::test]
+async fn where_in_git_a_directory_on_the_host_is_is_asked_over_the_shared_connection() {
+    use mimir_proto::{GitAt, GitHead};
+
+    if !git_is_installed() {
+        return;
+    }
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let logins = server.logins();
+    // In a directory whose name would be something else to a shell.
+    let directory = committed_on_host(&server, "dollar$HOME and `id`; it's");
+    let branch = |name: &str| GitHead {
+        at: GitAt::Branch {
+            name: name.to_owned(),
+        },
+        worktree: None,
+    };
+
+    // A branch, also one with odd characters in its name.
+    let told = host.git_head(directory.to_str().unwrap()).await;
+    assert_eq!(told.expect("it is asked"), Some(branch("trunk")));
+    let odd = "feature/ä-ü-$HOME-`id`;&\"x\"";
+    git_on_host(&directory, &["checkout", "--quiet", "-b", odd]);
+    let told = host.git_head(directory.to_str().unwrap()).await;
+    assert_eq!(told.expect("it is asked"), Some(branch(odd)));
+
+    // A linked worktree, by its name, with its branch.
+    let linked = server.path("home").join("hotfix");
+    git_on_host(
+        &directory,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "fix/login",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let told = host.git_head(linked.to_str().unwrap()).await;
+    assert_eq!(
+        told.expect("it is asked"),
+        Some(GitHead {
+            at: GitAt::Branch {
+                name: "fix/login".to_owned()
+            },
+            worktree: Some("hotfix".to_owned()),
+        })
+    );
+
+    // A detached head, by the short id of its commit.
+    git_on_host(&directory, &["checkout", "--quiet", "--detach"]);
+    let full = git_on_host(&directory, &["rev-parse", "HEAD"]);
+    match host.git_head(directory.to_str().unwrap()).await {
+        Ok(Some(GitHead {
+            at: GitAt::Detached { commit },
+            worktree: None,
+        })) => {
+            assert!(commit.len() >= 4 && commit.len() < full.len(), "{commit}");
+            assert!(full.starts_with(&commit), "{commit} {full}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A name that turns the direction of writing: no branch at all.
+    git_on_host(
+        &directory,
+        &["checkout", "--quiet", "-b", "safe\u{202e}txt.exe"],
+    );
+    let told = host.git_head(directory.to_str().unwrap()).await;
+    assert!(matches!(told, Ok(None)), "{told:?}");
+
+    // No repository, no such directory: nowhere, and no failure.
+    let plain = server.path("home/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    for directory in [plain, server.path("home/not-there"), PathBuf::from("/")] {
+        let told = host.git_head(directory.to_str().unwrap()).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+    assert_eq!(server.logins(), logins, "it logged in nowhere");
+}
+
+#[tokio::test]
+async fn without_the_connection_git_is_not_asked_and_nobody_logs_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    let told = timeout(Duration::from_secs(5), host.git_head("/tmp"))
+        .await
+        .expect("it answers at once");
+
+    assert!(matches!(told, Err(HostError::NotConnected)), "{told:?}");
+    assert_eq!(server.logins(), 0);
+}
+
 #[tokio::test]
 async fn whether_a_shell_waits_on_the_host_is_no_for_a_program_and_nothing_when_gone() {
     let Some(server) = Server::start() else {

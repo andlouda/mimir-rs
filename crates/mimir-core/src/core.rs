@@ -47,6 +47,9 @@ const AGENT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 /// asks beyond that while the round is under way is told that the core is
 /// busy.
 const AGENT_ASKERS: usize = 64;
+/// How long a host gets to say where in Git all of its panes work. One that
+/// takes longer is left out with its panes: they show their titles.
+const BRANCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Settings of a core. They are handed to the core once and not copied:
 /// the hardware key in them is the one of this run.
@@ -1016,6 +1019,17 @@ impl State {
             }
             Request::Agents {} => {
                 self.ask_about_agents(reply);
+                return;
+            }
+            Request::PaneBranches {} => {
+                // The same panes on the same hosts as the question about
+                // the agents: on an SSH host only by the user's wish, and
+                // never with a new connection.
+                let hosts = self.agent_questions();
+                tokio::spawn(async move {
+                    let branches = agent::branches(hosts, BRANCH_PATIENCE).await;
+                    let _ = reply.send(Response::PaneBranches { branches });
+                });
                 return;
             }
             Request::ListPanes {} => {

@@ -80,6 +80,7 @@ impl Request {
             | Request::InstallTmux { pane } => Some(*pane),
             Request::OpenPane { .. }
             | Request::Agents {}
+            | Request::PaneBranches {}
             | Request::ListSessions {}
             | Request::ListSessionsWithoutPane {}
             | Request::EndSession { .. }
@@ -495,6 +496,43 @@ pub struct RunningTool {
     pub since_ms: Option<u64>,
 }
 
+/// Where in Git a pane works.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneBranch {
+    pub pane: PaneId,
+    pub head: GitHead,
+}
+
+/// What Git on a host says of a directory: what is checked out, and in
+/// which worktree. Every name in it is one line of at most
+/// [`MAX_GIT_NAME_BYTES`] without control or invisible characters; a host
+/// that says anything else says nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHead {
+    pub at: GitAt,
+    /// The name of the linked worktree the directory is in; none in the
+    /// main worktree of the repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+}
+
+/// What is checked out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GitAt {
+    /// A branch, by its short name (`main`, `feature/x`).
+    Branch { name: String },
+    /// No branch: the head is detached at this commit, by its short id in
+    /// hexadecimal digits.
+    Detached { commit: String },
+}
+
+/// The longest name of a branch or a worktree that a host may tell, in
+/// bytes.
+pub const MAX_GIT_NAME_BYTES: usize = 200;
+
 /// A session on a host that Mimir remembers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -584,6 +622,14 @@ pub enum Request {
     /// Which panes have an agent, and what each of them does right now.
     /// Without what the agents said.
     Agents {},
+    /// Where in Git each pane works: the branch of the directory, or that
+    /// it is a linked worktree, or the commit of a detached head. The
+    /// directory is the agent's if one runs in the pane, else the first
+    /// process's. Asked of each host with a fixed command, over the
+    /// connection that stands; the panes of an SSH host only where its
+    /// profile lets agents be looked for. For the sidebar of the window:
+    /// no tool of the control interface asks it.
+    PaneBranches {},
     /// The Git remote `origin` of the directory a pane works in: the
     /// agent's directory if one runs there, else the first process's. It is
     /// asked of the pane's host with a fixed command; a host without Git,
@@ -796,6 +842,13 @@ pub enum Response {
     /// numbers. A pane without one is not in the list.
     Agents {
         agents: Vec<PaneAgent>,
+    },
+    /// The answer to `Request::PaneBranches`: the panes whose place in Git
+    /// is known, in the order of their numbers. A pane outside a
+    /// repository, on a host without Git or on a host that did not answer
+    /// in time is not in the list. What is in it comes from a host: data.
+    PaneBranches {
+        branches: Vec<PaneBranch>,
     },
     /// The names of the tmux sessions, sorted.
     Sessions {

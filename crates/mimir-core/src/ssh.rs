@@ -228,6 +228,16 @@ const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
 /// directory without that remote or outside a repository. It never asks a
 /// question.
 const REMOTE_ORIGIN: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; exec git -C "$1" remote get-url origin 2>/dev/null"##;
+/// Where in Git the directory `$1` is, in the lines `crate::git_head::head_in`
+/// reads: `main` or `worktree <name>`, then `branch <name>` or
+/// `detached <commit>`. The directory is an absolute path that was checked
+/// to be plain text, given to Git as the value of `-C` and never part of a
+/// script. A linked worktree is told by the file `commondir` in the data
+/// Git keeps for it; its name is the name of that place. Nothing is
+/// printed for a directory outside a repository or without a commit to
+/// stand on, and both lines only once both are known. Without Git the
+/// script says that the host lacks it (45). It never asks a question.
+const GIT_HEAD: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; LC_ALL=C; export GIT_TERMINAL_PROMPT LC_ALL; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; data=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || exit 0; if head=$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null); then at="branch $head"; elif head=$(git -C "$1" rev-parse -q --verify --short HEAD 2>/dev/null); then at="detached $head"; else exit 0; fi; if [ -f "$data/commondir" ]; then printf 'worktree %s\n' "${data##*/}"; else echo main; fi; printf '%s\n' "$at""##;
 /// Lists the regular files of a directory below the home. The words are
 /// the names of the path, one below the other. Each of them is looked at
 /// before it is entered: a name that is a link, or no directory, leads
@@ -1409,6 +1419,28 @@ impl Host for SshHost {
         })
     }
 
+    /// What `git` on the host says of the directory, with a fixed script.
+    /// Whatever keeps it from saying where the directory is (no Git, no
+    /// repository, an answer that is too long, too slow or of another
+    /// form) is the answer that it is nowhere; only a connection that is
+    /// not there is said as such.
+    fn git_head<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> Answer<'a, Result<Option<mimir_proto::GitHead>, HostError>> {
+        Box::pin(async move {
+            let Some(directory) = directory_text(directory.as_bytes()) else {
+                return Ok(None);
+            };
+            let most = Most::Whole(crate::git_head::MAX_HEAD_BYTES);
+            match self.side_within(GIT_HEAD, &[&directory], None, most).await {
+                Ok(told) => Ok(crate::git_head::head_in(&told)),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
     fn list_files<'a>(
         &'a self,
         directory: &'a HomePath,
@@ -2010,6 +2042,7 @@ mod tests {
             PROCESSES,
             WORKING_DIRECTORY,
             REMOTE_ORIGIN,
+            GIT_HEAD,
             LIST_FILES,
             READ_END,
         ] {

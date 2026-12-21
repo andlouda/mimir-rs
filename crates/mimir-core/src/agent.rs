@@ -22,6 +22,7 @@
 //! about all panes has no place for a text: the tool that runs is named by
 //! a plain name alone, never by what it was called on.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,8 +32,8 @@ use mimir_agents::{
     PROJECTS_DIRECTORY,
 };
 use mimir_proto::{
-    AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, PaneAgent, PaneId,
-    Response, RunningTool, Said,
+    AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, GitHead, PaneAgent,
+    PaneBranch, PaneId, Response, RunningTool, Said,
 };
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -172,6 +173,75 @@ async fn remote_of(host: &dyn Host, root: Root) -> Option<String> {
         None => host.working_directory(first).await.ok().flatten()?,
     };
     host.remote_origin(&directory).await.ok().flatten()
+}
+
+/// Finds what [`mimir_proto::Request::PaneBranches`] asks for: where in Git
+/// each pane works. The hosts are asked side by side, each within
+/// `patience` for all of its panes; one that does not get through in time
+/// is left out with all of its panes, and what is still being asked of it
+/// is dropped. On each host one listing of its processes serves all of its
+/// panes, and Git is asked once for each directory. The answer comes in
+/// the order of the panes.
+pub(crate) async fn branches(hosts: Vec<OnHost>, patience: Duration) -> Vec<PaneBranch> {
+    let mut asking = JoinSet::new();
+    for OnHost { host, panes } in hosts {
+        asking
+            .spawn(async move { timeout(patience, branches_on_host(host.as_ref(), panes)).await });
+    }
+    let mut found = Vec::new();
+    while let Some(answered) = asking.join_next().await {
+        // In time, and without the task dying.
+        if let Ok(Ok(branches)) = answered {
+            found.extend(branches);
+        }
+    }
+    found.sort_by_key(|branch| branch.pane);
+    found
+}
+
+/// Where in Git the panes of one host work. A pane whose first process or
+/// directory the host does not tell, or whose directory is nowhere in Git,
+/// is left out; that is no failure.
+async fn branches_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneBranch> {
+    let mut firsts = Vec::with_capacity(panes.len());
+    for Asked { pane, root, .. } in panes {
+        if let Ok(Some(first)) = first_of(host, root).await {
+            firsts.push((pane, first));
+        }
+    }
+    if firsts.is_empty() {
+        return Vec::new();
+    }
+    // Without a listing every pane is asked about where its first process
+    // works.
+    let processes = host
+        .processes()
+        .await
+        .map(|listing| parse_ps(&listing))
+        .unwrap_or_default();
+    let mut heads: HashMap<String, Option<GitHead>> = HashMap::new();
+    let mut found = Vec::new();
+    for (pane, first) in firsts {
+        // Where the agent works if one runs in the pane, as for the
+        // remote; else where the first process works.
+        let worker = find_agent(&processes, first).map_or(first, |agent| agent.pid);
+        let Some(directory) = host.working_directory(worker).await.ok().flatten() else {
+            continue;
+        };
+        let known = heads.get(&directory).cloned();
+        let head = match known {
+            Some(head) => head,
+            None => {
+                let head = host.git_head(&directory).await.ok().flatten();
+                heads.insert(directory, head.clone());
+                head
+            }
+        };
+        if let Some(head) = head {
+            found.push(PaneBranch { pane, head });
+        }
+    }
+    found
 }
 
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
@@ -831,6 +901,98 @@ mod tests {
         // The silent host was asked, too, and at the same time.
         assert_eq!(silent.listed.load(Ordering::SeqCst), 1);
         assert_eq!(answering.listed.load(Ordering::SeqCst), 1);
+    }
+
+    /// A host on which a shell (40) started Claude Code (41) in
+    /// `/srv/work`, a repository on the branch `main`, and another shell
+    /// (50) works in `/srv/plain`, which is no repository. It counts how
+    /// often Git was asked.
+    struct InGit {
+        asked_git: Mutex<Vec<String>>,
+    }
+
+    impl Host for InGit {
+        fn name(&self) -> String {
+            "in-git".to_owned()
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+
+        fn open(&self, _spec: SessionSpec) -> Result<Session, HostError> {
+            Err(HostError::NotSupported("start programs"))
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+            Box::pin(async { Ok("40 1 -bash\n41 40 claude\n50 1 -bash\n".to_owned()) })
+        }
+
+        fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
+            Box::pin(async move {
+                Ok(match process {
+                    40 => Some("/srv/shell".to_owned()),
+                    41 => Some("/srv/work".to_owned()),
+                    50 => Some("/srv/plain".to_owned()),
+                    _ => None,
+                })
+            })
+        }
+
+        fn git_head<'a>(
+            &'a self,
+            directory: &'a str,
+        ) -> Answer<'a, Result<Option<GitHead>, HostError>> {
+            Box::pin(async move {
+                self.asked_git.lock().unwrap().push(directory.to_owned());
+                Ok((directory == "/srv/work").then(|| GitHead {
+                    at: mimir_proto::GitAt::Branch {
+                        name: "main".to_owned(),
+                    },
+                    worktree: None,
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_branch_of_a_pane_is_that_of_its_agent_and_git_is_asked_once_a_directory() {
+        let host = Arc::new(InGit {
+            asked_git: Mutex::new(Vec::new()),
+        });
+        let pane = |pane: u64, first: u32| Asked {
+            pane: PaneId(pane),
+            root: Root::Process(first),
+            known: None,
+        };
+        let hosts = vec![OnHost {
+            host: host.clone(),
+            panes: vec![pane(3, 50), pane(1, 40), pane(2, 40)],
+        }];
+
+        let found = branches(hosts, Duration::from_secs(60)).await;
+
+        // Panes 1 and 2 run the agent in `/srv/work`, not where their shell
+        // works; pane 3 works outside a repository and is left out.
+        let panes: Vec<PaneId> = found.iter().map(|branch| branch.pane).collect();
+        assert_eq!(panes, [PaneId(1), PaneId(2)]);
+        assert_eq!(
+            found[0].head.at,
+            mimir_proto::GitAt::Branch {
+                name: "main".to_owned()
+            }
+        );
+        let mut asked = host.asked_git.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, ["/srv/plain", "/srv/work"]);
     }
 
     #[tokio::test]

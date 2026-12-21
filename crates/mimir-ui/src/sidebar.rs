@@ -262,7 +262,8 @@ pub struct DirectoryGroup {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentRow {
     pub pane: PaneId,
-    /// Branch or worktree; for a pane without an agent the title of the pane.
+    /// The name the user gave the pane; else its worktree or branch, where
+    /// the core said one; else the title of the pane.
     pub label: String,
     pub agent: Option<AgentKind>,
     /// `None` without an agent.

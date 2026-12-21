@@ -8,6 +8,7 @@ pub mod command;
 pub mod control;
 mod core;
 pub mod forge;
+pub mod git_head;
 pub mod hardware_key;
 pub mod host;
 mod host_sessions;

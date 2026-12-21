@@ -709,9 +709,72 @@ fn a_request_says_which_pane_it_touches() {
         Request::ListProfiles {},
         // It asks about every pane and names none.
         Request::Agents {},
+        Request::PaneBranches {},
     ] {
         assert_eq!(request.pane(), None, "{request:?}");
     }
+}
+
+#[test]
+fn the_question_about_the_branches_of_all_panes_and_its_answer() {
+    use mimir_proto::{GitAt, GitHead, PaneBranch};
+
+    let asked = Request::PaneBranches {};
+    assert_eq!(as_json(&asked), json!({"type": "pane_branches"}));
+    assert_eq!(request(json!({"type": "pane_branches"})), asked);
+    // Nothing can be asked along with it: not one pane, not a directory.
+    for more in ["pane", "directory"] {
+        let mut with_more = json!({"type": "pane_branches"});
+        with_more[more] = json!(1);
+        assert!(
+            serde_json::from_value::<Request>(with_more).is_err(),
+            "{more}"
+        );
+    }
+
+    let answer = Response::PaneBranches {
+        branches: vec![
+            PaneBranch {
+                pane: PaneId(1),
+                head: GitHead {
+                    at: GitAt::Branch {
+                        name: "feature/x".to_owned(),
+                    },
+                    worktree: None,
+                },
+            },
+            PaneBranch {
+                pane: PaneId(4),
+                head: GitHead {
+                    at: GitAt::Detached {
+                        commit: "1a2b3c4".to_owned(),
+                    },
+                    worktree: Some("hotfix".to_owned()),
+                },
+            },
+        ],
+    };
+    let sent = json!({
+        "type": "pane_branches",
+        "branches": [
+            {"pane": 1, "head": {"at": {"kind": "branch", "name": "feature/x"}}},
+            {
+                "pane": 4,
+                "head": {
+                    "at": {"kind": "detached", "commit": "1a2b3c4"},
+                    "worktree": "hotfix",
+                },
+            },
+        ],
+    });
+    assert_eq!(as_json(&answer), sent);
+    assert_eq!(serde_json::from_value::<Response>(sent).unwrap(), answer);
+    // A field that does not belong is refused, here as everywhere.
+    let odd = json!({
+        "type": "pane_branches",
+        "branches": [{"pane": 1, "head": {"at": {"kind": "branch", "name": "x", "commit": "y"}}}],
+    });
+    assert!(serde_json::from_value::<Response>(odd).is_err());
 }
 
 #[test]

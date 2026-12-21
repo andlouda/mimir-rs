@@ -288,6 +288,20 @@ pub trait Host: Send + Sync + 'static {
         })
     }
 
+    /// Where in Git a directory on the host is: the branch, or the commit
+    /// of a detached head, and the linked worktree it is in. `None` if the
+    /// host has no Git, the directory is no repository or has no commit to
+    /// stand on, the directory is not an absolute path of plain text, or
+    /// Git says anything that does not read as [`crate::git_head`] says:
+    /// none of that is a failure. The directory is data and never part of
+    /// a script's text.
+    fn git_head<'a>(
+        &'a self,
+        _directory: &'a str,
+    ) -> Answer<'a, Result<Option<mimir_proto::GitHead>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say where in Git a directory is")) })
+    }
+
     /// The regular files in a directory below the home of the user, in no
     /// order; none if there is no such directory. No link is followed and
     /// none is listed. At most [`MAX_LISTED_FILES`].
@@ -704,6 +718,54 @@ impl Host for LocalHost {
         })
     }
 
+    /// Asks `git` itself, without a shell, as for the remote: where the
+    /// repository keeps its data, and what is checked out. What it says is
+    /// put into the lines every host tells and read from there, so that
+    /// this machine is held to the same rules as any host.
+    fn git_head<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> Answer<'a, Result<Option<mimir_proto::GitHead>, HostError>> {
+        Box::pin(async move {
+            let Some(directory) = directory_text(directory.as_bytes()) else {
+                return Ok(None);
+            };
+            let Some(data) = git_said(&directory, &["rev-parse", "--absolute-git-dir"]).await?
+            else {
+                return Ok(None);
+            };
+            let at = match git_said(&directory, &["symbolic-ref", "-q", "--short", "HEAD"]).await? {
+                Some(branch) => [b"branch ".as_slice(), branch.as_slice()].concat(),
+                // No branch: the commit the head stands on, if there is one.
+                None => {
+                    let commit = ["rev-parse", "-q", "--verify", "--short", "HEAD"];
+                    match git_said(&directory, &commit).await? {
+                        Some(commit) => [b"detached ".as_slice(), commit.as_slice()].concat(),
+                        None => return Ok(None),
+                    }
+                }
+            };
+            let data = data.strip_suffix(b"\n").unwrap_or(&data[..]);
+            let Some(data) = directory_text(data) else {
+                return Ok(None);
+            };
+            // The data of a linked worktree name the data of the repository
+            // they belong to; those of the main worktree do not.
+            let data = Path::new(&data);
+            let linked = tokio::fs::metadata(data.join("commondir"))
+                .await
+                .is_ok_and(|found| found.is_file());
+            let mut told = if linked {
+                let name = data.file_name().map(OsStrExt::as_bytes).unwrap_or_default();
+                [b"worktree ".as_slice(), name, b"\n".as_slice()].concat()
+            } else {
+                b"main\n".to_vec()
+            };
+            told.extend_from_slice(&at);
+            Ok(crate::git_head::head_in(&told))
+        })
+    }
+
     fn list_files<'a>(
         &'a self,
         directory: &'a HomePath,
@@ -734,6 +796,64 @@ impl Host for LocalHost {
 
 /// How long `git` gets to say where a directory has its remote.
 const REMOTE_PATIENCE: Duration = Duration::from_secs(5);
+
+/// What `git -C <directory>` with these arguments printed, if it ended
+/// well within [`REMOTE_PATIENCE`] and printed no more than
+/// [`crate::git_head::MAX_HEAD_BYTES`]. `None` if this machine has no Git,
+/// Git said no, or it printed more. It never asks a question, and it looks
+/// where the directory is, not where Mimir's own environment points.
+async fn git_said(directory: &str, arguments: &[&str]) -> Result<Option<Vec<u8>>, HostError> {
+    let mut git = tokio::process::Command::new("git");
+    git.arg("-C")
+        .arg(directory)
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = match git.spawn() {
+        Ok(child) => child,
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(failure) => return Err(HostError::Spawn(format!("cannot start git: {failure}"))),
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        return Err(HostError::Spawn("git has no output to read".to_owned()));
+    };
+    let most = crate::git_head::MAX_HEAD_BYTES;
+    let reading = async {
+        let mut told = Vec::new();
+        // One byte more than is taken says that there is more.
+        let _ = (&mut stdout)
+            .take(most as u64 + 1)
+            .read_to_end(&mut told)
+            .await;
+        let ended = if told.len() > most {
+            None
+        } else {
+            Some(child.wait().await)
+        };
+        (told, ended)
+    };
+    let Ok((told, ended)) = timeout(REMOTE_PATIENCE, reading).await else {
+        // It is not left running behind the answer.
+        let _ = child.kill().await;
+        return Err(HostError::Spawn("git did not answer in time".to_owned()));
+    };
+    match ended {
+        None => {
+            let _ = child.kill().await;
+            Ok(None)
+        }
+        Some(Ok(status)) if status.success() => Ok(Some(told)),
+        Some(_) => Ok(None),
+    }
+}
 /// How long `ps` gets to list the processes of this machine.
 const LISTING_PATIENCE: Duration = Duration::from_secs(10);
 /// The most entries of a directory that one listing looks at. Only regular

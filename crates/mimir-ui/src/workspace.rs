@@ -21,7 +21,7 @@ use gpui::{
 use mimir_core::access::{Carried, Refusal};
 use mimir_proto::control::RefusalCode;
 use mimir_proto::{
-    AgentStamp, ErrorCode, Event, Exit, PaneAgent, PaneId, Request, Response, SecretSlot,
+    AgentStamp, ErrorCode, Event, Exit, GitHead, PaneAgent, PaneId, Request, Response, SecretSlot,
     SecretText, UploadSource, VaultStatus,
 };
 use mimir_term::{Terminal, TerminalOptions};
@@ -52,6 +52,7 @@ use crate::vault_page::{self, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, 
 
 mod access;
 mod agent;
+mod branch;
 mod host_clipboard;
 mod tmux_offer;
 
@@ -60,6 +61,7 @@ pub use agent::{
 };
 
 pub use access::{Ask, QUESTION_LINES, QUESTION_SHARE};
+pub use branch::BRANCHES_EVERY;
 
 actions!(
     workspace,
@@ -647,6 +649,12 @@ pub struct Workspace {
     /// The panes that are being let go while their session runs on. Their
     /// name stays with the session.
     detaching: HashSet<PaneId>,
+    /// Where in Git each pane works, as the core said last: what its row
+    /// in the sidebar shows unless the user named the pane.
+    branches: HashMap<PaneId, GitHead>,
+    /// Asks the core where in Git the panes work, for as long as the
+    /// window is there.
+    _branches_watch: Option<Task<()>>,
     focus_handle: FocusHandle,
 }
 
@@ -760,6 +768,8 @@ impl Workspace {
             naming: None,
             asking_to_close: HashSet::new(),
             detaching: HashSet::new(),
+            branches: HashMap::new(),
+            _branches_watch: None,
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -773,6 +783,7 @@ impl Workspace {
         // way to a pane and are not listed as without one.
         workspace.look_at_this_machine(window, cx);
         workspace.watch_agents(window, cx);
+        workspace.watch_branches(cx);
         workspace
     }
 
@@ -1878,6 +1889,7 @@ impl Workspace {
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane.
         self.tmux_offers.retain(|shown| shown.pane != id);
+        self.branches.remove(&id);
         if self.panes.remove(&id).is_none() {
             return;
         }
@@ -3331,7 +3343,7 @@ impl Workspace {
                         let (agent, state, tool) = self.agent_in_sidebar(pane, now);
                         AgentRow {
                             pane,
-                            label: self.pane_heading(pane).unwrap_or_default(),
+                            label: self.sidebar_label(pane).unwrap_or_default(),
                             agent,
                             state,
                             tool,

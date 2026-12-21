@@ -25,9 +25,9 @@ use mimir_proto::control::{
 use mimir_proto::ssh::{SshAuth, SshField, SshFieldProblem, SshKey, SshProblem, SshProfile};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
-    Event, Exit, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus, PaneAgent,
-    PaneId, ReadScope, Request, Response, Said, SecretSlot, SecretText, UploadSource, VaultProof,
-    VaultStatus, VaultWay, VaultWayKind,
+    Event, Exit, GitAt, GitHead, HostSession, KeptSecret, KeyHeld, KeyRefusal, KeySends, KeyStatus,
+    PaneAgent, PaneBranch, PaneId, ReadScope, Request, Response, Said, SecretSlot, SecretText,
+    UploadSource, VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
@@ -131,6 +131,10 @@ struct FakeCore {
     here: RefCell<Vec<String>>,
     /// How often the core was asked for them.
     here_questions: Cell<usize>,
+    /// Where in Git the core says the panes work.
+    branches: RefCell<Vec<PaneBranch>>,
+    /// How often the core was asked where in Git the panes work.
+    branches_asked: Cell<usize>,
 }
 
 impl FakeCore {
@@ -185,6 +189,9 @@ impl FakeCore {
                         | Request::Vault {}
                         | Request::VaultWays {}
                         | Request::Agents {}
+                        // Nor the question where in Git the panes work,
+                        // which is asked again and again as well.
+                        | Request::PaneBranches {}
                         // Nor the question what can be offered for a host
                         // that keeps no session, which comes with every
                         // such pane: it changes nothing (counted in
@@ -436,6 +443,12 @@ impl CoreClient for FakeCore {
                     Response::Agents {
                         agents: self.states.borrow().clone(),
                     }
+                }
+            }
+            Request::PaneBranches {} => {
+                self.branches_asked.set(self.branches_asked.get() + 1);
+                Response::PaneBranches {
+                    branches: self.branches.borrow().clone(),
                 }
             }
             Request::Agent { .. } if self.agents_unknown.get() => Response::Error {
@@ -1755,6 +1768,141 @@ fn the_sidebar_lists_the_panes_by_what_their_headers_say(cx: &mut TestAppContext
         workspace.sidebar().read(cx).overview().hosts.len()
     });
     assert_eq!(hosts, 1);
+}
+
+/// Lets as much time pass as lies between two questions about where in
+/// Git the panes work.
+fn a_branch_round(setup: &mut Setup) {
+    setup
+        .cx
+        .executor()
+        .advance_clock(workspace::BRANCHES_EVERY + std::time::Duration::from_millis(50));
+    setup.cx.run_until_parked();
+}
+
+/// A pane on a branch, as the core says it.
+fn on_branch(pane: u64, name: &str) -> PaneBranch {
+    PaneBranch {
+        pane: PaneId(pane),
+        head: GitHead {
+            at: GitAt::Branch {
+                name: name.to_owned(),
+            },
+            worktree: None,
+        },
+    }
+}
+
+#[gpui::test]
+fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_is_known(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_three(cx);
+    setup.event(Event::Title {
+        pane: PaneId(1),
+        title: Some("vim notes.txt".into()),
+    });
+    let titles = [
+        (1, "vim notes.txt".to_owned()),
+        (2, "Shell".to_owned()),
+        (3, "Shell".to_owned()),
+    ];
+    assert_eq!(sidebar_of(&mut setup).0, titles);
+
+    *setup.core.branches.borrow_mut() = vec![
+        on_branch(1, "feature/login"),
+        PaneBranch {
+            pane: PaneId(2),
+            head: GitHead {
+                at: GitAt::Branch {
+                    name: "fix/crash".to_owned(),
+                },
+                worktree: Some("hotfix".to_owned()),
+            },
+        },
+        PaneBranch {
+            pane: PaneId(3),
+            head: GitHead {
+                at: GitAt::Detached {
+                    commit: "1a2b3c4".to_owned(),
+                },
+                worktree: None,
+            },
+        },
+        // A pane the window does not have is not shown.
+        on_branch(9, "elsewhere"),
+    ];
+    a_branch_round(&mut setup);
+
+    assert_eq!(
+        sidebar_of(&mut setup).0,
+        [
+            (1, "feature/login".to_owned()),
+            (2, "worktree hotfix".to_owned()),
+            (3, "detached at 1a2b3c4".to_owned()),
+        ]
+    );
+    // The header of the pane says its title, as before, and so is the
+    // gate told: the branch is the user's view and no tool's.
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("vim notes.txt"));
+    assert_eq!(panes_for_the_gate(&mut setup)[0].title, "vim notes.txt");
+    assert_eq!(
+        setup.workspace.read_with(setup.cx, |workspace, _| {
+            workspace.pane_branch(PaneId(1))
+        }),
+        Some("feature/login".to_owned())
+    );
+
+    // What is said about the pane follows the branch as it follows a
+    // title: an isolated pane shows its branch, and that it is isolated.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(
+        sidebar_of(&mut setup).0[2],
+        (3, "detached at 1a2b3c4 (isolated)".to_owned())
+    );
+    setup.cx.dispatch_action(ToggleIsolation);
+
+    // The core cannot say any more: the rows show their titles again.
+    *setup.core.branches.borrow_mut() = Vec::new();
+    a_branch_round(&mut setup);
+    assert_eq!(sidebar_of(&mut setup).0, titles);
+}
+
+#[gpui::test]
+fn a_named_pane_shows_its_name_in_the_sidebar_and_not_its_branch(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.branches.borrow_mut() = vec![on_branch(1, "main"), on_branch(2, "main")];
+    a_branch_round(&mut setup);
+
+    name_active_pane(&mut setup, "build");
+
+    assert_eq!(
+        sidebar_of(&mut setup).0,
+        [(1, "main".to_owned()), (2, "build".to_owned())]
+    );
+    // The branch is not forgotten: it is only not what the row says.
+    assert_eq!(
+        setup.workspace.read_with(setup.cx, |workspace, _| {
+            workspace.pane_branch(PaneId(2))
+        }),
+        Some("main".to_owned())
+    );
+}
+
+#[gpui::test]
+fn where_in_git_the_panes_work_is_asked_less_often_than_what_the_agents_do(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    // From the start, for all panes at once.
+    let asked = setup.core.branches_asked.get();
+    assert!(asked >= 1);
+    // Not with every question about the agents,
+    a_round(&mut setup);
+    assert_eq!(setup.core.branches_asked.get(), asked);
+    // but once in its own while.
+    a_branch_round(&mut setup);
+    assert_eq!(setup.core.branches_asked.get(), asked + 1);
 }
 
 #[gpui::test]

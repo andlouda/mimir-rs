@@ -25,8 +25,8 @@ use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::ssh::SshProfile;
 use mimir_proto::{
-    AgentKind, AgentPart, AgentReport, AgentStamp, AgentState, ErrorCode, Event, PaneAgent, PaneId,
-    Request, Response,
+    AgentKind, AgentPart, AgentReport, AgentStamp, AgentState, ErrorCode, Event, GitAt, GitHead,
+    PaneAgent, PaneBranch, PaneId, Request, Response,
 };
 use tokio::time::timeout;
 
@@ -76,6 +76,8 @@ struct Script {
     remotes: HashMap<String, String>,
     /// How often, and for which directory, the remote was asked for.
     remote_asked: Vec<String>,
+    /// Where in Git each directory is.
+    heads: HashMap<String, GitHead>,
 }
 
 impl Script {
@@ -253,6 +255,13 @@ impl Host for Scripted {
             script.remote_asked.push(directory.to_owned());
             Ok(script.remotes.get(directory).cloned())
         })
+    }
+
+    fn git_head<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> Answer<'a, Result<Option<GitHead>, HostError>> {
+        Box::pin(async move { Ok(self.script.lock().unwrap().heads.get(directory).cloned()) })
     }
 
     fn list_files<'a>(
@@ -526,6 +535,56 @@ async fn no_remote_a_remote_that_is_no_address_or_nothing_known_of_the_pane_say_
     });
     let (core, pane) = core_with_a_pane(&host).await;
     assert_eq!(remote_of(&core, pane).await, None);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn the_branch_of_every_pane_is_told_for_the_directory_of_its_agent_and_nothing_unknown() {
+    let host = with_an_agent();
+    let worktree = GitHead {
+        at: GitAt::Branch {
+            name: "fix/login".to_owned(),
+        },
+        worktree: Some("hotfix".to_owned()),
+    };
+    host.set(|script| {
+        // The shell works somewhere else than the agent it started: the
+        // agent's directory counts.
+        script
+            .heads
+            .insert("/home/u/proj".to_owned(), worktree.clone());
+        script.heads.insert(
+            "/home/u".to_owned(),
+            GitHead {
+                at: GitAt::Detached {
+                    commit: "1a2b3c4".to_owned(),
+                },
+                worktree: None,
+            },
+        );
+    });
+    let (core, pane) = core_with_a_pane(&host).await;
+
+    let answer = core.request(Request::PaneBranches {}).await;
+
+    assert_eq!(
+        answer,
+        Response::PaneBranches {
+            branches: vec![PaneBranch {
+                pane,
+                head: worktree,
+            }],
+        }
+    );
+    core.stop().await;
+
+    // Where the directory is nowhere in Git, the pane is not in the list.
+    let host = with_an_agent();
+    let (core, _pane) = core_with_a_pane(&host).await;
+    assert_eq!(
+        core.request(Request::PaneBranches {}).await,
+        Response::PaneBranches { branches: vec![] }
+    );
     core.stop().await;
 }
 
