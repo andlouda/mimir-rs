@@ -26,7 +26,6 @@ use mimir_proto::ssh::{
     AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshField, SshFieldProblem, SshKey,
     SshProblem, SshProfile,
 };
-use mimir_proto::{ForwardProblem, PortForward};
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
     Event, Exit, GitAt, GitHead, HookSenderKind, HostFileAfter, HostHookEntry, HostHooks,
@@ -35,6 +34,7 @@ use mimir_proto::{
     PaneLoad, ReadScope, Request, Response, Said, SecretSlot, SecretText, SessionOnHost,
     UploadSource, VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
+use mimir_proto::{ForwardProblem, PortForward};
 use mimir_ui::agent_panel::{cleaned, AgentPanelEvent, PanelContent, PanelPart, PanelState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::hooks_page::HooksTag;
@@ -15662,9 +15662,7 @@ fn a_client_is_told_the_forwards_the_core_lists(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_client_forwards_a_port_to_localhost_of_the_host_and_the_user_sees_it(
-    cx: &mut TestAppContext,
-) {
+fn a_client_forwards_a_port_to_localhost_of_the_host_and_the_user_sees_it(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
 
     let carried = carry(&mut setup, add_forward(8080, 5173));
@@ -15718,7 +15716,11 @@ fn a_forward_the_core_refuses_is_refused_with_its_reason(cx: &mut TestAppContext
 
     let refusal = carried.expect_err("refused");
     assert_eq!(refusal.code, RefusalCode::Busy);
-    assert!(refusal.message.contains("connection"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("connection"),
+        "{}",
+        refusal.message
+    );
 }
 
 #[gpui::test]
@@ -15869,7 +15871,11 @@ fn a_forward_the_core_refuses_in_the_editor_says_why_there(cx: &mut TestAppConte
 #[gpui::test]
 fn a_client_is_not_told_of_the_forwards_of_a_server(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    setup.core.profiles.borrow_mut().extend([mail_server(), staging()]);
+    setup
+        .core
+        .profiles
+        .borrow_mut()
+        .extend([mail_server(), staging()]);
     setup
         .workspace
         .update_in(setup.cx, |workspace, window, cx| {

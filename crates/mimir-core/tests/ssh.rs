@@ -5017,7 +5017,9 @@ fn free_port() -> u16 {
 fn echoed_at(port: u16, word: &str) -> Option<String> {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
     stream.write_all(word.as_bytes()).ok()?;
     let mut back = vec![0; word.len()];
     stream.read_exact(&mut back).ok()?;
@@ -5075,7 +5077,7 @@ async fn a_port_here_is_forwarded_over_the_shared_connection_and_closed_again() 
     // It listens on the loopback of this machine and nowhere else.
     assert_eq!(listening_on(here), ["0100007F"]);
     assert_eq!(echoed_at(here, "ping").as_deref(), Some("ping"));
-    assert_eq!(host.forwards().await, [forward.clone()]);
+    assert_eq!(host.forwards().await, std::slice::from_ref(&forward));
     assert!(host.capabilities().await.forward_ports);
 
     assert_eq!(host.remove_forward(here).await, Ok(()));
@@ -5109,7 +5111,10 @@ async fn the_host_on_the_other_side_is_its_localhost_unless_one_is_named() {
 
     assert_eq!(host.add_forward(&forward).await, Ok(()));
 
-    assert_eq!(echoed_at(here, "over localhost").as_deref(), Some("over localhost"));
+    assert_eq!(
+        echoed_at(here, "over localhost").as_deref(),
+        Some("over localhost")
+    );
     assert_eq!(host.forwards().await[0].remote_host, "localhost");
 }
 
@@ -5153,10 +5158,16 @@ async fn a_forward_with_a_port_or_host_it_may_not_have_is_refused_before_anythin
 
     let cases = [
         (forward_to(&server, 22, service), ForwardProblem::LocalPort),
-        (forward_to(&server, 1023, service), ForwardProblem::LocalPort),
+        (
+            forward_to(&server, 1023, service),
+            ForwardProblem::LocalPort,
+        ),
         (forward_to(&server, 0, service), ForwardProblem::LocalPort),
         (forward_to(&server, here, 0), ForwardProblem::RemotePort),
-        (with_host("-oProxyCommand=touch /tmp/x"), ForwardProblem::RemoteHost),
+        (
+            with_host("-oProxyCommand=touch /tmp/x"),
+            ForwardProblem::RemoteHost,
+        ),
         (with_host("a b"), ForwardProblem::RemoteHost),
         (with_host("host:22"), ForwardProblem::RemoteHost),
         (with_host("::1"), ForwardProblem::RemoteHost),
@@ -5170,7 +5181,11 @@ async fn a_forward_with_a_port_or_host_it_may_not_have_is_refused_before_anythin
         ),
     ];
     for (forward, problem) in cases {
-        assert_eq!(host.add_forward(&forward).await, Err(problem), "{forward:?}");
+        assert_eq!(
+            host.add_forward(&forward).await,
+            Err(problem),
+            "{forward:?}"
+        );
     }
 
     assert_eq!(listening_on(here), Vec::<String>::new());
@@ -5187,7 +5202,10 @@ async fn a_port_here_is_forwarded_once_and_a_profile_has_at_most_sixteen() {
     connect(&host).await;
     let service = echo_service();
     let first = free_port();
-    assert_eq!(host.add_forward(&forward_to(&server, first, service)).await, Ok(()));
+    assert_eq!(
+        host.add_forward(&forward_to(&server, first, service)).await,
+        Ok(())
+    );
 
     // The same port again, to the same place or another one.
     assert_eq!(
@@ -5206,7 +5224,10 @@ async fn a_port_here_is_forwarded_once_and_a_profile_has_at_most_sixteen() {
         if ports.contains(&port) {
             continue;
         }
-        assert_eq!(host.add_forward(&forward_to(&server, port, service)).await, Ok(()));
+        assert_eq!(
+            host.add_forward(&forward_to(&server, port, service)).await,
+            Ok(())
+        );
         ports.push(port);
     }
     let one_more = loop {
@@ -5216,11 +5237,15 @@ async fn a_port_here_is_forwarded_once_and_a_profile_has_at_most_sixteen() {
         }
     };
     assert_eq!(
-        host.add_forward(&forward_to(&server, one_more, service)).await,
+        host.add_forward(&forward_to(&server, one_more, service))
+            .await,
         Err(ForwardProblem::TooMany)
     );
     assert_eq!(listening_on(one_more), Vec::<String>::new());
-    assert_eq!(host.forwards().await.len(), mimir_proto::MAX_FORWARDS_PER_PROFILE);
+    assert_eq!(
+        host.forwards().await.len(),
+        mimir_proto::MAX_FORWARDS_PER_PROFILE
+    );
 }
 
 #[tokio::test]
@@ -5251,7 +5276,8 @@ async fn a_forward_ends_with_its_connection_and_is_listed_no_longer() {
     connect(&host).await;
     let here = free_port();
     assert_eq!(
-        host.add_forward(&forward_to(&server, here, echo_service())).await,
+        host.add_forward(&forward_to(&server, here, echo_service()))
+            .await,
         Ok(())
     );
 
@@ -5275,8 +5301,14 @@ async fn ending_the_forwards_of_a_host_closes_every_one() {
     connect(&host).await;
     let service = echo_service();
     let (one, two) = (free_port(), free_port());
-    assert_eq!(host.add_forward(&forward_to(&server, one, service)).await, Ok(()));
-    assert_eq!(host.add_forward(&forward_to(&server, two, service)).await, Ok(()));
+    assert_eq!(
+        host.add_forward(&forward_to(&server, one, service)).await,
+        Ok(())
+    );
+    assert_eq!(
+        host.add_forward(&forward_to(&server, two, service)).await,
+        Ok(())
+    );
 
     host.end_forwards().await;
 
@@ -5319,7 +5351,13 @@ async fn the_core_forwards_only_over_a_connection_a_pane_has_made() {
 
     // No pane has reached the host: nothing is forwarded, nobody logs in.
     assert_eq!(
-        ask(&core, Request::AddForward { forward: forward.clone() }).await,
+        ask(
+            &core,
+            Request::AddForward {
+                forward: forward.clone()
+            }
+        )
+        .await,
         Response::ForwardRefused {
             problem: ForwardProblem::NotConnected
         }
@@ -5333,11 +5371,20 @@ async fn the_core_forwards_only_over_a_connection_a_pane_has_made() {
     shell_is_there(&mut events, pane).await;
 
     assert_eq!(
-        ask(&core, Request::AddForward { forward: forward.clone() }).await,
+        ask(
+            &core,
+            Request::AddForward {
+                forward: forward.clone()
+            }
+        )
+        .await,
         Response::Done
     );
-    assert_eq!(echoed_at(here, "through the core").as_deref(), Some("through the core"));
-    assert_eq!(forwards_of(&core).await, [forward.clone()]);
+    assert_eq!(
+        echoed_at(here, "through the core").as_deref(),
+        Some("through the core")
+    );
+    assert_eq!(forwards_of(&core).await, std::slice::from_ref(&forward));
     // What the core does not take, it says why.
     let bad = PortForward {
         local_port: 80,
@@ -5350,7 +5397,13 @@ async fn the_core_forwards_only_over_a_connection_a_pane_has_made() {
         }
     );
     assert_eq!(
-        ask(&core, Request::AddForward { forward: forward.clone() }).await,
+        ask(
+            &core,
+            Request::AddForward {
+                forward: forward.clone()
+            }
+        )
+        .await,
         Response::ForwardRefused {
             problem: ForwardProblem::PortTaken
         }
@@ -5409,11 +5462,23 @@ async fn a_port_is_forwarded_once_over_all_profiles() {
     };
 
     assert_eq!(
-        ask(&core, Request::AddForward { forward: forward(&first) }).await,
+        ask(
+            &core,
+            Request::AddForward {
+                forward: forward(&first)
+            }
+        )
+        .await,
         Response::Done
     );
     assert_eq!(
-        ask(&core, Request::AddForward { forward: forward(&second) }).await,
+        ask(
+            &core,
+            Request::AddForward {
+                forward: forward(&second)
+            }
+        )
+        .await,
         Response::ForwardRefused {
             problem: ForwardProblem::PortTaken
         }
@@ -5452,7 +5517,9 @@ async fn a_changed_profile_takes_no_forward_of_its_old_connection_along() {
         key_path: server.path("host_key").to_string_lossy().into_owned(),
         ..profile.clone()
     });
-    let saved = core.request(Request::SaveProfile { profile: changed }).await;
+    let saved = core
+        .request(Request::SaveProfile { profile: changed })
+        .await;
     assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
     let Response::PaneOpened { pane: denied } = open_on_host(&core, &profile.id).await else {
         panic!("no pane");
@@ -5548,7 +5615,10 @@ async fn a_forward_neither_sends_nor_ends_a_forward_of_the_users_configuration()
     assert_eq!(echoed_at(own, "own").as_deref(), Some("own"));
     let here = free_port();
 
-    assert_eq!(host.add_forward(&forward_to(&server, here, service)).await, Ok(()));
+    assert_eq!(
+        host.add_forward(&forward_to(&server, here, service)).await,
+        Ok(())
+    );
     assert_eq!(host.remove_forward(here).await, Ok(()));
 
     // Only the one Mimir made came and went.

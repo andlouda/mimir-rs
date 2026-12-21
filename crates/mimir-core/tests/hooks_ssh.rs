@@ -1953,7 +1953,9 @@ fn echo_service() -> u16 {
 fn echoed_at(port: u16, word: &str) -> Option<String> {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
     stream.write_all(word.as_bytes()).ok()?;
     let mut back = vec![0; word.len()];
     stream.read_exact(&mut back).ok()?;

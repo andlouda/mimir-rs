@@ -1530,10 +1530,7 @@ pub enum ServerMessage {
     },
     /// The answer to `Tool::ListForwards`: the forwards that stand, by
     /// profile and port.
-    Forwards {
-        id: u64,
-        forwards: Vec<PortForward>,
-    },
+    Forwards { id: u64, forwards: Vec<PortForward> },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     /// `level`: with `RefusalCode::Level`, the level the call needs;

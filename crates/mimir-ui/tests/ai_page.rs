@@ -119,7 +119,7 @@ fn open(
         .detach();
     });
     // Tall enough for the whole page, which grows with its list of tools.
-    cx.simulate_resize(size(px(USUAL), px(4200.)));
+    cx.simulate_resize(size(px(USUAL), px(6000.)));
     (page, cx, events)
 }
 
@@ -449,7 +449,7 @@ fn each_level_names_the_tools_it_covers() {
     assert!(with_keys.words.contains("line break"), "{with_keys:?}");
 
     // The same tool says, at each level, which keys it covers there.
-    let (moving, triggering) = (&writing[1], &running[6]);
+    let (moving, triggering) = (&writing[1], &running[7]);
     assert_eq!((moving.name, triggering.name), ("send_key", "send_key"));
     assert_ne!(moving.words, triggering.words);
     assert!(moving.words.contains("arrow"), "{moving:?}");
@@ -2071,7 +2071,10 @@ fn opening_a_port_is_listed_under_running_and_says_where_it_listens() {
     assert!(forward.words.contains("127.0.0.1"), "{forward:?}");
     assert!(forward.words.contains("every time"), "{forward:?}");
     let german = mimir_ui::text("ai.tool_add_forward", "de");
-    assert!(german.contains("127.0.0.1") && german.contains("jedes Mal"), "{german}");
+    assert!(
+        german.contains("127.0.0.1") && german.contains("jedes Mal"),
+        "{german}"
+    );
     for key in ["ai.tool_list_forwards", "ai.tool_remove_forward"] {
         let english = mimir_ui::text(key, "en");
         let german = mimir_ui::text(key, "de");

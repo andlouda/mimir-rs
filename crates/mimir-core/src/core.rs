@@ -39,11 +39,11 @@ use crate::sessions_on_host;
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
 use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
+use mimir_proto::{forward_problem, ForwardProblem};
 use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
-use mimir_proto::{forward_problem, ForwardProblem};
 use mimir_proto::{KeptSecret, SecretSlot, SecretText, UploadSource, VaultStatus};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 

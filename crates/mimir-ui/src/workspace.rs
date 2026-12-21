@@ -4841,7 +4841,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.profiles.iter().any(|known| known.id == forward.profile) {
+        if !self
+            .profiles
+            .iter()
+            .any(|known| known.id == forward.profile)
+        {
             let _ = asked.send(Err(no_such("There is no profile with this id.")));
             return;
         }
@@ -4954,11 +4958,7 @@ impl Workspace {
 
     /// The page "SSH" asks for a forward: the core opens it, and the page
     /// hears whether it did, and why not.
-    fn add_forward_from_page(
-        &mut self,
-        forward: mimir_proto::PortForward,
-        cx: &mut Context<Self>,
-    ) {
+    fn add_forward_from_page(&mut self, forward: mimir_proto::PortForward, cx: &mut Context<Self>) {
         let response = self.client.send(Request::AddForward { forward });
         cx.spawn(async move |this, cx| {
             let response = response.await;

@@ -4720,8 +4720,14 @@ async fn opening_a_port_asks_the_user_every_time_with_once_or_no() {
     let first = call(&setup, tool.clone()).await;
     let again = call(&setup, add_forward(3001)).await;
 
-    assert!(matches!(first, ServerMessage::Done { id: ID, .. }), "{first:?}");
-    assert!(matches!(again, ServerMessage::Done { id: ID, .. }), "{again:?}");
+    assert!(
+        matches!(first, ServerMessage::Done { id: ID, .. }),
+        "{first:?}"
+    );
+    assert!(
+        matches!(again, ServerMessage::Done { id: ID, .. }),
+        "{again:?}"
+    );
     // Each one was put to the user, with the profile and both ports in it.
     assert_eq!(
         setup.window.questions(),
@@ -4787,7 +4793,10 @@ async fn ending_a_forward_and_listing_them_ask_nobody() {
             forwards: vec![dev_server()],
         }
     );
-    assert!(matches!(ended, ServerMessage::Done { id: ID, .. }), "{ended:?}");
+    assert!(
+        matches!(ended, ServerMessage::Done { id: ID, .. }),
+        "{ended:?}"
+    );
     assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
     assert_eq!(setup.window.carried(), [Tool::ListForwards {}, end]);
     // Each on its own level: listing reads, ending only closes.

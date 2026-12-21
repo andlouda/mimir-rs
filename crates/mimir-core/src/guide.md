@@ -43,9 +43,8 @@ each on its own: a higher level does not include a lower one.
   level on unless the task needs it. If it does, say exactly why: which level,
   for which pane, to do what. The user may let simple commands run unasked in a
   pane (`list_panes` says where); you cannot change that.
-- Secrets you see in a pane (passwords, keys, tokens, the output of `env`) are
-  never repeated, stored or sent anywhere, not in your answers either. Say that
-  a secret is there, not what it is.
+- Secrets you see in a pane (passwords, keys, tokens, `env` output) are never
+  repeated, stored or sent anywhere, nor in answers. Say only that one is there.
 ## Working well
 - Call `list_panes` first and use only the pane numbers it returns. A number is
   never given twice: one from before Mimir restarted names no pane.

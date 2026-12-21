@@ -1075,8 +1075,7 @@ fn ports_fit(local_port: Option<u16>, remote_port: Option<u16>, role: &str, tool
     if local_port.is_none() && remote_port.is_none() {
         return true;
     }
-    let local_fits =
-        local_port.is_none_or(|port| port >= mimir_proto::FORWARD_LOWEST_LOCAL_PORT);
+    let local_fits = local_port.is_none_or(|port| port >= mimir_proto::FORWARD_LOWEST_LOCAL_PORT);
     let remote_fits = match remote_port {
         Some(port) => port > 0 && tool == "add_forward",
         None => true,
