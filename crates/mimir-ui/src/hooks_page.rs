@@ -49,16 +49,23 @@
 //!   once, and asks to save or discard a draft first.
 //! - **What happened is said in words**, under the file it is about.
 //!
-//! The keyboard: the page takes it as a whole and Escape leaves it; the
-//! fields of the form take what is typed, Enter applies and Escape closes
-//! the form. The actions are for the pointer for now.
+//! The keyboard: Tab and Shift+Tab go through every control in the order
+//! it is read (the band, then each file from its command to its draft,
+//! with an open form where it stands, then the links of the notes), round
+//! the ends; the control with the keyboard wears the frame in the colour
+//! of text, and Enter or Space does what a click does. Escape leaves the
+//! page; in a field of the form it closes the form, and Enter applies it.
+//! Opening a form gives the keyboard to its first control, closing it
+//! gives it back to where the form was opened from. A control that is
+//! gone hands the keyboard to the one that stands in its place now.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    actions, div, prelude::*, rgb, AnyElement, App, ClipboardItem, Context, Div, Entity,
+    actions, div, point, prelude::*, px, rgb, AnyElement, App, ClipboardItem, Context, Div, Entity,
     EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
     Stateful, Subscription, Window,
 };
@@ -82,10 +89,18 @@ actions!(
     [
         /// Leaves the page for the panes.
         Close,
+        /// Gives the keyboard to the next control.
+        FocusNext,
+        /// Gives the keyboard to the one before.
+        FocusPrevious,
+        /// Does what a click on the control with the keyboard does.
+        Press,
     ]
 );
 
 const KEY_CONTEXT: &str = "HooksPage";
+/// A control of the page: Enter and Space press it.
+const CONTROL_CONTEXT: &str = "HooksControl";
 
 /// The pages of the documentation of Claude Code the page links to, by a
 /// short name and their address.
@@ -168,7 +183,16 @@ const FIELD_WIDTH: f32 = INDENT * 20.;
 /// only apply while the page has the keyboard.
 pub fn init(cx: &mut App) {
     text_field::init(cx);
-    cx.bind_keys([KeyBinding::new("escape", Close, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        // In a field Escape and Enter are the field's own: they close and
+        // apply the form.
+        KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
+        // Not for the page as a whole: a field takes spaces.
+        KeyBinding::new("enter", Press, Some(CONTROL_CONTEXT)),
+        KeyBinding::new("space", Press, Some(CONTROL_CONTEXT)),
+    ]);
 }
 
 /// What the page works with; its owner fills it in.
@@ -277,6 +301,116 @@ struct Fields {
     timeout: Entity<TextField>,
 }
 
+/// The types a new hook can have, in the order they are offered.
+const KINDS: [(NewKind, &str); 2] = [(NewKind::Command, "command"), (NewKind::Http, "http")];
+
+/// A control of the page: a place in the order of Tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Stop {
+    Again,
+    Back,
+    /// Copies the command that starts Claude Code with Mimir's own file.
+    Copy,
+    SetUp(Which),
+    RemoveRecommended(Which),
+    /// The actions of a row of the table.
+    Edit(Which, usize),
+    Delete(Which, usize),
+    /// The choices of the form for a new hook: an event, a type (by its
+    /// place in [`KINDS`]).
+    Event(&'static str),
+    Kind(usize),
+    /// The fields of the form; they have their own focus handles.
+    Matcher,
+    Target,
+    Timeout,
+    Apply,
+    Cancel,
+    Add(Which),
+    Save(Which),
+    Discard(Which),
+    /// A link of a note: the number of the note and the page.
+    Doc(usize, &'static str),
+}
+
+/// The controls of the frame being built, in the order they are read,
+/// and where they stand.
+#[derive(Default)]
+struct TabStops {
+    /// The controls of the shown frame, in the order of Tab.
+    order: Vec<Stop>,
+    /// The focus handles of every control that was ever shown; those of
+    /// the fields are the fields' own.
+    handles: HashMap<Stop, FocusHandle>,
+    /// The control that had the keyboard when the frame was begun.
+    focused: Option<Stop>,
+    /// The block each control stands in: in the rail or in the main part,
+    /// and which child of it.
+    place: HashMap<Stop, (bool, usize)>,
+    /// How many controls of `order` have their block already.
+    placed: usize,
+}
+
+impl TabStops {
+    /// Starts a new frame.
+    fn begin(&mut self, window: &Window) {
+        self.order.clear();
+        self.place.clear();
+        self.placed = 0;
+        self.focused = self
+            .handles
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window))
+            .map(|(stop, _)| *stop);
+    }
+
+    /// A control takes the next place in the order of Tab. Its focus
+    /// handle, and whether it has the keyboard.
+    fn take(&mut self, stop: Stop, cx: &App) -> (FocusHandle, bool) {
+        self.order.push(stop);
+        let handle = self
+            .handles
+            .entry(stop)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        (handle, self.focused == Some(stop))
+    }
+
+    /// The controls taken until now stand in no block: those of the band,
+    /// which is always in view.
+    fn unplaced(&mut self) {
+        self.placed = self.order.len();
+    }
+
+    /// Adds a block to the main part or to the rail. The controls taken
+    /// since the last block are in this one.
+    fn push(&mut self, blocks: &mut Vec<AnyElement>, rail: bool, block: impl IntoElement) {
+        let index = blocks.len();
+        for stop in &self.order[self.placed..] {
+            self.place.insert(*stop, (rail, index));
+        }
+        self.placed = self.order.len();
+        blocks.push(block.into_any_element());
+    }
+
+    /// The control of the shown frame that has the keyboard, with its
+    /// place in the order.
+    fn focused_in_order(&self, window: &Window) -> Option<(usize, Stop)> {
+        self.order.iter().copied().enumerate().find(|(_, stop)| {
+            self.handles
+                .get(stop)
+                .is_some_and(|handle| handle.is_focused(window))
+        })
+    }
+
+    /// Whether the keyboard is on a control of this page, shown or not.
+    fn owns_keyboard(&self, window: &Window) -> bool {
+        self.handles
+            .values()
+            .any(|handle| handle.is_focused(window))
+    }
+}
+
 pub struct HooksPage {
     setup: HooksSetup,
     /// Mimir's file first, then the user's; only those whose place is
@@ -292,6 +426,15 @@ pub struct HooksPage {
     scroll: ScrollHandle,
     rail_scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    stops: TabStops,
+    /// Where the keyboard goes once the frame is built: into a form that
+    /// opened, back to where a closed one was opened from.
+    want: Option<Stop>,
+    /// The control to bring into view once the frame is built.
+    reveal: Option<Stop>,
+    /// The place in the order of Tab of the control that had the keyboard
+    /// last: the one standing there takes it if that control is gone.
+    last_at: Option<usize>,
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
@@ -342,6 +485,14 @@ impl HooksPage {
                 )
             })
             .collect();
+        let mut stops = TabStops::default();
+        for (stop, field) in [
+            (Stop::Matcher, &matcher),
+            (Stop::Target, &target),
+            (Stop::Timeout, &timeout),
+        ] {
+            stops.handles.insert(stop, field.focus_handle(cx));
+        }
         let files = read_files(&setup);
         let program = setup
             .hook_program
@@ -362,6 +513,10 @@ impl HooksPage {
             scroll: ScrollHandle::new(),
             rail_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            stops,
+            want: None,
+            reveal: None,
+            last_at: None,
         }
     }
 
@@ -493,6 +648,10 @@ impl HooksPage {
             return;
         };
         self.write(which, &hooks, Change::Written, cx);
+        if self.file(which).is_some_and(|file| !file.dirty()) {
+            // Save and Discard are gone with the draft.
+            self.want = Some(Stop::Add(which));
+        }
     }
 
     /// Writes hooks into a file, as the user asked, and reads it again.
@@ -543,6 +702,8 @@ impl HooksPage {
             self.form = None;
             self.form_error = None;
         }
+        // Save and Discard are gone with the draft.
+        self.want = Some(Stop::Add(which));
         cx.notify();
     }
 
@@ -572,6 +733,7 @@ impl HooksPage {
         let target = row.target.clone().unwrap_or_default();
         let timeout = row.timeout.clone().unwrap_or_default();
         self.fill_fields(&matcher, &target, &timeout, cx);
+        self.want = Some(Stop::Matcher);
         cx.notify();
     }
 
@@ -584,6 +746,7 @@ impl HooksPage {
         });
         self.form_error = None;
         self.fill_fields("", "", "", cx);
+        self.want = Some(Stop::Event(KNOWN_EVENTS[0]));
         cx.notify();
     }
 
@@ -654,6 +817,7 @@ impl HooksPage {
                 self.form = None;
                 self.form_error = None;
                 self.fill_fields("", "", "", cx);
+                self.want = Some(self.opened_from(&form));
             }
             Err(error) => self.form_error = Some(error),
         }
@@ -662,9 +826,33 @@ impl HooksPage {
 
     /// Closes the form; the draft stays as it was.
     pub fn cancel_form(&mut self, cx: &mut Context<Self>) {
-        if self.form.take().is_some() {
+        if let Some(form) = self.form.take() {
             self.form_error = None;
+            self.want = Some(self.opened_from(&form));
             cx.notify();
+        }
+    }
+
+    /// The control a form was opened from: the action Edit of its row, or
+    /// Add.
+    fn opened_from(&self, form: &Form) -> Stop {
+        match form {
+            Form::Edit {
+                which,
+                event,
+                group,
+                handler,
+                ..
+            } => self
+                .rows(*which)
+                .iter()
+                .position(|row| {
+                    row.event == *event
+                        && row.group == Some(*group)
+                        && row.handler == Some(*handler)
+                })
+                .map_or(Stop::Add(*which), |row| Stop::Edit(*which, row)),
+            Form::Add { which, .. } => Stop::Add(*which),
         }
     }
 
@@ -718,6 +906,141 @@ impl HooksPage {
         cx.emit(HooksPageEvent::Closed);
     }
 
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(true, window, cx);
+    }
+
+    fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(false, window, cx);
+    }
+
+    /// The field of a control, if the control is one.
+    fn field(&self, stop: Stop) -> Option<&Entity<TextField>> {
+        match stop {
+            Stop::Matcher => Some(&self.fields.matcher),
+            Stop::Target => Some(&self.fields.target),
+            Stop::Timeout => Some(&self.fields.timeout),
+            _ => None,
+        }
+    }
+
+    /// Gives the keyboard to a control now and brings it into view.
+    fn focus_stop(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.stops.handles.get(&stop).cloned() {
+            handle.focus(window, cx);
+        }
+        self.reveal = Some(stop);
+        cx.notify();
+    }
+
+    /// Tab and Shift+Tab: to the next control or the one before, round the
+    /// ends. From the page itself to the first or the last.
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.stops.order.len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.stops.focused_in_order(window) {
+            Some((at, _)) if forward => (at + 1) % count,
+            Some((at, _)) => (at + count - 1) % count,
+            None if forward => 0,
+            None => count - 1,
+        };
+        let stop = self.stops.order[next];
+        if let Some(field) = self.field(stop).cloned() {
+            // As everywhere: what a field holds is selected when Tab comes
+            // to it, so that typing replaces it.
+            field.update(cx, |field, cx| field.select_all(cx));
+        }
+        self.focus_stop(stop, window, cx);
+    }
+
+    /// A control was used, by a click or by a key: the same thing happens.
+    fn pressed(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        // The keyboard is where the hand is, unless the page is left.
+        if stop != Stop::Back {
+            self.focus_stop(stop, window, cx);
+        }
+        match stop {
+            Stop::Again => self.reload(cx),
+            Stop::Back => cx.emit(HooksPageEvent::Closed),
+            Stop::Copy => self.copy_command(cx),
+            Stop::SetUp(which) => self.set_up_recommended(which, cx),
+            Stop::RemoveRecommended(which) => self.remove_recommended(which, cx),
+            Stop::Edit(which, row) => self.start_edit(which, row, cx),
+            Stop::Delete(which, row) => self.remove_row(which, row, cx),
+            Stop::Event(event) => self.choose_event(event, cx),
+            Stop::Kind(index) => {
+                if let Some((kind, _)) = KINDS.get(index) {
+                    self.choose_kind(*kind, cx);
+                }
+            }
+            Stop::Apply => self.apply_form(cx),
+            Stop::Cancel => self.cancel_form(cx),
+            Stop::Add(which) => self.start_add(which, cx),
+            Stop::Save(which) => self.save(which, cx),
+            Stop::Discard(which) => self.discard(which, cx),
+            Stop::Doc(_, slug) => {
+                if let Some(url) = doc_url(slug) {
+                    self.open_doc(url, cx);
+                }
+            }
+            // A field takes the keyboard by its own click.
+            Stop::Matcher | Stop::Target | Stop::Timeout => {}
+        }
+    }
+
+    /// Runs when the frame is built and its controls are known: sees to it
+    /// that the keyboard, if it is on this page, is on a control that is
+    /// shown, and brings that control into view.
+    fn settle_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = self.want.take();
+        let owns = self.stops.owns_keyboard(window);
+        let wanted = want.filter(|stop| owns && self.stops.order.contains(stop));
+        let focused = self.stops.focused_in_order(window);
+        let give = match (wanted, focused) {
+            (Some(stop), _) => Some(stop),
+            (None, Some((at, _))) => {
+                self.last_at = Some(at);
+                None
+            }
+            // On a control that is gone: the one in its place takes it.
+            (None, None) if owns => self.last_at.and_then(|at| {
+                let last = self.stops.order.len().checked_sub(1)?;
+                self.stops.order.get(at.min(last)).copied()
+            }),
+            // On the page itself, or elsewhere: not the page's to move.
+            (None, None) => None,
+        };
+        if let Some(stop) = give {
+            self.last_at = self.stops.order.iter().position(|other| *other == stop);
+            self.reveal = Some(stop);
+            if let Some(handle) = self.stops.handles.get(&stop).cloned() {
+                // Not now: the frame is half built with the keyboard where
+                // it was. Moving it afterwards draws one more frame.
+                window.defer(cx, move |window, cx| handle.focus(window, cx));
+            }
+        }
+        if let Some(stop) = self.reveal.take() {
+            self.bring_into_view(stop);
+        }
+    }
+
+    /// Scrolls the main part or the rail as little as it takes to show the
+    /// block a control is in. The scroll handle does that while the frame
+    /// is laid out.
+    fn bring_into_view(&self, stop: Stop) {
+        match self.stops.place.get(&stop).copied() {
+            // The first block is the row about Mimir's hook: with it the
+            // main part is at its very top.
+            Some((false, 0)) => self.scroll.set_offset(point(px(0.), px(0.))),
+            Some((false, block)) => self.scroll.scroll_to_item(block),
+            Some((true, block)) => self.rail_scroll.scroll_to_item(block),
+            // A control of the band: it is in view already.
+            None => {}
+        }
+    }
+
     /// The row about Mimir's hook.
     fn program_row(&self) -> Div {
         let (value, mark, colour) = match (&self.setup.hook_program, self.program) {
@@ -751,44 +1074,52 @@ impl HooksPage {
     }
 
     /// Everything about one file, in the order it is read.
-    fn file_blocks(&self, index: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn file_blocks(
+        &self,
+        index: usize,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(file) = self.files.get(index) else {
-            return Vec::new();
+            return;
         };
         let which = file.which;
         let tag = tag(which);
-        let mut blocks: Vec<AnyElement> = Vec::new();
         let title = match which {
             Which::Mimir => t!("hooks.mimir_title").into_owned(),
             Which::User => t!("hooks.user_title").into_owned(),
         };
-        blocks.push(
-            page::section(title)
-                .debug_selector(move || format!("hooks-{tag}-section"))
-                .into_any_element(),
+        stops.push(
+            blocks,
+            false,
+            page::section(title).debug_selector(move || format!("hooks-{tag}-section")),
         );
-        blocks.push(
+        stops.push(
+            blocks,
+            false,
             value_row(
                 t!("hooks.path").into_owned(),
                 div().child(file.loaded.path.display().to_string()),
             )
-            .debug_selector(move || format!("hooks-{tag}-path"))
-            .into_any_element(),
+            .debug_selector(move || format!("hooks-{tag}-path")),
         );
         let (mark, state) = state_text(&file.loaded);
-        blocks.push(
+        stops.push(
+            blocks,
+            false,
             value_row(t!("hooks.state").into_owned(), marked(mark, state))
-                .debug_selector(move || format!("hooks-{tag}-state"))
-                .into_any_element(),
+                .debug_selector(move || format!("hooks-{tag}-state")),
         );
         if which == Which::Mimir {
             let command = claude_hooks::settings_command(&file.loaded.path);
-            let copy = action(
+            let copy = control(
+                stops,
+                Stop::Copy,
                 "hooks-mimir-copy".to_owned(),
                 t!("hooks.copy").into_owned(),
                 Tone::Plain,
                 cx,
-                |this, _, cx| this.copy_command(cx),
             );
             let value = div()
                 .flex()
@@ -797,25 +1128,32 @@ impl HooksPage {
                 .gap(m(PAD))
                 .child(div().min_w_0().child(command))
                 .child(copy);
-            blocks.push(
+            stops.push(
+                blocks,
+                false,
                 value_row(t!("hooks.use").into_owned(), value)
-                    .debug_selector(|| "hooks-mimir-command".into())
-                    .into_any_element(),
+                    .debug_selector(|| "hooks-mimir-command".into()),
             );
         }
-        blocks.extend(self.recommended_blocks(file, cx));
-        blocks.extend(self.table_blocks(file, cx));
-        blocks.extend(finding_blocks(file));
-        blocks.extend(self.change_blocks(file, cx));
-        blocks
+        self.recommended_blocks(file, stops, blocks, cx);
+        self.table_blocks(file, stops, blocks, cx);
+        for finding in finding_blocks(file) {
+            stops.push(blocks, false, finding);
+        }
+        self.change_blocks(file, stops, blocks, cx);
     }
 
     /// The recommended hooks of a file: a line for each event with its
     /// mark, and the two actions.
-    fn recommended_blocks(&self, file: &FileView, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn recommended_blocks(
+        &self,
+        file: &FileView,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
         let which = file.which;
         let tag = tag(which);
-        let mut blocks: Vec<AnyElement> = Vec::new();
         let status = self.status(which);
         let on = status.iter().filter(|(_, on)| *on).count();
         let head = if status.is_empty() {
@@ -824,7 +1162,9 @@ impl HooksPage {
             let all = status.len();
             t!("hooks.summary", on = on, all = all).into_owned()
         };
-        blocks.push(
+        stops.push(
+            blocks,
+            false,
             div()
                 .mt(m(PAD))
                 .min_h(m(ROW_HEIGHT))
@@ -833,8 +1173,7 @@ impl HooksPage {
                 .gap(m(COLUMN_GAP))
                 .child(page::cell(NAME_COLUMN).child(t!("hooks.recommended").into_owned()))
                 .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(head))
-                .debug_selector(move || format!("hooks-{tag}-summary"))
-                .into_any_element(),
+                .debug_selector(move || format!("hooks-{tag}-summary")),
         );
         for (event, is_on) in &status {
             let (mark, word, colour) = if *is_on {
@@ -843,7 +1182,9 @@ impl HooksPage {
                 (MISSING_MARK, t!("hooks.missing").into_owned(), TEXT_MUTED)
             };
             let event = *event;
-            blocks.push(
+            stops.push(
+                blocks,
+                false,
                 div()
                     .h(m(ROW_HEIGHT))
                     .flex()
@@ -854,75 +1195,89 @@ impl HooksPage {
                     .child(div().w(m(INDENT)).flex_none().child(mark))
                     .child(page::cell(EVENT_COLUMN).child(event))
                     .child(word)
-                    .debug_selector(move || format!("hooks-{tag}-on-{event}"))
-                    .into_any_element(),
+                    .debug_selector(move || format!("hooks-{tag}-on-{event}")),
             );
         }
         if !file.loaded.writable() {
-            blocks.push(
+            stops.push(
+                blocks,
+                false,
                 prose_row(t!("hooks.not_written_here").into_owned())
-                    .debug_selector(move || format!("hooks-{tag}-read-only"))
-                    .into_any_element(),
+                    .debug_selector(move || format!("hooks-{tag}-read-only")),
             );
-            return blocks;
+            return;
         }
         if status.is_empty() {
-            return blocks;
+            return;
         }
         let missing = on < status.len();
-        let set_up = action(
+        let set_up = control(
+            stops,
+            Stop::SetUp(which),
             format!("hooks-{tag}-set-up"),
             t!("hooks.set_up").into_owned(),
             if missing { Tone::Primary } else { Tone::Plain },
             cx,
-            move |this, _, cx| this.set_up_recommended(which, cx),
         );
-        let remove = action(
+        let remove = control(
+            stops,
+            Stop::RemoveRecommended(which),
             format!("hooks-{tag}-remove"),
             t!("hooks.remove_recommended").into_owned(),
             Tone::Plain,
             cx,
-            move |this, _, cx| this.remove_recommended(which, cx),
         );
-        blocks.push(
+        stops.push(
+            blocks,
+            false,
             div()
                 .mt(m(PAD_SMALL))
                 .flex()
                 .flex_wrap()
                 .gap(m(PAD))
                 .child(set_up)
-                .child(remove)
-                .into_any_element(),
+                .child(remove),
         );
-        blocks
     }
 
     /// The whole hooks part of a file as a table, with the form under the
     /// row it changes.
-    fn table_blocks(&self, file: &FileView, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn table_blocks(
+        &self,
+        file: &FileView,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
         let which = file.which;
         let tag = tag(which);
-        let mut blocks: Vec<AnyElement> = vec![div()
-            .mt(m(PAD))
-            .h(m(ROW_HEIGHT))
-            .flex()
-            .items_center()
-            .text_color(rgb(TEXT))
-            .child(t!("hooks.table").into_owned())
-            .into_any_element()];
+        stops.push(
+            blocks,
+            false,
+            div()
+                .mt(m(PAD))
+                .h(m(ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .text_color(rgb(TEXT))
+                .child(t!("hooks.table").into_owned()),
+        );
         let rows = claude_hooks::rows(&file.draft);
         if rows.is_empty() {
-            blocks.push(
+            stops.push(
+                blocks,
+                false,
                 prose_row(t!("hooks.none").into_owned())
-                    .debug_selector(move || format!("hooks-{tag}-none"))
-                    .into_any_element(),
+                    .debug_selector(move || format!("hooks-{tag}-none")),
             );
-            return blocks;
+            return;
         }
         let head = |width: f32, key: &str| {
             page::cell(width).child(page::column_head(t!(key).into_owned()))
         };
-        blocks.push(
+        stops.push(
+            blocks,
+            false,
             div()
                 .h(m(ROW_HEIGHT))
                 .flex()
@@ -938,8 +1293,7 @@ impl HooksPage {
                         .child(page::column_head(t!("hooks.column_target").into_owned())),
                 )
                 .child(head(TIMEOUT_COLUMN, "hooks.column_timeout"))
-                .child(head(OTHER_COLUMN, "hooks.column_other"))
-                .into_any_element(),
+                .child(head(OTHER_COLUMN, "hooks.column_other")),
         );
         let writable = file.loaded.writable();
         let editing = match &self.form {
@@ -953,18 +1307,16 @@ impl HooksPage {
             _ => None,
         };
         for (index, row) in rows.iter().enumerate() {
-            blocks.push(
-                self.table_row(which, index, row, writable, cx)
-                    .into_any_element(),
-            );
+            let line = self.table_row(which, index, row, writable, stops, cx);
+            stops.push(blocks, false, line);
             let is_edited = editing.as_ref().is_some_and(|(event, group, handler)| {
                 row.event == *event && row.group == Some(*group) && row.handler == Some(*handler)
             });
             if is_edited {
-                blocks.push(self.form_block(cx).into_any_element());
+                let form = self.form_block(stops, cx);
+                stops.push(blocks, false, form);
             }
         }
-        blocks
     }
 
     /// One row of the table.
@@ -974,6 +1326,7 @@ impl HooksPage {
         index: usize,
         row: &HookRow,
         writable: bool,
+        stops: &mut TabStops,
         cx: &mut Context<Self>,
     ) -> Div {
         let tag = tag(which);
@@ -1007,19 +1360,21 @@ impl HooksPage {
             )
             .debug_selector(move || format!("hooks-{tag}-row-{index}"));
         if writable && row.is_handler() {
-            let edit = action(
+            let edit = control(
+                stops,
+                Stop::Edit(which, index),
                 format!("hooks-{tag}-edit-{index}"),
                 t!("hooks.edit").into_owned(),
                 Tone::Plain,
                 cx,
-                move |this, _, cx| this.start_edit(which, index, cx),
             );
-            let remove = action(
+            let remove = control(
+                stops,
+                Stop::Delete(which, index),
                 format!("hooks-{tag}-delete-{index}"),
                 t!("hooks.delete").into_owned(),
                 Tone::Plain,
                 cx,
-                move |this, _, cx| this.remove_row(which, index, cx),
             );
             line = line.child(
                 div()
@@ -1035,7 +1390,7 @@ impl HooksPage {
 
     /// The form: for a new hook the event and the type to choose, then the
     /// fields, what is wrong, and the actions.
-    fn form_block(&self, cx: &mut Context<Self>) -> Div {
+    fn form_block(&self, stops: &mut TabStops, cx: &mut Context<Self>) -> Div {
         let mut form = div()
             .debug_selector(|| "hooks-form".into())
             .my(m(PAD_SMALL))
@@ -1070,20 +1425,23 @@ impl HooksPage {
                 let mut events = div().flex().flex_wrap().gap(m(PAD_SMALL));
                 for known in KNOWN_EVENTS {
                     let chosen = *event == Some(known);
-                    events = events.child(action(
+                    events = events.child(control(
+                        stops,
+                        Stop::Event(known),
                         format!("hooks-form-event-{known}"),
                         known.to_owned(),
                         if chosen { Tone::Primary } else { Tone::Plain },
                         cx,
-                        move |this, _, cx| this.choose_event(known, cx),
                     ));
                 }
                 form = form
                     .child(events)
                     .child(page::column_head(t!("hooks.form_type").into_owned()));
                 let mut kinds = div().flex().gap(m(PAD_SMALL));
-                for (choice, word) in [(NewKind::Command, "command"), (NewKind::Http, "http")] {
-                    kinds = kinds.child(action(
+                for (index, (choice, word)) in KINDS.into_iter().enumerate() {
+                    kinds = kinds.child(control(
+                        stops,
+                        Stop::Kind(index),
                         format!("hooks-form-kind-{word}"),
                         word.to_owned(),
                         if *kind == choice {
@@ -1092,7 +1450,6 @@ impl HooksPage {
                             Tone::Plain
                         },
                         cx,
-                        move |this, _, cx| this.choose_kind(choice, cx),
                     ));
                 }
                 form = form.child(kinds);
@@ -1103,38 +1460,24 @@ impl HooksPage {
             }
             None => return form,
         };
-        let field = |name: &'static str, label: String, entity: &Entity<TextField>| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(m(PAD))
-                .child(page::cell(NAME_COLUMN * 2.).child(label))
-                .child(
-                    div()
-                        .debug_selector(move || format!("hooks-field-{name}"))
-                        .flex_1()
-                        .min_w_0()
-                        .max_w(m(FIELD_WIDTH))
-                        .child(entity.clone()),
-                )
-        };
-        form = form
-            .child(field(
-                "matcher",
-                t!("hooks.form_matcher").into_owned(),
-                &self.fields.matcher,
-            ))
-            .child(field(
-                "target",
-                t!(target_key).into_owned(),
-                &self.fields.target,
-            ))
-            .child(field(
-                "timeout",
-                t!("hooks.form_timeout").into_owned(),
-                &self.fields.timeout,
-            ));
+        stops.order.push(Stop::Matcher);
+        form = form.child(field_row(
+            "matcher",
+            t!("hooks.form_matcher").into_owned(),
+            &self.fields.matcher,
+        ));
+        stops.order.push(Stop::Target);
+        form = form.child(field_row(
+            "target",
+            t!(target_key).into_owned(),
+            &self.fields.target,
+        ));
+        stops.order.push(Stop::Timeout);
+        form = form.child(field_row(
+            "timeout",
+            t!("hooks.form_timeout").into_owned(),
+            &self.fields.timeout,
+        ));
         if let Some(error) = self.form_error {
             form = form.child(
                 marked(FAILED_MARK, edit_error_text(error))
@@ -1142,59 +1485,72 @@ impl HooksPage {
                     .debug_selector(|| "hooks-form-error".into()),
             );
         }
-        let apply = action(
+        let apply = control(
+            stops,
+            Stop::Apply,
             "hooks-form-apply".to_owned(),
             t!("hooks.form_apply").into_owned(),
             Tone::Primary,
             cx,
-            |this, _, cx| this.apply_form(cx),
         );
-        let cancel = action(
+        let cancel = control(
+            stops,
+            Stop::Cancel,
             "hooks-form-cancel".to_owned(),
             t!("hooks.form_cancel").into_owned(),
             Tone::Plain,
             cx,
-            |this, _, cx| this.cancel_form(cx),
         );
         form.child(div().flex().gap(m(PAD)).child(apply).child(cancel))
     }
 
     /// Adding a hook, the draft and what the last action came to.
-    fn change_blocks(&self, file: &FileView, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn change_blocks(
+        &self,
+        file: &FileView,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
         let which = file.which;
         let tag = tag(which);
-        let mut blocks: Vec<AnyElement> = Vec::new();
         if file.loaded.writable() {
             let adding = matches!(&self.form, Some(Form::Add { which: at, .. }) if *at == which);
             if adding {
-                blocks.push(self.form_block(cx).into_any_element());
+                let form = self.form_block(stops, cx);
+                stops.push(blocks, false, form);
             } else {
-                let add = action(
+                let add = control(
+                    stops,
+                    Stop::Add(which),
                     format!("hooks-{tag}-add"),
                     t!("hooks.add").into_owned(),
                     Tone::Plain,
                     cx,
-                    move |this, _, cx| this.start_add(which, cx),
                 );
-                blocks.push(div().mt(m(PAD_SMALL)).flex().child(add).into_any_element());
+                stops.push(blocks, false, div().mt(m(PAD_SMALL)).flex().child(add));
             }
         }
         if file.dirty() {
-            let save = action(
+            let save = control(
+                stops,
+                Stop::Save(which),
                 format!("hooks-{tag}-save"),
                 t!("hooks.save").into_owned(),
                 Tone::Primary,
                 cx,
-                move |this, _, cx| this.save(which, cx),
             );
-            let discard = action(
+            let discard = control(
+                stops,
+                Stop::Discard(which),
                 format!("hooks-{tag}-discard"),
                 t!("hooks.discard").into_owned(),
                 Tone::Plain,
                 cx,
-                move |this, _, cx| this.discard(which, cx),
             );
-            blocks.push(
+            stops.push(
+                blocks,
+                false,
                 div()
                     .mt(m(PAD))
                     .flex()
@@ -1208,8 +1564,7 @@ impl HooksPage {
                     )
                     .child(save)
                     .child(discard)
-                    .debug_selector(move || format!("hooks-{tag}-unsaved"))
-                    .into_any_element(),
+                    .debug_selector(move || format!("hooks-{tag}-unsaved")),
             );
         }
         if let Some(outcome) = &file.outcome {
@@ -1217,25 +1572,26 @@ impl HooksPage {
                 Outcome::Saved { .. } | Outcome::Unchanged => ON_MARK,
                 _ => FAILED_MARK,
             };
-            blocks.push(
+            stops.push(
+                blocks,
+                false,
                 marked(mark, outcome_text(outcome))
                     .mt(m(PAD_SMALL))
                     .text_color(rgb(TEXT))
-                    .debug_selector(move || format!("hooks-{tag}-note"))
-                    .into_any_element(),
+                    .debug_selector(move || format!("hooks-{tag}-note")),
             );
         }
-        blocks
     }
 
-    /// The notes, each with the pages of the documentation it rests on.
-    fn notes(&self, cx: &mut Context<Self>) -> Div {
-        let mut notes = div()
-            .debug_selector(|| "hooks-notes".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(m(2. * PAD));
+    /// The notes, each with the pages of the documentation it rests on: a
+    /// block each, in the rail or at the end of the main part.
+    fn notes(
+        &self,
+        rail: bool,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
         for (number, (title, text, links)) in NOTES.into_iter().enumerate() {
             let mut note = div()
                 .flex_none()
@@ -1247,25 +1603,54 @@ impl HooksPage {
             if !links.is_empty() {
                 let mut row = div().flex().flex_wrap().gap(m(PAD_SMALL));
                 for slug in links {
-                    let Some(url) = doc_url(slug) else {
+                    if doc_url(slug).is_none() {
                         continue;
-                    };
+                    }
                     let name = doc_name(slug);
                     let label = t!("hooks.doc_open", name = name).into_owned();
-                    row = row.child(action(
+                    row = row.child(control(
+                        stops,
+                        Stop::Doc(number, slug),
                         format!("hooks-doc-{number}-{slug}"),
                         label,
                         Tone::Plain,
                         cx,
-                        move |this, _, cx| this.open_doc(url, cx),
                     ));
                 }
                 note = note.child(row);
             }
-            notes = notes.child(note.debug_selector(move || format!("hooks-note-{number}")));
+            // In the rail its gap stands between the notes; in the main
+            // part each note keeps that much room above it.
+            let note = match (rail, number) {
+                (_, 0) => note.mt(m(PAD)),
+                (true, _) => note,
+                (false, _) => note.mt(m(2. * PAD)),
+            };
+            stops.push(
+                blocks,
+                rail,
+                note.debug_selector(move || format!("hooks-note-{number}")),
+            );
         }
-        notes
     }
+}
+
+/// A row with a field of the form and its name.
+fn field_row(name: &'static str, label: String, entity: &Entity<TextField>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(m(PAD))
+        .child(page::cell(NAME_COLUMN * 2.).child(label))
+        .child(
+            div()
+                .debug_selector(move || format!("hooks-field-{name}"))
+                .flex_1()
+                .min_w_0()
+                .max_w(m(FIELD_WIDTH))
+                .child(entity.clone()),
+        )
 }
 
 /// A row with a name and its value. The value is what is read.
@@ -1295,34 +1680,43 @@ fn marked(mark: &'static str, text: String) -> Div {
         .child(div().min_w_0().child(text))
 }
 
-/// An action: a frame with words, which a press of the left button sets
-/// off once.
-fn action(
+/// A control: a frame with words, with its place in the order of Tab. A
+/// press of the left button sets it off once, and so do Enter and Space
+/// while it has the keyboard; then its frame is in the colour of text.
+fn control(
+    stops: &mut TabStops,
+    stop: Stop,
     selector: String,
     label: String,
     tone: Tone,
     cx: &mut Context<HooksPage>,
-    act: impl Fn(&mut HooksPage, &mut Window, &mut Context<HooksPage>) + 'static,
 ) -> Stateful<Div> {
+    let (handle, focused) = stops.take(stop, cx);
     let name = selector.clone();
     let button = div()
         .id(selector)
         .debug_selector(move || name)
+        .track_focus(&handle)
+        .key_context(CONTROL_CONTEXT)
         .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+        .on_action(cx.listener(move |this, _: &Press, window, cx| {
+            this.pressed(stop, window, cx);
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                // What lies under the action does not hear of the click,
-                // and the second click of a double click is no second wish.
+                // The page says where the keyboard goes, what lies under
+                // the control does not hear of the click, and the second
+                // click of a double click is no second wish.
                 window.prevent_default();
                 cx.stop_propagation();
                 if event.click_count <= 1 {
-                    act(this, window, cx);
+                    this.pressed(stop, window, cx);
                 }
             }),
         )
         .child(label);
-    page::button_look(button, tone, false)
+    page::button_look(button, tone, focused)
 }
 
 /// The findings about the hooks of a file, errors first.
@@ -1484,61 +1878,85 @@ impl Focusable for HooksPage {
 impl Render for HooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = page::is_wide(window);
-        let again = action(
+        // The order of building is the order of reading, and so the order
+        // of Tab: the band, the main part, then the rail.
+        let mut stops = std::mem::take(&mut self.stops);
+        stops.begin(window);
+        let again = control(
+            &mut stops,
+            Stop::Again,
             "hooks-again".to_owned(),
             t!("hooks.again").into_owned(),
             Tone::Plain,
             cx,
-            |this, _, cx| this.reload(cx),
         );
-        let back = action(
+        let back = control(
+            &mut stops,
+            Stop::Back,
             "hooks-back".to_owned(),
             t!("hooks.back").into_owned(),
             Tone::Plain,
             cx,
-            |_, _, cx| cx.emit(HooksPageEvent::Closed),
         );
+        stops.unplaced();
         let band = page::band()
             .debug_selector(|| "hooks-band".into())
             .child(page::band_title(t!("hooks.title").into_owned()))
             .child(again)
             .child(back);
-        let mut column = div()
-            .max_w(page::main_width())
-            .px(m(2. * PAD))
-            .pb(m(2. * PAD))
-            .flex()
-            .flex_col()
-            .child(self.program_row());
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        stops.push(&mut blocks, false, self.program_row());
         for index in 0..self.files.len() {
-            column = column.children(self.file_blocks(index, cx));
+            self.file_blocks(index, &mut stops, &mut blocks, cx);
         }
         if self.files.is_empty() {
-            column = column.child(prose_row(t!("hooks.no_files").into_owned()));
+            stops.push(
+                &mut blocks,
+                false,
+                prose_row(t!("hooks.no_files").into_owned()),
+            );
         }
-        if !wide {
-            column = column
-                .child(page::rule().mt(m(2. * PAD)))
-                .child(self.notes(cx).mt(m(PAD)));
+        let mut notes: Vec<AnyElement> = Vec::new();
+        if wide {
+            self.notes(true, &mut stops, &mut notes, cx);
+        } else {
+            stops.push(&mut blocks, false, page::rule().mt(m(2. * PAD)));
+            self.notes(false, &mut stops, &mut blocks, cx);
         }
-        // Only this part scrolls; the band stays.
+        self.stops = stops;
+        self.settle_keyboard(window, cx);
+        // Only this part scrolls; the band stays. Its blocks are its only
+        // children, so that the scroll handle counts them as `place` does;
+        // each is no wider than the main part of a page gets.
+        let width = m(page::MAIN_MAX_WIDTH - 4. * PAD);
         let main = div()
             .id("hooks-main")
             .debug_selector(|| "hooks-main".into())
             .flex_1()
             .min_w_0()
             .h_full()
+            .px(m(2. * PAD))
+            .pb(m(2. * PAD))
+            .flex()
+            .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(column);
+            .children(blocks.into_iter().map(|block| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .max_w(width)
+                    .child(block)
+            }));
         let rail = wide.then(|| {
-            let notes = self.notes(cx).mt(m(PAD));
             page::rail()
                 .id("hooks-rail")
                 .debug_selector(|| "hooks-rail".into())
+                .gap(m(2. * PAD))
                 .overflow_y_scroll()
                 .track_scroll(&self.rail_scroll)
-                .child(notes)
+                .children(notes)
         });
         let body = div().flex_1().min_h_0().flex().child(main).children(rail);
         div()
@@ -1550,6 +1968,8 @@ impl Render for HooksPage {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_previous))
             .font_family(MONO_FONT)
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))

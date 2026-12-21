@@ -14,15 +14,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualContext, VisualTestContext,
+    px, rgb, size, Bounds, Entity, Hsla, Modifiers, Pixels, TestAppContext, VisualContext,
+    VisualTestContext,
 };
 use mimir_core::audit::{AuditLog, AuditSink};
 use mimir_core::claude_hooks::{
-    self, add_recommended, backup_path, FileState, SaveError, Which, RECOMMENDED_EVENTS,
+    self, add_recommended, backup_path, FileState, SaveError, Which, KNOWN_EVENTS,
+    RECOMMENDED_EVENTS,
 };
 use mimir_ui::hooks_page::{
     self, HooksPage, HooksPageEvent, HooksSetup, Outcome, DOCS, MISSING_MARK, ON_MARK,
 };
+use mimir_ui::theme::TEXT;
 use serde_json::{json, Value};
 
 type Events = Rc<RefCell<Vec<HooksPageEvent>>>;
@@ -549,4 +552,283 @@ fn the_notes_link_to_the_documentation_and_escape_leaves(cx: &mut TestAppContext
     assert_eq!(events.borrow().last(), Some(&HooksPageEvent::Closed));
     click(cx, "hooks-back");
     assert_eq!(events.borrow().len(), 3);
+}
+
+/// Whether the thing with this name has the frame of the keyboard: a frame
+/// in the colour of text, painted where the thing is. (The window sets a
+/// frame on whole device pixels, so the place may differ by a part of a
+/// pixel.)
+fn outlined(cx: &mut VisualTestContext, selector: &str) -> bool {
+    let place =
+        bounds_if_any(cx, selector).unwrap_or_else(|| panic!("the page shows no {selector}"));
+    let left = f32::from(place.left());
+    let top = f32::from(place.top());
+    let colour: Hsla = rgb(TEXT).into();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|quad| {
+            quad.border_color == colour
+                && quad.border_widths.top.0 > 0.
+                && (quad.bounds.origin.x.0 / scale - left).abs() < 1.
+                && (quad.bounds.origin.y.0 / scale - top).abs() < 1.
+        })
+    })
+}
+
+/// Those of these controls that wear the frame of the keyboard. A field
+/// draws its own border in the colour of text when it has the keyboard
+/// (`TextField`); for a field it is asked whether it has it.
+fn ringed(cx: &mut VisualTestContext, controls: &[String]) -> Vec<String> {
+    controls
+        .iter()
+        .filter(|control| match field_index(control) {
+            Some(index) => field_focused(cx, index),
+            None => outlined(cx, control),
+        })
+        .cloned()
+        .collect()
+}
+
+/// Which of the page's three fields a control is, if it is one.
+fn field_index(control: &str) -> Option<usize> {
+    [
+        "hooks-field-matcher",
+        "hooks-field-target",
+        "hooks-field-timeout",
+    ]
+    .iter()
+    .position(|field| *field == control)
+}
+
+/// Whether the field of the page at `index` has the keyboard.
+fn field_focused(cx: &mut VisualTestContext, index: usize) -> bool {
+    let Some(page) = cx.update(|window, _| window.root::<HooksPage>().flatten()) else {
+        return false;
+    };
+    let field = page.read_with(cx, |page, _| page.fields()[index].clone());
+    cx.update(|window, cx| gpui::Focusable::focus_handle(field.read(cx), cx).is_focused(window))
+}
+
+/// The links of the notes, in the order they stand.
+const DOC_LINKS: [&str; 11] = [
+    "hooks-doc-0-hooks",
+    "hooks-doc-0-sessions",
+    "hooks-doc-1-hooks",
+    "hooks-doc-2-hooks",
+    "hooks-doc-3-hooks",
+    "hooks-doc-4-settings",
+    "hooks-doc-5-settings",
+    "hooks-doc-7-cli-reference",
+    "hooks-doc-7-settings",
+    "hooks-doc-8-env-vars",
+    "hooks-doc-8-cross-session-messaging",
+];
+
+/// A user's file with two hooks: the guard before a tool is the first row,
+/// the stop the second.
+const TWO_HOOKS: &str = r#"{"hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/guard"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/old", "timeout": 3}]}]
+}}"#;
+
+/// The page with every kind of control: the form for a new hook open in
+/// Mimir's file, and a draft in the user's (its second row taken out).
+/// Every control in the order of Tab, as the page reads.
+fn every_control(
+    cx: &mut TestAppContext,
+) -> (
+    Home,
+    Entity<HooksPage>,
+    &mut VisualTestContext,
+    Events,
+    Vec<String>,
+) {
+    let home = Home::new();
+    put(&home.user_file(), TWO_HOOKS);
+    let (page, cx, events) = open(cx, home.setup());
+    page.update(cx, |page, cx| {
+        page.remove_row(Which::User, 1, cx);
+        page.start_add(Which::Mimir, cx);
+    });
+    cx.run_until_parked();
+    let mut order: Vec<String> = [
+        "hooks-again",
+        "hooks-back",
+        "hooks-mimir-copy",
+        "hooks-mimir-set-up",
+        "hooks-mimir-remove",
+    ]
+    .map(String::from)
+    .to_vec();
+    order.extend(KNOWN_EVENTS.map(|event| format!("hooks-form-event-{event}")));
+    order.extend(
+        [
+            "hooks-form-kind-command",
+            "hooks-form-kind-http",
+            "hooks-field-matcher",
+            "hooks-field-target",
+            "hooks-field-timeout",
+            "hooks-form-apply",
+            "hooks-form-cancel",
+            "hooks-user-set-up",
+            "hooks-user-remove",
+            "hooks-user-edit-0",
+            "hooks-user-delete-0",
+            "hooks-user-add",
+            "hooks-user-save",
+            "hooks-user-discard",
+        ]
+        .map(String::from),
+    );
+    order.extend(DOC_LINKS.map(String::from));
+    (home, page, cx, events, order)
+}
+
+#[gpui::test]
+fn tab_goes_through_every_control_in_the_order_it_is_read_and_round(cx: &mut TestAppContext) {
+    let (_home, page, cx, events, order) = every_control(cx);
+    cx.focus(&page);
+
+    for control in &order {
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            ringed(cx, &order),
+            std::slice::from_ref(control),
+            "Tab to {control}"
+        );
+    }
+    // From the last link round to the first control, and back.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(ringed(cx, &order), [order[0].clone()]);
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(ringed(cx, &order), [order[order.len() - 1].clone()]);
+    for control in order.iter().rev().skip(1) {
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(
+            ringed(cx, &order),
+            std::slice::from_ref(control),
+            "Shift+Tab to {control}"
+        );
+    }
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(ringed(cx, &order), [order[order.len() - 1].clone()]);
+    // Moving the keyboard does nothing else.
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert!(page.read_with(cx, |page, _| page.form().is_some()));
+}
+
+#[gpui::test]
+fn only_the_control_with_the_keyboard_wears_the_frame(cx: &mut TestAppContext) {
+    let (_home, page, cx, _events, order) = every_control(cx);
+
+    // Nothing has the keyboard: no control is framed.
+    assert!(ringed(cx, &order).is_empty());
+    cx.focus(&page);
+    assert!(
+        ringed(cx, &order).is_empty(),
+        "the page itself is no control"
+    );
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(ringed(cx, &order), [DOC_LINKS[DOC_LINKS.len() - 1]]);
+
+    // A click gives the keyboard where the hand is: on Add the form opens
+    // and the keyboard goes to its first choice.
+    page.update(cx, |page, cx| page.cancel_form(cx));
+    cx.run_until_parked();
+    click(cx, "hooks-user-add");
+    let first = format!("hooks-form-event-{}", KNOWN_EVENTS[0]);
+    assert!(outlined(cx, &first));
+    assert!(!outlined(cx, "hooks-again"));
+    assert!(!outlined(cx, "hooks-mimir-add"));
+}
+
+#[gpui::test]
+fn enter_and_space_do_what_a_click_does(cx: &mut TestAppContext) {
+    let (home, page, cx, events, order) = every_control(cx);
+    let at = |name: &str| order.iter().position(|control| control == name).unwrap();
+    cx.focus(&page);
+
+    // Discard, from the keyboard.
+    for _ in 0..=at("hooks-user-discard") {
+        cx.simulate_keystrokes("tab");
+    }
+    assert_eq!(ringed(cx, &order), ["hooks-user-discard"]);
+    cx.simulate_keystrokes("enter");
+    assert!(page.read_with(cx, |page, _| !page.file(Which::User).unwrap().dirty()));
+    assert!(!shown(cx, "hooks-user-unsaved"));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.rows(Which::User).len()),
+        2
+    );
+    // Discard is gone; the keyboard is on Add of the same file.
+    assert!(outlined(cx, "hooks-user-add"));
+
+    // Copy the command, with Space.
+    cx.focus(&page);
+    cx.simulate_keystrokes("tab tab tab");
+    assert!(outlined(cx, "hooks-mimir-copy"));
+    cx.simulate_keystrokes("space");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(
+        copied,
+        Some(claude_hooks::settings_command(&home.mimir_file()))
+    );
+
+    // The last link: back from the page itself.
+    cx.focus(&page);
+    cx.simulate_keystrokes("shift-tab enter");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::LinkChosen(
+            "https://code.claude.com/docs/en/cross-session-messaging".to_owned()
+        )]
+    );
+
+    // Escape leaves the page from a control as well.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(events.borrow().last(), Some(&HooksPageEvent::Closed));
+    // Nothing was written.
+    assert!(home.logged().is_empty());
+}
+
+#[gpui::test]
+fn the_form_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
+    let home = Home::new();
+    put(&home.user_file(), TWO_HOOKS);
+    let (page, cx, events) = open(cx, home.setup());
+    cx.focus(&page);
+    let edit = "hooks-user-edit-1".to_owned();
+    // The band, Copy, the two recommended actions of each file and Add of
+    // Mimir's file stand before it, and the first row's two actions.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab");
+    assert_eq!(
+        ringed(cx, std::slice::from_ref(&edit)),
+        std::slice::from_ref(&edit)
+    );
+
+    // Enter on Edit opens the form with the keyboard in its first field.
+    cx.simulate_keystrokes("enter");
+    assert!(shown(cx, "hooks-form"));
+    assert!(field_focused(cx, 0));
+    cx.simulate_keystrokes("tab tab");
+    assert!(field_focused(cx, 2));
+    // Escape in a field closes the form, not the page, and the keyboard
+    // goes back to where the form was opened from.
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx, "hooks-form"));
+    assert!(outlined(cx, &edit));
+    assert!(events.borrow().is_empty());
+
+    // Apply from the keyboard: the draft takes what the fields hold.
+    cx.simulate_keystrokes("enter tab");
+    assert!(field_focused(cx, 1));
+    let [_matcher, target, _timeout] = page.read_with(cx, |page, _| page.fields());
+    target.update(cx, |field, cx| field.set_text("/usr/local/bin/new", cx));
+    cx.simulate_keystrokes("tab tab space");
+    assert!(!shown(cx, "hooks-form"));
+    assert!(shown(cx, "hooks-user-unsaved"));
+    assert!(outlined(cx, &edit));
+    let rows = page.read_with(cx, |page, _| page.rows(Which::User));
+    assert_eq!(rows[1].target.as_deref(), Some("/usr/local/bin/new"));
+    assert!(home.logged().is_empty(), "a draft is not written");
 }
