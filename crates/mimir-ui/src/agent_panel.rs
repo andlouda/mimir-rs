@@ -766,6 +766,10 @@ pub struct AgentPanel {
     /// How many subagents the agent runs and what it waits for, as the
     /// owner told it (`set_manager`).
     manager: Manager,
+    /// The core could not tell what runs in the pane, as the owner told it
+    /// (`set_untold`): without an agent to show, the panel says that and
+    /// not that no agent runs there.
+    untold: bool,
 }
 
 impl EventEmitter<AgentPanelEvent> for AgentPanel {}
@@ -797,6 +801,7 @@ impl AgentPanel {
             measured_at: None,
             remote: None,
             manager: Manager::default(),
+            untold: false,
         }
     }
 
@@ -809,6 +814,25 @@ impl AgentPanel {
         }
         self.manager = manager;
         cx.notify();
+    }
+
+    /// Whether the core could not tell what runs in the pane whose agent
+    /// the panel is for (a pane on a host whose shell Mimir cannot find, a
+    /// pane whose program has ended, a host that is not connected). While
+    /// there is no agent to show, the panel then says that Mimir cannot
+    /// tell, rather than that no agent runs there.
+    pub fn set_untold(&mut self, untold: bool, cx: &mut Context<Self>) {
+        if self.untold == untold {
+            return;
+        }
+        self.untold = untold;
+        cx.notify();
+    }
+
+    /// What the owner told last of whether the core could tell what runs
+    /// in the pane.
+    pub fn untold(&self) -> bool {
+        self.untold
     }
 
     /// What the owner told last of the subagents and of what the agent
@@ -1946,7 +1970,14 @@ impl Render for AgentPanel {
             .text_color(rgb(TEXT_MUTED));
 
         let Some(content) = &self.content else {
-            let empty = said("agent-panel-empty", t!("agent_panel.no_agent").into_owned());
+            let empty = if self.untold {
+                said(
+                    "agent-panel-untold",
+                    t!("agent_panel.cannot_tell").into_owned(),
+                )
+            } else {
+                said("agent-panel-empty", t!("agent_panel.no_agent").into_owned())
+            };
             return panel.child(head).child(empty);
         };
 

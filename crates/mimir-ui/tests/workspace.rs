@@ -8341,7 +8341,9 @@ fn a_core_that_cannot_tell_what_runs_in_a_pane_leaves_the_panel_without_an_agent
     setup.cx.simulate_keystrokes("ctrl-shift-p");
     setup.cx.run_until_parked();
     assert_eq!(panel_content(&mut setup), None);
-    assert!(setup.cx.debug_bounds("agent-panel-empty").is_some());
+    // It says that Mimir cannot tell, not that no agent runs there.
+    assert!(setup.cx.debug_bounds("agent-panel-untold").is_some());
+    assert!(setup.cx.debug_bounds("agent-panel-empty").is_none());
     // It is asked again all the same: the agent may start any moment.
     setup.core.take();
     a_while(&mut setup);
@@ -8360,6 +8362,7 @@ fn a_core_that_cannot_tell_what_runs_in_a_pane_leaves_the_panel_without_an_agent
     setup.core.agents_unknown.set(true);
     a_while(&mut setup);
     assert_eq!(panel_content(&mut setup), None);
+    assert!(setup.cx.debug_bounds("agent-panel-untold").is_some());
 }
 
 #[gpui::test]

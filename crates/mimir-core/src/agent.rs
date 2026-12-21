@@ -22,7 +22,7 @@
 //! about all panes has no place for a text: the tool that runs is named by
 //! a plain name alone, never by what it was called on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,6 +144,32 @@ pub(crate) async fn report(
             code: ErrorCode::Unavailable,
             message: refusal.to_string(),
         },
+    }
+}
+
+/// The answer about one pane with what the hooks of its agent told it
+/// does, in place of what its session file says: the hooks come first, on
+/// this machine and over SSH (the head of the agent panel shows this
+/// state). Only for Claude Code, whose hooks they are, and only where the
+/// session file was read; any other answer stays as it is. `told` is the
+/// state the hooks of the pane told last, if they told one.
+pub(crate) fn with_hook_state(
+    response: Response,
+    told: Option<mimir_proto::AgentState>,
+) -> Response {
+    let Some(told) = told else {
+        return response;
+    };
+    match response {
+        Response::Agent {
+            agent: Some(mut agent),
+        } if agent.kind == mimir_proto::AgentKind::ClaudeCode => {
+            if let Some(session) = agent.session.as_mut() {
+                session.state = told;
+            }
+            Response::Agent { agent: Some(agent) }
+        }
+        other => other,
     }
 }
 
@@ -417,29 +443,66 @@ pub(crate) fn last_part(directory: &str) -> Option<String> {
     plain.then(|| part.to_owned())
 }
 
+/// What a round over the agents of all panes found, and of which panes it
+/// asked about it can tell nothing.
+pub(crate) struct Round {
+    /// The agents that were found, in no order.
+    pub(crate) found: Vec<InPane>,
+    /// The panes whose host did not answer: it did not get through in
+    /// time, it failed otherwise, or the question to it died. Of these
+    /// panes the round says nothing, neither that an agent runs there nor
+    /// that none does. A host that said it is not connected has answered:
+    /// the connection of its panes has ended.
+    pub(crate) unanswered: Vec<PaneId>,
+}
+
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
-/// asked about its panes, the hosts side by side, and the agents that were
-/// found come back in no order.
+/// asked about its panes, the hosts side by side.
 ///
 /// A host gets `patience` for all of its panes. One that cannot say what
 /// runs on it, or does not get through in time, is left out with all of
-/// its panes: half an answer would show panes as if no agent ran in them.
-/// What is still being asked of such a host is dropped with the round, not
-/// left running. A slow host holds up the answer by its patience at most,
-/// and never the questions to the other hosts.
-pub(crate) async fn round(hosts: Vec<OnHost>, patience: Duration) -> Vec<InPane> {
+/// its panes, which the answer names as unanswered: half an answer would
+/// show panes as if no agent ran in them, and no answer must not be taken
+/// for one that says no agent runs there. What is still being asked of
+/// such a host is dropped with the round, not left running. A slow host
+/// holds up the answer by its patience at most, and never the questions to
+/// the other hosts.
+pub(crate) async fn asked_round(hosts: Vec<OnHost>, patience: Duration) -> Round {
     let mut asking = JoinSet::new();
+    // Every pane that is asked about is unanswered until its host answers.
+    let mut unanswered = Vec::new();
     for OnHost { host, panes } in hosts {
-        asking.spawn(async move { timeout(patience, on_host(host.as_ref(), panes)).await });
+        let asked: Vec<PaneId> = panes.iter().map(|one| one.pane).collect();
+        unanswered.extend(asked.iter().copied());
+        asking.spawn(async move {
+            let answered = timeout(patience, on_host(host.as_ref(), panes)).await;
+            (asked, answered)
+        });
     }
     let mut found = Vec::new();
+    let mut answered_for: HashSet<PaneId> = HashSet::new();
     while let Some(answered) = asking.join_next().await {
-        // In time, without a failure, and without the task dying.
-        if let Ok(Ok(Ok(agents))) = answered {
-            found.extend(agents);
+        match answered {
+            // In time and without a failure.
+            Ok((asked, Ok(Ok(agents)))) => {
+                found.extend(agents);
+                answered_for.extend(asked);
+            }
+            // The host said its connection is not there: the end of the
+            // connection of its panes, and so an answer about them.
+            Ok((asked, Ok(Err(HostError::NotConnected)))) => answered_for.extend(asked),
+            // Too slow, failed otherwise, or the task died: no answer.
+            _ => {}
         }
     }
-    found
+    unanswered.retain(|pane| !answered_for.contains(pane));
+    Round { found, unanswered }
+}
+
+/// The agents a round finds, without the panes it could not tell of.
+#[cfg(test)]
+pub(crate) async fn round(hosts: Vec<OnHost>, patience: Duration) -> Vec<InPane> {
+    asked_round(hosts, patience).await.found
 }
 
 /// The part of one host in a round: the first process of each pane, one
@@ -1771,6 +1834,87 @@ mod tests {
         assert_eq!(found[0].agent.state, mimir_proto::AgentState::Working);
         assert_eq!(found[0].agent.running, kept.running);
         assert_eq!(host.asked_for.lock().unwrap().len(), 1);
+    }
+
+    /// A host whose listing of its processes fails: it is not connected,
+    /// its command fails, or the question to it dies with a panic.
+    enum Failing {
+        NotConnected,
+        Fails,
+        Dies,
+    }
+
+    impl Host for Failing {
+        fn name(&self) -> String {
+            "failing".to_owned()
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+
+        fn open(&self, _spec: SessionSpec) -> Result<Session, HostError> {
+            Err(HostError::NotSupported("start programs"))
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+            Box::pin(async move {
+                match self {
+                    Failing::NotConnected => Err(HostError::NotConnected),
+                    Failing::Fails => Err(HostError::Failed(1)),
+                    Failing::Dies => panic!("the question to this host dies"),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_round_names_the_panes_whose_host_did_not_answer() {
+        let hosts = vec![
+            // Too slow.
+            OnHost {
+                host: Told::silent(),
+                panes: vec![asked(1), asked(2)],
+            },
+            // Answers.
+            OnHost {
+                host: Told::with(prompt(10)),
+                panes: vec![asked(3)],
+            },
+            // Says that it is not connected: that is an answer, the end of
+            // the connection.
+            OnHost {
+                host: Arc::new(Failing::NotConnected),
+                panes: vec![asked(4)],
+            },
+            // Fails otherwise, or its question dies: no answer.
+            OnHost {
+                host: Arc::new(Failing::Fails),
+                panes: vec![asked(5)],
+            },
+            OnHost {
+                host: Arc::new(Failing::Dies),
+                panes: vec![asked(6)],
+            },
+        ];
+        let patience = Duration::from_millis(200);
+        let told = timeout(Duration::from_secs(60), asked_round(hosts, patience))
+            .await
+            .expect("a round does not wait for a host beyond its patience");
+
+        let found: Vec<PaneId> = told.found.iter().map(|one| one.agent.pane).collect();
+        assert_eq!(found, [PaneId(3)]);
+        let mut unanswered = told.unanswered.clone();
+        unanswered.sort_unstable();
+        assert_eq!(unanswered, [PaneId(1), PaneId(2), PaneId(5), PaneId(6)]);
     }
 
     #[tokio::test]

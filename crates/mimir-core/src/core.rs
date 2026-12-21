@@ -210,7 +210,7 @@ enum Envelope {
     /// A round over the agents of all panes is done, and this is what it
     /// found; `None` if it did not come to an end. The core answers who
     /// waits for it and keeps what is to be remembered.
-    AgentsFound(Option<Vec<agent::InPane>>),
+    AgentsFound(Option<agent::Round>),
     /// The hook server asks which panes a line with this mark may be for.
     HookCandidates {
         mark: PaneMark,
@@ -429,6 +429,7 @@ impl Core {
             processes: HashMap::new(),
             sessions: HashMap::new(),
             agent_states: HashMap::new(),
+            last_agents: HashMap::new(),
             agent_askers: None,
             agents_unwanted: HashSet::new(),
             next_pane: 1,
@@ -561,6 +562,11 @@ struct State {
     /// the agent and with the file: after a round only what that round
     /// read is left.
     agent_states: HashMap<PaneId, agent::Remembered>,
+    /// The agent of each pane as the last answer about all panes listed
+    /// it: what a pane whose host does not answer a round is listed with,
+    /// as far as its hooks tell what it does now. Nothing that was said;
+    /// it goes with the pane.
+    last_agents: HashMap<PaneId, PaneAgent>,
     /// Who waits for the round over the agents of all panes that is under
     /// way; `None` while none is.
     agent_askers: Option<Vec<oneshot::Sender<Response>>>,
@@ -1203,22 +1209,24 @@ impl State {
                 }
                 // The host of the pane, and where on it the first process
                 // of the pane is found. The host is asked beside the
-                // sessions; nothing here makes a connection.
-                let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
-                    Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
-                    None => (Arc::clone(&self.host), self.root_here(pane)),
-                };
-                // The session file a hook of the agent named, if one did.
-                let hooked = self
-                    .hook_states
-                    .get(&pane)
-                    .and_then(|kept| kept.transcript.clone());
+                // sessions; nothing here makes a connection. The panel
+                // asks whatever the profile says about looking for agents:
+                // the user looks at it.
+                let asked = self.agent_root(pane);
+                // The session file a hook of the agent named, if one did,
+                // and what its hooks told it does: that comes first.
+                let kept = self.hook_states.get(&pane);
+                let hooked = kept.and_then(|kept| kept.transcript.clone());
+                let told = kept.and_then(|kept| kept.state);
                 tokio::spawn(async move {
-                    let response = match root {
-                        Some(root) => agent::report(host.as_ref(), root, known, hooked).await,
-                        // A pane on a host without a session, or one whose
-                        // program has ended: Mimir cannot say what runs
-                        // below it.
+                    let response = match asked {
+                        Some((host, root)) => agent::with_hook_state(
+                            agent::report(host.as_ref(), root, known, hooked).await,
+                            told,
+                        ),
+                        // A pane on a host whose shell has no mark and that
+                        // has no session, or one whose program has ended:
+                        // Mimir cannot say what runs below it.
                         None => error(
                             ErrorCode::Unavailable,
                             "what runs in this pane cannot be told",
@@ -1236,13 +1244,10 @@ impl State {
                 // The host of the pane, as for the agent: asked beside
                 // the sessions, with a connection that stands and never
                 // with a new one.
-                let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
-                    Some(host) => (Arc::clone(host) as Arc<dyn Host>, self.root_on_host(pane)),
-                    None => (Arc::clone(&self.host), self.root_here(pane)),
-                };
+                let asked = self.agent_root(pane);
                 tokio::spawn(async move {
-                    let response = match root {
-                        Some(root) => agent::remote(host.as_ref(), root).await,
+                    let response = match asked {
+                        Some((host, root)) => agent::remote(host.as_ref(), root).await,
                         // No first process that Mimir knows: no directory,
                         // no remote.
                         None => Response::PaneRemote { remote: None },
@@ -1259,16 +1264,10 @@ impl State {
                 // The host of the pane, as for the remote: asked beside the
                 // sessions, never with a new connection. On a host the
                 // shell of a pane without a session is found by its mark.
-                let (host, root): (Arc<dyn Host>, _) = match self.pane_hosts.get(&pane) {
-                    Some(host) => (
-                        Arc::clone(host) as Arc<dyn Host>,
-                        self.shell_root_on_host(pane),
-                    ),
-                    None => (Arc::clone(&self.host), self.root_here(pane)),
-                };
+                let asked = self.agent_root(pane);
                 tokio::spawn(async move {
-                    let response = match root {
-                        Some(root) => agent::shell_waits(host.as_ref(), root).await,
+                    let response = match asked {
+                        Some((host, root)) => agent::shell_waits(host.as_ref(), root).await,
                         None => Response::ShellWaits { waits: None },
                     };
                     let _ = reply.send(response);
@@ -1426,6 +1425,7 @@ impl State {
         self.pane_hosts.remove(&pane);
         // Nothing of the agent of a pane outlives the pane.
         self.agent_states.remove(&pane);
+        self.last_agents.remove(&pane);
         self.panes.remove(&pane)
     }
 
@@ -1440,27 +1440,31 @@ impl State {
         })
     }
 
-    /// Where the first process of a pane on a host is found: in the
-    /// session of the pane. A pane without one has no first process that
-    /// Mimir could ask for.
-    fn root_on_host(&self, pane: PaneId) -> Option<agent::Root> {
+    /// The host of a pane and where on it the first process of the pane is
+    /// found: the one answer to that for every question about what runs
+    /// in a pane (the agents of all panes, the agent panel, the remote,
+    /// whether the shell waits, the branches, the foregrounds, the offer of
+    /// tmux).
+    ///
+    /// On this machine [`State::root_here`]. On a host the session of the
+    /// pane if the host keeps it, else the shell that carries the mark of
+    /// the pane: always, not only once hooks have spoken, so that a pane
+    /// without tmux is asked like one in tmux. `None` for a pane on a host
+    /// without either, and for a pane on this machine whose program has
+    /// ended: Mimir cannot say what runs in it.
+    fn agent_root(&self, pane: PaneId) -> Option<(Arc<dyn Host>, agent::Root)> {
+        let Some(host) = self.pane_hosts.get(&pane) else {
+            return Some((Arc::clone(&self.host), self.root_here(pane)?));
+        };
         let session = self.remote_sessions.get(&pane).cloned();
-        session.map(agent::Root::Session)
-    }
-
-    /// Where the shell of a pane on a host is found, to tell whether it
-    /// waits at its prompt: in the session of the pane, or, where the host
-    /// keeps none, by the mark in the shell's environment. A pane without
-    /// either has no shell that Mimir could ask for.
-    fn shell_root_on_host(&self, pane: PaneId) -> Option<agent::Root> {
-        let session = self.remote_sessions.get(&pane).cloned();
-        match self.pane_marks.get(&pane) {
-            Some(mark) => Some(agent::Root::Marked {
+        let root = match self.pane_marks.get(&pane) {
+            Some(mark) => agent::Root::Marked {
                 session,
                 mark: mark.clone(),
-            }),
-            None => session.map(agent::Root::Session),
-        }
+            },
+            None => agent::Root::Session(session?),
+        };
+        Some((Arc::clone(host) as Arc<dyn Host>, root))
     }
 
     /// Answers which panes have an agent and what each agent does, with
@@ -1489,7 +1493,7 @@ impl State {
             // The round runs in a task of its own, so that the core hears
             // of it even if it dies: nobody is left waiting for it, and
             // the next round can start.
-            let found = tokio::spawn(agent::round(hosts, patience)).await.ok();
+            let found = tokio::spawn(agent::asked_round(hosts, patience)).await.ok();
             if let Some(back) = back.upgrade() {
                 let _ = back.send(Envelope::AgentsFound(found)).await;
             }
@@ -1513,27 +1517,24 @@ impl State {
         let mut here = Vec::new();
         let mut there: HashMap<&str, Vec<agent::Asked>> = HashMap::new();
         for pane in panes {
+            // A pane without a first process Mimir could ask for is not
+            // asked about.
+            let Some((_, root)) = self.agent_root(pane) else {
+                continue;
+            };
             let known = self.agent_states.get(&pane).cloned();
             // What the hooks said, on this machine or on an SSH host.
             let hooked = self.hook_states.get(&pane).and_then(HookState::seen);
-            let (asked, root) = match self.pane_hosts.get(&pane) {
-                // A pane on a host without a session is found by the mark
-                // of its shell, once its hooks have said something.
-                Some(host) => (
-                    there.entry(host.profile_id()).or_default(),
-                    self.root_on_host(pane)
-                        .or_else(|| hooked.as_ref().and_then(|_| self.shell_root_on_host(pane))),
-                ),
-                None => (&mut here, self.root_here(pane)),
+            let asked = match self.pane_hosts.get(&pane) {
+                Some(host) => there.entry(host.profile_id()).or_default(),
+                None => &mut here,
             };
-            if let Some(root) = root {
-                asked.push(agent::Asked {
-                    pane,
-                    root,
-                    known,
-                    hooked,
-                });
-            }
+            asked.push(agent::Asked {
+                pane,
+                root,
+                known,
+                hooked,
+            });
         }
         let mut hosts = Vec::new();
         if !here.is_empty() {
@@ -1543,7 +1544,8 @@ impl State {
             });
         }
         for (profile, panes) in there {
-            // None of its panes has a session: there is nothing to ask.
+            // None of its panes can be asked about: there is nothing to
+            // ask.
             if panes.is_empty() {
                 continue;
             }
@@ -1565,11 +1567,20 @@ impl State {
     /// Takes in what a round over the agents of all panes found: answers
     /// everybody who waited for it, and keeps the state of each session it
     /// read for the next round.
-    fn agents_found(&mut self, found: Option<Vec<agent::InPane>>) {
+    ///
+    /// What hooks told stays until something says it is over
+    /// ([`hooks::keep_while_told`]): a host that did not answer in time
+    /// takes nothing away. The agent of a pane on such a host is listed as
+    /// the answer before listed it, with what its hooks tell now
+    /// ([`hooks::told_agent`]), so that the window does not show it as gone
+    /// while the host is slow. Without hook state such a pane is left out,
+    /// as before: half an answer would show it as if no agent ran there.
+    fn agents_found(&mut self, found: Option<agent::Round>) {
         let askers = self.agent_askers.take().unwrap_or_default();
-        let Some(found) = found else {
+        let Some(agent::Round { found, unanswered }) = found else {
             // The round died. Nothing is known, and nothing stays
-            // remembered from before it.
+            // remembered from before it of the session files. What hooks
+            // told stays: nothing said that it is over.
             self.agent_states.clear();
             for reply in askers {
                 let _ = reply.send(error(
@@ -1593,9 +1604,24 @@ impl State {
             .iter()
             .filter_map(|one| Some((one.agent.pane, one.remembered.clone()?)))
             .collect();
-        let agents: Vec<PaneAgent> = found.into_iter().map(|one| one.agent).collect();
-        // What hooks said of an agent that is gone goes with it.
-        hooks::keep_where_claude_runs(&mut self.hook_states, &agents);
+        let unanswered: HashSet<PaneId> = unanswered
+            .into_iter()
+            .filter(|pane| self.panes.contains_key(pane))
+            .collect();
+        let mut agents: Vec<PaneAgent> = found.into_iter().map(|one| one.agent).collect();
+        let mut kept: Vec<PaneId> = unanswered.iter().copied().collect();
+        kept.sort_unstable();
+        agents.extend(kept.into_iter().filter_map(|pane| {
+            hooks::told_agent(self.last_agents.get(&pane)?, self.hook_states.get(&pane)?)
+        }));
+        agents.sort_by_key(|agent| agent.pane);
+        // What hooks said of an agent that is gone goes with it; what they
+        // said of one on a host that did not answer stays.
+        hooks::keep_while_told(&mut self.hook_states, &agents, &unanswered);
+        self.last_agents = agents
+            .iter()
+            .map(|agent| (agent.pane, agent.clone()))
+            .collect();
         for reply in askers {
             let _ = reply.send(Response::Agents {
                 agents: agents.clone(),
@@ -1926,7 +1952,7 @@ impl State {
                 return;
             }
         };
-        let root = self.shell_root_on_host(pane);
+        let root = self.agent_root(pane).map(|(_, root)| root);
         let back = self.back.clone();
         tokio::spawn(async move {
             let offer = match tmux_offer::ask(host.as_ref()).await {
@@ -3292,5 +3318,238 @@ mod tests {
             heard.recv().await,
             Some(PtyEvent::Exited(Exit::Lost))
         ));
+    }
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use crate::hooks::HookEventName;
+    use crate::host::{Answer, Capabilities, FileInfo, HomePath};
+    use mimir_proto::{AgentKind, AgentState, WaitsFor};
+
+    /// A machine on which the session `s` has a shell (40) as its first
+    /// process, and the shell started Claude Code (41) in `/srv/work`.
+    /// Each switch changes how it answers from then on.
+    #[derive(Default)]
+    struct Machine {
+        /// Listing its processes takes an hour.
+        slow: AtomicBool,
+        /// The connection to it is gone: it says so to every question.
+        unconnected: AtomicBool,
+        /// Claude Code has ended; the shell runs on.
+        claude_gone: AtomicBool,
+        /// The session has ended.
+        session_gone: AtomicBool,
+        /// What keeps the panes it opened open.
+        kept: Mutex<Vec<(Stages, mpsc::Sender<PtyEvent>)>>,
+    }
+
+    impl Host for Machine {
+        fn name(&self) -> String {
+            "machine".to_owned()
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+
+        fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
+            let (staged, stages) = Staged::new(spec.size);
+            let (to_pane, events) = mpsc::channel(4);
+            self.kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((stages, to_pane));
+            Ok(Session::new(Backend::Staged(staged), events))
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn first_process<'a>(
+            &'a self,
+            _session: &'a str,
+        ) -> Answer<'a, Result<Option<u32>, HostError>> {
+            Box::pin(async move {
+                if self.unconnected.load(Ordering::SeqCst) {
+                    return Err(HostError::NotConnected);
+                }
+                Ok((!self.session_gone.load(Ordering::SeqCst)).then_some(40))
+            })
+        }
+
+        fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+            Box::pin(async move {
+                if self.slow.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+                if self.unconnected.load(Ordering::SeqCst) {
+                    return Err(HostError::NotConnected);
+                }
+                Ok(if self.claude_gone.load(Ordering::SeqCst) {
+                    "40 1 -bash\n".to_owned()
+                } else {
+                    "40 1 -bash\n41 40 claude\n".to_owned()
+                })
+            })
+        }
+
+        fn working_directory(
+            &self,
+            _process: u32,
+        ) -> Answer<'_, Result<Option<String>, HostError>> {
+            Box::pin(async { Ok(Some("/srv/work".to_owned())) })
+        }
+
+        fn list_files<'a>(
+            &'a self,
+            _directory: &'a HomePath,
+        ) -> Answer<'a, Result<Vec<FileInfo>, HostError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    /// The session the hooks of the tests are about.
+    const HOOKED_SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
+
+    /// Hands the core an event of a hook of the agent in `pane`, as the
+    /// server of the hooks does once it is proven for the pane.
+    async fn hook_says(core: &Core, pane: PaneId, name: HookEventName) {
+        let event = HookEvent {
+            name,
+            session_id: Some(HOOKED_SESSION.to_owned()),
+            transcript_path: None,
+            tool_name: None,
+            tool_use_id: None,
+            agent_id: None,
+            notification_type: None,
+            source: None,
+            reason: None,
+        };
+        let mark = PaneMark::parse("0123456789abcdef0123456789abcdef").expect("a mark");
+        let sent = core
+            .envelopes
+            .send(Envelope::HookEvent {
+                pane,
+                mark,
+                event,
+                at_ms: 1,
+            })
+            .await;
+        assert!(sent.is_ok(), "the core takes the event");
+    }
+
+    /// The agent of a pane, as a round over all panes lists it.
+    async fn listed(core: &Core, pane: PaneId) -> Option<PaneAgent> {
+        match core.request(Request::Agents {}).await {
+            Response::Agents { agents } => agents.into_iter().find(|agent| agent.pane == pane),
+            other => panic!("no answer about the agents: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn what_the_hooks_said_stays_until_something_says_it_is_over() {
+        let machine = Arc::new(Machine::default());
+        let options = CoreOptions {
+            agent_patience: Duration::from_millis(300),
+            ..CoreOptions::default()
+        };
+        let (core, _events) = Core::start_on(options, Arc::clone(&machine) as Arc<dyn Host>);
+        let opened = core
+            .request(Request::OpenPane {
+                command: None,
+                directory: None,
+                session: Some("s".to_owned()),
+                columns: 80,
+                rows: 24,
+            })
+            .await;
+        let Response::PaneOpened { pane } = opened else {
+            panic!("no pane: {opened:?}");
+        };
+        let set = |switch: &AtomicBool, on: bool| switch.store(on, Ordering::SeqCst);
+        let waits = |agent: &PaneAgent| {
+            agent.kind == AgentKind::ClaudeCode
+                && agent.from_hooks
+                && agent.state == AgentState::Waiting
+                && agent.waits_for == Some(WaitsFor::Permission)
+                && agent.directory.as_deref() == Some("/srv/work")
+                && agent.running.is_none()
+        };
+
+        hook_says(&core, pane, HookEventName::SessionStart).await;
+        hook_says(&core, pane, HookEventName::UserPromptSubmit).await;
+        hook_says(&core, pane, HookEventName::PermissionRequest).await;
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(waits(&agent), "{agent:?}");
+
+        // The host does not answer in time, twice: the agent is listed as
+        // the hooks told, not taken away.
+        set(&machine.slow, true);
+        for _ in 0..2 {
+            let agent = listed(&core, pane)
+                .await
+                .expect("a slow host does not take what the hooks said away");
+            assert!(waits(&agent), "{agent:?}");
+        }
+        // It answers again: what the hooks said is still there.
+        set(&machine.slow, false);
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(waits(&agent), "{agent:?}");
+
+        // Claude Code ends: what its hooks said goes with it, and a Claude
+        // Code that starts again is told by its session file until its
+        // hooks speak.
+        set(&machine.claude_gone, true);
+        assert_eq!(listed(&core, pane).await, None);
+        set(&machine.claude_gone, false);
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(!agent.from_hooks, "{agent:?}");
+        // Without hook state a host that does not answer leaves nothing
+        // behind, as before.
+        set(&machine.slow, true);
+        assert_eq!(listed(&core, pane).await, None);
+        set(&machine.slow, false);
+
+        // The program of the pane ends (its session is gone): the same.
+        hook_says(&core, pane, HookEventName::UserPromptSubmit).await;
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(
+            agent.from_hooks && agent.state == AgentState::Working,
+            "{agent:?}"
+        );
+        set(&machine.session_gone, true);
+        assert_eq!(listed(&core, pane).await, None);
+        set(&machine.session_gone, false);
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(!agent.from_hooks, "{agent:?}");
+
+        // The connection ends: the same.
+        hook_says(&core, pane, HookEventName::UserPromptSubmit).await;
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(agent.from_hooks, "{agent:?}");
+        set(&machine.unconnected, true);
+        assert_eq!(listed(&core, pane).await, None);
+        set(&machine.unconnected, false);
+        let agent = listed(&core, pane).await.expect("the agent is found");
+        assert!(!agent.from_hooks, "{agent:?}");
+
+        // The session ends (`SessionEnd`) while the host is slow: gone.
+        hook_says(&core, pane, HookEventName::UserPromptSubmit).await;
+        assert!(listed(&core, pane)
+            .await
+            .is_some_and(|agent| agent.from_hooks));
+        hook_says(&core, pane, HookEventName::SessionEnd).await;
+        set(&machine.slow, true);
+        assert_eq!(listed(&core, pane).await, None);
+        set(&machine.slow, false);
+        // The core is not stopped: the panes of this machine never end,
+        // and a stop would wait for them. It goes with its last handle.
+        drop(core);
     }
 }

@@ -685,16 +685,70 @@ pub(crate) fn transcript_file(path: &str, home: &Path, session: &str) -> Option<
 
 /// Keeps the hook state of the panes in which a round found Claude Code,
 /// and forgets the rest: an agent that is gone takes what its hooks said
-/// with it.
+/// with it. As [`keep_while_told`] for a round in which every host
+/// answered.
+#[cfg(test)]
 pub(crate) fn keep_where_claude_runs(
     states: &mut std::collections::HashMap<PaneId, HookState>,
     agents: &[PaneAgent],
 ) {
+    keep_while_told(states, agents, &std::collections::HashSet::new());
+}
+
+/// What a round leaves of the hook states: a state once told by a hook
+/// stays until something says that it is over. That is a newer event or
+/// the end of the session (both [`apply`] and [`apply_remote`] take care
+/// of), or a round in which the host of the pane answered and did not find
+/// Claude Code there: the agent has ended, the program of the pane has
+/// ended, or the host said that the connection has ended. A pane the round
+/// did not ask about has no program Mimir could ask for (it has ended) or
+/// is on a host that is not looked at; its state goes, too.
+///
+/// A host that did not answer (`unanswered`: too slow, or failed) says
+/// nothing of its panes, so their states stay: only an answer may take
+/// them, never the lack of one.
+pub(crate) fn keep_while_told(
+    states: &mut std::collections::HashMap<PaneId, HookState>,
+    agents: &[PaneAgent],
+    unanswered: &std::collections::HashSet<PaneId>,
+) {
     states.retain(|pane, _| {
-        agents
-            .iter()
-            .any(|agent| agent.pane == *pane && agent.kind == mimir_proto::AgentKind::ClaudeCode)
+        unanswered.contains(pane)
+            || agents.iter().any(|agent| {
+                agent.pane == *pane && agent.kind == mimir_proto::AgentKind::ClaudeCode
+            })
     });
+}
+
+/// The agent of a pane whose host did not answer a round, as the round
+/// before listed it (`before`) with what its hooks tell now (`kept`):
+/// listed on, so that the window does not show it as gone while the host
+/// is slow. Only Claude Code, whose hooks they are, and only while the
+/// hooks have told what it does; `None` otherwise, and the pane is then
+/// left out as before. The tool that runs is the one the hooks name and
+/// none where they name none (over SSH): what the session file said is
+/// not read again here.
+pub(crate) fn told_agent(before: &PaneAgent, kept: &HookState) -> Option<PaneAgent> {
+    if before.kind != mimir_proto::AgentKind::ClaudeCode {
+        return None;
+    }
+    let Hooked {
+        state,
+        running,
+        subagents,
+        waits_for,
+        tool_from_file: _,
+    } = kept.seen()?;
+    Some(PaneAgent {
+        pane: before.pane,
+        kind: before.kind,
+        directory: before.directory.clone(),
+        state,
+        running,
+        from_hooks: true,
+        subagents,
+        waits_for,
+    })
 }
 
 #[cfg(test)]

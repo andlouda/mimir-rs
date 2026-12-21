@@ -774,6 +774,42 @@ fn without_an_agent_the_panel_says_so_and_shows_nothing_else(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn when_the_core_cannot_tell_what_runs_the_panel_says_so(cx: &mut TestAppContext) {
+    let (panel, cx, _events) = open(cx);
+
+    // Not that no agent runs: that Mimir cannot tell.
+    panel.update(cx, |panel, cx| panel.set_untold(true, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "agent-panel-untold"));
+    assert!(!shown(cx, "agent-panel-empty"));
+    assert!(!shown(cx, "agent-panel-state"));
+
+    // An agent to show: the sentence is gone.
+    show(&panel, cx, answer("An answer."));
+    assert!(!shown(cx, "agent-panel-untold"));
+    assert!(shown(cx, "agent-panel-turns"));
+
+    // No agent, and the core could tell: the sentence for no agent.
+    panel.update(cx, |panel, cx| {
+        panel.set_untold(false, cx);
+        panel.set_content(None, cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "agent-panel-empty"));
+    assert!(!shown(cx, "agent-panel-untold"));
+
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("agent_panel.cannot_tell", locale);
+        assert_ne!(text, "agent_panel.cannot_tell", "{locale}");
+        assert_ne!(
+            text,
+            mimir_ui::text("agent_panel.no_agent", locale),
+            "{locale}"
+        );
+    }
+}
+
+#[gpui::test]
 fn the_band_says_which_agent_where_and_what_it_does(cx: &mut TestAppContext) {
     let (panel, cx, _events) = open(cx);
     show(&panel, cx, answer("An answer."));

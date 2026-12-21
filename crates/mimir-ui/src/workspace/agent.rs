@@ -412,6 +412,8 @@ impl Workspace {
         }
         let Some(pane) = self.active.filter(|pane| self.panes.contains_key(pane)) else {
             self.agent_shows = None;
+            self.agent_panel
+                .update(cx, |panel, cx| panel.set_untold(false, cx));
             self.show_in_agent_panel(None, cx);
             return;
         };
@@ -449,13 +451,16 @@ impl Workspace {
             self.ask_agent(cx);
             return;
         }
-        let agent = match response {
+        let (agent, untold) = match response {
             Response::AgentUnchanged => return,
-            Response::Agent { agent } => agent,
+            Response::Agent { agent } => (agent, false),
             // The core cannot tell what runs in this pane: there is no
-            // agent to show.
-            _ => None,
+            // agent to show, and the panel says that it cannot be told,
+            // not that no agent runs there.
+            _ => (None, true),
         };
+        self.agent_panel
+            .update(cx, |panel, cx| panel.set_untold(untold, cx));
         let stamp = agent
             .as_ref()
             .and_then(|agent| agent.session.as_ref())

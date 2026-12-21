@@ -28,9 +28,9 @@ use mimir_core::ssh::{SshClient, SshHost};
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{SshAuth, SshProfile};
 use mimir_proto::{
-    AgentKind, AgentState, Event, HookSenderKind, HostFileAfter, HostHooks, HostHooksChange,
-    HostHooksForward, HostHooksPlan, HostSettingsFile, PaneAgent, PaneId, Request, Response,
-    WaitsFor,
+    AgentKind, AgentReport, AgentState, Event, HookSenderKind, HostFileAfter, HostHooks,
+    HostHooksChange, HostHooksForward, HostHooksPlan, HostSettingsFile, PaneAgent, PaneId, Request,
+    Response, WaitsFor,
 };
 use serde_json::Value;
 use tokio::sync::mpsc::Receiver;
@@ -188,6 +188,71 @@ impl Server {
                 .stderr(Stdio::null())
                 .status();
         }
+    }
+}
+
+/// The shared connections of a test, stopped (`SIGSTOP`) as a host that
+/// does not answer looks from here: every question over them waits. They
+/// go on (`SIGCONT`) when this is dropped, also when a test fails.
+struct Frozen(Vec<u32>);
+
+impl Frozen {
+    fn signal(&self, signal: &str) {
+        for pid in &self.0 {
+            let _ = Command::new("kill")
+                .args([signal, "--", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+impl Server {
+    /// The process numbers of the masters of the shared connections of the
+    /// test, as `ssh -O check` says them.
+    fn masters(&self) -> Vec<u32> {
+        let sockets = std::fs::read_dir(self.path("control"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let mut masters = Vec::new();
+        for socket in sockets {
+            let checked = Command::new("ssh")
+                .args(["-F", "/dev/null", "-o"])
+                .arg(format!("ControlPath={}", socket.path().display()))
+                .args(["-O", "check", "--", "127.0.0.1"])
+                .output();
+            let Ok(checked) = checked else {
+                continue;
+            };
+            // "Master running (pid=1234)"
+            let said = String::from_utf8_lossy(&checked.stderr).into_owned();
+            let pid = said
+                .split("(pid=")
+                .nth(1)
+                .and_then(|rest| rest.split(')').next())
+                .and_then(|pid| pid.trim().parse().ok());
+            if let Some(pid) = pid {
+                masters.push(pid);
+            }
+        }
+        masters
+    }
+
+    /// Stops every shared connection of the test until the answer is
+    /// dropped.
+    fn freeze(&self) -> Frozen {
+        let masters = self.masters();
+        assert!(!masters.is_empty(), "no shared connection to stop");
+        let frozen = Frozen(masters);
+        frozen.signal("-STOP");
+        frozen
     }
 }
 
@@ -455,6 +520,23 @@ impl Setup {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         panic!("the agent of pane {pane} never was as wanted: {last:?}");
+    }
+
+    /// What the agent panel is told about the agent of a pane.
+    async fn panel(&self, pane: PaneId) -> AgentReport {
+        match self.request(Request::Agent { pane, known: None }).await {
+            Response::Agent { agent: Some(agent) } => agent,
+            other => panic!("the panel has no agent for pane {pane}: {other:?}"),
+        }
+    }
+
+    /// The agent of a pane as one round over all panes lists it, if it
+    /// does.
+    async fn listed(&self, pane: PaneId) -> Option<PaneAgent> {
+        match self.request(Request::Agents {}).await {
+            Response::Agents { agents } => agents.into_iter().find(|agent| agent.pane == pane),
+            other => panic!("no answer about the agents: {other:?}"),
+        }
     }
 
     /// The entries of the log of hooks.
@@ -877,6 +959,168 @@ async fn lines_of_the_hooks_change_the_state_of_a_pane_without_tmux() {
 #[tokio::test]
 async fn lines_of_the_hooks_change_the_state_of_a_pane_in_tmux() {
     lines_change_the_state_of_their_pane(true).await;
+}
+
+/// The hooks of a pane on the host tell the round and the agent panel
+/// what its agent does, with or without a session in tmux: the state, what
+/// it waits for and its subagents in the round, and the state in the
+/// panel before that of the session file (which says it works).
+async fn hooks_tell_the_round_and_the_panel(tmux: bool) {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(tmux) else {
+        return;
+    };
+    let profile = setup.store("work", tmux, false).await;
+    let _first = setup.open(&profile).await;
+    setup.set_up(&profile).await;
+    let pane = setup.open(&profile).await;
+    let (mark, _) = setup.environment_of(pane).await;
+    setup.start_agent(pane).await;
+    let host = setup.side(&profile);
+    let sending = Sending {
+        sender: sender_of(&host).await,
+        host,
+        mark,
+        socket: setup.socket_of(&profile),
+    };
+    sending.send("SessionStart", None).await;
+    sending.send("UserPromptSubmit", None).await;
+    sending.send("SubagentStart", None).await;
+    sending
+        .send("Notification", Some("permission_prompt"))
+        .await;
+    let agent = setup
+        .agent_until(pane, |agent| {
+            agent.from_hooks
+                && agent.state == AgentState::Waiting
+                && agent.waits_for == Some(WaitsFor::Permission)
+        })
+        .await;
+    assert_eq!(agent.kind, AgentKind::ClaudeCode);
+    assert_eq!(agent.subagents, 1);
+    // The panel answers for the pane, with the state of the hooks.
+    let report = setup.panel(pane).await;
+    assert_eq!(report.kind, AgentKind::ClaudeCode);
+    let session = report.session.expect("the session file is read");
+    assert_eq!(session.state, AgentState::Waiting);
+    assert!(!session.turns.is_empty());
+
+    sending.send("SubagentStop", None).await;
+    sending.send("Stop", None).await;
+    setup
+        .agent_until(pane, |agent| {
+            agent.from_hooks && agent.state == AgentState::Done && agent.subagents == 0
+        })
+        .await;
+    let session = setup.panel(pane).await.session.expect("the session file");
+    assert_eq!(session.state, AgentState::Done);
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+#[tokio::test]
+async fn hooks_tell_the_round_and_the_panel_of_a_pane_without_tmux() {
+    hooks_tell_the_round_and_the_panel(false).await;
+}
+
+#[tokio::test]
+async fn hooks_tell_the_round_and_the_panel_of_a_pane_in_tmux() {
+    hooks_tell_the_round_and_the_panel(true).await;
+}
+
+/// Without hooks the round and the agent panel find the agent of a pane on
+/// the host by its session file, with or without a session in tmux: a
+/// shell without a session is found by its mark.
+async fn without_hooks_the_session_file_tells(tmux: bool) {
+    let Some(mut setup) = Setup::start(tmux) else {
+        return;
+    };
+    let profile = setup.store("work", tmux, false).await;
+    let pane = setup.open(&profile).await;
+    setup.start_agent(pane).await;
+    let agent = setup
+        .agent_until(pane, |agent| agent.kind == AgentKind::ClaudeCode)
+        .await;
+    assert!(!agent.from_hooks);
+    // The last entry of the file is a prompt: the agent works.
+    assert_eq!(agent.state, AgentState::Working);
+    let report = setup.panel(pane).await;
+    assert_eq!(report.kind, AgentKind::ClaudeCode);
+    let session = report.session.expect("the session file is read");
+    assert_eq!(session.state, AgentState::Working);
+    assert!(!session.turns.is_empty());
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+#[tokio::test]
+async fn without_hooks_the_session_file_tells_of_a_pane_without_tmux() {
+    without_hooks_the_session_file_tells(false).await;
+}
+
+#[tokio::test]
+async fn without_hooks_the_session_file_tells_of_a_pane_in_tmux() {
+    without_hooks_the_session_file_tells(true).await;
+}
+
+/// A host that does not answer a round in time keeps what the hooks of its
+/// panes said: the agent is listed as they told, and still after the host
+/// answers again.
+async fn a_slow_host_keeps_what_the_hooks_said(tmux: bool) {
+    if !has_sender() {
+        eprintln!("skipped: neither perl nor python3 is installed");
+        return;
+    }
+    let Some(mut setup) = Setup::start(tmux) else {
+        return;
+    };
+    let profile = setup.store("work", tmux, false).await;
+    let _first = setup.open(&profile).await;
+    setup.set_up(&profile).await;
+    let pane = setup.open(&profile).await;
+    let (mark, _) = setup.environment_of(pane).await;
+    setup.start_agent(pane).await;
+    let host = setup.side(&profile);
+    let sending = Sending {
+        sender: sender_of(&host).await,
+        host,
+        mark,
+        socket: setup.socket_of(&profile),
+    };
+    sending.send("UserPromptSubmit", None).await;
+    sending
+        .send("Notification", Some("permission_prompt"))
+        .await;
+    let waits = |agent: &PaneAgent| {
+        agent.from_hooks
+            && agent.kind == AgentKind::ClaudeCode
+            && agent.state == AgentState::Waiting
+            && agent.waits_for == Some(WaitsFor::Permission)
+    };
+    setup.agent_until(pane, waits).await;
+
+    // Every question over the connection waits: the round gives up on the
+    // host after its patience.
+    let frozen = setup.server.freeze();
+    let during = setup.listed(pane).await;
+    drop(frozen);
+    let agent = during.expect("a slow host does not take what the hooks said away");
+    assert!(waits(&agent), "{agent:?}");
+    // The host answers again: still what the hooks said.
+    let agent = setup.agent_until(pane, |agent| agent.from_hooks).await;
+    assert!(waits(&agent), "{agent:?}");
+    timeout(PATIENCE, setup.core.stop()).await.expect("stops");
+}
+
+#[tokio::test]
+async fn a_slow_host_keeps_what_the_hooks_of_a_pane_without_tmux_said() {
+    a_slow_host_keeps_what_the_hooks_said(false).await;
+}
+
+#[tokio::test]
+async fn a_slow_host_keeps_what_the_hooks_of_a_pane_in_tmux_said() {
+    a_slow_host_keeps_what_the_hooks_said(true).await;
 }
 
 #[tokio::test]
