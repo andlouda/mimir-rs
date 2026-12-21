@@ -903,6 +903,7 @@ fn the_question_about_the_branches_of_all_panes_and_its_answer() {
                     },
                     worktree: None,
                 },
+                top: None,
             },
             PaneBranch {
                 pane: PaneId(4),
@@ -912,6 +913,7 @@ fn the_question_about_the_branches_of_all_panes_and_its_answer() {
                     },
                     worktree: Some("hotfix".to_owned()),
                 },
+                top: None,
             },
         ],
     };
@@ -936,6 +938,54 @@ fn the_question_about_the_branches_of_all_panes_and_its_answer() {
         "branches": [{"pane": 1, "head": {"at": {"kind": "branch", "name": "x", "commit": "y"}}}],
     });
     assert!(serde_json::from_value::<Response>(odd).is_err());
+}
+
+#[test]
+fn a_branch_names_the_top_of_its_worktree_only_where_it_is_known() {
+    use mimir_proto::{GitAt, GitHead, PaneBranch};
+
+    let head = GitHead {
+        at: GitAt::Branch {
+            name: "main".to_owned(),
+        },
+        worktree: Some("hotfix".to_owned()),
+    };
+    let answer = Response::PaneBranches {
+        branches: vec![
+            PaneBranch {
+                pane: PaneId(2),
+                head: head.clone(),
+                top: Some("~/src/app-hotfix".to_owned()),
+            },
+            PaneBranch {
+                pane: PaneId(3),
+                head,
+                top: None,
+            },
+        ],
+    };
+    let sent = json!({
+        "type": "pane_branches",
+        "branches": [
+            {
+                "pane": 2,
+                "head": {"at": {"kind": "branch", "name": "main"}, "worktree": "hotfix"},
+                "top": "~/src/app-hotfix",
+            },
+            {
+                "pane": 3,
+                "head": {"at": {"kind": "branch", "name": "main"}, "worktree": "hotfix"},
+            },
+        ],
+    });
+    assert_eq!(as_json(&answer), sent);
+    assert_eq!(serde_json::from_value::<Response>(sent).unwrap(), answer);
+    // The top belongs to the pane, not to what Git says is checked out.
+    let misplaced = json!({
+        "type": "pane_branches",
+        "branches": [{"pane": 1, "head": {"at": {"kind": "branch", "name": "x"}, "top": "/srv"}}],
+    });
+    assert!(serde_json::from_value::<Response>(misplaced).is_err());
 }
 
 #[test]

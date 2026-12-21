@@ -456,7 +456,17 @@ async fn the_load_of_a_host_is_told_for_its_panes_over_the_connection_that_stand
     let profile = stored(&core, &server, true).await;
     let first = pane_on_host(&core, &mut events, &profile).await;
     let second = pane_on_host(&core, &mut events, &profile).await;
-    let before = server.calls();
+    // What opening the panes still asks the host goes first: the count is
+    // read once it has stood still for half a second.
+    let mut before = server.calls();
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = server.calls();
+        if now == before {
+            break;
+        }
+        before = now;
+    }
 
     let loads = loads_of(&core).await;
 

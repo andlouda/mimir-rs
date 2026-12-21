@@ -593,6 +593,15 @@ pub struct PaneLoad {
 pub struct PaneBranch {
     pub pane: PaneId,
     pub head: GitHead,
+    /// The top of the worktree the directory is in, as the window shows a
+    /// directory (see [`PaneForeground`]): "~" and "~/a/b" below the home
+    /// the host reports, a short path whole, of a longer one its last four
+    /// parts after "…/". From a host: data, one line without control or
+    /// invisible characters. None where the host could not say it in that
+    /// form. The sidebar groups the panes of a host by it; no tool of the
+    /// control interface is told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<String>,
 }
 
 /// What Git on a host says of a directory: what is checked out, and in
@@ -999,8 +1008,9 @@ pub enum Request {
     /// directory is the agent's if one runs in the pane, else the first
     /// process's. Asked of each host with a fixed command, over the
     /// connection that stands; the panes of an SSH host only where its
-    /// profile lets agents be looked for. For the sidebar of the window:
-    /// no tool of the control interface asks it.
+    /// profile lets agents be looked for. With each branch the top of its
+    /// worktree, by which the sidebar groups the panes. For the sidebar of
+    /// the window: no tool of the control interface asks it.
     PaneBranches {},
     /// What runs in the foreground of each pane and where: the program and
     /// the last part of its working directory, for the header of a pane

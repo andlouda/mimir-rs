@@ -15,6 +15,10 @@
 //! without a character that hides or turns what stands around it, a
 //! commit in hexadecimal digits. Anything else is no answer at all; nothing
 //! of it is passed on changed.
+//!
+//! The top of the worktree a directory is in is asked on its own and told
+//! as one line with an absolute path ([`top_in`]), held to the rules of
+//! any directory a host tells.
 
 use mimir_proto::{GitAt, GitHead, MAX_GIT_NAME_BYTES};
 
@@ -57,6 +61,26 @@ pub fn head_in(told: &[u8]) -> Option<GitHead> {
         }
     };
     Some(GitHead { at, worktree })
+}
+
+/// The most bytes a host may tell of the top of a worktree: the longest
+/// directory and its line break.
+pub const MAX_TOP_BYTES: usize = crate::host::MAX_DIRECTORY_BYTES + 1;
+
+/// The top of a worktree as a host told it (what `git rev-parse
+/// --show-toplevel` prints): exactly one line, ended by its line break,
+/// with an absolute path as [`crate::host::directory_text`] lets it
+/// through. `None` for anything else, also for more than
+/// [`MAX_TOP_BYTES`]; nothing of it is passed on changed.
+pub fn top_in(told: &[u8]) -> Option<String> {
+    if told.len() > MAX_TOP_BYTES {
+        return None;
+    }
+    let line = told.strip_suffix(b"\n")?;
+    if line.contains(&b'\n') {
+        return None;
+    }
+    crate::host::directory_text(line)
 }
 
 /// A name of a branch or a worktree as a host told it, if it can be shown
@@ -171,6 +195,39 @@ mod tests {
         }
         // Not text.
         assert_eq!(head_in(b"main\nbranch \xff\xfe\n"), None);
+    }
+
+    #[test]
+    fn the_top_of_a_worktree_is_one_line_with_an_absolute_path() {
+        assert_eq!(top_in(b"/srv/app\n").as_deref(), Some("/srv/app"));
+        assert_eq!(
+            top_in("/home/u/src/äpp it's $HOME\n".as_bytes()).as_deref(),
+            Some("/home/u/src/äpp it's $HOME")
+        );
+        for told in [
+            "",
+            "\n",
+            // No line break at the end: the answer may have been cut.
+            "/srv/app",
+            "/srv/app\n\n",
+            "/srv/app\n/srv/other\n",
+            "relative/app\n",
+            "/srv/a\rb\n",
+            "/srv/a\u{1b}[31mb\n",
+            "/srv/a\u{7}b\n",
+        ] {
+            assert_eq!(top_in(told.as_bytes()), None, "{told:?}");
+        }
+        // Not text.
+        assert_eq!(top_in(b"/srv/\xff\xfe\n"), None);
+        // Up to the longest directory a host may tell, and not beyond.
+        let longest = format!("/{}", "d".repeat(MAX_TOP_BYTES - 2));
+        assert_eq!(
+            top_in(format!("{longest}\n").as_bytes()).as_deref(),
+            Some(longest.as_str())
+        );
+        let longer = format!("/{}", "d".repeat(MAX_TOP_BYTES - 1));
+        assert_eq!(top_in(format!("{longer}\n").as_bytes()), None);
     }
 
     #[test]

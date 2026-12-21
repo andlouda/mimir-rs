@@ -1922,6 +1922,7 @@ fn on_branch(pane: u64, name: &str) -> PaneBranch {
             },
             worktree: None,
         },
+        top: None,
     }
 }
 
@@ -1953,6 +1954,7 @@ fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_i
                 },
                 worktree: Some("hotfix".to_owned()),
             },
+            top: None,
         },
         PaneBranch {
             pane: PaneId(3),
@@ -1962,6 +1964,7 @@ fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_i
                 },
                 worktree: None,
             },
+            top: None,
         },
         // A pane the window does not have is not shown.
         on_branch(9, "elsewhere"),
@@ -14850,4 +14853,368 @@ fn the_mark_stands_in_the_header_and_the_sidebar_at_text_size_14_and_20(cx: &mut
             "at {pixels}: {row:?} not in {sidebar:?}"
         );
     }
+}
+// The panes of each host grouped by the Git directory they work in.
+
+/// A pane in Git as the core says it: on `branch`, in the linked worktree
+/// `worktree` if one is named, with the top of its worktree as the core
+/// shows a directory.
+fn in_git(pane: u64, branch: &str, worktree: Option<&str>, top: Option<&str>) -> PaneBranch {
+    PaneBranch {
+        pane: PaneId(pane),
+        head: GitHead {
+            at: GitAt::Branch {
+                name: branch.to_owned(),
+            },
+            worktree: worktree.map(str::to_owned),
+        },
+        top: top.map(str::to_owned),
+    }
+}
+
+/// The hosts of the sidebar, each with its directories and their panes,
+/// as the window told the sidebar. A directory without a path holds the
+/// panes that stand right under their host.
+type Groups = Vec<(String, Vec<(String, Vec<u64>)>)>;
+
+fn groups_of(setup: &mut Setup) -> Groups {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .hosts
+            .iter()
+            .map(|host| {
+                let directories = host
+                    .directories
+                    .iter()
+                    .map(|directory| {
+                        let panes = directory.rows.iter().map(|row| row.pane.0).collect();
+                        (directory.path.clone(), panes)
+                    })
+                    .collect();
+                (host.host.clone(), directories)
+            })
+            .collect()
+    })
+}
+
+/// The groups of one host by its name.
+fn groups_on(setup: &mut Setup, host: &str) -> Vec<(String, Vec<u64>)> {
+    groups_of(setup)
+        .into_iter()
+        .find(|(name, _)| name == host)
+        .map(|(_, directories)| directories)
+        .unwrap_or_else(|| panic!("{host} is in the sidebar"))
+}
+
+/// The groups of this machine, which the sidebar lists first.
+fn groups_here(setup: &mut Setup) -> Vec<(String, Vec<u64>)> {
+    groups_of(setup).remove(0).1
+}
+
+/// Opens one more pane on the build box, as a choice in the sidebar does;
+/// it is pane `pane` and has the keyboard.
+fn one_more_on_build_box(setup: &mut Setup, pane: u64) {
+    choose_in_sidebar(
+        setup,
+        SidebarEvent::ConnectRequested {
+            profile: build_box().id,
+        },
+    );
+    setup.announce(pane);
+    setup.core.take();
+}
+
+/// The panes in the order the gate is told them.
+fn gate_order(setup: &mut Setup) -> Vec<u64> {
+    panes_for_the_gate(setup)
+        .iter()
+        .map(|info| info.pane)
+        .collect()
+}
+
+/// Panes 1 and 2 on this machine, 3, 4 and 5 on the build box; pane 5 has
+/// the keyboard. Pane 1 works in `~/mimir-rs`; pane 2 in no repository;
+/// panes 3 and 5 in the repository `/srv/app`, pane 4 in its linked
+/// worktree `/srv/app-hotfix`, as two managers on an agent machine do.
+fn panes_in_two_worktrees(cx: &mut TestAppContext) -> Setup<'_> {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    one_more_on_build_box(&mut setup, 4);
+    one_more_on_build_box(&mut setup, 5);
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "main", None, Some("~/mimir-rs")),
+        in_git(3, "main", None, Some("/srv/app")),
+        in_git(4, "fix/login", Some("hotfix"), Some("/srv/app-hotfix")),
+        in_git(5, "feature/x", None, Some("/srv/app")),
+    ];
+    a_branch_round(&mut setup);
+    setup
+}
+
+#[gpui::test]
+fn the_sidebar_groups_the_panes_of_each_host_by_the_git_directory_they_work_in(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = panes_in_two_worktrees(cx);
+    let host = build_box().label();
+
+    // A pane outside any repository stands right under its host, before
+    // the groups.
+    assert_eq!(
+        groups_here(&mut setup),
+        [(String::new(), vec![2]), ("~/mimir-rs".to_owned(), vec![1])]
+    );
+    // Two worktrees of one repository are two groups; in a group the panes
+    // stand by their numbers, the groups by their first pane.
+    assert_eq!(
+        groups_on(&mut setup, &host),
+        [
+            ("/srv/app".to_owned(), vec![3, 5]),
+            ("/srv/app-hotfix".to_owned(), vec![4]),
+        ]
+    );
+    // Each group has a heading of its own in the list.
+    let headings: Vec<(String, String)> = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                mimir_ui::sidebar::Line::Directory { host, path, .. } => Some((host, path)),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(headings.len(), 3, "{headings:?}");
+    assert_eq!(headings[1], (host.clone(), "/srv/app".to_owned()));
+    assert_eq!(headings[2], (host, "/srv/app-hotfix".to_owned()));
+}
+
+#[gpui::test]
+fn the_digits_run_in_the_order_the_groups_show_the_panes(cx: &mut TestAppContext) {
+    let mut setup = panes_in_two_worktrees(cx);
+
+    assert_eq!(
+        digits(&mut setup),
+        [
+            (2, Some(1)),
+            (1, Some(2)),
+            (3, Some(3)),
+            (5, Some(4)),
+            (4, Some(5)),
+        ]
+    );
+    setup.cx.simulate_keystrokes("ctrl-shift-4");
+    assert_eq!(setup.active(), Some(PaneId(5)));
+    setup.cx.simulate_keystrokes("ctrl-shift-1");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.cx.simulate_keystrokes("alt-5");
+    assert_eq!(setup.active(), Some(PaneId(4)));
+}
+
+#[gpui::test]
+fn no_client_learns_the_groups_not_even_from_the_order_of_the_panes(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    one_more_on_build_box(&mut setup, 4);
+    one_more_on_build_box(&mut setup, 5);
+    let before = panes_for_the_gate(&mut setup);
+    assert_eq!(gate_order(&mut setup), [1, 2, 3, 4, 5]);
+
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "main", None, Some("~/mimir-rs")),
+        in_git(3, "main", None, Some("/srv/app")),
+        in_git(4, "fix/login", Some("hotfix"), Some("/srv/app-hotfix")),
+        in_git(5, "feature/x", None, Some("/srv/app")),
+    ];
+    a_branch_round(&mut setup);
+
+    // The sidebar shows the groups; list_panes is told what it was told
+    // before, in the same order, and nothing of a directory.
+    assert_eq!(digits(&mut setup)[0], (2, Some(1)));
+    let after = panes_for_the_gate(&mut setup);
+    assert_eq!(after, before);
+    let told = format!("{after:?}");
+    for directory in ["mimir-rs", "/srv/app", "hotfix"] {
+        assert!(!told.contains(directory), "{directory}: {told}");
+    }
+}
+
+#[gpui::test]
+fn an_isolated_pane_stands_in_its_group_for_the_user_and_is_told_to_no_client(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    connect_to_build_box(&mut setup);
+    one_more_on_build_box(&mut setup, 4);
+    // Pane 4 has the keyboard: it is isolated.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [4]);
+    one_more_on_build_box(&mut setup, 5);
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(3, "main", None, Some("/srv/app")),
+        in_git(4, "fix/login", Some("hotfix"), Some("/srv/app-hotfix")),
+        in_git(5, "feature/x", None, Some("/srv/app")),
+    ];
+    a_branch_round(&mut setup);
+
+    assert_eq!(
+        groups_on(&mut setup, &build_box().label()),
+        [
+            ("/srv/app".to_owned(), vec![3, 5]),
+            ("/srv/app-hotfix".to_owned(), vec![4]),
+        ]
+    );
+    let row = sidebar_of(&mut setup)
+        .0
+        .into_iter()
+        .find(|(pane, _)| *pane == 4)
+        .expect("a row")
+        .1;
+    assert!(row.contains("isolated"), "{row}");
+    // The gate hears of no directory: not of the isolated pane's, not of
+    // the others'.
+    let told = format!("{:?}", panes_for_the_gate(&mut setup));
+    assert!(!told.contains("/srv/app"), "{told}");
+}
+
+#[gpui::test]
+fn a_pane_whose_directory_changes_moves_to_its_new_group_with_the_next_answer(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_three(cx);
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "main", None, Some("~/a")),
+        in_git(2, "main", None, Some("~/a")),
+        in_git(3, "main", None, Some("~/b")),
+    ];
+    a_branch_round(&mut setup);
+    assert_eq!(
+        groups_here(&mut setup),
+        [("~/a".to_owned(), vec![1, 2]), ("~/b".to_owned(), vec![3])]
+    );
+
+    // The agent in pane 1 went to another worktree. Until the core says
+    // so, nothing moves.
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "fix", Some("fix"), Some("~/b-fix")),
+        in_git(2, "main", None, Some("~/a")),
+        in_git(3, "main", None, Some("~/b")),
+    ];
+    assert_eq!(groups_here(&mut setup)[0], ("~/a".to_owned(), vec![1, 2]));
+    a_branch_round(&mut setup);
+    // The groups stand by their first pane: the new one holds pane 1.
+    assert_eq!(
+        groups_here(&mut setup),
+        [
+            ("~/b-fix".to_owned(), vec![1]),
+            ("~/a".to_owned(), vec![2]),
+            ("~/b".to_owned(), vec![3]),
+        ]
+    );
+
+    // Pane 2 left every repository: it stands under its host, first.
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "fix", Some("fix"), Some("~/b-fix")),
+        in_git(3, "main", None, Some("~/b")),
+    ];
+    a_branch_round(&mut setup);
+    assert_eq!(
+        groups_here(&mut setup),
+        [
+            (String::new(), vec![2]),
+            ("~/b-fix".to_owned(), vec![1]),
+            ("~/b".to_owned(), vec![3]),
+        ]
+    );
+
+    // The core can say nothing: no group stands as if it were known.
+    *setup.core.branches.borrow_mut() = Vec::new();
+    a_branch_round(&mut setup);
+    assert_eq!(groups_here(&mut setup), [(String::new(), vec![1, 2, 3])]);
+}
+
+#[gpui::test]
+fn a_directory_the_window_cannot_show_as_it_is_makes_no_group(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    let long = format!("/{}", "d".repeat(400));
+    *setup.core.branches.borrow_mut() = vec![
+        in_git(1, "main", None, Some("~/o\u{202e}dd")),
+        in_git(2, "main", None, Some(&long)),
+        in_git(3, "main", None, Some("")),
+    ];
+    a_branch_round(&mut setup);
+
+    // The branch is still what the rows say; only the group is not there.
+    assert_eq!(groups_here(&mut setup), [(String::new(), vec![1, 2, 3])]);
+    assert_eq!(
+        setup.workspace.read_with(setup.cx, |workspace, _| {
+            workspace.pane_branch(PaneId(1))
+        }),
+        Some("main".to_owned())
+    );
+}
+
+/// The heading of a directory in the sidebar.
+fn directory_line(setup: &mut Setup, path: &str) -> Bounds<Pixels> {
+    use mimir_ui::sidebar::Line;
+    sidebar_line(
+        setup,
+        |line| matches!(line, Line::Directory { path: shown, .. } if shown == path),
+    )
+}
+
+#[gpui::test]
+fn a_pane_dragged_from_its_group_into_a_folder_comes_back_to_its_own_group(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = panes_in_two_worktrees(cx);
+    let host = build_box().label();
+    let folder = setup
+        .workspace
+        .update(setup.cx, |workspace, cx| {
+            workspace.create_folder("managers", None, cx)
+        })
+        .expect("made");
+    setup.cx.run_until_parked();
+
+    let from = pane_line(&mut setup, 3).center();
+    let to = folder_line(&mut setup, &folder).center();
+    drag_row(&mut setup, from, to);
+
+    assert_eq!(
+        shown_folders(&mut setup),
+        [("managers".to_owned(), vec![3])]
+    );
+    // It is not repeated in its group. The groups stand by the first pane
+    // they show, and the digits follow what is shown.
+    assert_eq!(
+        groups_on(&mut setup, &host),
+        [
+            ("/srv/app-hotfix".to_owned(), vec![4]),
+            ("/srv/app".to_owned(), vec![5]),
+        ]
+    );
+    assert_eq!(digits(&mut setup)[2..], [(4, Some(4)), (5, Some(5))]);
+    setup.cx.simulate_keystrokes("ctrl-shift-1");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+
+    // Out onto the heading of the other worktree: back under its host, in
+    // the group of its own directory.
+    let from = pane_line(&mut setup, 3).center();
+    let to = directory_line(&mut setup, "/srv/app-hotfix").center();
+    drag_row(&mut setup, from, to);
+
+    assert_eq!(shown_folders(&mut setup), [("managers".to_owned(), vec![])]);
+    assert_eq!(
+        groups_on(&mut setup, &host),
+        [
+            ("/srv/app".to_owned(), vec![3, 5]),
+            ("/srv/app-hotfix".to_owned(), vec![4]),
+        ]
+    );
 }

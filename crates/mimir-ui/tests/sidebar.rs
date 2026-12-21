@@ -4658,6 +4658,78 @@ fn folders_stand_above_the_hosts_with_their_panes_a_step_in() {
 }
 
 #[test]
+fn two_worktrees_of_one_repository_are_two_groups_after_the_panes_without_one() {
+    // As the window groups them: under the folders, the panes of a host
+    // outside any repository first, then each Git directory with its panes
+    // in the order of their numbers.
+    let overview = Overview {
+        hosts: vec![HostGroup {
+            host: "agents-vm".into(),
+            directories: vec![
+                DirectoryGroup {
+                    path: String::new(),
+                    rows: vec![shell(2, "bash")],
+                },
+                DirectoryGroup {
+                    path: "~/src/app".into(),
+                    rows: vec![agent(1, "main", AgentState::Working), shell(5, "vim")],
+                },
+                DirectoryGroup {
+                    path: "\u{2026}/wt/app-hotfix".into(),
+                    rows: vec![agent(4, "worktree hotfix", AgentState::Waiting)],
+                },
+            ],
+            without_pane: Vec::new(),
+        }],
+        profiles: Vec::new(),
+        folders: vec![FolderGroup {
+            id: FOLDER_A.into(),
+            name: "managers".into(),
+            rows: vec![AgentRow {
+                host: Some("agents-vm".into()),
+                ..agent(3, "main", AgentState::Done)
+            }],
+        }],
+    };
+
+    let lines = visible_lines(&overview, &Folded::default());
+
+    assert_eq!(
+        listing(&lines),
+        [
+            "folder managers",
+            "  main",
+            "agents-vm",
+            "  bash",
+            "  ~/src/app",
+            "    main",
+            "    vim",
+            "  \u{2026}/wt/app-hotfix",
+            "    worktree hotfix",
+        ]
+    );
+    // A pane in a folder is not repeated in its group.
+    let panes: Vec<Target> = lines
+        .iter()
+        .map(Line::target)
+        .filter(|target| matches!(target, Target::Pane(_)))
+        .collect();
+    assert_eq!(panes, [pane(3), pane(2), pane(1), pane(5), pane(4)]);
+    // A folded group hides its panes and still says who waits in it.
+    let mut folded = Folded::default();
+    folded.set_directory("agents-vm", "\u{2026}/wt/app-hotfix", true);
+    let lines = visible_lines(&overview, &folded);
+    match lines.last() {
+        Some(Line::Directory {
+            folded: true,
+            tally,
+            ..
+        }) => assert_eq!(tally.lamp(), Some((WAITING, 1))),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn an_agent_that_waits_in_a_folder_lights_the_lamp() {
     let mut overview = with_folders();
     overview.folders[0].rows[0].state = Some(AgentState::Waiting);
@@ -5152,6 +5224,45 @@ fn a_folder_dragged_below_another_takes_its_place(cx: &mut TestAppContext) {
             place: 0,
         })
     );
+}
+
+#[gpui::test]
+fn a_pane_dragged_onto_a_directory_or_its_rows_leaves_its_folder(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.run_until_parked();
+    let pane = line_row(cx, 1).center();
+    let pi5 = line_row(cx, 3);
+
+    // The heading of a directory of its own host, a row in another
+    // directory, the heading of a directory on another host: all of it is
+    // outside the folders, and the pane goes back under its own host.
+    for (index, line) in [4, 7, 9].into_iter().enumerate() {
+        let to = line_row(cx, line).center();
+        press_at(cx, pane);
+        drag_through(cx, &steps(pane, to));
+        assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Out), "{line}");
+        let mark = shown_at(cx, "sidebar-drop-out".into()).expect("the host is marked");
+        assert!(lies_over(mark, pi5), "{line}: {mark:?} {pi5:?}");
+        release_at(cx, to);
+        assert_eq!(folder_events(&events).len(), index + 1, "{line}");
+        assert_eq!(
+            folder_events(&events).last(),
+            Some(&SidebarEvent::PaneFolderRequested {
+                pane: PaneId(2),
+                folder: None,
+            })
+        );
+    }
+
+    // A pane in a directory dragged onto another directory changes
+    // nothing: it is outside the folders already.
+    let main = line_row(cx, 5).center();
+    let notes = line_row(cx, 6).center();
+    press_at(cx, main);
+    drag_through(cx, &steps(main, notes));
+    assert_eq!(drop_target(&sidebar, cx), None);
+    release_at(cx, notes);
+    assert_eq!(folder_events(&events).len(), 3);
 }
 
 #[gpui::test]

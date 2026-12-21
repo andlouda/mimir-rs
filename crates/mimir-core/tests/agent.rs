@@ -78,6 +78,8 @@ struct Script {
     remote_asked: Vec<String>,
     /// Where in Git each directory is.
     heads: HashMap<String, GitHead>,
+    /// The top of the worktree of each directory, as Git would print it.
+    tops: HashMap<String, String>,
 }
 
 impl Script {
@@ -262,6 +264,10 @@ impl Host for Scripted {
         directory: &'a str,
     ) -> Answer<'a, Result<Option<GitHead>, HostError>> {
         Box::pin(async move { Ok(self.script.lock().unwrap().heads.get(directory).cloned()) })
+    }
+
+    fn git_top<'a>(&'a self, directory: &'a str) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async move { Ok(self.script.lock().unwrap().tops.get(directory).cloned()) })
     }
 
     fn list_files<'a>(
@@ -573,6 +579,7 @@ async fn the_branch_of_every_pane_is_told_for_the_directory_of_its_agent_and_not
             branches: vec![PaneBranch {
                 pane,
                 head: worktree,
+                top: None,
             }],
         }
     );
@@ -586,6 +593,54 @@ async fn the_branch_of_every_pane_is_told_for_the_directory_of_its_agent_and_not
         Response::PaneBranches { branches: vec![] }
     );
     core.stop().await;
+}
+
+#[tokio::test]
+async fn the_top_of_the_worktree_of_a_pane_is_told_with_its_branch_and_only_as_plain_text() {
+    let main = GitHead {
+        at: GitAt::Branch {
+            name: "main".to_owned(),
+        },
+        worktree: None,
+    };
+    for (top, told) in [
+        // A worktree the agent works in, shown as the header shows a
+        // directory: this host reports no home, so no "~".
+        ("/home/u/proj", Some("/home/u/proj")),
+        (
+            "/srv/agents/wt/one/two/proj",
+            Some("\u{2026}/wt/one/two/proj"),
+        ),
+        // What hides or turns something is no top; the branch stays.
+        ("/home/u/pr\u{202e}oj", None),
+        ("/home/u/pr\u{200b}oj", None),
+        ("/home/u/proj\nbranch evil", None),
+        ("relative/proj", None),
+    ] {
+        let host = with_an_agent();
+        host.set(|script| {
+            script.heads.insert("/home/u/proj".to_owned(), main.clone());
+            script
+                .tops
+                .insert("/home/u/proj".to_owned(), top.to_owned());
+        });
+        let (core, pane) = core_with_a_pane(&host).await;
+
+        let answer = core.request(Request::PaneBranches {}).await;
+
+        assert_eq!(
+            answer,
+            Response::PaneBranches {
+                branches: vec![PaneBranch {
+                    pane,
+                    head: main.clone(),
+                    top: told.map(str::to_owned),
+                }],
+            },
+            "{top:?}"
+        );
+        core.stop().await;
+    }
 }
 
 #[tokio::test]

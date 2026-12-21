@@ -3811,6 +3811,51 @@ async fn where_in_git_a_directory_on_the_host_is_is_asked_over_the_shared_connec
 }
 
 #[tokio::test]
+async fn the_top_of_a_worktree_on_the_host_is_asked_over_the_shared_connection() {
+    if !git_is_installed() {
+        return;
+    }
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let logins = server.logins();
+    // In a directory whose name would be something else to a shell.
+    let directory = committed_on_host(&server, "dollar$HOME and `id`; it's");
+    let top = git_on_host(&directory, &["rev-parse", "--show-toplevel"]);
+    let inside = directory.join("src");
+    std::fs::create_dir_all(&inside).unwrap();
+
+    for asked in [&directory, &inside] {
+        let told = host.git_top(asked.to_str().unwrap()).await;
+        assert_eq!(told.expect("it is asked").as_deref(), Some(top.as_str()));
+    }
+
+    // A linked worktree has a top of its own.
+    let linked = server.path("home").join("hotfix-top");
+    git_on_host(
+        &directory,
+        &["worktree", "add", "-b", "fix/top", linked.to_str().unwrap()],
+    );
+    let linked_top = git_on_host(&linked, &["rev-parse", "--show-toplevel"]);
+    let told = host.git_top(linked.to_str().unwrap()).await;
+    assert_eq!(
+        told.expect("it is asked").as_deref(),
+        Some(linked_top.as_str())
+    );
+
+    // No repository, no such directory: no top, and no failure.
+    let plain = server.path("home/plain-top");
+    std::fs::create_dir_all(&plain).unwrap();
+    for directory in [plain, server.path("home/not-there")] {
+        let told = host.git_top(directory.to_str().unwrap()).await;
+        assert!(matches!(told, Ok(None)), "{directory:?}: {told:?}");
+    }
+    assert_eq!(server.logins(), logins, "it logged in nowhere");
+}
+
+#[tokio::test]
 async fn without_the_connection_git_is_not_asked_and_nobody_logs_in() {
     let Some(server) = Server::start() else {
         return;
@@ -3818,6 +3863,21 @@ async fn without_the_connection_git_is_not_asked_and_nobody_logs_in() {
     let host = server.host();
 
     let told = timeout(Duration::from_secs(5), host.git_head("/tmp"))
+        .await
+        .expect("it answers at once");
+
+    assert!(matches!(told, Err(HostError::NotConnected)), "{told:?}");
+    assert_eq!(server.logins(), 0);
+}
+
+#[tokio::test]
+async fn without_the_connection_the_top_of_a_worktree_is_not_asked_and_nobody_logs_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+
+    let told = timeout(Duration::from_secs(5), host.git_top("/tmp"))
         .await
         .expect("it answers at once");
 

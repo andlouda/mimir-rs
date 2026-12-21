@@ -726,6 +726,10 @@ pub struct Workspace {
     /// Where in Git each pane works, as the core said last: what its row
     /// in the sidebar shows unless the user named the pane.
     branches: HashMap<PaneId, GitHead>,
+    /// The top of the worktree each pane works in, as the core said last
+    /// and as far as the window can show it: the group its row stands in
+    /// under its host. Never told to a client.
+    git_tops: HashMap<PaneId, String>,
     /// What runs in the foreground of each pane and where, as the core
     /// said last: what the header says where nothing better is known.
     foregrounds: HashMap<PaneId, mimir_proto::PaneForeground>,
@@ -876,6 +880,7 @@ impl Workspace {
             asking_to_close: HashSet::new(),
             detaching: HashSet::new(),
             branches: HashMap::new(),
+            git_tops: HashMap::new(),
             foregrounds: HashMap::new(),
             loads: HashMap::new(),
             _branches_watch: None,
@@ -2376,6 +2381,7 @@ impl Workspace {
         self.unreached.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
+        self.git_tops.remove(&id);
         if self.panes.remove(&id).is_none() {
             return;
         }
@@ -3881,15 +3887,19 @@ impl Workspace {
     }
 
     /// The panes in the order the sidebar lists them: those in folders
-    /// first, folder by folder, then the others by host; in each group as
-    /// they were opened, minimised ones included. The digits follow it.
+    /// first, folder by folder, then the others by host, and on each host
+    /// by their Git directory ([`Workspace::by_directory`]); in each group
+    /// as they were opened, minimised ones included. The digits and the
+    /// desktop notices follow it; no client is told it.
     fn panes_in_order(&self) -> Vec<PaneId> {
         let (folders, hosts) = self.panes_by_folder_and_host();
-        folders
-            .into_iter()
-            .flat_map(|(_, panes)| panes)
-            .chain(hosts.into_iter().flat_map(|(_, panes)| panes))
-            .collect()
+        let in_folders = folders.into_iter().flat_map(|(_, panes)| panes);
+        let on_hosts = hosts.into_iter().flat_map(|(_, panes)| {
+            self.by_directory(panes)
+                .into_iter()
+                .flat_map(|(_, panes)| panes)
+        });
+        in_folders.chain(on_hosts).collect()
     }
 
     /// The panes as the sidebar shows them: each folder with its panes, in
@@ -4036,10 +4046,10 @@ impl Workspace {
         }
     }
 
-    /// Tells the sidebar which panes there are, in the order they were
-    /// opened, which one has the keyboard, and which agent runs in each
-    /// and what it does, as far as the core said. In which directories
-    /// they run is not shown yet.
+    /// Tells the sidebar which panes there are, by folder, by host and by
+    /// Git directory, each group in the order its panes were opened; which
+    /// one has the keyboard; and which agent runs in each and what it
+    /// does, as far as the core said.
     fn update_sidebar(&mut self, cx: &mut Context<Self>) {
         // What the sidebar is told follows what the core said of the panes;
         // so does whether each pane can be detached.
@@ -4074,12 +4084,19 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(place, (host, panes))| {
-                let rows = panes
+                let directories = self
+                    .by_directory(panes)
                     .into_iter()
-                    .map(|pane| {
-                        index += 1;
-                        let label = labels.remove(&pane).unwrap_or_default();
-                        self.agent_row(pane, index, label, false, now)
+                    .map(|(path, panes)| {
+                        let rows = panes
+                            .into_iter()
+                            .map(|pane| {
+                                index += 1;
+                                let label = labels.remove(&pane).unwrap_or_default();
+                                self.agent_row(pane, index, label, false, now)
+                            })
+                            .collect();
+                        DirectoryGroup { path, rows }
                     })
                     .collect();
                 // This machine comes first.
@@ -4090,10 +4107,7 @@ impl Workspace {
                 };
                 HostGroup {
                     host,
-                    directories: vec![DirectoryGroup {
-                        path: String::new(),
-                        rows,
-                    }],
+                    directories,
                     without_pane,
                 }
             })

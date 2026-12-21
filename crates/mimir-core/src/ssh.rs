@@ -318,6 +318,14 @@ const REMOTE_ORIGIN: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_T
 /// stand on, and both lines only once both are known. Without Git the
 /// script says that the host lacks it (45). It never asks a question.
 const GIT_HEAD: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; LC_ALL=C; export GIT_TERMINAL_PROMPT LC_ALL; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; data=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || exit 0; if head=$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null); then at="branch $head"; elif head=$(git -C "$1" rev-parse -q --verify --short HEAD 2>/dev/null); then at="detached $head"; else exit 0; fi; if [ -f "$data/commondir" ]; then printf 'worktree %s\n' "${data##*/}"; else echo main; fi; printf '%s\n' "$at""##;
+/// The top of the worktree the directory `$1` is in, as `git rev-parse
+/// --show-toplevel` prints it: one line with an absolute path, read by
+/// `crate::git_head::top_in`. The directory is an absolute path that was
+/// checked to be plain text, given to Git as the value of `-C` and never
+/// part of a script. Git says no (128) for a directory in no worktree.
+/// Without Git the script says that the host lacks it (45). It never asks
+/// a question.
+const GIT_TOP: &str = r##"command -v git >/dev/null 2>&1 || exit 45; GIT_TERMINAL_PROMPT=0; LC_ALL=C; export GIT_TERMINAL_PROMPT LC_ALL; unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; exec git -C "$1" rev-parse --show-toplevel 2>/dev/null"##;
 /// Lists the regular files of a directory below the home. The words are
 /// the names of the path, one below the other. Each of them is looked at
 /// before it is entered: a name that is a link, or no directory, leads
@@ -2149,6 +2157,24 @@ impl Host for SshHost {
         })
     }
 
+    /// What `git` on the host says is the top of the worktree of the
+    /// directory, with a fixed script. As for the branch, whatever keeps
+    /// it from saying is the answer that there is none; only a connection
+    /// that is not there is said as such.
+    fn git_top<'a>(&'a self, directory: &'a str) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            let Some(directory) = directory_text(directory.as_bytes()) else {
+                return Ok(None);
+            };
+            let most = Most::Whole(crate::git_head::MAX_TOP_BYTES);
+            match self.side_within(GIT_TOP, &[&directory], None, most).await {
+                Ok(told) => Ok(crate::git_head::top_in(&told)),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
     fn list_files<'a>(
         &'a self,
         directory: &'a HomePath,
@@ -2751,6 +2777,7 @@ mod tests {
             WORKING_DIRECTORY,
             REMOTE_ORIGIN,
             GIT_HEAD,
+            GIT_TOP,
             LIST_FILES,
             READ_END,
         ] {

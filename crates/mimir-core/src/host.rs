@@ -361,6 +361,22 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say where in Git a directory is")) })
     }
 
+    /// The top of the worktree a directory on the host is in, as an
+    /// absolute path: what `git rev-parse --show-toplevel` prints there,
+    /// read by [`crate::git_head::top_in`]. In a linked worktree its own
+    /// directory, else that of the repository. `None` if the host has no
+    /// Git, the directory is in no worktree, the directory is not an
+    /// absolute path of plain text, or Git says anything else: none of that
+    /// is a failure. The directory is data and never part of a script's
+    /// text.
+    fn git_top<'a>(&'a self, _directory: &'a str) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async {
+            Err(HostError::NotSupported(
+                "say the top of the worktree of a directory",
+            ))
+        })
+    }
+
     /// The regular files in a directory below the home of the user, in no
     /// order; none if there is no such directory. No link is followed and
     /// none is listed. At most [`MAX_LISTED_FILES`].
@@ -983,6 +999,18 @@ impl Host for LocalHost {
         })
     }
 
+    /// Asks `git` itself, without a shell, as for the branch.
+    fn git_top<'a>(&'a self, directory: &'a str) -> Answer<'a, Result<Option<String>, HostError>> {
+        Box::pin(async move {
+            let Some(directory) = directory_text(directory.as_bytes()) else {
+                return Ok(None);
+            };
+            let top = ["rev-parse", "--show-toplevel"];
+            let told = git_said_within(&directory, &top, crate::git_head::MAX_TOP_BYTES).await?;
+            Ok(told.as_deref().and_then(crate::git_head::top_in))
+        })
+    }
+
     fn list_files<'a>(
         &'a self,
         directory: &'a HomePath,
@@ -1020,6 +1048,15 @@ const REMOTE_PATIENCE: Duration = Duration::from_secs(5);
 /// Git said no, or it printed more. It never asks a question, and it looks
 /// where the directory is, not where Mimir's own environment points.
 async fn git_said(directory: &str, arguments: &[&str]) -> Result<Option<Vec<u8>>, HostError> {
+    git_said_within(directory, arguments, crate::git_head::MAX_HEAD_BYTES).await
+}
+
+/// [`git_said`], taking up to `most` bytes of what Git prints.
+async fn git_said_within(
+    directory: &str,
+    arguments: &[&str],
+    most: usize,
+) -> Result<Option<Vec<u8>>, HostError> {
     let mut git = tokio::process::Command::new("git");
     git.arg("-C")
         .arg(directory)
@@ -1042,7 +1079,6 @@ async fn git_said(directory: &str, arguments: &[&str]) -> Result<Option<Vec<u8>>
     let Some(mut stdout) = child.stdout.take() else {
         return Err(HostError::Spawn("git has no output to read".to_owned()));
     };
-    let most = crate::git_head::MAX_HEAD_BYTES;
     let reading = async {
         let mut told = Vec::new();
         // One byte more than is taken says that there is more.

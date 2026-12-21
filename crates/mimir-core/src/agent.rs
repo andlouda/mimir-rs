@@ -256,9 +256,11 @@ pub(crate) async fn branches(hosts: Vec<OnHost>, patience: Duration) -> Vec<Pane
     found
 }
 
-/// Where in Git the panes of one host work. A pane whose first process or
-/// directory the host does not tell, or whose directory is nowhere in Git,
-/// is left out; that is no failure.
+/// Where in Git the panes of one host work, with the top of the worktree
+/// of each ([`top_shown`]). A pane whose first process or directory the
+/// host does not tell, or whose directory is nowhere in Git, is left out;
+/// that is no failure. The top is asked only of a directory Git said
+/// something of, and like the branch once a directory.
 async fn branches_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneBranch> {
     let mut firsts = Vec::with_capacity(panes.len());
     for Asked { pane, root, .. } in panes {
@@ -276,7 +278,7 @@ async fn branches_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneBranch>
         .await
         .map(|listing| parse_ps(&listing))
         .unwrap_or_default();
-    let mut heads: HashMap<String, Option<GitHead>> = HashMap::new();
+    let mut heads: HashMap<String, Option<(GitHead, Option<String>)>> = HashMap::new();
     let mut found = Vec::new();
     for (pane, first) in firsts {
         // Where the agent works if one runs in the pane, as for the
@@ -286,19 +288,36 @@ async fn branches_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneBranch>
             continue;
         };
         let known = heads.get(&directory).cloned();
-        let head = match known {
-            Some(head) => head,
+        let place = match known {
+            Some(place) => place,
             None => {
-                let head = host.git_head(&directory).await.ok().flatten();
-                heads.insert(directory, head.clone());
-                head
+                let place = match host.git_head(&directory).await.ok().flatten() {
+                    Some(head) => {
+                        let top = host.git_top(&directory).await.ok().flatten();
+                        let top = top.and_then(|top| top_shown(&top, host.home_directory()));
+                        Some((head, top))
+                    }
+                    None => None,
+                };
+                heads.insert(directory, place.clone());
+                place
             }
         };
-        if let Some(head) = head {
-            found.push(PaneBranch { pane, head });
+        if let Some((head, top)) = place {
+            found.push(PaneBranch { pane, head, top });
         }
     }
     found
+}
+
+/// The top of a worktree as a host told it, as the window may show it
+/// ([`shown_path`]): only an absolute path of plain text
+/// ([`crate::host::directory_text`]) every part of which [`last_part`]
+/// lets through. A host that is held to that already is held to it here
+/// once more, so that no host is taken at its word.
+fn top_shown(top: &str, home: Option<&Path>) -> Option<String> {
+    let top = crate::host::directory_text(top.as_bytes())?;
+    shown_path(&top, home)
 }
 
 /// The most characters of the last part of a directory a header shows.
@@ -1363,6 +1382,126 @@ mod tests {
         let mut asked = host.asked_git.lock().unwrap().clone();
         asked.sort();
         assert_eq!(asked, ["/srv/plain", "/srv/work"]);
+    }
+
+    /// A host on which three shells work: 40 in `/srv/work/src`, inside
+    /// the worktree `/srv/work`; 50 in `/srv/plain`, no repository; 60 in
+    /// `/srv/odd`, a repository whose top Git names with a character that
+    /// turns the direction of writing. It writes down for which
+    /// directories the top was asked.
+    struct WithTops {
+        asked_top: Mutex<Vec<String>>,
+        home: Option<std::path::PathBuf>,
+    }
+
+    impl Host for WithTops {
+        fn name(&self) -> String {
+            "with-tops".to_owned()
+        }
+
+        fn home_directory(&self) -> Option<&Path> {
+            self.home.as_deref()
+        }
+
+        fn capabilities(&self) -> Answer<'_, Capabilities> {
+            Box::pin(async { Capabilities::default() })
+        }
+
+        fn open(&self, _spec: SessionSpec) -> Result<Session, HostError> {
+            Err(HostError::NotSupported("start programs"))
+        }
+
+        fn sessions(&self) -> Answer<'_, Vec<String>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn processes(&self) -> Answer<'_, Result<String, HostError>> {
+            Box::pin(async { Ok("40 1 -bash\n50 1 -bash\n60 1 -bash\n".to_owned()) })
+        }
+
+        fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
+            Box::pin(async move {
+                Ok(match process {
+                    40 => Some("/srv/work/src".to_owned()),
+                    50 => Some("/srv/plain".to_owned()),
+                    60 => Some("/srv/odd".to_owned()),
+                    _ => None,
+                })
+            })
+        }
+
+        fn git_head<'a>(
+            &'a self,
+            directory: &'a str,
+        ) -> Answer<'a, Result<Option<GitHead>, HostError>> {
+            Box::pin(async move {
+                Ok((directory != "/srv/plain").then(|| GitHead {
+                    at: mimir_proto::GitAt::Branch {
+                        name: "main".to_owned(),
+                    },
+                    worktree: None,
+                }))
+            })
+        }
+
+        fn git_top<'a>(
+            &'a self,
+            directory: &'a str,
+        ) -> Answer<'a, Result<Option<String>, HostError>> {
+            Box::pin(async move {
+                self.asked_top.lock().unwrap().push(directory.to_owned());
+                Ok(match directory {
+                    "/srv/work/src" => Some("/srv/work".to_owned()),
+                    "/srv/odd" => Some("/srv/o\u{202e}dd".to_owned()),
+                    _ => None,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_top_of_its_worktree_comes_with_the_branch_of_a_pane_as_a_window_shows_it() {
+        let pane = |pane: u64, first: u32| Asked {
+            pane: PaneId(pane),
+            root: Root::Process(first),
+            known: None,
+            hooked: None,
+        };
+        for (home, shown) in [(None, "/srv/work"), (Some("/srv"), "~/work")] {
+            let host = Arc::new(WithTops {
+                asked_top: Mutex::new(Vec::new()),
+                home: home.map(Into::into),
+            });
+            let hosts = vec![OnHost {
+                host: host.clone(),
+                panes: vec![pane(1, 40), pane(2, 50), pane(3, 60), pane(4, 40)],
+            }];
+
+            let found = branches(hosts, Duration::from_secs(60)).await;
+
+            // Pane 2 works outside a repository and is left out. Pane 3
+            // keeps its branch, but a top that hides something is none.
+            let tops: Vec<(PaneId, Option<&str>)> = found
+                .iter()
+                .map(|branch| (branch.pane, branch.top.as_deref()))
+                .collect();
+            assert_eq!(
+                tops,
+                [
+                    (PaneId(1), Some(shown)),
+                    (PaneId(3), None),
+                    (PaneId(4), Some(shown)),
+                ]
+            );
+            // Asked only where Git said something, once a directory.
+            let mut asked = host.asked_top.lock().unwrap().clone();
+            asked.sort();
+            assert_eq!(asked, ["/srv/odd", "/srv/work/src"]);
+        }
     }
 
     #[tokio::test]

@@ -1029,6 +1029,9 @@ async fn a_host_that_cannot_say_where_a_directory_has_its_remote_says_so() {
     // Nor where in Git a directory is.
     let told = Silent.git_head("/tmp").await;
     assert!(matches!(told, Err(HostError::NotSupported(_))), "{told:?}");
+    // Nor the top of its worktree.
+    let told = Silent.git_top("/tmp").await;
+    assert!(matches!(told, Err(HostError::NotSupported(_))), "{told:?}");
 }
 
 // Where in Git a directory is.
@@ -1162,6 +1165,67 @@ async fn a_detached_head_is_told_as_such_by_the_short_id_of_its_commit() {
             assert!(full.starts_with(&commit), "{commit} {full}");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_top_of_a_worktree_is_told_from_inside_it_and_of_a_linked_one_its_own() {
+    if !git_is_installed() {
+        return;
+    }
+    let place = Place::new();
+    let host = place.host();
+    // In a directory whose name would be something else to a shell.
+    let directory = committed(&place, "dollar$HOME and `id`; it's");
+    let top = git_output(&directory, &["rev-parse", "--show-toplevel"]);
+    let inside = directory.join("src").join("deeper");
+    std::fs::create_dir_all(&inside).unwrap();
+
+    for asked in [&directory, &inside] {
+        let told = host.git_top(asked.to_str().unwrap()).await;
+        assert_eq!(told.expect("it is asked").as_deref(), Some(top.as_str()));
+    }
+
+    // A linked worktree of the same repository has a top of its own.
+    let linked = place.directory.path().join("hotfix");
+    git(
+        &directory,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "fix/login",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let linked_top = git_output(&linked, &["rev-parse", "--show-toplevel"]);
+    assert_ne!(linked_top, top);
+    let told = host.git_top(linked.to_str().unwrap()).await;
+    assert_eq!(
+        told.expect("it is asked").as_deref(),
+        Some(linked_top.as_str())
+    );
+
+    // No repository, no such directory, nothing that is a path: no top,
+    // and no failure.
+    let plain = place.directory.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    for asked in [
+        plain.to_str().unwrap().to_owned(),
+        place
+            .directory
+            .path()
+            .join("gone")
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        String::new(),
+        "relative".to_owned(),
+        "-C".to_owned(),
+        "/tmp/with\nline break".to_owned(),
+    ] {
+        let told = host.git_top(&asked).await;
+        assert!(matches!(told, Ok(None)), "{asked:?}: {told:?}");
     }
 }
 
