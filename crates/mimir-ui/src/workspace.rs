@@ -1801,7 +1801,13 @@ impl Workspace {
         // same rows.
         let terminal =
             Terminal::with_options(columns.into(), rows.into(), TerminalOptions::default());
-        let view = cx.new(|cx| TerminalView::new(terminal, cx));
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::new(terminal, cx);
+            // The window asks the core for the remote of the pane when the
+            // pane needs it for a reference such as `!243`.
+            view.watch_remote();
+            view
+        });
         let events = cx.subscribe_in(
             &view,
             window,
@@ -3706,6 +3712,7 @@ impl Workspace {
             // the user clicked on. The system opens it with the program
             // the user set for the web; Mimir connects to nothing itself.
             TerminalViewEvent::LinkChosen(url) => cx.open_url(url),
+            TerminalViewEvent::RemoteWanted => self.ask_remote(pane, cx),
             TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
             // The user answered the question in the pane: the program ends.
             TerminalViewEvent::CloseConfirmed => {

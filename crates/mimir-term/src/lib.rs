@@ -13,6 +13,7 @@ pub mod links;
 mod mouse;
 pub mod palette;
 mod paste;
+pub mod references;
 mod search;
 mod selection;
 mod terminal;
@@ -24,6 +25,7 @@ pub use links::{link_at, links_in_rows, Link};
 pub use mouse::{encode_mouse, MouseAction, MouseButton, MouseModes, MouseReporting};
 pub use palette::{default_color, Rgb};
 pub use paste::{clean_paste, encode_paste, Paste};
+pub use references::{reference_at, references, GridReference, Reference, ReferenceSign};
 pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{

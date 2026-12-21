@@ -447,15 +447,21 @@ pub fn link_at(terminal: &Terminal, point: GridPoint) -> Option<Link> {
 /// character did not fit. So the rows a run fills are at most as many as
 /// the limit allows, and it begins and ends in one more each.
 fn rows_of_a_run(columns: usize) -> i32 {
+    rows_of_bytes(columns, MAX_ADDRESS_BYTES)
+}
+
+/// More rows than `bytes` characters of one line cover at most in a grid
+/// `columns` wide, by the reckoning of [`rows_of_a_run`].
+pub(crate) fn rows_of_bytes(columns: usize, bytes: usize) -> i32 {
     let bytes_of_a_row = columns.saturating_sub(1).max(1);
-    (MAX_ADDRESS_BYTES / bytes_of_a_row + 2) as i32
+    (bytes / bytes_of_a_row + 2) as i32
 }
 
 /// The characters of a grid row as they are shown: `Terminal::row_chars`,
 /// with a blank in every cell whose character does not show. Those are the
 /// cells the program conceals, which `Terminal::row_runs` paints as blanks,
 /// and the cells whose character has the colour of what is behind it.
-fn shown_characters(terminal: &Terminal, line: i32) -> Vec<RowChar> {
+pub(crate) fn shown_characters(terminal: &Terminal, line: i32) -> Vec<RowChar> {
     let mut characters = terminal.row_chars(line);
     // What is behind a cell without a background of its own: the ground of
     // a pane, or the colour the program set in its place. Which of the two

@@ -28,11 +28,23 @@
 //! Because the words do not say where it leads, a line at the foot of the
 //! pane shows the target while the link is underlined, and says so when the
 //! words name another address.
+//!
+//! A merge request or an issue named by its number (`!243`, `#17`) is a link
+//! of the same kind, once the owner has told the pane the Git remote of its
+//! directory ([`TerminalView::set_remote`]): with Ctrl it is underlined, the
+//! line at the foot shows the address Mimir made from the remote, and Ctrl
+//! and a click chooses that address. Which text is a reference is
+//! `mimir_term::references`'s to say; the address is made from the remote
+//! and the number alone ([`crate::agent_panel::reference_address`]), never
+//! from other text on the screen. Without a remote a reference is text.
+//! The pane asks its owner for the remote ([`TerminalViewEvent::RemoteWanted`])
+//! when Ctrl goes down over it or its menu opens, and not again for
+//! [`REMOTE_FRESH`] after an answer.
 
-use crate::agent_panel::names_another_address;
+use crate::agent_panel::{names_another_address, reference_address};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
@@ -49,9 +61,10 @@ use gpui::{
 use rust_i18n::t;
 
 use mimir_term::{
-    as_one_line, encode_key, encode_mouse, link_at, search, search_rows, without_box_frame,
-    GridPoint, KeyModifiers, Link, MouseAction, MouseButton as ReportedButton, MouseReporting, Run,
-    SearchMatch, Selection, Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
+    as_one_line, encode_key, encode_mouse, link_at, reference_at, search, search_rows,
+    without_box_frame, GridPoint, KeyModifiers, Link, MouseAction, MouseButton as ReportedButton,
+    MouseReporting, Reference, Run, SearchMatch, Selection, Terminal, MAX_COLUMNS,
+    MAX_SCREEN_LINES,
 };
 
 actions!(
@@ -103,6 +116,13 @@ pub enum TerminalViewEvent {
     /// (`mimir_term::links::is_web_link`). The pane opens nothing itself:
     /// its owner does, and only this event leads to it.
     LinkChosen(String),
+    /// The pane would show references such as `!243` as links and needs
+    /// the Git remote of its directory for that: the owner answers with
+    /// [`TerminalView::set_remote`]. Asked only of an owner that said it
+    /// tells the remote ([`TerminalView::watch_remote`]), and not while a
+    /// question is on its way or the last answer is younger than
+    /// [`REMOTE_FRESH`].
+    RemoteWanted,
     /// The user chose "Name pane" in the context menu. The owner opens the
     /// field for the name.
     RenameRequested,
@@ -194,6 +214,10 @@ const QUESTION_BACKGROUND: u32 = theme::WAITING_SURFACE;
 const QUESTION_BORDER: u32 = theme::WAITING;
 /// How often the view scrolls while a drag is held outside the pane.
 const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How long the remote the owner told holds before the pane asks again:
+/// the directory of the pane may have changed since. Asking costs a
+/// command on the host, over the connection that stands.
+pub const REMOTE_FRESH: Duration = Duration::from_secs(30);
 
 /// Registers the key bindings of the terminal pane.
 pub fn init(cx: &mut App) {
@@ -370,6 +394,21 @@ pub struct TerminalView {
     /// The address on the web the context menu was opened over, as it
     /// stood then; the menu has an entry that copies it.
     menu_address: Option<String>,
+    /// The reference the context menu was opened over where no remote was
+    /// known yet: the entry that copies its address comes once the remote
+    /// is there.
+    menu_reference: Option<Reference>,
+    /// The Git remote of the directory the pane works in, as the owner
+    /// told it last (`set_remote`); `None` where there is none or it is
+    /// not known. Only with it is a reference a link.
+    remote: Option<String>,
+    /// When the owner told the remote last.
+    remote_told: Option<Instant>,
+    /// Whether the owner tells the remote at all (`watch_remote`). Without
+    /// it the pane never asks.
+    remote_watched: bool,
+    /// Whether a question for the remote is on its way.
+    remote_asked: bool,
     search: Option<OpenSearch>,
     /// Where the pointer is and which keys are held, while it is over the
     /// pane and the keys are those that choose an address
@@ -407,6 +446,11 @@ impl TerminalView {
             detachable: false,
             menu: None,
             menu_address: None,
+            menu_reference: None,
+            remote: None,
+            remote_told: None,
+            remote_watched: false,
+            remote_asked: false,
             search: None,
             link_pointer: None,
             hitbox: None,
@@ -417,6 +461,42 @@ impl TerminalView {
 
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    /// Says that the owner tells the pane the Git remote of its directory
+    /// when it asks ([`TerminalViewEvent::RemoteWanted`]).
+    pub fn watch_remote(&mut self) {
+        self.remote_watched = true;
+    }
+
+    /// The Git remote of the directory the pane works in, as an address on
+    /// the web without a user or a password (`https://host/group/project`),
+    /// or `None`. It is the owner's answer to `RemoteWanted`, and it holds
+    /// for [`REMOTE_FRESH`].
+    pub fn set_remote(&mut self, remote: Option<String>, cx: &mut Context<Self>) {
+        self.remote_asked = false;
+        self.remote_told = Some(Instant::now());
+        if self.remote != remote {
+            self.remote = remote;
+            cx.notify();
+        }
+    }
+
+    /// The remote the owner told last.
+    pub fn remote(&self) -> Option<&str> {
+        self.remote.as_deref()
+    }
+
+    /// Asks the owner for the remote, unless it does not tell it, a
+    /// question is on its way, or the last answer is still fresh.
+    pub fn want_remote(&mut self, cx: &mut Context<Self>) {
+        let fresh = self
+            .remote_told
+            .is_some_and(|told| told.elapsed() < REMOTE_FRESH);
+        if self.remote_watched && !self.remote_asked && !fresh {
+            self.remote_asked = true;
+            cx.emit(TerminalViewEvent::RemoteWanted);
+        }
     }
 
     /// Where the grid was painted last; `None` before the first frame.
@@ -1449,9 +1529,36 @@ impl TerminalView {
     }
 
     /// The address on the web under a position, as the grid has it now:
-    /// what is shown is what is chosen.
+    /// what is shown is what is chosen. A reference such as `!243` is a
+    /// link to the address made from the remote, if one is known.
     fn link_under(&self, position: Point<Pixels>) -> Option<Link> {
-        link_at(&self.terminal, self.cell_under(position)?)
+        let point = self.cell_under(position)?;
+        link_at(&self.terminal, point).or_else(|| self.reference_link(point))
+    }
+
+    /// The reference that covers a cell as a link: its cells, the address
+    /// made from the remote and its number, and its words. Nothing is
+    /// looked for while no remote is known.
+    fn reference_link(&self, point: GridPoint) -> Option<Link> {
+        let remote = self.remote.as_deref()?;
+        let found = reference_at(&self.terminal, point)?;
+        let address = reference_address(remote, found.reference)?;
+        Some(Link {
+            start: found.start,
+            end: found.end,
+            address,
+            shown: Some(found.shown),
+        })
+    }
+
+    /// The address the entry "Copy address" of the open menu copies: the
+    /// one the menu was opened over, or that of the reference it was opened
+    /// over, once the remote is known.
+    fn menu_target(&self) -> Option<String> {
+        self.menu_address.clone().or_else(|| {
+            let remote = self.remote.as_deref()?;
+            reference_address(remote, self.menu_reference?)
+        })
     }
 
     /// The address that is underlined: the one under the pointer while the
@@ -1552,6 +1659,11 @@ impl TerminalView {
         if pointer == self.link_pointer {
             return;
         }
+        // The keys that choose a link came down over the pane: a reference
+        // under the pointer needs the remote.
+        if pointer.is_some() && self.link_pointer.is_none() {
+            self.want_remote(cx);
+        }
         let before = self.pointed_link();
         self.link_pointer = pointer;
         if self.pointed_link() != before {
@@ -1585,7 +1697,10 @@ impl TerminalView {
     /// line breaks of the rows it is shown in, or the target the program
     /// linked the text to (OSC 8).
     fn copy_menu_address(&mut self, cx: &mut Context<Self>) {
-        if let Some(address) = self.menu_address.take() {
+        let address = self.menu_target();
+        self.menu_address = None;
+        self.menu_reference = None;
+        if let Some(address) = address {
             cx.write_to_clipboard(ClipboardItem::new_string(address));
         }
     }
@@ -1631,10 +1746,19 @@ impl TerminalView {
             }
             MouseButton::Middle => self.paste_primary(cx),
             MouseButton::Right => {
-                // Over an address the menu offers to copy it whole.
+                // Over an address the menu offers to copy it whole. Over a
+                // reference whose remote is not known yet, it offers that
+                // once the remote is there.
                 self.menu_address = self.link_under(position).map(|link| link.address);
+                self.menu_reference = match (&self.menu_address, self.cell_under(position)) {
+                    (None, Some(point)) => {
+                        reference_at(&self.terminal, point).map(|found| found.reference)
+                    }
+                    _ => None,
+                };
                 self.menu = Some(position);
                 self.link_pointer = None;
+                self.want_remote(cx);
                 cx.notify();
             }
             MouseButton::Navigate(_) => {}
@@ -1649,7 +1773,7 @@ impl TerminalView {
         let mut entries = Vec::with_capacity(7);
         // Only where the menu was opened over an address: the first entry
         // is about what is under the pointer.
-        if self.menu_address.is_some() {
+        if self.menu_target().is_some() {
             entries.push(MenuEntry {
                 selector: "menu-copy-address",
                 label: t!("menu.copy_address").into_owned(),

@@ -124,6 +124,8 @@ struct FakeCore {
     shell_waits: Cell<Option<Option<bool>>>,
     /// Why the core does not let a pane go, if it does not.
     detach_fails: RefCell<Option<String>>,
+    /// The Git remote the core tells for every pane; without a word none.
+    remote: RefCell<Option<String>>,
 }
 
 impl FakeCore {
@@ -443,6 +445,9 @@ impl CoreClient for FakeCore {
                     waits: self.shell_waits.get().flatten(),
                 }
             }
+            Request::PaneRemote { .. } => Response::PaneRemote {
+                remote: self.remote.borrow().clone(),
+            },
             Request::DetachPane { .. } => match self.detach_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Invalid,
@@ -10968,4 +10973,148 @@ fn printing_a_write_shows_nothing_of_its_text() {
     let printed = format!("{event:?}");
 
     assert!(!printed.contains("hunter2"), "{printed}");
+}
+
+// Merge requests and issues named by their number (docs/SPEC.md, "MR- und
+// Issue-Verweise"): the window asks the core for the remote of a pane when
+// a reference needs it, and the address is made from that remote.
+
+const GITLAB_REMOTE: &str = "https://gitlab.example.org/group/project";
+const GITLAB_MR: &str = "https://gitlab.example.org/group/project/-/merge_requests/243";
+const GITLAB_ISSUE: &str = "https://gitlab.example.org/group/project/-/issues/17";
+
+/// The questions for the remote of a pane among the requests.
+fn remote_questions(requests: &[Request]) -> Vec<u64> {
+    requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::PaneRemote { pane } => Some(pane.0),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn ctrl_over_a_pane_asks_for_its_remote_once_and_a_click_on_a_reference_opens_the_address(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    *setup.core.remote.borrow_mut() = Some(GITLAB_REMOTE.to_owned());
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"see !243 now".to_vec(),
+    });
+    let view = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .pane_view(PaneId(1))
+            .expect("the pane exists")
+            .clone()
+    });
+    let geometry = view
+        .read_with(setup.cx, |view, _| view.geometry())
+        .expect("the pane was painted");
+    let on_it = geometry.cell_center(0, 5);
+    setup.core.take();
+
+    // Without Ctrl nothing is asked.
+    setup
+        .cx
+        .simulate_mouse_move(on_it, None::<MouseButton>, Modifiers::none());
+    setup.cx.run_until_parked();
+    assert_eq!(remote_questions(&setup.core.take()), Vec::<u64>::new());
+
+    // Ctrl over the pane asks the core, once.
+    setup
+        .cx
+        .simulate_mouse_move(on_it, None::<MouseButton>, Modifiers::control());
+    setup.cx.run_until_parked();
+    assert_eq!(remote_questions(&setup.core.take()), [1]);
+    assert_eq!(
+        view.read_with(setup.cx, |view, _| view.remote().map(str::to_owned)),
+        Some(GITLAB_REMOTE.to_owned())
+    );
+    let shown = view.read_with(setup.cx, |view, _| view.link_target_shown());
+    assert_eq!(shown.map(|shown| shown.target).as_deref(), Some(GITLAB_MR));
+
+    // The click opens the address made from the remote; the core is not
+    // asked again while the answer is fresh, and hears nothing of it.
+    setup.cx.simulate_click(on_it, Modifiers::control());
+    setup.cx.run_until_parked();
+    assert_eq!(setup.cx.opened_url().as_deref(), Some(GITLAB_MR));
+    assert_eq!(setup.core.take(), []);
+}
+
+#[gpui::test]
+fn a_pane_without_a_remote_has_no_link_where_a_reference_stands(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: b"see !243 now".to_vec(),
+    });
+    let view = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .pane_view(PaneId(1))
+            .expect("the pane exists")
+            .clone()
+    });
+    let geometry = view
+        .read_with(setup.cx, |view, _| view.geometry())
+        .expect("the pane was painted");
+    let on_it = geometry.cell_center(0, 5);
+    setup.core.take();
+
+    setup
+        .cx
+        .simulate_mouse_move(on_it, None::<MouseButton>, Modifiers::control());
+    setup.cx.run_until_parked();
+    assert_eq!(remote_questions(&setup.core.take()), [1]);
+    assert_eq!(
+        view.read_with(setup.cx, |view, _| view.link_target_shown()),
+        None
+    );
+    setup.cx.simulate_click(on_it, Modifiers::control());
+    setup.cx.run_until_parked();
+    assert_eq!(setup.cx.opened_url(), None);
+}
+
+#[gpui::test]
+fn the_panel_asks_for_the_remote_of_its_pane_where_an_answer_names_a_reference(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open(cx);
+    *setup.core.remote.borrow_mut() = Some(GITLAB_REMOTE.to_owned());
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(100, "The fix is in."));
+    setup.cx.simulate_keystrokes("ctrl-shift-p");
+    setup.cx.run_until_parked();
+    // An answer without a reference needs no remote.
+    assert_eq!(remote_questions(&setup.core.take()), Vec::<u64>::new());
+
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(200, "Opened !243 for #17."));
+    a_while(&mut setup);
+    assert_eq!(remote_questions(&setup.core.take()), [1]);
+    let panel = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.agent_panel().clone());
+    assert_eq!(
+        panel.read_with(setup.cx, |panel, _| panel.links()),
+        [GITLAB_MR, GITLAB_ISSUE]
+    );
+
+    // A newer answer asks nothing while the remote is fresh.
+    setup
+        .core
+        .agents
+        .borrow_mut()
+        .insert(1, agent_report(300, "Opened !243 for #17 and #18."));
+    a_while(&mut setup);
+    assert_eq!(remote_questions(&setup.core.take()), Vec::<u64>::new());
+    assert_eq!(panel.read_with(setup.cx, |panel, _| panel.links()).len(), 3);
 }

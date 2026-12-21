@@ -13,6 +13,19 @@
 //! shows it as data; nothing of it is kept here beyond what the panel
 //! shows, and nothing of it is printed.
 //!
+//! # References
+//!
+//! A merge request or an issue named by its number (`!243`, `#17`) is a
+//! link in a pane and in the panel once the Git remote of the pane's
+//! directory is known. The window asks the core for it
+//! ([`Request::PaneRemote`]; the core asks the host over the connection
+//! that stands, never over a new one) when a pane wants it
+//! (`TerminalViewEvent::RemoteWanted`: Ctrl over the pane, or its menu)
+//! and when the panel shows an answer that names a reference. The pane
+//! keeps the answer and does not ask again for
+//! [`crate::terminal::REMOTE_FRESH`]; the panel is handed the remote of
+//! the pane it shows.
+//!
 //! # As the user left it
 //!
 //! Whether the panel is out and how wide the user made it is kept between
@@ -85,7 +98,7 @@ use rust_i18n::t;
 
 use super::{Drag, ToggleAgentPanel, Workspace};
 use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
+    names_references, AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
 };
 use crate::desktop_notice::{notice_for, notices, DesktopNotice, DesktopNotifier, NoticeState};
 use crate::inbox::{Inbox, InboxCall, InboxEntry, InboxEvent};
@@ -445,7 +458,53 @@ impl Workspace {
             .and_then(|agent| agent.session.as_ref())
             .map(|session| session.stamp.clone());
         self.agent_shows = Some((pane, stamp));
-        self.show_in_agent_panel(agent.map(panel_content), cx);
+        let content = agent.map(panel_content);
+        // References in the answers lead where the remote of this pane
+        // says. The pane asks for it where an answer names one and what it
+        // knows is not fresh.
+        let view = self.panes.get(&pane).map(|shown| shown.view.clone());
+        let remote = match &view {
+            Some(view) => view.read(cx).remote().map(str::to_owned),
+            None => None,
+        };
+        self.agent_panel
+            .update(cx, |panel, cx| panel.set_remote(remote, cx));
+        if let Some(view) = view.filter(|_| content.as_ref().is_some_and(names_references)) {
+            view.update(cx, |view, cx| view.want_remote(cx));
+        }
+        self.show_in_agent_panel(content, cx);
+    }
+
+    /// Asks the core for the Git remote of the directory a pane works in,
+    /// for the references such as `!243` in it and in the panel.
+    pub(super) fn ask_remote(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::PaneRemote { pane });
+        cx.spawn(async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| this.remote_answered(pane, response, cx));
+        })
+        .detach();
+    }
+
+    /// Hands the remote the core told to the pane, and to the panel where
+    /// it shows the agent of that pane. Every answer is one, also one that
+    /// is no remote: the pane asks again only once it is old.
+    fn remote_answered(&mut self, pane: PaneId, response: Response, cx: &mut Context<Self>) {
+        let remote = match response {
+            Response::PaneRemote { remote } => remote,
+            _ => None,
+        };
+        // It comes from a host: only a remote of a form that is read is
+        // taken, as the core gave it.
+        let remote = remote.filter(|remote| mimir_core::forge::parse_remote(remote).is_some());
+        let Some(view) = self.panes.get(&pane).map(|shown| shown.view.clone()) else {
+            return;
+        };
+        view.update(cx, |view, cx| view.set_remote(remote.clone(), cx));
+        if self.agent_panel_out_for(pane) {
+            self.agent_panel
+                .update(cx, |panel, cx| panel.set_remote(remote, cx));
+        }
     }
 
     /// Hands the panel what it is to show, unless it shows just that.

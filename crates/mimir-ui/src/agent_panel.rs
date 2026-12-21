@@ -57,6 +57,11 @@
 //!   address itself, never the words of the link, while the pointer or the
 //!   keyboard is on it, and says so when the words name another address.
 //!   The keyboard opens only what that line shows.
+//! - **A reference is a link to where its remote says.** A merge request or
+//!   an issue named by its number (`!243`, `#17`) in an answer is a link
+//!   like any other, to the address Mimir made from the Git remote of the
+//!   pane whose agent the panel shows ([`AgentPanel::set_remote`],
+//!   [`reference_address`]). Without a remote it stays text.
 //! - **Only what is seen is laid out.** The turns are a list that builds
 //!   the turns in view and a little around them. A session of thousands of
 //!   turns costs what its last screen costs.
@@ -88,7 +93,10 @@ use gpui::{
     ListState, MouseButton, MouseDownEvent, Pixels, Position, Style, Subscription, Task,
     WeakEntity, Window,
 };
+use mimir_core::forge;
+use mimir_proto::control::ReferenceKind;
 use mimir_term::links::{hides, MAX_ADDRESS_BYTES};
+use mimir_term::{references, Reference, ReferenceSign};
 use rust_i18n::t;
 
 use crate::ai_page::{as_data, utc_day, utc_time};
@@ -315,6 +323,14 @@ fn within(text: &str, most: usize) -> (&str, usize) {
 /// somewhere the panel does not open stays plain text even if its words are
 /// an address on the web.
 pub fn answer_links(document: &Document) -> Vec<TextLink> {
+    answer_links_with_remote(document, None)
+}
+
+/// The links of an answer as [`answer_links`] finds them, and with a remote
+/// also the references such as `!243` and `#17`, each a link to the address
+/// made from the remote and its number ([`reference_address`]). A reference
+/// in a link or in an address written out is none.
+pub fn answer_links_with_remote(document: &Document, remote: Option<&str>) -> Vec<TextLink> {
     let mut links = Vec::new();
     for (number, block) in document.blocks().iter().enumerate() {
         if matches!(block.kind, BlockKind::Code { .. }) {
@@ -329,7 +345,8 @@ pub fn answer_links(document: &Document) -> Vec<TextLink> {
                 });
             }
         }
-        for range in web_addresses(&block.text) {
+        let addresses = web_addresses(&block.text);
+        for range in addresses.iter().cloned() {
             let written = block
                 .links
                 .iter()
@@ -343,8 +360,57 @@ pub fn answer_links(document: &Document) -> Vec<TextLink> {
                 });
             }
         }
+        let Some(remote) = remote else {
+            continue;
+        };
+        for (range, reference) in references(&block.text) {
+            let overlaps =
+                |other: &Range<usize>| other.start < range.end && range.start < other.end;
+            let taken = block.links.iter().any(|link| overlaps(&link.range))
+                || addresses.iter().any(overlaps);
+            if taken {
+                continue;
+            }
+            if let Some(url) = reference_address(remote, reference) {
+                links.push(TextLink {
+                    block: number,
+                    range,
+                    url,
+                });
+            }
+        }
     }
     tidy_links(document, links)
+}
+
+/// The address of a reference in the project a remote names: a merge
+/// request for `!`, an issue for `#` (on GitHub the address of an issue
+/// also leads to the pull request of that number). It is made by
+/// `mimir_core::forge` from the remote and the number alone, and it passes
+/// [`is_web_link`]. `None` where the remote is not read, its forge is not
+/// known or has no such kind.
+pub fn reference_address(remote: &str, reference: Reference) -> Option<String> {
+    let kind = match reference.sign {
+        ReferenceSign::Bang => ReferenceKind::MergeRequest,
+        ReferenceSign::Hash => ReferenceKind::Issue,
+    };
+    forge::reference_address(remote, kind, reference.number)
+        .ok()
+        .filter(|address| is_web_link(address))
+}
+
+/// Whether an answer of the agent in the content names a reference such as
+/// `!243`: only then does the panel need the remote of its pane.
+pub fn names_references(content: &PanelContent) -> bool {
+    content
+        .turns
+        .iter()
+        .filter(|turn| !turn.from_user)
+        .flat_map(|turn| turn.parts.iter())
+        .any(|part| match part {
+            PanelPart::Text(text) => !references(text).is_empty(),
+            PanelPart::Tool { .. } => false,
+        })
 }
 
 /// Whether the words of a link name an address on the web, and another one
@@ -459,10 +525,10 @@ struct Answer {
 }
 
 impl Answer {
-    fn new(text: &str) -> Self {
+    fn new(text: &str, remote: Option<&str>) -> Self {
         let (text, cut) = within(text, MOST_TEXT);
         let document = Document::parse(&cleaned(text));
-        let links = answer_links(&document);
+        let links = answer_links_with_remote(&document, remote);
         let differs = links
             .iter()
             .map(|link| {
@@ -529,7 +595,7 @@ enum Part {
 }
 
 impl Part {
-    fn new(from_user: bool, part: &PanelPart) -> Self {
+    fn new(from_user: bool, part: &PanelPart, remote: Option<&str>) -> Self {
         match part {
             // Names come from a session file: they are shown as data.
             PanelPart::Tool { name, on } => Part::Tool {
@@ -541,7 +607,7 @@ impl Part {
                 let (text, more) = typed(text);
                 Part::Typed { text, more }
             }
-            PanelPart::Text(text) => Part::Answer(Box::new(Answer::new(text))),
+            PanelPart::Text(text) => Part::Answer(Box::new(Answer::new(text, remote))),
         }
     }
 }
@@ -558,11 +624,11 @@ struct Turn {
 }
 
 impl Turn {
-    fn new(turn: &PanelTurn) -> Self {
+    fn new(turn: &PanelTurn, remote: Option<&str>) -> Self {
         let parts = turn
             .parts
             .iter()
-            .map(|part| Part::new(turn.from_user, part))
+            .map(|part| Part::new(turn.from_user, part, remote))
             .collect();
         Self::of(parts)
     }
@@ -590,9 +656,9 @@ impl Turn {
     /// The turn after its content changed. A turn usually changes by
     /// getting longer: the parts it had stay as they are, with their views
     /// and a selection in them.
-    fn grown(self, before: &PanelTurn, now: &PanelTurn) -> Self {
+    fn grown(self, before: &PanelTurn, now: &PanelTurn, remote: Option<&str>) -> Self {
         if before.from_user != now.from_user {
-            return Self::new(now);
+            return Self::new(now, remote);
         }
         let kept = before
             .parts
@@ -605,7 +671,7 @@ impl Turn {
         parts.extend(
             now.parts[kept..]
                 .iter()
-                .map(|part| Part::new(now.from_user, part)),
+                .map(|part| Part::new(now.from_user, part, remote)),
         );
         Self::of(parts)
     }
@@ -679,6 +745,9 @@ pub struct AgentPanel {
     /// height of every turn it has measured; another text size makes them
     /// all wrong at once.
     measured_at: Option<Pixels>,
+    /// The Git remote of the pane whose agent the panel shows, as the owner
+    /// told it (`set_remote`). References are links only with it.
+    remote: Option<String>,
 }
 
 impl EventEmitter<AgentPanelEvent> for AgentPanel {}
@@ -708,7 +777,42 @@ impl AgentPanel {
             said_reset: None,
             focus_handle: cx.focus_handle(),
             measured_at: None,
+            remote: None,
         }
+    }
+
+    /// The Git remote of the directory of the pane whose agent the panel
+    /// shows, as an address on the web without a user or a password, or
+    /// `None`. References in the answers lead to addresses made from it.
+    /// Where it changes, the answers are read again with it: the links and
+    /// the places of the keyboard are others then.
+    pub fn set_remote(&mut self, remote: Option<String>, cx: &mut Context<Self>) {
+        if self.remote == remote {
+            return;
+        }
+        self.remote = remote;
+        let Some(content) = &self.content else {
+            return;
+        };
+        let remote = self.remote.as_deref();
+        self.turns = content
+            .turns
+            .iter()
+            .map(|turn| Turn::new(turn, remote))
+            .collect();
+        self.list.remeasure();
+        self.renumber(0);
+        // What the keyboard or the pointer was on may be another link now:
+        // the keyboard goes back to where a stray Enter opens nothing.
+        self.cursor = Cursor::Close;
+        self.forget_pointer(cx);
+        self.pressed = None;
+        cx.notify();
+    }
+
+    /// The remote the owner told last.
+    pub fn remote(&self) -> Option<&str> {
+        self.remote.as_deref()
     }
 
     /// `None`: the active pane has no agent Mimir knows of.
@@ -724,6 +828,8 @@ impl AgentPanel {
             return;
         }
         let old = self.content.take();
+        let remote = self.remote.clone();
+        let remote = remote.as_deref();
         let Some(new) = content else {
             self.turns.clear();
             self.list.reset(0);
@@ -749,7 +855,11 @@ impl AgentPanel {
             }
         };
         if another {
-            self.turns = new.turns.iter().map(Turn::new).collect();
+            self.turns = new
+                .turns
+                .iter()
+                .map(|turn| Turn::new(turn, remote))
+                .collect();
             self.list.reset(new.turns.len());
             self.list.set_follow_mode(FollowMode::Tail);
             self.start_anew(cx);
@@ -765,8 +875,8 @@ impl AgentPanel {
             let mut changed = self.turns.split_off(same.min(self.turns.len())).into_iter();
             for (index, turn) in new.turns.iter().enumerate().skip(same) {
                 let state = match (changed.next(), old_turns.get(index)) {
-                    (Some(state), Some(before)) => state.grown(before, turn),
-                    _ => Turn::new(turn),
+                    (Some(state), Some(before)) => state.grown(before, turn, remote),
+                    _ => Turn::new(turn, remote),
                 };
                 self.turns.push(state);
             }
