@@ -5473,6 +5473,58 @@ async fn a_changed_profile_takes_no_forward_of_its_old_connection_along() {
 }
 
 #[tokio::test]
+async fn a_deleted_profile_takes_its_forwards_along() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+    let here = free_port();
+    let forward = PortForward {
+        profile: profile.id.clone(),
+        local_port: here,
+        remote_host: "127.0.0.1".to_owned(),
+        remote_port: echo_service(),
+    };
+    assert_eq!(
+        ask(&core, Request::AddForward { forward }).await,
+        Response::Done
+    );
+    assert_eq!(echoed_at(here, "before").as_deref(), Some("before"));
+
+    // The pane stays open and its connection stands; the profile is gone
+    // from the list, and with it every port that listened for it.
+    assert_eq!(
+        ask(
+            &core,
+            Request::DeleteProfile {
+                id: profile.id.clone()
+            }
+        )
+        .await,
+        Response::Done
+    );
+
+    let mut closed = false;
+    for _ in 0..100 {
+        if echoed_at(here, "ping").is_none() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(closed, "the forward of a deleted profile still listens");
+    assert_eq!(listening_on(here), Vec::<String>::new());
+    assert_eq!(forwards_of(&core).await, Vec::<PortForward>::new());
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
 async fn a_forward_neither_sends_nor_ends_a_forward_of_the_users_configuration() {
     let Some(server) = Server::start() else {
         return;

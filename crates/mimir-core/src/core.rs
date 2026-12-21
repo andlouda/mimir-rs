@@ -1393,9 +1393,11 @@ impl State {
                 if self.ssh_hosts.contains_key(&id) {
                     self.agents_unwanted.insert(id.clone());
                 }
-                // Nor a socket for its hooks.
+                // Nor a socket for its hooks, nor a port forward: nothing
+                // listens here for a profile the user can no longer see.
                 if let Some((_, host)) = self.ssh_hosts.get(&id) {
                     stop_hooks(host);
+                    end_forwards(host);
                 }
                 let profiles = self.profiles.clone();
                 let vault = self.vault.clone();
@@ -2909,8 +2911,7 @@ impl State {
                     host.take_hooks_from(&old);
                     // Its port forwards end: nothing listens here for a
                     // connection the user can no longer see.
-                    let ending = Arc::clone(&old);
-                    tokio::spawn(async move { ending.end_forwards().await });
+                    end_forwards(&old);
                     self.retired.push(old);
                 }
                 host
@@ -3187,6 +3188,15 @@ async fn carry_out(
         host.stop_hooks(true).await;
     }
     Response::Done
+}
+
+/// Ends every port forward of a host that leaves the user's sight, away
+/// from the core: the host of a profile that is deleted, or of one that
+/// was changed so that it needs a new connection (`docs/SPEC.md`,
+/// "Port-Weiterleitung").
+fn end_forwards(host: &Arc<SshHost>) {
+    let host = Arc::clone(host);
+    tokio::spawn(async move { host.end_forwards().await });
 }
 
 /// Switches the hooks of a host off and ends what was forwarded for them,
