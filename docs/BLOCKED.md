@@ -533,3 +533,14 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und der neuen Leitlinie, in
 1. **`idle_prompt` wie `Stop`:** sonst meldete die Leerlauf-Notiz nach 60 Sekunden einen Manager als fertig, dessen Unteragenten noch laufen.
 2. **Tool-Ereignisse nach dem Zug** mit `agent_id` gelten als die eines Unteragenten. Restrisiko: Ein älteres Claude Code ohne `agent_id` an diesen Ereignissen beendet das Warten zu früh; der Manager steht dann als arbeitend da, bis das nächste Ereignis kommt, und wird beim letzten `SubagentStop` nicht fertig. Ungeprüft gegen ein echtes Claude Code (braucht die echte Anmeldung des Eigentümers).
 3. **Aus der Sitzungsdatei** zählen nur offene Aufrufe von `Agent` und `Task`; "wartet auf Unteragenten" kann eine Datei nie sagen, weil sie kein `Stop` kennt.
+
+## Seite Hooks: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Seite Hooks"; `crates/mimir-core/src/claude_hooks.rs`, `audit.rs`; `crates/mimir-ui/src/hooks_page.rs`, `sidebar.rs`, `ai_page.rs`, `audit_page.rs`.
+
+1. **Reihenfolge beim Schreiben:** neue Datei und Sicherung erst daneben, beide auf die Platte gebracht, dann der Eintrag im Audit-Log, erst dann das Umbenennen. Scheitert der Eintrag, bleibt alles, wie es war. Ist nichts zu ändern, wird nichts geschrieben und nichts protokolliert.
+2. **Weitere Ablehnungen:** eine Datei eines anderen Nutzers und eine Datei mit zwei Teilen `hooks` (welchen Claude Code nimmt, ist nicht sicher).
+3. **Entwurf statt sofortigem Schreiben** bei Bearbeiten, Entfernen, Hinzufügen; die empfohlene Einrichtung schreibt sofort.
+4. **Fuß der Sidebar:** In der ganz schmalen Form fällt "Hooks" weg, damit der Fuß nie höher als fünf Zeilen wird; die Seite KI hat dafür eine eigene Aktion.
+5. **Offen:** Die Seite hat noch keine Tab-Reihenfolge (nur Zeiger; Enter und Esc in den Feldern, Esc verlässt die Seite). Sehr lange Befehle ohne Leerzeichen können über ihre Zelle hinausragen. Verwaltete und Projekteinstellungen werden nicht gezeigt, nur in der Randspalte erklärt. Unbekannte Arten von Einträgen lassen sich nicht bearbeiten, nur sehen und entfernen.

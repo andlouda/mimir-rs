@@ -32,6 +32,7 @@ use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
 use crate::desktop_notice::{DesktopNotifier, SilentNotifier};
+use crate::hooks_page::{self, HooksPage, HooksPageEvent, HooksSetup};
 use crate::inbox::{self, Inbox};
 use crate::layout::{self, Layout};
 use crate::pane_names::{self, PaneNames, SessionKey};
@@ -168,6 +169,7 @@ pub fn init(cx: &mut App) {
     settings_page::init(cx);
     ai_page::init(cx);
     audit_page::init(cx);
+    hooks_page::init(cx);
     ssh_page::init(cx);
     vault_page::init(cx);
     agent_panel::init(cx);
@@ -564,6 +566,12 @@ pub struct Workspace {
     /// The page with the vault while it is shown. It is not kept behind
     /// the panes: what was typed into it goes with it.
     vault: Option<(Entity<VaultPage>, Subscription)>,
+    /// The page with the hooks of Claude Code while it is shown. It reads
+    /// the files anew each time it is opened.
+    hooks: Option<(Entity<HooksPage>, Subscription)>,
+    /// What that page works with: the two files, Mimir's hook and the
+    /// audit log, as the owner said.
+    hooks_setup: HooksSetup,
     /// How the vault stood when the core last said so, and what it keeps.
     vault_state: Option<(VaultStatus, Vec<mimir_proto::KeptSecret>)>,
     /// The name of the vault and the ways into it, as the core last named
@@ -744,6 +752,8 @@ impl Workspace {
             audit: None,
             audit_shown: false,
             vault: None,
+            hooks: None,
+            hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_ways: None,
             vault_key: None,
@@ -942,6 +952,21 @@ impl Workspace {
     /// panes.
     pub fn vault_page(&self) -> Option<&Entity<VaultPage>> {
         self.vault.as_ref().map(|(page, _)| page)
+    }
+
+    /// Tells the workspace where the settings files of Claude Code are,
+    /// where Mimir's hook is, and which log a write of hooks goes into.
+    pub fn set_hooks_setup(&mut self, setup: HooksSetup, cx: &mut Context<Self>) {
+        self.hooks_setup = setup.clone();
+        if let Some((page, _)) = &self.hooks {
+            page.update(cx, |page, cx| page.set_setup(setup, cx));
+        }
+    }
+
+    /// The page with the hooks, while it is shown in the place of the
+    /// panes.
+    pub fn hooks_page(&self) -> Option<&Entity<HooksPage>> {
+        self.hooks.as_ref().map(|(page, _)| page)
     }
 
     /// Whether the page with the log is shown in the place of the panes.
@@ -2086,6 +2111,7 @@ impl Workspace {
             self.settings = None;
             self.ai = None;
             self.vault = None;
+            self.hooks = None;
             self.ssh_shown = false;
             self.audit_shown = false;
             // Another pane than the zoomed one is to be seen.
@@ -2105,6 +2131,7 @@ impl Workspace {
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai = None;
         self.vault = None;
+        self.hooks = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.settings.is_none() {
@@ -2141,6 +2168,7 @@ impl Workspace {
     fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.vault = None;
+        self.hooks = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.ai.is_none() {
@@ -2159,6 +2187,7 @@ impl Workspace {
                         AiPageEvent::Closed => this.close_settings(window, cx),
                         // The way to the log does what the key for it does.
                         AiPageEvent::LogRequested => this.show_audit(window, cx),
+                        AiPageEvent::HooksRequested => this.show_hooks(window, cx),
                         AiPageEvent::CommandCopied => {
                             if let Some(command) = this.ai_state.command.clone() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
@@ -2189,7 +2218,14 @@ impl Workspace {
         let ssh = std::mem::take(&mut self.ssh_shown);
         let audit = std::mem::take(&mut self.audit_shown);
         let vault = self.vault.take().is_some();
-        if self.settings.take().is_none() && self.ai.take().is_none() && !ssh && !audit && !vault {
+        let hooks = self.hooks.take().is_some();
+        if self.settings.take().is_none()
+            && self.ai.take().is_none()
+            && !ssh
+            && !audit
+            && !vault
+            && !hooks
+        {
             return;
         }
         self.ai = None;
@@ -2210,6 +2246,8 @@ impl Workspace {
             Some(PageKind::Ai)
         } else if self.vault.is_some() {
             Some(PageKind::Vault)
+        } else if self.hooks.is_some() {
+            Some(PageKind::Hooks)
         } else if self.ssh_shown {
             Some(PageKind::Ssh)
         } else if self.audit_shown {
@@ -2237,11 +2275,45 @@ impl Workspace {
         self.show_vault(window, cx);
     }
 
+    /// Shows the page with the hooks of Claude Code in the place of the
+    /// panes. It reads the files as they are now.
+    fn show_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.ai = None;
+        self.vault = None;
+        self.ssh_shown = false;
+        self.audit_shown = false;
+        if self.hooks.is_none() {
+            let setup = self.hooks_setup.clone();
+            let page = cx.new(|cx| HooksPage::new(setup, cx));
+            let events = cx.subscribe_in(
+                &page,
+                window,
+                |this, _, event: &HooksPageEvent, window, cx| match event {
+                    HooksPageEvent::Closed => this.close_settings(window, cx),
+                    // A page of the documentation the user chose: the
+                    // system opens it with the program it has for the web.
+                    // Mimir connects to nothing itself.
+                    HooksPageEvent::LinkChosen(url) => cx.open_url(url),
+                },
+            );
+            self.hooks = Some((page, events));
+            self.tell_open_page(cx);
+        }
+        self.drag = None;
+        self.hovered = None;
+        if let Some((page, _)) = &self.hooks {
+            page.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Shows the page with the vault in the place of the panes and asks
     /// the core how the vault stands: that is the core's to say.
     fn show_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.ai = None;
+        self.hooks = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         if self.vault.is_none() {
@@ -2417,6 +2489,7 @@ impl Workspace {
         self.settings = None;
         self.ai = None;
         self.vault = None;
+        self.hooks = None;
         self.ssh_shown = false;
         if self.audit.is_none() {
             let state = self.audit_state.clone();
@@ -2456,6 +2529,7 @@ impl Workspace {
         self.settings = None;
         self.ai = None;
         self.vault = None;
+        self.hooks = None;
         self.audit_shown = false;
         if self.ssh.is_none() {
             let page = cx.new(SshPage::new);
@@ -3475,6 +3549,7 @@ impl Workspace {
             SidebarEvent::InboxRequested => self.show_inbox(window, cx),
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
+            SidebarEvent::HooksRequested => self.show_hooks(window, cx),
             SidebarEvent::SshRequested => self.show_ssh(window, cx),
             SidebarEvent::AuditRequested => self.show_audit(window, cx),
             SidebarEvent::VaultRequested => self.show_vault(window, cx),
@@ -4179,6 +4254,7 @@ impl Workspace {
         self.settings.is_some()
             || self.ai.is_some()
             || self.vault.is_some()
+            || self.hooks.is_some()
             || self.ssh_shown
             || self.audit_shown
     }
@@ -5013,6 +5089,8 @@ impl Render for Workspace {
         } else if let Some((page, _)) = &self.ai {
             Some(page.clone().into_any_element())
         } else if let Some((page, _)) = &self.vault {
+            Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.hooks {
             Some(page.clone().into_any_element())
         } else if self.ssh_shown {
             kept(&self.ssh)

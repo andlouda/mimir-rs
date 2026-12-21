@@ -112,10 +112,10 @@
 //! ├──────────┬───────────┤   the hairline under the list
 //! │▌SSH      │ Vault     │   the page that is open: a bar down its entry
 //! ├──────────┼───────────┤
-//! │ AI     2 │ Log       │   two AI clients are connected
-//! ├──────────┴───────────┤
-//! │ Settings             │
-//! └──────────────────────┘
+//! │ AI     2 │ Hooks     │   two AI clients are connected
+//! ├──────────┼───────────┤
+//! │ Log      │ Settings  │   a row of their own each where the words of
+//! └──────────┴───────────┘   both do not fit ("Einstellungen")
 //! ```
 //!
 //! - **Every entry is the same field.** It is as high as a row of the
@@ -788,6 +788,8 @@ pub enum SidebarEvent {
     SettingsRequested,
     /// The user wants the page about AI.
     AiRequested,
+    /// The user wants the page with the hooks of Claude Code.
+    HooksRequested,
     /// The user wants the page with the SSH profiles.
     SshRequested,
     /// The user wants the page with the log.
@@ -811,6 +813,8 @@ pub enum PageKind {
     Vault,
     /// What AI clients may do, and which are connected.
     Ai,
+    /// The hooks of Claude Code.
+    Hooks,
     /// The log.
     Audit,
     /// The settings.
@@ -819,10 +823,11 @@ pub enum PageKind {
 
 impl PageKind {
     /// Every page, in the order the foot shows them.
-    pub const ALL: [PageKind; 5] = [
+    pub const ALL: [PageKind; 6] = [
         PageKind::Ssh,
         PageKind::Vault,
         PageKind::Ai,
+        PageKind::Hooks,
         PageKind::Audit,
         PageKind::Settings,
     ];
@@ -838,6 +843,7 @@ impl PageKind {
             PageKind::Ssh => "ssh",
             PageKind::Vault => "vault",
             PageKind::Ai => "ai",
+            PageKind::Hooks => "hooks",
             PageKind::Audit => "audit",
             PageKind::Settings => "settings",
         }
@@ -849,6 +855,7 @@ impl PageKind {
             PageKind::Ssh => "sidebar-ssh",
             PageKind::Vault => "sidebar-vault",
             PageKind::Ai => "sidebar-ai",
+            PageKind::Hooks => "sidebar-hooks",
             PageKind::Audit => "sidebar-audit",
             PageKind::Settings => "sidebar-settings",
         }
@@ -860,6 +867,7 @@ impl PageKind {
             PageKind::Ssh => "sidebar.ssh",
             PageKind::Vault => "sidebar.vault",
             PageKind::Ai => "sidebar.ai",
+            PageKind::Hooks => "sidebar.hooks",
             PageKind::Audit => "sidebar.audit",
             PageKind::Settings => "sidebar.settings",
         }
@@ -871,6 +879,7 @@ impl PageKind {
             PageKind::Ssh => SidebarEvent::SshRequested,
             PageKind::Vault => SidebarEvent::VaultRequested,
             PageKind::Ai => SidebarEvent::AiRequested,
+            PageKind::Hooks => SidebarEvent::HooksRequested,
             PageKind::Audit => SidebarEvent::AuditRequested,
             PageKind::Settings => SidebarEvent::SettingsRequested,
         }
@@ -885,8 +894,8 @@ impl PageKind {
             PageKind::Vault => "keys.open_vault",
             PageKind::Audit => "keys.open_audit",
             PageKind::Settings => "keys.open_settings",
-            // No key opens the page about AI.
-            PageKind::Ai => return None,
+            // No key opens the page about AI, nor the one with the hooks.
+            PageKind::Ai | PageKind::Hooks => return None,
         };
         shortcuts::all()
             .iter()
@@ -901,8 +910,8 @@ impl PageKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FootTexts {
     /// By the place of the page in [`PageKind::ALL`], like the keys.
-    names: [String; 5],
-    keys: [Option<String>; 5],
+    names: [String; 6],
+    keys: [Option<String>; 6],
     connected: String,
 }
 
@@ -967,6 +976,9 @@ pub struct FootPlan {
     /// How wide the left column is, in pixels, where two entries stand in
     /// a row. `None` where the entries stand one under the other.
     pub left: Option<f32>,
+    /// Whether the log and the settings share the third row. Where they
+    /// do not, each has a row of its own across the foot.
+    pub last: bool,
     /// Whether the entries show the keys that open their pages.
     pub keys: bool,
     /// Whether the word for it follows the number of AI clients.
@@ -990,17 +1002,23 @@ pub fn foot_plan(width: f32, texts: &FootTexts, ai_clients: usize) -> FootPlan {
     let room = width - GAP;
     let whole = |page: PageKind| whole_width(texts, page, ai_clients).ceil();
     let left_least = whole(PageKind::Ssh).max(whole(PageKind::Ai));
-    let right_least = whole(PageKind::Vault).max(whole(PageKind::Audit));
+    let right_least = whole(PageKind::Vault).max(whole(PageKind::Hooks));
     // The most the left column can take with the words of the right one
     // still whole behind the hairline between them, which the right entry
     // draws inside its own width. In whole pixels, as it is painted.
     let left_most = (room - GAP - right_least).floor();
     let left =
         (left_least <= left_most).then(|| ((room - GAP) / 2.).floor().clamp(left_least, left_most));
+    // The log and the settings share a row where both words stay whole
+    // with the hairline where it stands in the rows above.
+    let last = left.is_some_and(|left| {
+        whole(PageKind::Audit) <= left && whole(PageKind::Settings) <= room - GAP - left
+    });
     let cell = |page: PageKind| match (left, page) {
-        (None, _) | (Some(_), PageKind::Settings) => room,
-        (Some(left), PageKind::Ssh | PageKind::Ai) => left,
-        (Some(left), PageKind::Vault | PageKind::Audit) => room - GAP - left,
+        (None, _) => room,
+        (Some(_), PageKind::Audit | PageKind::Settings) if !last => room,
+        (Some(left), PageKind::Ssh | PageKind::Ai | PageKind::Audit) => left,
+        (Some(left), PageKind::Vault | PageKind::Hooks | PageKind::Settings) => room - GAP - left,
     };
     let keys = PageKind::ALL.into_iter().all(|page| {
         texts
@@ -1010,7 +1028,12 @@ pub fn foot_plan(width: f32, texts: &FootTexts, ai_clients: usize) -> FootPlan {
     let word = ai_clients > 0
         && whole(PageKind::Ai) + PAD_SMALL + cells(texts.connected()) * CELL_SMALL
             <= cell(PageKind::Ai);
-    FootPlan { left, keys, word }
+    FootPlan {
+        left,
+        last,
+        keys,
+        word,
+    }
 }
 
 /// How many cells a text takes.
@@ -1024,7 +1047,11 @@ fn whole_width(texts: &FootTexts, page: PageKind, ai_clients: usize) -> f32 {
     let word = cells(texts.name(page)) * CELL;
     let behind = match page {
         PageKind::Ai => PAD + count_width(ai_clients),
-        PageKind::Ssh | PageKind::Vault | PageKind::Audit | PageKind::Settings => 0.,
+        PageKind::Ssh
+        | PageKind::Vault
+        | PageKind::Hooks
+        | PageKind::Audit
+        | PageKind::Settings => 0.,
     };
     2. * PAD + word + behind
 }
@@ -1586,7 +1613,7 @@ impl Sidebar {
     fn foot(&self, scale: f32, cx: &mut Context<Self>) -> Div {
         let texts = FootTexts::shown();
         let plan = foot_plan(self.width / scale, &texts, self.ai_clients);
-        let [ssh, vault, ai, audit, settings] =
+        let [ssh, vault, ai, hooks, audit, settings] =
             PageKind::ALL.map(|page| self.page_entry(page, &texts, plan, cx));
         let foot = div()
             .debug_selector(|| "sidebar-foot".into())
@@ -1595,12 +1622,19 @@ impl Sidebar {
             .flex_col();
         match plan.left {
             // One under the other, each as wide as the sidebar: five rows,
-            // which is all the foot may take.
+            // which is all the foot may take. The hooks have no row of
+            // their own there; the page about AI leads to them.
             None => foot.children([ssh, vault, ai, audit, settings]),
-            Some(left) => foot
-                .child(foot_row(left, ssh, vault))
-                .child(foot_row(left, ai, audit))
-                .child(settings),
+            Some(left) => {
+                let foot = foot
+                    .child(foot_row(left, ssh, vault))
+                    .child(foot_row(left, ai, hooks));
+                if plan.last {
+                    foot.child(foot_row(left, audit, settings))
+                } else {
+                    foot.child(audit).child(settings)
+                }
+            }
         }
     }
 
@@ -1667,7 +1701,11 @@ impl Sidebar {
                     .justify_between()
                     .children(ai_count(self.ai_clients, word))
             }
-            PageKind::Ssh | PageKind::Vault | PageKind::Audit | PageKind::Settings => {
+            PageKind::Ssh
+            | PageKind::Vault
+            | PageKind::Hooks
+            | PageKind::Audit
+            | PageKind::Settings => {
                 let keys = texts.key(page).filter(|_| plan.keys);
                 // The keys stand at the end of the entry, in the room the
                 // word leaves. Should that room be less than was counted,

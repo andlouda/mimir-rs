@@ -432,6 +432,25 @@ fn none_text(filter: AuditFilter, with_text: bool) -> String {
     }
 }
 
+/// What the column of the tool says for an entry: the name of the tool as
+/// data, or for what the user had Mimir write into a settings file of
+/// Claude Code (the page "Hooks") what that was, in words.
+pub fn tool_text(entry: &LogRow) -> String {
+    if entry.role != mimir_core::audit::USER {
+        return as_data(&entry.tool);
+    }
+    let key = match entry.tool.as_str() {
+        "hooks_user_written" => "audit.tool_hooks_user_written",
+        "hooks_mimir_written" => "audit.tool_hooks_mimir_written",
+        "hooks_user_recommended_on" => "audit.tool_hooks_user_recommended_on",
+        "hooks_user_recommended_off" => "audit.tool_hooks_user_recommended_off",
+        "hooks_mimir_recommended_on" => "audit.tool_hooks_mimir_recommended_on",
+        "hooks_mimir_recommended_off" => "audit.tool_hooks_mimir_recommended_off",
+        _ => return as_data(&entry.tool),
+    };
+    t!(key).into_owned()
+}
+
 /// An entry as its row shows it, for whoever wants to know that without a
 /// window.
 pub fn line_of(entry: &LogRow, now: Option<u64>) -> LogLine {
@@ -454,7 +473,7 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
         tool: match (entry.key.as_deref(), entry.size) {
             (Some(key), _) => format!("{} {}", as_data(&entry.tool), as_data(key)),
             (None, Some(size)) => format!("{} {size}", as_data(&entry.tool)),
-            (None, None) => as_data(&entry.tool),
+            (None, None) => tool_text(entry),
         },
         // A call is about a pane or about a profile: the one it names
         // stands here. The name of a profile is the user's word: data.

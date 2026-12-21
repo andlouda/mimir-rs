@@ -1,0 +1,792 @@
+//! The hooks of Claude Code in its settings files: reading, the check of
+//! their shape, Mimir's recommended set, and writing nothing but the
+//! `hooks` member, with a backup and an entry in the audit log.
+//!
+//! Every file lives in a directory of the test's own; nothing here looks
+//! at the real home directory.
+
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use mimir_core::audit::{
+    AuditEntry, AuditError, AuditLog, AuditOutcome, AuditSink, HOOK_ACTIONS, USER,
+};
+use mimir_core::claude_hooks::{
+    self, action, add_handler, add_recommended, backup_path, edit_handler, hook_command, is_on,
+    load, remove_handler, remove_recommended, replace_hooks, rows, save, settings_command,
+    shell_word, status, validate, Change, EditError, FileState, HandlerEdit, Invalid, NewKind,
+    Problem, ReadOnly, Request, SaveError, Saved, Seen, Which, RECOMMENDED_EVENTS,
+};
+use serde_json::{json, Value};
+
+const HOOK: &str = "/opt/mimir/bin/mimir-hook";
+const TIME: u64 = 1_797_638_400_000;
+
+/// Keeps every entry it is given.
+#[derive(Default)]
+struct Recorder(Mutex<Vec<AuditEntry>>);
+
+impl AuditSink for Recorder {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+}
+
+impl Recorder {
+    fn entries(&self) -> Vec<AuditEntry> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A log that cannot be written.
+struct Broken;
+
+impl AuditSink for Broken {
+    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+        Err(AuditError)
+    }
+}
+
+fn request(which: Which, change: Change) -> Request {
+    Request {
+        which,
+        change,
+        time: TIME,
+    }
+}
+
+/// A directory of the test's own and the settings file in it.
+fn place() -> (tempfile::TempDir, PathBuf) {
+    let outer = tempfile::tempdir().unwrap();
+    let file = outer.path().join(".claude").join("settings.json");
+    (outer, file)
+}
+
+fn put(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn parsed(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap()
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+// The scanner: only the `hooks` member changes, every other byte stays.
+
+#[test]
+fn replacing_the_hooks_keeps_every_other_byte_also_with_braces_and_quotes_in_strings() {
+    let before = "{\n  // no comments in JSON\n}";
+    assert!(replace_hooks(before.as_bytes(), &json!({})).is_err());
+
+    let head = "{\n    \"model\": \"a \\\"quoted\\\" } { [ ] word\",\n    \"hooks\": ";
+    let old_hooks = "{\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo }\"}]}]}";
+    let tail =
+        ",\n    \"env\": {\"A\": \"\\\\\", \"B\": \"{[\"},\n    \"n\": [1, 2.5e3, true, null]\n}\n";
+    let file = format!("{head}{old_hooks}{tail}");
+    let new_hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]});
+
+    let written = replace_hooks(file.as_bytes(), &new_hooks)
+        .unwrap()
+        .expect("the hooks are new");
+    let written = String::from_utf8(written).unwrap();
+
+    assert!(written.starts_with(head), "{written}");
+    assert!(written.ends_with(tail), "{written}");
+    let value = parsed(written.as_bytes());
+    assert_eq!(value["hooks"], new_hooks);
+    assert_eq!(value["model"], json!("a \"quoted\" } { [ ] word"));
+    assert_eq!(value["env"], json!({"A": "\\", "B": "{["}));
+    // Set in at the indentation of its member.
+    assert!(written.contains("\n    }"), "{written}");
+}
+
+#[test]
+fn hooks_are_added_before_the_closing_brace_with_and_without_other_members() {
+    let new_hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]});
+
+    // Behind the last member, with a comma, and the end of the file as it
+    // was.
+    let file = "{\n  \"model\": \"opus\",\n  \"env\": {\"X\": \"1\"}\n}\n";
+    let written = replace_hooks(file.as_bytes(), &new_hooks).unwrap().unwrap();
+    let written = String::from_utf8(written).unwrap();
+    assert!(
+        written.starts_with("{\n  \"model\": \"opus\",\n  \"env\": {\"X\": \"1\"},\n  \"hooks\": "),
+        "{written}"
+    );
+    assert!(written.ends_with("\n}\n"), "{written}");
+    let value = parsed(written.as_bytes());
+    assert_eq!(value["hooks"], new_hooks);
+    assert_eq!(value["model"], json!("opus"));
+
+    // Into an empty object.
+    for empty in ["{}", "{ }\n", "\n{\n}\n"] {
+        let written = replace_hooks(empty.as_bytes(), &new_hooks)
+            .unwrap()
+            .unwrap();
+        let value = parsed(&written);
+        assert_eq!(value, json!({"hooks": new_hooks}), "{empty}");
+    }
+}
+
+#[test]
+fn empty_hooks_remove_the_member_wherever_it_stands() {
+    let gone = json!({});
+    // The first of three, the middle one, the last one, the only one.
+    let cases = [
+        (
+            "{\"hooks\": {\"Stop\": []}, \"a\": 1, \"b\": 2}",
+            json!({"a": 1, "b": 2}),
+        ),
+        (
+            "{\"a\": 1, \"hooks\": {\"x\": \"}\"}, \"b\": 2}",
+            json!({"a": 1, "b": 2}),
+        ),
+        ("{\n  \"a\": 1,\n  \"hooks\": {}\n}\n", json!({"a": 1})),
+        ("{\"hooks\": {\"Stop\": []}}", json!({})),
+    ];
+    for (file, expected) in cases {
+        // An empty `hooks: {}` that is there already counts as none.
+        let result = replace_hooks(file.as_bytes(), &gone).unwrap();
+        match result {
+            Some(written) => assert_eq!(parsed(&written), expected, "{file}"),
+            None => assert_eq!(parsed(file.as_bytes())["hooks"], json!({}), "{file}"),
+        }
+    }
+    // The bytes before the removed member stay.
+    let written = replace_hooks(
+        b"{\n  \"a\": 1,\n  \"hooks\": {\"S\": []}\n}\n",
+        &Value::Null,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(String::from_utf8(written).unwrap(), "{\n  \"a\": 1\n}\n");
+}
+
+#[test]
+fn a_name_with_an_escape_is_the_member_it_stands_for_and_two_of_them_are_refused() {
+    let new_hooks = json!({"Stop": []});
+    let escaped = "{\"hoo\\u006bs\": {}, \"a\": 1}";
+    let written = replace_hooks(escaped.as_bytes(), &new_hooks)
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed(&written), json!({"hooks": new_hooks, "a": 1}));
+
+    // Which of two would Claude Code take? Mimir does not guess.
+    let twice = "{\"hooks\": {}, \"hooks\": {\"Stop\": []}}";
+    assert_eq!(
+        replace_hooks(twice.as_bytes(), &json!({"Stop": [{"hooks": []}]})),
+        Err(SaveError::Ambiguous)
+    );
+}
+
+#[test]
+fn the_same_hooks_change_nothing() {
+    let file =
+        "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"x\"}]}]}}";
+    let same = parsed(file.as_bytes())["hooks"].clone();
+    assert_eq!(replace_hooks(file.as_bytes(), &same), Ok(None));
+    assert_eq!(replace_hooks(b"{\"a\": 1}", &Value::Null), Ok(None));
+    assert_eq!(replace_hooks(b"{\"a\": 1}", &json!({})), Ok(None));
+}
+
+// The check of the shape.
+
+#[test]
+fn the_documented_shape_passes_and_what_mimir_does_not_know_is_marked_not_refused() {
+    let hooks = json!({
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "guard", "timeout": 10, "onFailure": "block"}
+            ]}
+        ],
+        "TeammateIdle": [
+            {"hooks": [{"type": "http", "url": "http://127.0.0.1:9/x", "colour": "blue"}]}
+        ],
+        "Stop": [{"hooks": [{"type": "mystery"}]}]
+    });
+    let found = validate(&hooks);
+    assert!(!claude_hooks::has_errors(&found), "{found:?}");
+    let problems: Vec<&Problem> = found.iter().map(|finding| &finding.problem).collect();
+    assert!(problems.contains(&&Problem::UnknownEvent));
+    assert!(problems.contains(&&Problem::UnknownField("colour".to_owned())));
+    assert!(problems.contains(&&Problem::UnknownType("mystery".to_owned())));
+    assert!(validate(&Value::Null).is_empty());
+}
+
+#[test]
+fn wrong_types_are_errors_with_their_place() {
+    let cases = [
+        (json!([]), Problem::HooksNotObject),
+        (json!({"Stop": {}}), Problem::EventNotArray),
+        (json!({"Stop": ["x"]}), Problem::GroupNotObject),
+        (
+            json!({"Stop": [{"matcher": 3, "hooks": []}]}),
+            Problem::MatcherNotString,
+        ),
+        (
+            json!({"Stop": [{"matcher": "x"}]}),
+            Problem::HandlersMissing,
+        ),
+        (json!({"Stop": [{"hooks": {}}]}), Problem::HandlersNotArray),
+        (json!({"Stop": [{"hooks": [1]}]}), Problem::HandlerNotObject),
+        (
+            json!({"Stop": [{"hooks": [{"command": "x"}]}]}),
+            Problem::TypeMissing,
+        ),
+        (
+            json!({"Stop": [{"hooks": [{"type": "command"}]}]}),
+            Problem::CommandMissing,
+        ),
+        (
+            json!({"Stop": [{"hooks": [{"type": "command", "command": " "}]}]}),
+            Problem::CommandMissing,
+        ),
+        (
+            json!({"Stop": [{"hooks": [{"type": "http", "url": 5}]}]}),
+            Problem::UrlMissing,
+        ),
+        (
+            json!({"Stop": [{"hooks": [{"type": "command", "command": "x", "timeout": 0}]}]}),
+            Problem::TimeoutInvalid,
+        ),
+        (
+            json!({"Stop": [{"hooks": [{"type": "command", "command": "x", "timeout": "5"}]}]}),
+            Problem::TimeoutInvalid,
+        ),
+    ];
+    for (hooks, problem) in cases {
+        let found = validate(&hooks);
+        assert!(claude_hooks::has_errors(&found), "{hooks}");
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.problem == problem && problem.is_error()),
+            "{hooks}: {found:?}"
+        );
+    }
+    let found = validate(&json!({"Stop": [{"hooks": [{"type": "command", "command": "x"}, 7]}]}));
+    let place = found
+        .iter()
+        .find(|finding| finding.problem == Problem::HandlerNotObject);
+    let place = place.expect("the second handler");
+    assert_eq!(place.event.as_deref(), Some("Stop"));
+    assert_eq!((place.group, place.handler), (Some(0), Some(1)));
+}
+
+#[test]
+fn every_hook_is_a_row_and_nothing_of_the_file_is_left_out() {
+    let hooks = json!({
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "guard", "timeout": 10, "onFailure": "block"},
+                {"type": "http", "url": "http://127.0.0.1:9/x"}
+            ]}
+        ],
+        "Stop": {"broken": true}
+    });
+    let rows = rows(&hooks);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let guard = &rows[0];
+    assert_eq!(guard.event, "PreToolUse");
+    assert_eq!((guard.group, guard.handler), (Some(0), Some(0)));
+    assert_eq!(guard.matcher.as_deref(), Some("Bash"));
+    assert_eq!(guard.kind.as_deref(), Some("command"));
+    assert_eq!(guard.target.as_deref(), Some("guard"));
+    assert_eq!(guard.timeout.as_deref(), Some("10"));
+    assert_eq!(guard.other, r#"{"onFailure":"block"}"#);
+    assert_eq!(rows[1].target.as_deref(), Some("http://127.0.0.1:9/x"));
+    assert_eq!(rows[1].other, "");
+    assert_eq!(rows[2].event, "Stop");
+    assert!(!rows[2].is_handler());
+    assert_eq!(rows[2].other, r#"{"broken":true}"#);
+}
+
+// Editing.
+
+#[test]
+fn editing_a_handler_changes_that_handler_and_a_new_matcher_takes_it_out_of_its_group() {
+    let hooks = json!({
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [
+                {"type": "command", "command": "one", "timeout": 3},
+                {"type": "command", "command": "two"}
+            ]}
+        ]
+    });
+    let edit = HandlerEdit {
+        matcher: "Bash".to_owned(),
+        target: "  uno ".to_owned(),
+        timeout: String::new(),
+    };
+    let edited = edit_handler(&hooks, "PreToolUse", 0, 0, &edit).unwrap();
+    assert_eq!(
+        edited,
+        json!({"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "uno"},
+            {"type": "command", "command": "two"}
+        ]}]})
+    );
+
+    let moved = HandlerEdit {
+        matcher: "Edit".to_owned(),
+        target: "two".to_owned(),
+        timeout: "2.5".to_owned(),
+    };
+    let edited = edit_handler(&hooks, "PreToolUse", 0, 1, &moved).unwrap();
+    assert_eq!(
+        edited,
+        json!({"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "one", "timeout": 3}]},
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": "two", "timeout": 2.5}]}
+        ]})
+    );
+
+    let wrong = HandlerEdit {
+        timeout: "soon".to_owned(),
+        ..moved.clone()
+    };
+    assert_eq!(
+        edit_handler(&hooks, "PreToolUse", 0, 1, &wrong),
+        Err(EditError::TimeoutInvalid)
+    );
+    let empty = HandlerEdit {
+        target: " ".to_owned(),
+        ..moved.clone()
+    };
+    assert_eq!(
+        edit_handler(&hooks, "PreToolUse", 0, 1, &empty),
+        Err(EditError::TargetEmpty)
+    );
+    assert_eq!(
+        edit_handler(&hooks, "Stop", 0, 0, &moved),
+        Err(EditError::NoSuchHook)
+    );
+}
+
+#[test]
+fn removing_and_adding_handlers_leaves_the_others_alone() {
+    let hooks = json!({
+        "Stop": [{"hooks": [{"type": "command", "command": "a"}]}],
+        "PreToolUse": [{"hooks": [{"type": "command", "command": "b"}]}]
+    });
+    let removed = remove_handler(&hooks, "Stop", 0, 0).unwrap();
+    assert_eq!(
+        removed,
+        json!({"PreToolUse": [{"hooks": [{"type": "command", "command": "b"}]}]})
+    );
+
+    let edit = HandlerEdit {
+        matcher: String::new(),
+        target: "http://127.0.0.1:7/h".to_owned(),
+        timeout: "4".to_owned(),
+    };
+    let added = add_handler(&Value::Null, "Notification", NewKind::Http, &edit).unwrap();
+    assert_eq!(
+        added,
+        json!({"Notification": [{"hooks": [{"type": "http", "url": "http://127.0.0.1:7/h", "timeout": 4}]}]})
+    );
+}
+
+// Mimir's recommended set.
+
+#[test]
+fn the_recommended_set_is_added_exactly_once_and_removed_exactly() {
+    let command = hook_command(Path::new(HOOK));
+    let other = json!({"type": "command", "command": "keep-me"});
+    let hooks = json!({
+        "Stop": [{"hooks": [other.clone()]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+    });
+    // A hook of Mimir's that runs only for one tool does not count as on.
+    assert!(!is_on(&hooks, "PreToolUse", &command));
+    assert!(status(&hooks, &command).iter().all(|(_, on)| !on));
+
+    let added = add_recommended(&hooks, &command).unwrap();
+    assert!(status(&added, &command).iter().all(|(_, on)| *on));
+    assert_eq!(
+        add_recommended(&added, &command).unwrap(),
+        added,
+        "idempotent"
+    );
+    for event in RECOMMENDED_EVENTS {
+        let groups = added[event].as_array().unwrap();
+        let own = groups
+            .iter()
+            .filter(|group| group.get("matcher").is_none())
+            .filter(|group| {
+                group["hooks"] == json!([{"type": "command", "command": command, "timeout": 5}])
+            })
+            .count();
+        assert_eq!(own, 1, "{event}");
+    }
+    // The other hook is still there, and PreCompact is not touched.
+    assert_eq!(added["Stop"][0]["hooks"][0], other);
+    assert!(added.get("PreCompact").is_none());
+
+    let removed = remove_recommended(&added, &command);
+    // Every handler of Mimir's went, also the one with a matcher; what
+    // else was there stays.
+    assert_eq!(removed, json!({"Stop": [{"hooks": [other]}]}));
+    assert_eq!(remove_recommended(&removed, &command), removed);
+
+    // A group that holds another handler beside Mimir's keeps it.
+    let shared = json!({"Stop": [{"hooks": [
+        {"type": "command", "command": command},
+        {"type": "command", "command": "keep-me"}
+    ]}]});
+    assert_eq!(
+        remove_recommended(&shared, &command),
+        json!({"Stop": [{"hooks": [{"type": "command", "command": "keep-me"}]}]})
+    );
+}
+
+#[test]
+fn the_hook_command_and_the_settings_command_are_words_of_the_shell() {
+    assert_eq!(shell_word("/opt/mimir/mimir-hook"), "/opt/mimir/mimir-hook");
+    assert_eq!(shell_word("/my dir/it's"), r"'/my dir/it'\''s'");
+    assert_eq!(shell_word(""), "''");
+    assert_eq!(
+        settings_command(Path::new(
+            "/home/a b/.local/share/mimir-rs/claude/settings.json"
+        )),
+        "claude --settings '/home/a b/.local/share/mimir-rs/claude/settings.json'"
+    );
+    assert_eq!(
+        claude_hooks::hook_program_path(Path::new("/opt/mimir/bin/mimir")),
+        Some(PathBuf::from("/opt/mimir/bin/mimir-hook"))
+    );
+}
+
+// Reading.
+
+#[test]
+fn a_missing_file_has_no_hooks_and_an_invalid_one_says_why() {
+    let (_outer, file) = place();
+    let loaded = load(&file);
+    assert_eq!(loaded.state, FileState::Missing);
+    assert_eq!(loaded.hooks, Value::Null);
+    assert!(loaded.writable());
+
+    put(&file, "[1, 2]");
+    assert_eq!(load(&file).state, FileState::Invalid(Invalid::NotObject));
+    put(&file, "{\"a\": ");
+    assert!(matches!(
+        load(&file).state,
+        FileState::Invalid(Invalid::NotJson { .. })
+    ));
+    assert!(!load(&file).writable());
+    let large = format!("{{\"a\": \"{}\"}}", "x".repeat(1 << 20));
+    put(&file, &large);
+    assert_eq!(load(&file).state, FileState::Invalid(Invalid::TooLarge));
+
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(
+        load(&file).state,
+        FileState::Invalid(Invalid::NotRegularFile)
+    );
+}
+
+#[test]
+fn a_file_is_read_whole_with_hooks_that_are_not_mimirs() {
+    let (_outer, file) = place();
+    put(
+        &file,
+        r#"{"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}"#,
+    );
+    let loaded = load(&file);
+    assert_eq!(loaded.state, FileState::Valid);
+    assert_eq!(
+        loaded.hooks,
+        json!({"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]})
+    );
+    assert_eq!(
+        loaded.seen.bytes(),
+        Some(fs::read(&file).unwrap().as_slice())
+    );
+}
+
+// Writing.
+
+#[test]
+fn saving_writes_only_the_hooks_keeps_a_backup_and_logs_one_entry() {
+    let (_outer, file) = place();
+    let original = "{\n  \"model\": \"opus\",\n  \"permissions\": {\"allow\": [\"Bash(ls)\"]}\n}\n";
+    put(&file, original);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let loaded = load(&file);
+    let command = hook_command(Path::new(HOOK));
+    let hooks = add_recommended(&loaded.hooks, &command).unwrap();
+    let log = Recorder::default();
+
+    let saved = save(
+        &file,
+        &loaded.seen,
+        &hooks,
+        request(Which::User, Change::RecommendedOn),
+        &log,
+    );
+
+    assert_eq!(saved, Ok(Saved::Written));
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with("{\n  \"model\": \"opus\",\n  \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n  \"hooks\": "),
+        "{written}"
+    );
+    assert_eq!(parsed(written.as_bytes())["hooks"], hooks);
+    // The file keeps its mode; the backup is the old file, for its owner.
+    assert_eq!(mode(&file), 0o640);
+    let backup = backup_path(&file);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    assert_eq!(mode(&backup), 0o600);
+    // One entry, of the user in the window, with its word.
+    let entries = log.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].role, USER);
+    assert_eq!(entries[0].client, "window");
+    assert_eq!(entries[0].tool, "hooks_user_recommended_on");
+    assert_eq!(entries[0].outcome, AuditOutcome::Done);
+    assert_eq!(entries[0].time, TIME);
+    // No temporary file is left behind.
+    let names: Vec<String> = fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+
+    // The same once more is no change: nothing written, nothing logged.
+    let again = load(&file);
+    let same = save(
+        &file,
+        &again.seen,
+        &hooks,
+        request(Which::User, Change::RecommendedOn),
+        &log,
+    );
+    assert_eq!(same, Ok(Saved::Unchanged));
+    assert_eq!(log.entries().len(), 1);
+}
+
+#[test]
+fn a_new_file_is_made_for_its_owner_alone_in_a_directory_for_its_owner_alone() {
+    let outer = tempfile::tempdir().unwrap();
+    let file = claude_hooks::mimir_settings_path(outer.path());
+    let command = hook_command(Path::new(HOOK));
+    let hooks = add_recommended(&Value::Null, &command).unwrap();
+    let log = Recorder::default();
+
+    let saved = save(
+        &file,
+        &Seen::missing(),
+        &hooks,
+        request(Which::Mimir, Change::RecommendedOn),
+        &log,
+    );
+
+    assert_eq!(saved, Ok(Saved::Written));
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(file.parent().unwrap()), 0o700);
+    assert_eq!(parsed(&fs::read(&file).unwrap()), json!({"hooks": hooks}));
+    assert!(!backup_path(&file).exists(), "there was nothing to back up");
+    assert_eq!(log.entries()[0].tool, "hooks_mimir_recommended_on");
+}
+
+#[test]
+fn a_file_that_changed_since_it_was_read_is_not_written() {
+    let (_outer, file) = place();
+    put(&file, "{\"a\": 1}");
+    let loaded = load(&file);
+    put(&file, "{\"a\": 2}");
+    let log = Recorder::default();
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]});
+
+    let saved = save(
+        &file,
+        &loaded.seen,
+        &hooks,
+        request(Which::User, Change::Written),
+        &log,
+    );
+
+    assert_eq!(saved, Err(SaveError::Changed));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\": 2}");
+    assert!(log.entries().is_empty());
+    // A file that appeared since it was read as missing, too.
+    let (_other, fresh) = place();
+    put(&fresh, "{}");
+    assert_eq!(
+        save(
+            &fresh,
+            &Seen::missing(),
+            &hooks,
+            request(Which::User, Change::Written),
+            &log
+        ),
+        Err(SaveError::Changed)
+    );
+}
+
+#[test]
+fn links_invalid_files_and_invalid_hooks_are_never_written() {
+    let (outer, file) = place();
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]});
+    let log = Recorder::default();
+
+    // A link, as a dotfile manager makes it.
+    let real = outer.path().join("dotfiles-settings.json");
+    fs::write(&real, "{}").unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    symlink(&real, &file).unwrap();
+    let loaded = load(&file);
+    assert_eq!(loaded.read_only, Some(ReadOnly::Link));
+    assert_eq!(loaded.state, FileState::Valid);
+    assert!(!loaded.writable());
+    assert_eq!(
+        save(
+            &file,
+            &loaded.seen,
+            &hooks,
+            request(Which::User, Change::Written),
+            &log
+        ),
+        Err(SaveError::ReadOnly(ReadOnly::Link))
+    );
+    assert_eq!(fs::read_to_string(&real).unwrap(), "{}");
+    fs::remove_file(&file).unwrap();
+
+    // A file that is no JSON object.
+    put(&file, "not json");
+    let loaded = load(&file);
+    assert!(matches!(
+        save(
+            &file,
+            &loaded.seen,
+            &hooks,
+            request(Which::User, Change::Written),
+            &log
+        ),
+        Err(SaveError::FileInvalid(Invalid::NotJson { .. }))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "not json");
+
+    // Hooks of the wrong shape.
+    put(&file, "{}");
+    let loaded = load(&file);
+    let wrong = json!({"Stop": [{"hooks": [{"type": "command"}]}]});
+    assert!(matches!(
+        save(
+            &file,
+            &loaded.seen,
+            &wrong,
+            request(Which::User, Change::Written),
+            &log
+        ),
+        Err(SaveError::Invalid(_))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+    assert!(log.entries().is_empty());
+    assert!(!backup_path(&file).exists());
+}
+
+#[test]
+fn without_an_entry_in_the_log_nothing_is_written() {
+    let (_outer, file) = place();
+    put(&file, "{\"a\": 1}");
+    let loaded = load(&file);
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]});
+
+    let saved = save(
+        &file,
+        &loaded.seen,
+        &hooks,
+        request(Which::User, Change::Written),
+        &Broken,
+    );
+
+    assert_eq!(saved, Err(SaveError::Audit));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\": 1}");
+    assert!(!backup_path(&file).exists());
+    let names: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().collect();
+    assert_eq!(names.len(), 1, "no temporary file is left");
+}
+
+#[test]
+fn the_audit_log_takes_and_returns_every_word_of_a_write_of_hooks() {
+    let outer = tempfile::tempdir().unwrap();
+    let log = AuditLog::open(&outer.path().join("audit")).unwrap();
+    let mut words = Vec::new();
+    for which in [Which::User, Which::Mimir] {
+        for change in [
+            Change::Written,
+            Change::RecommendedOn,
+            Change::RecommendedOff,
+        ] {
+            words.push(action(which, change));
+        }
+    }
+    words.sort_unstable();
+    let mut listed = HOOK_ACTIONS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(words, listed);
+
+    let file = claude_hooks::mimir_settings_path(outer.path());
+    let command = hook_command(Path::new(HOOK));
+    let hooks = add_recommended(&Value::Null, &command).unwrap();
+    let saved = save(
+        &file,
+        &Seen::missing(),
+        &hooks,
+        request(Which::Mimir, Change::RecommendedOn),
+        &log,
+    );
+    assert_eq!(saved, Ok(Saved::Written));
+    let read = log.recent(10).unwrap();
+    assert_eq!(read.entries.len(), 1);
+    assert_eq!(read.entries[0].role, "user");
+    assert_eq!(read.entries[0].tool, "hooks_mimir_recommended_on");
+
+    // No AI client may use these words.
+    let by_client = AuditEntry {
+        time: TIME,
+        role: "mcp",
+        client: "claude-code".to_owned(),
+        tool: "hooks_user_written",
+        level: None,
+        pane: None,
+        profile: None,
+        key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        outcome: AuditOutcome::Done,
+    };
+    assert!(log.record(&by_client).is_err());
+}
+
+// No AI reaches the hooks.
+
+#[test]
+fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
+    for name in mimir_proto::control::Tool::NAMES {
+        assert!(!name.contains("hook"), "{name}");
+        assert!(!name.contains("settings"), "{name}");
+    }
+    let sources = [
+        ("access.rs", include_str!("../src/access.rs")),
+        ("mcp.rs", include_str!("../src/mcp.rs")),
+        (
+            "control.rs",
+            include_str!("../../mimir-proto/src/control.rs"),
+        ),
+    ];
+    for (name, source) in sources {
+        assert!(!source.contains("claude_hooks"), "{name}");
+    }
+}

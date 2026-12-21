@@ -290,6 +290,9 @@ pub enum AiPageEvent {
     /// The user wants to see the log: the page "Log", in the place of this
     /// one.
     LogRequested,
+    /// The user wants to see the hooks of Claude Code: the page "Hooks",
+    /// in the place of this one.
+    HooksRequested,
     /// What the page shows may be old: the owner is asked to say what is
     /// true now. No control of the page asks for this. Whoever shows the
     /// page sends it in the page's name when it opens it.
@@ -756,6 +759,8 @@ enum Stop {
     No,
     /// The way to the page "Log".
     OpenLog,
+    /// The way to the page "Hooks".
+    OpenHooks,
     /// The action that removes the rule shown in this row.
     Rule(usize),
     /// A switch of the developer mode.
@@ -774,6 +779,7 @@ enum Act {
     AskDisconnect,
     Answer { yes: bool },
     OpenLog,
+    OpenHooks,
     RemoveRule(usize),
     ToggleDeveloper(DeveloperSwitch),
 }
@@ -793,7 +799,7 @@ impl Act {
     /// Whether the owner decides where the keyboard goes after this: both
     /// of these leave the page.
     fn hands_over(self) -> bool {
-        matches!(self, Act::Close | Act::OpenLog)
+        matches!(self, Act::Close | Act::OpenLog | Act::OpenHooks)
     }
 }
 
@@ -1116,6 +1122,7 @@ impl AiPage {
             // Which page stands in the place of the panes is the owner's
             // to say.
             Act::OpenLog => cx.emit(AiPageEvent::LogRequested),
+            Act::OpenHooks => cx.emit(AiPageEvent::HooksRequested),
             Act::RemoveRule(row) => {
                 if let Some(id) = self.shown_rules.get(row).cloned() {
                     cx.emit(AiPageEvent::RuleRemoved(id));
@@ -1212,6 +1219,7 @@ impl AiPage {
                 stop,
                 Stop::Back
                     | Stop::OpenLog
+                    | Stop::OpenHooks
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
@@ -1894,6 +1902,34 @@ impl AiPage {
         self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
     }
 
+    /// The way to the page "Hooks": one sentence that says what is found
+    /// there, and the action that leads there. The hooks decide what
+    /// Claude Code runs with the user's rights, so they are the user's to
+    /// change there, never a client's.
+    fn hooks_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section(blocks, t!("ai.hooks_title").into_owned());
+        let found_there =
+            prose(t!("ai.hooks_where").into_owned()).debug_selector(|| "ai-hooks-where".into());
+        self.push(blocks, block().child(found_there));
+        let open = self.button(
+            Button {
+                stop: Stop::OpenHooks,
+                act: Act::OpenHooks,
+                selector: "ai-open-hooks",
+                label: t!("ai.hooks_open").into_owned(),
+                tone: Tone::Framed,
+            },
+            window,
+            cx,
+        );
+        self.push(blocks, bare_block().mt(m(PAD)).flex().child(open));
+    }
+
     /// The way to the log, where its entries stood: one sentence that says
     /// what is found there, and the action that leads there with the keys
     /// that do the same from anywhere. The entries themselves are the page
@@ -2131,6 +2167,7 @@ impl Render for AiPage {
         self.developer_blocks(&mut blocks, window, cx);
         self.connect_blocks(&mut blocks, window, cx);
         self.client_blocks(&mut blocks, window, cx);
+        self.hooks_blocks(&mut blocks, window, cx);
         self.log_blocks(&mut blocks, window, cx);
         self.test_block(&mut blocks);
         self.settle_keyboard(window, cx);

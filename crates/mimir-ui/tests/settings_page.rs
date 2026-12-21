@@ -821,6 +821,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::PaneNames,
         PlaceKind::OldProfiles,
         PlaceKind::Vault,
+        PlaceKind::ClaudeSettings,
     ];
     for locale in ["en", "de"] {
         let texts: Vec<String> = kinds

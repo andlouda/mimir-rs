@@ -7928,6 +7928,7 @@ fn the_sidebar_is_told_which_page_is_open_and_when_the_panes_are_back(cx: &mut T
         (SidebarEvent::SshRequested, PageKind::Ssh),
         (SidebarEvent::VaultRequested, PageKind::Vault),
         (SidebarEvent::AiRequested, PageKind::Ai),
+        (SidebarEvent::HooksRequested, PageKind::Hooks),
         (SidebarEvent::AuditRequested, PageKind::Audit),
         (SidebarEvent::SettingsRequested, PageKind::Settings),
     ] {

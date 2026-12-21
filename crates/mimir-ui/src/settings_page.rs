@@ -214,6 +214,9 @@ pub enum PlaceKind {
     OldProfiles,
     /// The vault: the secrets of profiles, each sealed in a file.
     Vault,
+    /// Mimir's own settings file for Claude Code, with the hooks the user
+    /// set up on the page "Hooks", and its backup.
+    ClaudeSettings,
 }
 
 /// The key of the text that says what is kept at a place.
@@ -230,6 +233,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneNames => "settings.place_pane_names",
         PlaceKind::OldProfiles => "settings.place_old_profiles",
         PlaceKind::Vault => "settings.place_vault",
+        PlaceKind::ClaudeSettings => "settings.place_claude",
     }
 }
 

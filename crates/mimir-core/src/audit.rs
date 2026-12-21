@@ -23,14 +23,15 @@
 //! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH) or
 //! the id of the rule that let a call of level 4 through without a
 //! question. Entries with the role `user` and the client
-//! `window` say what the user switched about the developer mode; their tool
-//! is one of `USER_ACTIONS`. Entries with the role `hook` and the client
-//! `claude-code` say that a hook of Claude Code told Mimir about an agent
-//! (`crate::hook_server`): their tool is one of `HOOK_EVENTS`, they name at
-//! most the pane the event was taken for and have none of the other fields;
-//! no session, no tool of the agent and nothing it said. `code` stands
-//! behind a refusal and nowhere else, as `RefusalCode` is written on the
-//! wire.
+//! `window` say what the user switched about the developer mode, or which
+//! settings file of Claude Code the user had Mimir write hooks into; their
+//! tool is one of `USER_ACTIONS` or `HOOK_ACTIONS`. Entries with the role
+//! `hook` and the client `claude-code` say that a hook of Claude Code told
+//! Mimir about an agent (`crate::hook_server`): their tool is one of
+//! `HOOK_EVENTS`, they name at most the pane the event was taken for and
+//! have none of the other fields; no session, no tool of the agent and
+//! nothing it said. `code` stands behind a refusal and nowhere else, as
+//! `RefusalCode` is written on the wire.
 //!
 //! `address` is the one place where the text of a call stands, because the
 //! user has to be able to check which address an AI client had opened: the
@@ -115,6 +116,19 @@ pub const HOOK_EVENTS: [&str; 13] = [
     "hook_subagent_stop",
     "hook_pre_compact",
     "hook_invalid",
+];
+/// The words of the entries the window writes when the user changed the
+/// hooks of Claude Code on the page "Hooks" (`crate::claude_hooks`): the
+/// file whose hooks were written (Mimir's own or the user's), and whether
+/// the user saved edits or set up or removed Mimir's recommended hooks.
+/// Like [`USER_ACTIONS`], they belong to the role [`USER`] alone.
+pub const HOOK_ACTIONS: [&str; 6] = [
+    "hooks_user_written",
+    "hooks_mimir_written",
+    "hooks_user_recommended_on",
+    "hooks_user_recommended_off",
+    "hooks_mimir_recommended_on",
+    "hooks_mimir_recommended_off",
 ];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
@@ -635,7 +649,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let by_hook = role == HOOK;
     let role_is_known = (ROLES.contains(&role) || by_user || by_hook) && is_word(role);
     let tool_is_known = if by_user {
-        USER_ACTIONS.contains(&tool)
+        USER_ACTIONS.contains(&tool) || HOOK_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {

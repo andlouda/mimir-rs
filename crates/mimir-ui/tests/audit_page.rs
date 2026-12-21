@@ -653,6 +653,15 @@ fn every_text_of_the_page_exists_in_german_and_english() {
         .filter_map(|rest| rest.trim_start().strip_prefix("\"audit."))
         .filter_map(|rest| rest.split_once('"'))
         .map(|(name, _)| format!("audit.{name}"))
+        // The words of the tools the user changed on the page "Hooks" are
+        // keys in a table of the page, given to the macro as a value.
+        .chain(
+            source
+                .split("\"audit.tool_")
+                .skip(1)
+                .filter_map(|rest| rest.split_once('"'))
+                .map(|(name, _)| format!("audit.tool_{name}")),
+        )
         .collect();
     assert!(keys.len() > 30, "the keys of the page were found: {keys:?}");
 
@@ -3041,4 +3050,19 @@ fn a_row_of_a_text_size_says_which_size_beside_the_tool() {
         mimir_ui::audit_page::line_of(&refused_call, None).tool,
         "set_text_size"
     );
+}
+
+#[test]
+fn what_the_user_had_mimir_write_into_a_settings_file_of_claude_code_is_said_in_words() {
+    for word in mimir_core::audit::HOOK_ACTIONS {
+        let mut row = entry(at(14, 0, 0), "window", word, None, None, LogOutcome::Done);
+        row.role = "user".to_owned();
+        let tool = mimir_ui::audit_page::line_of(&row, None).tool;
+        assert_eq!(tool, mimir_ui::text(&format!("audit.tool_{word}"), "en"));
+        assert!(!tool.starts_with("audit."), "{tool}");
+        assert!(tool.contains("hooks"), "{tool}");
+        // A client that wrote such a word is shown the word, as data.
+        row.role = "mcp".to_owned();
+        assert_eq!(mimir_ui::audit_page::line_of(&row, None).tool, word);
+    }
 }

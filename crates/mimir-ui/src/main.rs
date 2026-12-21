@@ -14,6 +14,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use mimir_core::access::AccessSettings;
+use mimir_core::audit::AuditSink;
+use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
@@ -25,6 +27,7 @@ use mimir_ui::access::{ai_state, audit_state, claim_socket, mcp_command, with_le
 use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
+use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::pane_names::{self, PaneNames, SessionKey};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
@@ -137,6 +140,15 @@ fn main() -> ExitCode {
         ssh.config = Some(config.clone());
     }
     let data_directory = core_options.data.clone();
+    // The settings files of Claude Code the page "Hooks" shows: Mimir's
+    // own beside its data, and the user's in the home directory.
+    let claude_settings = data_directory
+        .as_deref()
+        .map(claude_hooks::mimir_settings_path);
+    let user_claude_settings = core_options
+        .home
+        .as_deref()
+        .map(claude_hooks::user_settings_path);
     let old_profiles = core_options.go_profiles.clone();
     let vault_directory = core_options.vault.clone();
     let ssh_sockets = core_options
@@ -297,6 +309,7 @@ fn main() -> ExitCode {
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);
+    place(PlaceKind::ClaudeSettings, claude_settings.clone());
     if settings.persistence == Persistence::Tmux {
         let user = std::fs::metadata("/proc/self").map(|own| own.uid()).ok();
         place(
@@ -310,6 +323,19 @@ fn main() -> ExitCode {
         place(PlaceKind::AuditLog, Some(access.log.directory().to_owned()));
     }
     place(PlaceKind::HookSocket, hook_place);
+    // What the page "Hooks" works with. Mimir's hook is the program beside
+    // this one. A write of hooks is one entry of the audit log; without a
+    // log in this run the page writes nothing.
+    let hooks_setup = HooksSetup {
+        mimir_file: claude_settings,
+        user_file: user_claude_settings,
+        hook_program: std::env::current_exe()
+            .ok()
+            .and_then(|program| claude_hooks::hook_program_path(&program)),
+        audit: access
+            .as_ref()
+            .map(|access| access.log.clone() as Arc<dyn AuditSink>),
+    };
     // What is wrong in the part about the window is dropped without a
     // word and never keeps the window from opening. An arrangement that
     // cannot be read is said, and the window opens where it was all the
@@ -349,6 +375,7 @@ fn main() -> ExitCode {
         written: refused.is_none().then(|| kept.clone()),
         kept,
         pane_names,
+        hooks_setup,
     };
 
     application().run(move |cx: &mut App| {
@@ -411,6 +438,8 @@ struct Start {
     written: Option<Kept>,
     /// Where the names of panes are kept, if anywhere.
     pane_names: Option<PaneNames>,
+    /// What the page "Hooks" works with.
+    hooks_setup: HooksSetup,
 }
 
 /// What this run keeps in the layout file, and what it knows of the file.
@@ -609,6 +638,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         kept,
         written,
         pane_names,
+        hooks_setup,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -755,6 +785,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.keep_text_size_in(settings_info.file.clone(), settings_refused);
                 workspace.set_text_size(text_size, window, cx);
                 workspace.set_settings_info(settings_info, cx);
+                workspace.set_hooks_setup(hooks_setup, cx);
                 // Before the core has answered for the first pane.
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
@@ -944,9 +975,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 }
                                 // The page was opened and may show what
                                 // is old: it is told what is true below.
-                                // The other three are the window's own.
+                                // The others are the window's own.
                                 AiPageEvent::StateRequested
                                 | AiPageEvent::LogRequested
+                                | AiPageEvent::HooksRequested
                                 | AiPageEvent::Closed
                                 | AiPageEvent::CommandCopied => {}
                             }

@@ -789,6 +789,8 @@ fn the_parts_stand_in_the_order_they_are_read_in_a_readable_column(cx: &mut Test
         "ai-disconnect",
         "ai-client-0",
         "ai-client-1",
+        "ai-hooks-where",
+        "ai-open-hooks",
         "ai-log-where",
         "ai-open-log",
     ];
@@ -1079,11 +1081,18 @@ fn without_a_command_the_page_says_that_the_path_is_not_known(cx: &mut TestAppCo
     assert!(shown(cx, "ai-socket"), "the socket is shown all the same");
 
     // Tab does not stop at an action that is not there: after the way
-    // back, the main switch and the four levels comes the way to the log.
+    // back, the main switch and the four levels come the way to the hooks
+    // and the way to the log.
     cx.focus(&page);
-    // The developer mode stands between the levels and the way to the log.
+    // The developer mode stands between the levels and the way to the
+    // hooks.
     cx.simulate_keystrokes("tab tab tab tab tab tab tab space");
-    assert_eq!(*events.borrow(), [AiPageEvent::LogRequested]);
+    assert_eq!(*events.borrow(), [AiPageEvent::HooksRequested]);
+    cx.simulate_keystrokes("tab space");
+    assert_eq!(
+        *events.borrow(),
+        [AiPageEvent::HooksRequested, AiPageEvent::LogRequested]
+    );
 }
 
 // The clients.
@@ -1385,6 +1394,30 @@ fn a_click_on_the_way_to_the_log_asks_the_owner_and_changes_nothing_itself(
 }
 
 #[gpui::test]
+fn a_click_on_the_way_to_the_hooks_asks_the_owner_and_changes_nothing_itself(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx, busy());
+
+    // Between the clients and the way to the log, with a sentence that
+    // says what is found there.
+    let sentence = bounds(cx, "ai-hooks-where");
+    let action = bounds(cx, "ai-open-hooks");
+    assert!(above(bounds(cx, "ai-client-1"), sentence));
+    assert!(above(sentence, action));
+    assert!(above(action, bounds(cx, "ai-log-where")));
+
+    click(cx, "ai-open-hooks");
+
+    assert_eq!(*events.borrow(), [AiPageEvent::HooksRequested]);
+    assert_eq!(state_of(&page, cx), busy());
+    assert!(
+        !has_keyboard(&page, cx),
+        "where the keyboard goes is up to the owner"
+    );
+}
+
+#[gpui::test]
 fn tab_reaches_the_way_to_the_log_last_and_enter_and_space_take_it(cx: &mut TestAppContext) {
     // Without clients there is nothing to disconnect: after the way back,
     // the main switch, the four levels and Copy comes the way to the log.
@@ -1395,8 +1428,11 @@ fn tab_reaches_the_way_to_the_log_last_and_enter_and_space_take_it(cx: &mut Test
     // With the switch of the developer mode between the levels and Copy.
     cx.simulate_keystrokes("tab tab tab tab tab tab tab");
     assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-open-log"));
+    // The way to the hooks stands before the way to the log.
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-open-log") && !outlined(cx, "ai-copy"));
+    assert!(outlined(cx, "ai-open-hooks") && !outlined(cx, "ai-copy"));
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "ai-open-log") && !outlined(cx, "ai-open-hooks"));
     assert!(events.borrow().is_empty(), "Tab alone asks for nothing");
 
     cx.simulate_keystrokes("enter");
@@ -1414,13 +1450,15 @@ fn tab_reaches_the_way_to_the_log_last_and_enter_and_space_take_it(cx: &mut Test
     cx.simulate_keystrokes("shift-tab");
     assert!(outlined(cx, "ai-open-log"));
 
-    // With clients the action that disconnects them comes before it, as
-    // the clients stand above it on the page.
+    // With clients the action that disconnects them comes before the way
+    // to the hooks, as the clients stand above it on the page.
     set(&page, cx, busy());
+    cx.simulate_keystrokes("shift-tab");
+    assert!(outlined(cx, "ai-open-hooks"));
     cx.simulate_keystrokes("shift-tab");
     assert!(outlined(cx, "ai-disconnect"));
     assert!(!outlined(cx, "ai-open-log"));
-    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("tab tab");
     assert!(outlined(cx, "ai-open-log"));
     assert_eq!(events.borrow().len(), 2, "{:?}", events.borrow());
 }
@@ -1586,25 +1624,30 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     // Nothing of that changed the page: the owner has not answered.
     assert_eq!(state_of(&page, cx), busy());
 
-    // Then the action that disconnects, which asks, and the way to the
-    // log.
+    // Then the action that disconnects, which asks, the way to the hooks
+    // and the way to the log.
     cx.simulate_keystrokes("tab space");
     assert!(asks(&page, cx));
     cx.simulate_keystrokes("escape tab space");
     assert!(!asks(&page, cx));
     assert_eq!(events.borrow().len(), 8);
-    assert_eq!(events.borrow()[7], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow()[7], AiPageEvent::HooksRequested);
+    cx.simulate_keystrokes("tab space");
+    assert_eq!(events.borrow().len(), 9);
+    assert_eq!(events.borrow()[8], AiPageEvent::LogRequested);
 
     // From the last control Tab goes round to the first, the way back.
     cx.simulate_keystrokes("tab enter");
-    assert_eq!(events.borrow().len(), 9);
-    assert_eq!(events.borrow()[8], AiPageEvent::Closed);
+    assert_eq!(events.borrow().len(), 10);
+    assert_eq!(events.borrow()[9], AiPageEvent::Closed);
 
-    // And back with Shift: the way to the log, the clients, Copy.
-    cx.simulate_keystrokes("shift-tab space shift-tab shift-tab space");
-    assert_eq!(events.borrow().len(), 11);
-    assert_eq!(events.borrow()[9], AiPageEvent::LogRequested);
-    assert_eq!(events.borrow()[10], AiPageEvent::CommandCopied);
+    // And back with Shift: the way to the log, the way to the hooks, the
+    // clients, Copy.
+    cx.simulate_keystrokes("shift-tab space shift-tab space shift-tab shift-tab space");
+    assert_eq!(events.borrow().len(), 13);
+    assert_eq!(events.borrow()[10], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow()[11], AiPageEvent::HooksRequested);
+    assert_eq!(events.borrow()[12], AiPageEvent::CommandCopied);
 }
 
 #[gpui::test]
@@ -1676,13 +1719,13 @@ fn the_keyboard_never_comes_back_to_a_switch_by_itself(cx: &mut TestAppContext) 
     cx.focus(&page);
     assert!(outlined(cx, "ai-copy"));
 
-    // Not the two that leave the page, though, and the way to the log is
+    // Not those that leave the page, though, and the way to the hooks is
     // one of them: the keyboard was on it last, and comes back to the
     // action before it, which stays on the page.
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-open-log"));
+    assert!(outlined(cx, "ai-open-hooks"));
     cx.focus(&page);
-    assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-open-log"));
+    assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-open-hooks"));
 }
 
 #[gpui::test]
@@ -1734,13 +1777,17 @@ fn the_control_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppContext) 
     let summary = bounds(cx, "ai-summary");
     assert!(summary.bottom() <= room.top(), "the top is scrolled away");
 
-    // One step before it is the action of the clients.
+    // One step before it is the way to the hooks, and before that the
+    // action of the clients.
+    cx.simulate_keystrokes("shift-tab");
+    let to_the_hooks = bounds(cx, "ai-open-hooks");
+    assert!(within(to_the_hooks, room), "{to_the_hooks:?} in {room:?}");
     cx.simulate_keystrokes("shift-tab");
     let disconnect = bounds(cx, "ai-disconnect");
     assert!(within(disconnect, room), "{disconnect:?} in {room:?}");
 
     // And forward again, round to the way back at the very top.
-    cx.simulate_keystrokes("tab tab");
+    cx.simulate_keystrokes("tab tab tab");
     let back = bounds(cx, "ai-back");
     assert!(within(back, room), "{back:?} in {room:?}");
     assert_eq!(bounds(cx, "ai-page"), room, "the room itself stays");

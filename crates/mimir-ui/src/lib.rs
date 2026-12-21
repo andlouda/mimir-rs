@@ -6,6 +6,7 @@ pub mod ai_page;
 pub mod audit_page;
 pub mod client;
 pub mod desktop_notice;
+pub mod hooks_page;
 pub mod inbox;
 pub mod layout;
 pub mod markdown;
