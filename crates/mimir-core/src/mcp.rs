@@ -1668,7 +1668,7 @@ fn description(tool: &Tool) -> String {
         Tool::SetTextSize { .. } => {
             "Sets the size of the text in the whole window, terminal and chrome, to one of 12, \
              14, 16, 18 and 20 pixels, as the buttons on Mimir's settings page do: at once, and \
-             kept in the settings file where that can be written; any other number is refused"
+             kept as the setting text_size where that can be written; any other number is refused"
         }
         Tool::NamePane { .. } => {
             "Gives a pane a name, which Mimir shows in its header and in the sidebar, or takes \

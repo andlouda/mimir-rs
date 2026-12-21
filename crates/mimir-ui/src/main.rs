@@ -31,6 +31,8 @@ use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::pane_folders::{self, PaneFolders};
 use mimir_ui::pane_names::{self, PaneNames, SessionKey};
+use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
+use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
     choose_render_path, data_path, parse_arguments, settings_path, tmux_socket, vault_path,
@@ -100,17 +102,74 @@ fn main() -> ExitCode {
 
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    // The store of entries, for what the window keeps itself: the settings
+    // and the list of open sessions. Without it they last for the run.
+    let entry_data = data_path(variable);
+    let entry_store = entry_data
+        .as_deref()
+        .and_then(|directory| mimir_core::store::Store::open(directory).ok())
+        .map(Arc::new);
+    let settings_file = settings_path(variable);
+    // The settings are entries. The settings file of before is taken over
+    // once; while that fails, this run reads and writes the file as before
+    // and the next start tries again.
+    let mut kept_settings = entry_store.clone().map(SettingsEntries::new);
+    if let (Some(file), Some(entries)) = (&settings_file, &kept_settings) {
+        let shown = file.display().to_string();
+        match settings_entries::take_over(file, entries) {
+            TakeOver::Nothing | TakeOver::Done { .. } => {}
+            TakeOver::Damaged { reason } => notices.push(
+                t!("notice.settings_not_taken_over", file = shown, reason = reason).into_owned(),
+            ),
+            TakeOver::Failed { reason } => {
+                notices.push(
+                    t!("notice.settings_take_over_failed", file = shown, reason = reason)
+                        .into_owned(),
+                );
+                kept_settings = None;
+            }
+        }
+    }
     // A file that is refused here is never written by this run: what the
     // user had in it would be lost.
     let mut settings_refused = false;
-    let settings = match settings_path(variable).map(|path| Settings::load(&path)) {
-        Some(Ok(settings)) => settings,
-        Some(Err(error)) => {
-            notices.push(t!("notice.settings_invalid", reason = error.to_string()).into_owned());
-            settings_refused = true;
-            Settings::default()
+    let settings = match &kept_settings {
+        Some(entries) => {
+            // Every setting gets a file of its own to be changed by hand. A
+            // store that takes nothing says so when it is read.
+            let _ = entries.fill_missing();
+            match entries.load() {
+                Ok((settings, refused)) => {
+                    for refused in refused {
+                        notices.push(
+                            t!(
+                                "notice.setting_refused",
+                                key = refused.key,
+                                reason = refused.reason
+                            )
+                            .into_owned(),
+                        );
+                    }
+                    settings
+                }
+                Err(error) => {
+                    notices.push(
+                        t!("notice.settings_unreadable", reason = error.to_string()).into_owned(),
+                    );
+                    Settings::default()
+                }
+            }
         }
-        None => Settings::default(),
+        None => match settings_file.as_deref().map(Settings::load) {
+            Some(Ok(settings)) => settings,
+            Some(Err(error)) => {
+                notices
+                    .push(t!("notice.settings_invalid", reason = error.to_string()).into_owned());
+                settings_refused = true;
+                Settings::default()
+            }
+            None => Settings::default(),
+        },
     };
     let rendering = options.rendering.unwrap_or(settings.rendering);
     let mut core_options = CoreOptions::from_environment();
@@ -321,26 +380,107 @@ fn main() -> ExitCode {
         }
         None => None,
     };
-    // The file of this device: where the panes stood in the last run, and
-    // how large the window was and where it stood. The window has nothing
-    // to do with sessions, so the file is there for it also when no
-    // sessions are kept. The arrangement in it is then not used and stays
-    // as it is.
-    let layout_file = layout_path(variable);
+    // What the last run left of the window: the list of open sessions as
+    // entries, and the geometry of this device in its file, which names
+    // the panes by the ids of those entries. The window has nothing to do
+    // with sessions, so the geometry is there for it also when no sessions
+    // are kept; the arrangement in it is then not used and stays as it is.
+    //
+    // The `layout.json` of before is taken over once. While that fails,
+    // this run reads and writes that file as before, and the next start
+    // tries again. What is wrong in the part about the window is dropped
+    // without a word and never keeps the window from opening. An
+    // arrangement that cannot be read is said, and the window opens where
+    // it was all the same.
+    let old_layout = layout_path(variable);
+    let geometry_file = session_list::geometry_path(variable);
+    let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
+        (Some(geometry), Some(store), Some(data)) => {
+            // Which session is on which host is the core's to know; it is
+            // asked anew at every write.
+            let data = data.clone();
+            let hosts: Hosts = Arc::new(move || {
+                mimir_core::remembered_host_sessions(&data)
+                    .into_iter()
+                    .map(|remembered| (remembered.session, remembered.profile))
+                    .collect::<std::collections::HashMap<_, _>>()
+            });
+            let taken = match &old_layout {
+                Some(old) => session_list::take_over(old, geometry, store, &hosts()),
+                None => TakeOver::Nothing,
+            };
+            match (taken, &old_layout) {
+                (TakeOver::Failed { reason }, Some(old)) => {
+                    notices.push(
+                        t!(
+                            "notice.layout_take_over_failed",
+                            file = old.display().to_string(),
+                            reason = reason
+                        )
+                        .into_owned(),
+                    );
+                    (Some(KeepAt::OldFile(old.clone())), Kept::load(old))
+                }
+                (taken, _) => {
+                    if let (TakeOver::Damaged { reason }, Some(old)) = (taken, &old_layout) {
+                        notices.push(
+                            t!(
+                                "notice.layout_not_taken_over",
+                                file = old.display().to_string(),
+                                reason = reason
+                            )
+                            .into_owned(),
+                        );
+                    }
+                    let at = KeepAt::Entries {
+                        geometry: geometry.clone(),
+                        store: store.clone(),
+                        hosts,
+                    };
+                    (Some(at), session_list::load(geometry, Some(store.as_ref())))
+                }
+            }
+        }
+        // Without the store no session can be named by an entry: the file
+        // of before, as before.
+        _ => match &old_layout {
+            Some(old) => (Some(KeepAt::OldFile(old.clone())), Kept::load(old)),
+            None => (None, (Kept::default(), None)),
+        },
+    };
+    if let Some(error) = &refused {
+        notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
+    }
     // Every place where this run keeps something, for the settings page:
     // nobody should have to search the disk to know.
     let mut places = Vec::new();
     let mut place = |kind: PlaceKind, path: Option<PathBuf>| {
         places.extend(path.map(|path| Place { kind, path }));
     };
-    place(PlaceKind::Layout, layout_file.clone());
     // The store keeps each kind of entry in a directory of its own.
-    let kept = |kind: &str| data_directory.as_ref().map(|data| data.join(kind));
-    place(PlaceKind::HostSessions, kept("host_session"));
-    place(PlaceKind::PaneNames, kept(pane_names::KIND));
-    place(PlaceKind::Folders, kept(pane_folders::FOLDER_KIND));
-    place(PlaceKind::PaneFolders, kept(pane_folders::MEMBER_KIND));
-    place(PlaceKind::PaneNumbers, kept(mimir_core::pane_numbers::KIND));
+    let kept_in = |kind: &str| data_directory.as_ref().map(|data| data.join(kind));
+    match &keep_at {
+        Some(KeepAt::Entries { geometry, .. }) => {
+            place(PlaceKind::Layout, Some(geometry.clone()));
+            place(PlaceKind::OpenSessions, kept_in(session_list::KIND));
+        }
+        Some(KeepAt::OldFile(old)) => place(PlaceKind::Layout, Some(old.clone())),
+        None => {}
+    }
+    if kept_settings.is_some() {
+        place(PlaceKind::Settings, kept_in(settings_entries::KIND));
+    }
+    // The files of before that are taken over, while they are there.
+    for old in [&old_layout, &settings_file].into_iter().flatten() {
+        for file in session_list::taken_over_files(old) {
+            place(PlaceKind::TakenOver, Some(file));
+        }
+    }
+    place(PlaceKind::HostSessions, kept_in("host_session"));
+    place(PlaceKind::PaneNames, kept_in(pane_names::KIND));
+    place(PlaceKind::Folders, kept_in(pane_folders::FOLDER_KIND));
+    place(PlaceKind::PaneFolders, kept_in(pane_folders::MEMBER_KIND));
+    place(PlaceKind::PaneNumbers, kept_in(mimir_core::pane_numbers::KIND));
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);
@@ -373,17 +513,6 @@ fn main() -> ExitCode {
             .as_ref()
             .map(|access| access.log.clone() as Arc<dyn AuditSink>),
     };
-    // What is wrong in the part about the window is dropped without a
-    // word and never keeps the window from opening. An arrangement that
-    // cannot be read is said, and the window opens where it was all the
-    // same.
-    let (kept, refused) = match layout_file.as_deref() {
-        Some(path) => Kept::load(path),
-        None => (Kept::default(), None),
-    };
-    if let Some(error) = &refused {
-        notices.push(t!("notice.layout_invalid", reason = error.to_string()).into_owned());
-    }
     let start = Start {
         core: core.clone(),
         events,
@@ -398,7 +527,12 @@ fn main() -> ExitCode {
         persistence: settings.persistence,
         software,
         settings_info: SettingsInfo {
-            file: settings_path(variable),
+            file: match &kept_settings {
+                Some(_) => entry_data
+                    .as_ref()
+                    .map(|data| data.join(settings_entries::KIND)),
+                None => settings_file,
+            },
             rendering,
             software,
             persistence: settings.persistence,
@@ -406,7 +540,8 @@ fn main() -> ExitCode {
         },
         text_size: settings.text_size,
         settings_refused,
-        layout_file,
+        keep_at,
+        kept_settings,
         // A file whose arrangement was refused holds something this run
         // would not write: it is written anew at the first look.
         written: refused.is_none().then(|| kept.clone()),
@@ -469,7 +604,9 @@ struct Start {
     settings_refused: bool,
     /// Where the arrangement of the panes and the place of the window are
     /// kept between runs, if anywhere.
-    layout_file: Option<PathBuf>,
+    keep_at: Option<KeepAt>,
+    /// The settings as entries, if the text size is kept there.
+    kept_settings: Option<SettingsEntries>,
     /// What the last run left there.
     kept: Kept,
     /// What the file holds, as far as this run knows.
@@ -482,10 +619,11 @@ struct Start {
     pane_folders: Option<PaneFolders>,
 }
 
-/// What this run keeps in the layout file, and what it knows of the file.
+/// What this run keeps of the window (the list of sessions and the
+/// geometry), and what it knows of what is written.
 struct Keeping {
-    /// The file.
-    path: PathBuf,
+    /// Where it is kept.
+    at: KeepAt,
     /// Whether the arrangement of the panes is kept. Only sessions can be
     /// put back, so without them it is not: the arrangement an earlier run
     /// left in the file then stays there as it is.
@@ -699,7 +837,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         settings_info,
         text_size,
         settings_refused,
-        layout_file,
+        keep_at,
+        kept_settings,
         kept,
         written,
         pane_names,
@@ -827,9 +966,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // What this run keeps in the layout file. Whatever may have changed it
     // says so through `changed`; the file is written away from here.
     let (changed, mut changes) = mpsc::channel::<()>(1);
-    let keeping = layout_file.map(|path| {
+    let keeping = keep_at.map(|at| {
         Rc::new(RefCell::new(Keeping {
-            path,
+            at,
             arrangement: persistence == Persistence::Tmux,
             fixed,
             places,
@@ -864,8 +1003,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 }
                 workspace.set_host(&host, cx);
                 // The text size applies before the first frame, and the
-                // settings page writes a new choice to the same file.
-                workspace.keep_text_size_in(settings_info.file.clone(), settings_refused);
+                // settings page keeps a new choice where it came from: as
+                // an entry, or in the file of before while that could not
+                // be taken over.
+                match kept_settings {
+                    Some(entries) => workspace.keep_text_size_in_entries(entries),
+                    None => {
+                        workspace.keep_text_size_in(settings_info.file.clone(), settings_refused)
+                    }
+                }
                 workspace.set_text_size(text_size, window, cx);
                 workspace.set_settings_info(settings_info, cx);
                 workspace.set_hooks_setup(hooks_setup, cx);
@@ -1129,10 +1275,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 let last = looked.unwrap_or_else(|_| keeping.borrow().now.clone());
                 // What the file holds already is not written again.
                 let saved = keeping.borrow().written.as_ref() == Some(&last);
-                let path = keeping.borrow().path.clone();
+                let at = keeping.borrow().at.clone();
                 async move {
                     if !saved {
-                        let _ = last.save(&path);
+                        let _ = at.save(&last);
                     }
                 }
             })
@@ -1161,8 +1307,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 if unchanged {
                     continue;
                 }
-                let (path, kept) = (keeping.borrow().path.clone(), now.clone());
-                let saved = cx.background_spawn(async move { kept.save(&path) }).await;
+                let (at, kept) = (keeping.borrow().at.clone(), now.clone());
+                let saved = cx.background_spawn(async move { at.save(&kept) }).await;
                 match saved {
                     Ok(()) => {
                         keeping.borrow_mut().written = Some(now);

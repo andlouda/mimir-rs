@@ -56,6 +56,7 @@ use crate::sidebar::{
 };
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
+use crate::settings_entries::SettingsEntries;
 use crate::startup::{Persistence, Settings};
 use crate::tags;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
@@ -625,6 +626,9 @@ pub struct Workspace {
     /// The settings file a chosen text size is written to, if its place is
     /// known and the file was valid at the start.
     text_size_file: Option<PathBuf>,
+    /// The settings as entries, where a chosen text size is kept since the
+    /// settings file was taken over. Wins over `text_size_file`.
+    text_size_entries: Option<SettingsEntries>,
     /// Where the text size that is shown is kept, for the settings page.
     text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
@@ -896,6 +900,7 @@ impl Workspace {
             settings_info: SettingsInfo::default(),
             text_size: TextSize::DEFAULT,
             text_size_file: None,
+            text_size_entries: None,
             text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
@@ -1056,6 +1061,16 @@ impl Workspace {
             (Some(_), false) => TextSizeKept::InFile,
         };
         self.text_size_file = file.filter(|_| !refused);
+        self.text_size_entries = None;
+    }
+
+    /// Says that a text size the user chooses is kept as the setting
+    /// `text_size`, an entry of its own (docs/SPEC.md, "Was Mimir sich über
+    /// einen Neustart merkt, und wo").
+    pub fn keep_text_size_in_entries(&mut self, entries: SettingsEntries) {
+        self.text_size_kept = TextSizeKept::InEntry;
+        self.text_size_file = None;
+        self.text_size_entries = Some(entries);
     }
 
     /// Draws the whole window at this text size from the next frame on,
@@ -1076,7 +1091,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(file) = &self.text_size_file {
+        if let Some(entries) = &self.text_size_entries {
+            self.text_size_kept = match entries.save_text_size(size) {
+                Ok(()) => TextSizeKept::InEntry,
+                Err(error) => TextSizeKept::NotWritten(error.to_string()),
+            };
+        } else if let Some(file) = &self.text_size_file {
             self.text_size_kept = match Settings::save_text_size(file, size) {
                 Ok(()) => TextSizeKept::InFile,
                 Err(error) => TextSizeKept::NotWritten(error.to_string()),

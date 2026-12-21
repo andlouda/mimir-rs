@@ -717,3 +717,48 @@ fn a_number_that_is_no_text_size_changes_nothing_in_the_window(cx: &mut TestAppC
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
 }
+
+/// The settings page as the workspace shows it, with the settings kept as
+/// entries in a store.
+fn open_settings_in_entries<'a>(
+    cx: &'a mut TestAppContext,
+    entries: mimir_ui::settings_entries::SettingsEntries,
+) -> Setup<'a> {
+    let setup = open_two(cx);
+    setup.workspace.update(setup.cx, |workspace, _| {
+        workspace.keep_text_size_in_entries(entries)
+    });
+    setup.cx.dispatch_action(OpenSettings);
+    setup.cx.run_until_parked();
+    setup
+}
+
+#[gpui::test]
+fn a_click_on_a_step_keeps_it_as_the_setting_text_size_and_touches_no_file(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let store = std::sync::Arc::new(mimir_core::store::Store::open(&data).unwrap());
+    let entries = mimir_ui::settings_entries::SettingsEntries::new(store);
+    let mut setup = open_settings_in_entries(cx, entries.clone());
+    assert_eq!(
+        chosen_on_page(&mut setup),
+        (TextSize::DEFAULT, TextSizeKept::InEntry)
+    );
+
+    let button = setup.bounds("settings-text-size-18");
+    setup.cx.simulate_click(button.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+
+    assert_eq!(chosen_on_page(&mut setup), (size(18), TextSizeKept::InEntry));
+    let (kept, refused) = entries.load().unwrap();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(kept.text_size, size(18));
+    // Nothing but the store: no settings file is made beside it.
+    let names: Vec<_> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|item| item.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["data"]);
+}

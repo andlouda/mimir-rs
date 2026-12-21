@@ -189,7 +189,8 @@ pub struct Place {
 /// What is kept at a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaceKind {
-    /// The arrangement of the window.
+    /// The geometry of the window on this device (`geometry.json`), or the
+    /// `layout.json` of before in a run whose takeover failed.
     Layout,
     /// The SSH profiles, one entry each.
     Profiles,
@@ -229,6 +230,13 @@ pub enum PlaceKind {
     /// The record of what the agents did ("Aufzeichnung der Agenten"):
     /// unencrypted, for the user alone, on this device only.
     Record,
+    /// The list of open sessions, one entry each.
+    OpenSessions,
+    /// The settings, one entry each.
+    Settings,
+    /// A file of before that Mimir took over into entries and no longer
+    /// reads: listed while it is there.
+    TakenOver,
 }
 
 /// The key of the text that says what is kept at a place.
@@ -251,6 +259,9 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Vault => "settings.place_vault",
         PlaceKind::ClaudeSettings => "settings.place_claude",
         PlaceKind::Record => "settings.place_record",
+        PlaceKind::OpenSessions => "settings.place_open_sessions",
+        PlaceKind::Settings => "settings.place_settings",
+        PlaceKind::TakenOver => "settings.place_taken_over",
     }
 }
 
@@ -260,6 +271,9 @@ pub enum TextSizeKept {
     /// In the settings file: the next start has it too.
     #[default]
     InFile,
+    /// As the setting `text_size`, an entry of its own: the next start has
+    /// it too.
+    InEntry,
     /// Only until Mimir ends: the place of the settings file is not known.
     NoFile,
     /// Only until Mimir ends: the settings file was invalid at the start,
@@ -598,6 +612,7 @@ impl SettingsPage {
         let what = t!("settings.text_size_note").into_owned();
         let kept = match &self.text_size_kept {
             TextSizeKept::InFile => t!("settings.text_size_in_file").into_owned(),
+            TextSizeKept::InEntry => t!("settings.text_size_in_entry").into_owned(),
             TextSizeKept::NoFile => t!("settings.text_size_no_file").into_owned(),
             TextSizeKept::FileInvalid => t!("settings.text_size_file_invalid").into_owned(),
             TextSizeKept::NotWritten(reason) => {

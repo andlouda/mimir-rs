@@ -39,3 +39,11 @@ pub mod tmux_offer;
 pub mod usb_key;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
+
+/// The sessions on SSH hosts that the core remembers in the store under
+/// `data`, as `ListHostSessions` answers: only entries the core itself
+/// would have written. The window's list of open sessions asks this to know
+/// which session is on which host; how the core keeps them stays its own.
+pub fn remembered_host_sessions(data: &std::path::Path) -> Vec<mimir_proto::HostSession> {
+    host_sessions::HostSessions::open(Some(data)).list()
+}

@@ -14,6 +14,15 @@
 //! or in the one about the panel is dropped piece by piece and never costs
 //! another part, and an arrangement that cannot be read costs neither the
 //! place of the window nor the panel.
+//!
+//! Since 21 December 2026 this file, `layout.json`, is no longer where a
+//! run keeps things: the list of sessions is entries in the store and the
+//! geometry has a file of its own ([`crate::session_list`]). [`Kept`] is
+//! still how the window and `main` speak of what is kept, with panes named
+//! by their sessions; [`Kept::load`] reads a `layout.json` of before for
+//! its one-time takeover, and [`Kept::save`] writes one only in a run whose
+//! takeover failed, so that nothing is lost until the next start tries
+//! again.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -27,13 +36,13 @@ use crate::split::Node;
 /// The version of the file this program writes and reads.
 pub const VERSION: u32 = 1;
 /// More than any arrangement needs; a larger file is not read.
-const MAX_BYTES: u64 = 1 << 20;
+pub(crate) const MAX_BYTES: u64 = 1 << 20;
 /// The key under which the file has the place of the window. A file
 /// written before the window was remembered has no such key.
-const WINDOW: &str = "window";
+pub(crate) const WINDOW: &str = "window";
 /// The key under which the file has what is remembered of the agent panel.
 /// A file written before the panel was remembered has no such key.
-const PANEL: &str = "agent_panel";
+pub(crate) const PANEL: &str = "agent_panel";
 
 /// How wide and how high the window opens when nothing is remembered.
 pub const DEFAULT_WINDOW: (f32, f32) = (1000., 650.);
@@ -321,7 +330,7 @@ impl WindowPlace {
     /// What a part of a file says about the window, as far as a window
     /// can be like that. Whatever else stands there is dropped, each piece
     /// for itself; this never fails.
-    fn from_value(part: &Value) -> Self {
+    pub(crate) fn from_value(part: &Value) -> Self {
         let number = |name: &str| part.get(name).and_then(Value::as_f64);
         Self {
             width: number("width").and_then(side),
@@ -340,7 +349,7 @@ impl WindowPlace {
     /// The part of the file about the window. `None` if nothing is known:
     /// then the file says nothing about the window, as a file of an older
     /// Mimir does.
-    fn to_value(self) -> Option<Value> {
+    pub(crate) fn to_value(self) -> Option<Value> {
         if self == Self::default() {
             return None;
         }
@@ -380,7 +389,7 @@ impl PanelPlace {
     /// What a part of a file says about the panel, as far as a panel can
     /// be like that. Whatever else stands there is dropped, each piece for
     /// itself; this never fails. Only a plain yes shows the panel.
-    fn from_value(part: &Value) -> Self {
+    pub(crate) fn from_value(part: &Value) -> Self {
         Self {
             shown: part
                 .get("shown")
@@ -394,7 +403,7 @@ impl PanelPlace {
     /// then the file says nothing about the panel, as a file of an older
     /// Mimir does. A width that is none is not written, wherever it came
     /// from.
-    fn to_value(self) -> Option<Value> {
+    pub(crate) fn to_value(self) -> Option<Value> {
         let width = self.width.and_then(|width| side(width.into()));
         if !self.shown && width.is_none() {
             return None;

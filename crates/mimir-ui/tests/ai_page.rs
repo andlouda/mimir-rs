@@ -2030,14 +2030,14 @@ fn the_tool_for_the_text_size_says_what_it_sets_and_where_it_is_kept() {
         .find(|tool| tool.name == "set_text_size")
         .map(|tool| tool.words)
         .expect("set_text_size is listed");
-    for part in ["12, 14, 16, 18 or 20", "settings page", "settings file"] {
+    for part in ["12, 14, 16, 18 or 20", "settings page", "setting text_size"] {
         assert!(words.contains(part), "{words}");
     }
     let german = mimir_ui::text("ai.tool_set_text_size", "de");
     for part in [
         "12, 14, 16, 18 oder 20",
         "Seite Einstellungen",
-        "Einstellungsdatei",
+        "Einstellung text_size",
     ] {
         assert!(german.contains(part), "{german}");
     }

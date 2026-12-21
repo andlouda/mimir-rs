@@ -55,7 +55,7 @@ window_size() {
   answer="$(ask '{"type":"window_info"}')"
   echo "$(echo "$answer" | field width)x$(echo "$answer" | field height)"
 }
-# The part about the window in the layout file, as "<width>x<height> <state> <x>,<y>".
+# The part about the window in the geometry file, as "<width>x<height> <state> <x>,<y>".
 kept() {
   "$PY" -I -c 'import json, sys
 try:
@@ -67,7 +67,7 @@ number = lambda name: int(part[name]) if isinstance(part.get(name), (int, float)
 width, height, x, y = (number(name) for name in ("width", "height", "x", "y"))
 print("%sx%s %s %s,%s" % (width, height, part.get("state"), x, y))' "$FILE"
 }
-# Changes the part about the window in the layout file.
+# Changes the part about the window in the geometry file.
 keep() { # <json of the part>
   "$PY" -I -c 'import json, sys
 path, part = sys.argv[1], json.loads(sys.argv[2])
@@ -100,7 +100,7 @@ series() { # <x11|wayland>
   printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/home/.bashrc"
   if [ "$1" = x11 ]; then start_x11 || return; else start_wayland || return; fi
   SOCKET="$W/xdg/mimir-test.sock"
-  FILE="$W/home/.local/state/mimir-rs/layout.json"
+  FILE="$W/home/.local/state/mimir-rs/geometry.json"
 
   start_in_test
   expect "first start" 1000x650 "$(window_size)"

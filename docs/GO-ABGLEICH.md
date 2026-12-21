@@ -143,7 +143,7 @@ Meilenstein 1:
 - Nachweis der Eingabeverzögerung unter voller Last mit tmux (`e2e/latency.sh`).
 - Paritätstest "jede auslösbare Funktion hat ein Werkzeug" samt Ausnahmeliste: fertig auf dem Zweig `worktree-agent-ac11822e7e1353f42`, nicht auf `main`. Auf `main` prüfen `crates/mimir-core/tests/mcp.rs::the_tools_listed_are_exactly_those_of_the_control_interface` und `crates/mimir-core/tests/access.rs::the_calls_of_these_tests_cover_every_tool` nur, dass MCP und Steuerschnittstelle dieselben 38 Werkzeuge haben und jedes in den Tests aufgerufen wird.
 - Test, dass kein Terminal-Inhalt in Dateien und Meldungen steht, und dass die Liste der Orte auf der Einstellungsseite vollständig ist.
-- Lokale Sitzungen und Split-Geometrie als getrennte Einträge (heute gemeinsam in `layout.json`); Einstellungen (`settings.json`) sind noch keine Einträge. Als Einträge gebaut sind inzwischen auch Pane-Namen, Ordner und die höchste vergebene Pane-Nummer (`crates/mimir-core/tests/pane_numbers.rs::the_highest_number_given_is_one_entry_of_this_device_and_nothing_else`).
+- Lokale Sitzungen und Split-Geometrie getrennt (Sitzungsliste als Einträge `open_session`, Geometrie in `geometry.json`), Einstellungen als Einträge `setting` (seit 21. Dezember 2026 auf einem Nebenzweig, noch nicht übernommen). Als Einträge gebaut sind inzwischen auch Pane-Namen, Ordner und die höchste vergebene Pane-Nummer (`crates/mimir-core/tests/pane_numbers.rs::the_highest_number_given_is_one_entry_of_this_device_and_nothing_else`).
 
 Meilenstein 2, SSH:
 
