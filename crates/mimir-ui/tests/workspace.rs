@@ -1809,10 +1809,12 @@ fn the_sidebar_shows_the_branch_or_worktree_of_a_pane_and_its_title_where_none_i
         pane: PaneId(1),
         title: Some("vim notes.txt".into()),
     });
+    // Two panes that would look alike are told apart by their numbers:
+    // nothing else differs between them.
     let titles = [
         (1, "vim notes.txt".to_owned()),
-        (2, "Shell".to_owned()),
-        (3, "Shell".to_owned()),
+        (2, "Shell #2".to_owned()),
+        (3, "Shell #3".to_owned()),
     ];
     assert_eq!(sidebar_of(&mut setup).0, titles);
 
@@ -1895,8 +1897,12 @@ fn the_header_and_the_row_say_name_agent_title_foreground_or_shell_in_this_order
             sidebar_of(setup).0[1].1.clone(),
         )
     };
-    // Nothing known: the word for a shell.
-    assert_eq!(both(&mut setup), ("Shell".to_owned(), "Shell".to_owned()));
+    // Nothing known: the word for a shell, and as pane 1 says the same,
+    // the number that tells them apart.
+    assert_eq!(
+        both(&mut setup),
+        ("Shell #2".to_owned(), "Shell #2".to_owned())
+    );
 
     // The program in the foreground and the last part of where it works.
     *setup.core.foregrounds.borrow_mut() = vec![
@@ -2017,8 +2023,9 @@ fn a_pane_on_a_host_names_its_host_in_the_header_and_not_in_the_row(cx: &mut Tes
         .expect("a row")
         .1;
     assert_eq!(row, "cargo · api");
-    // A pane of this machine names no host.
-    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("Shell"));
+    // A pane of this machine names no host; beside pane 2, which says the
+    // same, it carries its number.
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("Shell #1"));
 }
 
 #[gpui::test]
@@ -2767,13 +2774,16 @@ fn a_narrow_pane_keeps_the_buttons_at_the_right_as_long_as_they_fit(cx: &mut Tes
 #[gpui::test]
 fn a_double_click_on_a_header_zooms_the_pane_and_another_takes_it_back(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
-    let title = point(setup.header_bounds(1).left() + px(30.), setup.header(1).y);
+    // Beside the name: a click on the name itself opens the field for a
+    // name (21 December 2026), so the double click goes to the rest of the
+    // header.
+    let title = point(setup.header_bounds(1).left() + px(120.), setup.header(1).y);
 
     double_click(&mut setup, title);
     assert_eq!(zoomed(&mut setup), Some(PaneId(1)));
     assert_eq!(setup.shape(), "[1 2]", "nothing was dragged");
 
-    let title = point(setup.header_bounds(1).left() + px(30.), setup.header(1).y);
+    let title = point(setup.header_bounds(1).left() + px(120.), setup.header(1).y);
     double_click(&mut setup, title);
     assert_eq!(zoomed(&mut setup), None);
 }
@@ -3284,7 +3294,7 @@ fn copy_on_the_page_about_ai_puts_the_command_into_the_clipboard(cx: &mut TestAp
     });
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show the command.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(3200.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
     setup.cx.run_until_parked();
 
     press(&mut setup, "ai-copy");
@@ -11862,4 +11872,553 @@ fn a_pane_on_this_machine_without_a_session_asks_nothing_about_sessions_when_it_
     setup.event(Event::PaneClosed { pane: PaneId(1) });
 
     assert_eq!(setup.core.here_questions.get(), asked_before);
+}
+
+// The name in the header: a click on it opens the field for the name.
+
+/// Where the name of a pane stands in its header, as painted.
+fn name_spot(setup: &mut Setup, pane: u64) -> Bounds<Pixels> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.header_name_bounds(PaneId(pane))
+        })
+        .expect("the name was painted")
+}
+
+#[gpui::test]
+fn a_click_on_the_name_in_the_header_names_the_pane_and_keeps_the_name(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    setup.core.take();
+
+    // The name of pane 1 stands at the left of its header.
+    let spot = name_spot(&mut setup, 1);
+    let header = setup.header_bounds(1);
+    assert!(header.contains(&spot.center()), "{spot:?} in {header:?}");
+
+    setup.press(spot.center());
+    // Nothing opens while the button is down: it may become a drag.
+    assert_eq!(naming_of(&mut setup), None);
+    setup.release(spot.center());
+    assert_eq!(naming_of(&mut setup), Some((PaneId(1), String::new())));
+    assert_eq!(setup.active(), Some(PaneId(1)));
+    // The field has the keyboard.
+    setup.cx.simulate_input("deploy");
+    setup.cx.simulate_keystrokes("enter");
+
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("deploy"));
+    assert_eq!(
+        kept_name(directory.path(), &local("pane-1")).as_deref(),
+        Some("deploy")
+    );
+    assert!(
+        !setup
+            .core
+            .take()
+            .iter()
+            .any(|request| matches!(request, Request::Input { .. })),
+        "the name is no input"
+    );
+}
+
+#[gpui::test]
+fn a_drag_that_starts_on_the_name_moves_the_pane_and_opens_no_field(cx: &mut TestAppContext) {
+    let mut setup = open_three(cx);
+    let spot = name_spot(&mut setup, 1);
+    let zone = setup.zone(3, Edge::Right);
+
+    setup.press(spot.center());
+    setup.drag_to(zone);
+    setup.release(zone);
+
+    assert_eq!(naming_of(&mut setup), None);
+    assert_eq!(setup.shape(), "[2 3 1]");
+}
+
+#[gpui::test]
+fn a_double_click_beside_the_name_still_zooms(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let header = setup.header_bounds(1);
+    // Far right of the name, left of the buttons.
+    let beside = point(header.center().x, header.center().y);
+    setup.cx.simulate_event(MouseDownEvent {
+        position: beside,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    setup.release(beside);
+    let zoomed = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.zoomed_pane());
+    assert_eq!(zoomed, Some(PaneId(1)));
+    assert_eq!(naming_of(&mut setup), None);
+}
+
+#[gpui::test]
+fn the_rename_key_works_while_the_terminal_has_the_keyboard_and_the_name_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_names(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    let view = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_view(PaneId(1)).expect("the pane").clone()
+    });
+    setup
+        .cx
+        .update(|window, cx| gpui::Focusable::focus_handle(view.read(cx), cx).focus(window, cx));
+    setup.cx.simulate_keystrokes("x");
+    assert!(
+        setup.core.take().contains(&input(1, b"x")),
+        "the terminal has the keys"
+    );
+
+    setup.cx.simulate_keystrokes("ctrl-shift-r");
+    assert_eq!(naming_of(&mut setup), Some((PaneId(1), String::new())));
+    setup.cx.simulate_input("logs");
+    setup.cx.simulate_keystrokes("enter");
+
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("logs"));
+    assert_eq!(sidebar_of(&mut setup).0, [(1, "logs".to_owned())]);
+    assert_eq!(
+        kept_name(directory.path(), &local("pane-1")).as_deref(),
+        Some("logs")
+    );
+    assert!(!setup
+        .core
+        .take()
+        .iter()
+        .any(|request| matches!(request, Request::Input { bytes, .. } if bytes != b"x")));
+}
+
+// Two panes never look alike.
+
+#[gpui::test]
+fn two_shells_in_the_same_directory_are_told_apart(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    *setup.core.foregrounds.borrow_mut() = vec![
+        in_front(1, Some("bash"), Some("~")),
+        in_front(2, Some("bash"), Some("~")),
+    ];
+    a_branch_round(&mut setup);
+    // Same directory, same host, no session: the number.
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("bash · ~ #1"));
+    assert_eq!(heading_of(&mut setup, 2).as_deref(), Some("bash · ~ #2"));
+    assert_eq!(
+        sidebar_of(&mut setup).0,
+        [(1, "bash · ~ #1".to_owned()), (2, "bash · ~ #2".to_owned())]
+    );
+
+    // Directories that end alike: more of them.
+    *setup.core.foregrounds.borrow_mut() = vec![
+        in_front(1, Some("bash"), Some("~/one/app")),
+        in_front(2, Some("bash"), Some("~/two/app")),
+    ];
+    a_branch_round(&mut setup);
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("bash · one/app"));
+    assert_eq!(heading_of(&mut setup, 2).as_deref(), Some("bash · two/app"));
+
+    // A name the user gave stays as it was written; where it is the same
+    // as the other pane's line, both get their number.
+    *setup.core.foregrounds.borrow_mut() = vec![
+        in_front(1, Some("bash"), Some("~")),
+        in_front(2, Some("bash"), Some("~")),
+    ];
+    a_branch_round(&mut setup);
+    name_active_pane(&mut setup, "bash · ~");
+    assert_eq!(heading_of(&mut setup, 2).as_deref(), Some("bash · ~ #2"));
+    assert_eq!(heading_of(&mut setup, 1).as_deref(), Some("bash · ~ #1"));
+}
+
+// Tags in the header and the sidebar.
+
+/// The texts of the tags of a pane's row in the sidebar.
+fn row_tags(setup: &mut Setup, pane: u64) -> Vec<String> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let overview = workspace.sidebar().read(cx).overview().clone();
+        overview
+            .hosts
+            .iter()
+            .flat_map(|host| &host.directories)
+            .flat_map(|directory| &directory.rows)
+            .chain(overview.folders.iter().flat_map(|folder| &folder.rows))
+            .find(|row| row.pane == PaneId(pane))
+            .map(|row| row.tags.iter().map(|tag| tag.text.clone()).collect())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn an_agent_with_subagents_in_a_tmux_session_has_its_tags_and_a_plain_shell_none(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_with_sessions(cx, &[], false);
+    setup.announce(1);
+    *setup.core.states.borrow_mut() = vec![PaneAgent {
+        subagents: 3,
+        ..pane_agent(1, AgentKind::ClaudeCode, AgentState::Working)
+    }];
+    a_round(&mut setup);
+
+    assert_eq!(row_tags(&mut setup, 1), ["CC · working", "3 sub", "tx"]);
+    // The header shows the same tags; a pane of this machine names no
+    // host there.
+    assert!(setup.cx.debug_bounds("pane-tag-1-0").is_some());
+    assert!(setup.cx.debug_bounds("pane-tag-1-2").is_some());
+    assert!(setup.cx.debug_bounds("pane-tag-1-3").is_none());
+
+    // Waiting for its own subagents is work: no lamp, never "waits".
+    *setup.core.states.borrow_mut() = vec![PaneAgent {
+        subagents: 2,
+        waits_for: Some(mimir_proto::WaitsFor::Subagents),
+        ..pane_agent(1, AgentKind::ClaudeCode, AgentState::Working)
+    }];
+    a_round(&mut setup);
+    let tags = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).overview().hosts[0].directories[0].rows[0]
+            .tags
+            .clone()
+    });
+    assert_eq!(tags[0].text, "CC · subagents");
+    assert_eq!(tags[0].look, mimir_ui::tags::TagLook::Quiet);
+
+    // An agent that waits for the user lights the one tag with a fill.
+    *setup.core.states.borrow_mut() = vec![pane_agent(1, AgentKind::OpenCode, AgentState::Waiting)];
+    a_round(&mut setup);
+    let tags = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.sidebar().read(cx).overview().hosts[0].directories[0].rows[0]
+            .tags
+            .clone()
+    });
+    assert_eq!(tags[0].text, "OC · waits");
+    assert_eq!(tags[0].look, mimir_ui::tags::TagLook::Waits);
+}
+
+#[gpui::test]
+fn a_plain_shell_without_a_session_has_no_tags(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    assert!(row_tags(&mut setup, 1).is_empty());
+    assert!(setup.cx.debug_bounds("pane-tag-1-0").is_none());
+}
+
+// Folders in the sidebar.
+
+/// A workspace that keeps names and folders in the store in `directory`.
+fn open_with_folders<'a>(
+    cx: &'a mut TestAppContext,
+    first: FirstPanes,
+    directory: &std::path::Path,
+) -> Setup<'a> {
+    cx.update(workspace::init);
+    let core = Rc::new(FakeCore::default());
+    let client: Rc<dyn CoreClient> = core.clone();
+    let names = pane_names_in(directory);
+    let folders = mimir_ui::pane_folders::PaneFolders::new(
+        mimir_core::store::Store::open(directory).expect("the store opens"),
+    );
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::new(client, first, window, cx);
+        workspace.keep_pane_names(names);
+        workspace.keep_pane_folders(folders);
+        workspace
+    });
+    cx.run_until_parked();
+    Setup {
+        core,
+        workspace,
+        cx,
+    }
+}
+
+fn folders_of(setup: &mut Setup) -> Vec<String> {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .folders()
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect()
+    })
+}
+
+fn folder_id(setup: &mut Setup, name: &str) -> String {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace
+            .folders()
+            .into_iter()
+            .find(|(_, known)| known == name)
+            .map(|(id, _)| id)
+            .expect("the folder is there")
+    })
+}
+
+/// Asks what the sidebar asks when the user does something there.
+fn from_sidebar(setup: &mut Setup, event: SidebarEvent) {
+    let sidebar = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.sidebar().clone());
+    sidebar.update(setup.cx, |_, cx| cx.emit(event));
+    setup.cx.run_until_parked();
+}
+
+/// The folders as the sidebar shows them: name and panes.
+fn shown_folders(setup: &mut Setup) -> Vec<(String, Vec<u64>)> {
+    setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace
+            .sidebar()
+            .read(cx)
+            .overview()
+            .folders
+            .iter()
+            .map(|folder| {
+                (
+                    folder.name.clone(),
+                    folder.rows.iter().map(|row| row.pane.0).collect(),
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn folders_are_made_named_and_filled_from_the_sidebar(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    setup.split_right(3);
+
+    // "+ Folder", a name, Enter.
+    let new = setup
+        .cx
+        .debug_bounds("sidebar-new-folder")
+        .expect("the way to a new folder is shown");
+    setup.cx.simulate_click(new.center(), Modifiers::none());
+    setup.cx.simulate_input("mimir");
+    setup.cx.simulate_keystrokes("enter");
+    assert_eq!(folders_of(&mut setup), ["mimir"]);
+    // An empty name makes nothing.
+    setup.cx.simulate_click(new.center(), Modifiers::none());
+    setup.cx.simulate_keystrokes("enter");
+    assert_eq!(folders_of(&mut setup), ["mimir"]);
+
+    let mimir = folder_id(&mut setup, "mimir");
+    from_sidebar(
+        &mut setup,
+        SidebarEvent::PaneFolderRequested {
+            pane: PaneId(3),
+            folder: Some(mimir.clone()),
+        },
+    );
+    assert_eq!(shown_folders(&mut setup), [("mimir".to_owned(), vec![3])]);
+    // The pane is no longer under its host.
+    assert_eq!(
+        sidebar_of(&mut setup)
+            .0
+            .iter()
+            .map(|(pane, _)| *pane)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    // The digits run through the list as it shows it: pane 3 is first.
+    setup.cx.simulate_keystrokes("alt-1");
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    setup.cx.simulate_keystrokes("alt-2");
+    assert_eq!(setup.active(), Some(PaneId(1)));
+
+    // Renamed, and taken out again.
+    from_sidebar(
+        &mut setup,
+        SidebarEvent::FolderRenameRequested {
+            folder: mimir.clone(),
+            name: "  proj  ".into(),
+        },
+    );
+    assert_eq!(folders_of(&mut setup), ["proj"]);
+    from_sidebar(
+        &mut setup,
+        SidebarEvent::PaneFolderRequested {
+            pane: PaneId(3),
+            folder: None,
+        },
+    );
+    assert_eq!(shown_folders(&mut setup), [("proj".to_owned(), vec![])]);
+    assert_eq!(sidebar_of(&mut setup).0.len(), 3);
+}
+
+#[gpui::test]
+fn folders_are_reordered_and_removing_one_leaves_every_pane_open(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    let (a, b) = setup.workspace.update(setup.cx, |workspace, cx| {
+        (
+            workspace
+                .create_folder("a", Some(PaneId(1)), cx)
+                .expect("made"),
+            workspace
+                .create_folder("b", Some(PaneId(2)), cx)
+                .expect("made"),
+        )
+    });
+    assert_eq!(folders_of(&mut setup), ["a", "b"]);
+
+    from_sidebar(
+        &mut setup,
+        SidebarEvent::FolderMoveRequested {
+            folder: b.clone(),
+            up: true,
+        },
+    );
+    assert_eq!(folders_of(&mut setup), ["b", "a"]);
+    // The digits follow: pane 2 in "b" is first now.
+    setup.cx.simulate_keystrokes("alt-1");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+
+    setup.core.take();
+    from_sidebar(
+        &mut setup,
+        SidebarEvent::FolderRemoveRequested { folder: b },
+    );
+    from_sidebar(
+        &mut setup,
+        SidebarEvent::FolderRemoveRequested { folder: a },
+    );
+    assert!(folders_of(&mut setup).is_empty());
+    // Both panes are open, under their host, and nothing was closed.
+    assert_eq!(setup.shape(), "[1 2]");
+    assert_eq!(sidebar_of(&mut setup).0.len(), 2);
+    assert!(!setup.core.take().iter().any(|request| matches!(
+        request,
+        Request::ClosePane { .. } | Request::EndSession { .. }
+    )));
+}
+
+#[gpui::test]
+fn folders_and_their_panes_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    {
+        let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+        setup.announce(1);
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.create_folder("empty one", None, cx);
+            workspace.create_folder("mimir", Some(PaneId(1)), cx);
+        });
+        let mimir = folder_id(&mut setup, "mimir");
+        let empty = folder_id(&mut setup, "empty one");
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.move_folder(&mimir, true, cx);
+        });
+        assert_eq!(folders_of(&mut setup), ["mimir", "empty one"]);
+        let _ = empty;
+    }
+
+    let mut setup = open_with_folders(
+        cx,
+        FirstPanes::Sessions(vec!["pane-1".to_owned()]),
+        directory.path(),
+    );
+    setup.announce(1);
+
+    assert_eq!(folders_of(&mut setup), ["mimir", "empty one"]);
+    assert_eq!(
+        shown_folders(&mut setup),
+        [
+            ("mimir".to_owned(), vec![1]),
+            ("empty one".to_owned(), vec![])
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut setup = open_with_folders(cx, FirstPanes::Sessions(Vec::new()), directory.path());
+    setup.announce(1);
+    setup.split_right(2);
+    let folder = setup.workspace.update(setup.cx, |workspace, cx| {
+        let folder = workspace
+            .create_folder("mimir", Some(PaneId(1)), cx)
+            .expect("made");
+        workspace.put_in_folder(PaneId(2), Some(folder.clone()), cx);
+        folder
+    });
+    // Pane 2 has the keyboard: it is isolated.
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+
+    match carry(&mut setup, Tool::ListFolders {}) {
+        Ok(Carried::Folders(folders)) => {
+            assert_eq!(folders.len(), 1);
+            assert_eq!(folders[0].folder, folder);
+            assert_eq!(folders[0].name, "mimir");
+            assert_eq!(folders[0].panes, [1]);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Moving the isolated pane is refused as for a pane that is not there.
+    let isolated_one = carry(
+        &mut setup,
+        Tool::MoveToFolder {
+            pane: 2,
+            folder: None,
+        },
+    );
+    let missing = carry(
+        &mut setup,
+        Tool::MoveToFolder {
+            pane: 404,
+            folder: None,
+        },
+    );
+    assert!(refused_as_unknown(&isolated_one));
+    assert_eq!(isolated_one, missing);
+    // It is still in its folder.
+    let still = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.pane_folder(PaneId(2)).map(str::to_owned)
+    });
+    assert_eq!(still, Some(folder.clone()));
+
+    // A pane a client may reach goes out and in; removing the folder by a
+    // client closes nothing.
+    assert_eq!(
+        carry(
+            &mut setup,
+            Tool::MoveToFolder {
+                pane: 1,
+                folder: None
+            }
+        ),
+        Ok(Carried::Done)
+    );
+    setup.core.take();
+    assert_eq!(
+        carry(&mut setup, Tool::RemoveFolder { folder }),
+        Ok(Carried::Done)
+    );
+    assert_eq!(setup.shape(), "[1 2]");
+    assert!(!setup
+        .core
+        .take()
+        .iter()
+        .any(|request| matches!(request, Request::ClosePane { .. })));
+    // A folder made by a client returns its id; an empty name makes none.
+    match carry(&mut setup, Tool::CreateFolder { name: "ops".into() }) {
+        Ok(Carried::FolderCreated { folder }) => {
+            assert_eq!(folder_id(&mut setup, "ops"), folder)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(carry(
+        &mut setup,
+        Tool::CreateFolder {
+            name: String::new()
+        }
+    )
+    .is_err());
 }

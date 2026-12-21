@@ -934,8 +934,8 @@ fn no_tool_of_the_control_interface_reads_or_changes_the_allowed_hosts() {
         assert!(serde_json::from_str::<Tool>(wire).is_err(), "{wire}");
     }
     // Every name there is parses to a tool that is not one of these.
-    let value: Value = serde_json::json!(Tool::NAMES);
-    assert_eq!(value.as_array().unwrap().len(), 27);
+    let value: Value = serde_json::json!(Tool::NAMES.to_vec());
+    assert_eq!(value.as_array().unwrap().len(), 33);
 }
 
 #[tokio::test]
@@ -1622,6 +1622,33 @@ async fn naming_a_pane_offers_once_and_no_and_is_carried_out_only_on_the_users_y
         .all(|offer| *offer == Offer::Once));
     // The question names the pane and the name.
     assert_eq!(last_question(&setup).tool, tool);
+}
+
+#[tokio::test]
+async fn renaming_a_folder_offers_once_and_no_and_nothing_lasting_covers_it() {
+    let setup = setup();
+    run_on(&setup);
+    let tool = Tool::RenameFolder {
+        folder: "fedcba9876543210fedcba9876543210".to_owned(),
+        name: "ops".to_owned(),
+    };
+    assert_eq!(mimir_core::access::offer_for(&tool), Offer::Once);
+    assert!(mimir_core::access::names_folder(&tool));
+    assert!(mimir_core::access::asks_every_time(&tool));
+    // No rule can be made for it, by hand or by an answer.
+    assert!(!setup
+        .gate
+        .add_rule(&Allows::Tool("rename_folder".to_owned())));
+    for verdict in [Verdict::Always, Verdict::ForPane] {
+        says(&setup, verdict);
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{verdict:?}");
+    }
+    assert!(setup.gate.rules().is_empty());
+    says(&setup, Verdict::Once);
+    assert!(is_done(&call(&setup, tool.clone()).await));
+    assert_eq!(questions(&setup), 3);
+    assert_eq!(carried(&setup), vec![tool]);
 }
 
 #[tokio::test]

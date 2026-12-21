@@ -209,6 +209,10 @@ pub enum PlaceKind {
     /// The names the user gave panes, one entry for each session that has
     /// one.
     PaneNames,
+    /// The folders of the sidebar, one entry each.
+    Folders,
+    /// Which session's pane is in which folder, one entry each.
+    PaneFolders,
     /// The SSH profiles of the Go version of Mimir: read when the user
     /// asks for the import, never written.
     OldProfiles,
@@ -231,6 +235,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::AuditLog => "settings.place_audit",
         PlaceKind::HostSessions => "settings.place_host_sessions",
         PlaceKind::PaneNames => "settings.place_pane_names",
+        PlaceKind::Folders => "settings.place_folders",
+        PlaceKind::PaneFolders => "settings.place_pane_folders",
         PlaceKind::OldProfiles => "settings.place_old_profiles",
         PlaceKind::Vault => "settings.place_vault",
         PlaceKind::ClaudeSettings => "settings.place_claude",

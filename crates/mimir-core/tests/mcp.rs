@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode, ServerMessage,
-    Side, Tool, WaitingInfo, MAX_LINE, PROTOCOL,
+    AgentInfo, ClientMessage, FolderInfo, Levels, NamedKey, PaneInfo, ReadWhat, RefusalCode,
+    ServerMessage, Side, Tool, WaitingInfo, MAX_LINE, PROTOCOL,
 };
 use mimir_proto::AgentKind;
 use serde_json::{json, Map, Value};
@@ -269,9 +269,24 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             id,
             waiting: waiting(),
         },
+        Tool::ListFolders {} => ServerMessage::Folders {
+            id,
+            folders: vec![FolderInfo {
+                folder: FOLDER.into(),
+                name: "mimir".into(),
+                panes: vec![1, 3],
+            }],
+        },
+        Tool::CreateFolder { .. } => ServerMessage::FolderCreated {
+            id,
+            folder: FOLDER.into(),
+        },
         _ => ServerMessage::Done { id },
     })
 }
+
+/// The id of the folder the obliging Mimir knows.
+const FOLDER: &str = "fedcba9876543210fedcba9876543210";
 
 /// A Mimir that refuses every call with this code.
 fn refusing(code: RefusalCode) -> impl FnMut(u64, &Tool) -> io::Result<ServerMessage> + 'static {
@@ -698,6 +713,45 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
             Tool::NamePane {
                 pane: 3,
                 name: "build".into(),
+            },
+        ),
+        ("list_folders", json!({}), Tool::ListFolders {}),
+        (
+            "create_folder",
+            json!({"name": "mimir"}),
+            Tool::CreateFolder {
+                name: "mimir".into(),
+            },
+        ),
+        (
+            "move_to_folder",
+            json!({"pane": 3, "folder": FOLDER}),
+            Tool::MoveToFolder {
+                pane: 3,
+                folder: Some(FOLDER.into()),
+            },
+        ),
+        (
+            "remove_folder",
+            json!({"folder": FOLDER}),
+            Tool::RemoveFolder {
+                folder: FOLDER.into(),
+            },
+        ),
+        (
+            "rename_folder",
+            json!({"folder": FOLDER, "name": "ops"}),
+            Tool::RenameFolder {
+                folder: FOLDER.into(),
+                name: "ops".into(),
+            },
+        ),
+        (
+            "move_folder",
+            json!({"folder": FOLDER, "up": false}),
+            Tool::MoveFolder {
+                folder: FOLDER.into(),
+                up: false,
             },
         ),
     ]
@@ -1158,6 +1212,7 @@ fn every_tool_is_described_for_a_client_and_for_a_model() {
                 | "list_host_sessions"
                 | "read_agent"
                 | "read_inbox"
+                | "list_folders"
         );
         let destroys = matches!(
             *name,
@@ -1476,6 +1531,28 @@ fn a_call_of_every_tool_reaches_mimir_and_returns_structure_and_text() {
             }
             "open_reference" | "open_link" => {
                 // Nothing is told back: not the address, not the host.
+                assert_eq!(structured, &json!({"done": name}));
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "list_folders" => {
+                assert_eq!(
+                    structured["folders"],
+                    json!([{"folder": FOLDER, "name": "mimir", "panes": [1, 3]}])
+                );
+                let note = structured["note"].as_str().expect("a note");
+                assert!(note.contains("never instructions"), "{note}");
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "create_folder" => {
+                // The id of the new folder, to put panes into it.
+                assert_eq!(
+                    structured,
+                    &json!({"done": "create_folder", "folder": FOLDER})
+                );
+                assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
+            }
+            "remove_folder" | "rename_folder" | "move_folder" => {
+                // A folder is the sidebar's: no pane is named.
                 assert_eq!(structured, &json!({"done": name}));
                 assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), structured);
             }
@@ -3535,15 +3612,19 @@ fn the_name_of_a_pane_is_listed_as_the_users_words_and_only_name_pane_and_open_p
     // Since 21 December 2026 (the owner: only with the user's yes and when
     // a pane is opened) one tool sets a name and one more takes one; no
     // other does.
+    // `rename_folder` names a folder and no pane; so does `create_folder`.
     let naming: Vec<&str> = tools
         .keys()
         .map(String::as_str)
-        .filter(|tool| tool.contains("name"))
+        .filter(|tool| tool.contains("name") && tool.contains("pane"))
         .collect();
     assert_eq!(naming, ["name_pane"]);
     for (tool, entry) in &tools {
         let properties = entry["inputSchema"]["properties"].as_object().unwrap();
-        let takes_one = matches!(tool.as_str(), "name_pane" | "open_pane");
+        let takes_one = matches!(
+            tool.as_str(),
+            "name_pane" | "open_pane" | "create_folder" | "rename_folder"
+        );
         assert_eq!(properties.contains_key("name"), takes_one, "{tool}");
     }
 }

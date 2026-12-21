@@ -19,9 +19,9 @@ use gpui::{
 use mimir_proto::{PaneId, WaitsFor};
 use mimir_ui::sidebar::{
     self, foot_plan, format_duration, lamp_text, lamp_text_in, session_tail, visible_lines,
-    waiting_count, without_pane_text, AgentRow, DirectoryGroup, Folded, FootTexts, HostGroup, Line,
-    Manager, Overview, PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent, Tally, Target,
-    ToolCall, PROFILE_MARK,
+    waiting_count, without_pane_text, AgentRow, DirectoryGroup, Folded, FolderGroup, FootTexts,
+    HostGroup, Line, Manager, Overview, PageKind, ProfileRow, SessionRow, Sidebar, SidebarEvent,
+    Tally, Target, ToolCall, PROFILE_MARK,
 };
 use mimir_ui::theme::{
     AgentKind, AgentState, FAILED, GAP, LINE, PAD, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
@@ -39,6 +39,8 @@ fn agent(pane: u64, label: &str, state: AgentState) -> AgentRow {
         minimized: false,
         digit: None,
         manager: Manager::default(),
+        host: None,
+        tags: Vec::new(),
     }
 }
 
@@ -53,6 +55,8 @@ fn shell(pane: u64, title: &str) -> AgentRow {
         minimized: false,
         digit: None,
         manager: Manager::default(),
+        host: None,
+        tags: Vec::new(),
     }
 }
 
@@ -102,6 +106,7 @@ fn overview() -> Overview {
             },
         ],
         profiles: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -136,6 +141,7 @@ fn long_overview(panes: u64) -> Overview {
             without_pane: Vec::new(),
         }],
         profiles: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -269,6 +275,10 @@ fn listing(lines: &[Line]) -> Vec<String> {
                     (name.to_owned(), false)
                 }
                 Line::Profile { profile, .. } => (format!("profile {}", profile.label), false),
+                Line::Folder { name, folded, .. } => (format!("folder {name}"), *folded),
+                Line::InFolder(row) => (row.label.clone(), false),
+                Line::NewFolder => ("new folder".to_owned(), false),
+                Line::Choice { choice, .. } => (format!("choice {choice:?}"), false),
             };
             let indent = "  ".repeat(line.depth());
             let folded = if folded { " [folded]" } else { "" };
@@ -336,6 +346,7 @@ fn panes_whose_directory_is_not_known_stand_under_their_host_without_a_line_for_
             without_pane: Vec::new(),
         }],
         profiles: Vec::new(),
+        folders: Vec::new(),
     };
 
     let lines = visible_lines(&overview, &Folded::default());
@@ -889,6 +900,7 @@ fn waiting_overview(agents: u64) -> Overview {
             without_pane: Vec::new(),
         }],
         profiles: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -1507,6 +1519,7 @@ fn a_minimised_pane_is_marked_and_a_click_away(cx: &mut TestAppContext) {
             without_pane: Vec::new(),
         }],
         profiles: Vec::new(),
+        folders: Vec::new(),
     };
     let (_sidebar, cx, events) = open(cx, overview);
 
@@ -1587,6 +1600,7 @@ fn a_pane_with_a_digit_shows_it_at_the_start_of_its_line(cx: &mut TestAppContext
             without_pane: Vec::new(),
         }],
         profiles: Vec::new(),
+        folders: Vec::new(),
     };
     let (_sidebar, cx, _events) = open(cx, overview);
 
@@ -1743,6 +1757,7 @@ fn such_sessions_follow_panes_without_a_directory_and_stand_on_a_host_without_pa
             },
         ],
         profiles: Vec::new(),
+        folders: Vec::new(),
     };
 
     assert_eq!(
@@ -1779,6 +1794,7 @@ fn with_a_local_session() -> Overview {
             without_pane: vec![local("pane-3")],
         }],
         profiles: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -2092,6 +2108,25 @@ fn the_second_click_of_a_double_click_is_no_second_wish(cx: &mut TestAppContext)
     );
 }
 
+/// The list without the lines of the folder menu of a pane, after checking
+/// that every choice in it is one about folders.
+fn without_folder_menu(list: Vec<String>) -> Vec<String> {
+    list.into_iter()
+        .filter(|line| {
+            let Some(choice) = line.trim_start().strip_prefix("choice ") else {
+                return true;
+            };
+            assert!(
+                choice.starts_with("IntoNewFolder")
+                    || choice.starts_with("Into ")
+                    || choice.starts_with("OutOfFolder"),
+                "only folder choices on a pane: {line}"
+            );
+            false
+        })
+        .collect()
+}
+
 #[gpui::test]
 fn a_pane_beside_such_sessions_behaves_as_before(cx: &mut TestAppContext) {
     let (sidebar, cx, events) = open(cx, with_sessions());
@@ -2114,7 +2149,12 @@ fn a_pane_beside_such_sessions_behaves_as_before(cx: &mut TestAppContext) {
             SidebarEvent::PaneChosen(PaneId(4))
         ]
     );
-    assert_eq!(shown(&sidebar, cx), open_list(&with_sessions()));
+    // Since the folders (21 December 2026) a right click on a pane offers
+    // its folder menu; it never offers to end a session.
+    assert_eq!(
+        without_folder_menu(shown(&sidebar, cx)),
+        open_list(&with_sessions())
+    );
 
     // Its directory is above it, the sessions are below.
     cx.simulate_keystrokes("up");
@@ -2476,9 +2516,13 @@ fn nothing_but_a_session_can_be_asked_to_end(cx: &mut TestAppContext) {
     );
 
     // A right click offers nothing there either, and does nothing else.
+    // (A pane offers its folder menu since 21 December 2026, never more.)
     for line in [0, 1, 3, 6, 8] {
         right_click_line(cx, line);
-        assert_eq!(shown(&sidebar, cx), open_list(&waiting));
+        assert_eq!(
+            without_folder_menu(shown(&sidebar, cx)),
+            open_list(&waiting)
+        );
     }
     assert_eq!(*events.borrow(), []);
 }
@@ -2747,6 +2791,7 @@ fn without_such_profiles_no_line_stands_for_them() {
     let alone = Overview {
         hosts: Vec::new(),
         profiles: vec![profile(STAGING), profile(BACKUP)],
+        folders: Vec::new(),
     };
     let listed = open_list(&alone);
     assert_eq!(listed, ["profile staging", "profile ops@backup"]);
@@ -2855,6 +2900,7 @@ fn with_no_host_above_them_such_profiles_start_the_list(cx: &mut TestAppContext)
     let alone = Overview {
         hosts: Vec::new(),
         profiles: vec![profile(STAGING), profile(BACKUP)],
+        folders: Vec::new(),
     };
     let (sidebar, cx, events) = open(cx, alone);
     let lamp = lamp_row(cx);
@@ -4475,4 +4521,284 @@ fn the_row_of_a_manager_says_its_subagents_and_what_it_waits_for(cx: &mut TestAp
     }
     sidebar.update(cx, |sidebar, cx| sidebar.set_overview(overview, cx));
     assert!(named(cx, "sidebar-manager-3".to_owned()).is_none());
+}
+
+// Folders. The overview with two folders: pane 2 is in "mimir", "notes" is
+// empty. The lines:
+//
+//   0  folder mimir
+//   1    fix-paste      pane 2, with its host
+//   2  folder notes     empty
+//   3  pi5
+//   4    ~/mimir
+//   5      main         pane 1
+//   6    ~/notes
+//   7      zsh          pane 3
+//   8  build
+//   9    /srv/app
+//  10      release      pane 4
+
+const FOLDER_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const FOLDER_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn with_folders() -> Overview {
+    let mut overview = overview();
+    let moved = overview.hosts[0].directories[0].rows.remove(1);
+    overview.folders = vec![
+        FolderGroup {
+            id: FOLDER_A.into(),
+            name: "mimir".into(),
+            rows: vec![AgentRow {
+                host: Some("pi5".into()),
+                ..moved
+            }],
+        },
+        FolderGroup {
+            id: FOLDER_B.into(),
+            name: "notes".into(),
+            rows: Vec::new(),
+        },
+    ];
+    overview
+}
+
+/// Where something with this name for tests was painted, if it was.
+fn shown_at(cx: &mut VisualTestContext, selector: String) -> Option<Bounds<Pixels>> {
+    let selector: &'static str = Box::leak(selector.into_boxed_str());
+    cx.debug_bounds(selector)
+}
+
+fn click_painted(cx: &mut VisualTestContext, selector: String) {
+    let bounds = shown_at(cx, selector.clone()).unwrap_or_else(|| panic!("{selector} is shown"));
+    click(cx, bounds);
+}
+
+#[test]
+fn folders_stand_above_the_hosts_with_their_panes_a_step_in() {
+    let lines = visible_lines(&with_folders(), &Folded::default());
+    assert_eq!(
+        listing(&lines),
+        [
+            "folder mimir",
+            "  fix-paste",
+            "folder notes",
+            "pi5",
+            "  ~/mimir",
+            "    main",
+            "  ~/notes",
+            "    zsh",
+            "build",
+            "  /srv/app",
+            "    release",
+        ]
+    );
+    // A pane in a folder is the same pane: choosing its line chooses it.
+    assert_eq!(lines[1].target(), Target::Pane(PaneId(2)));
+    // A folded folder hides its panes.
+    let mut folded = Folded::default();
+    folded.set_folder(FOLDER_A, true);
+    let lines = visible_lines(&with_folders(), &folded);
+    assert_eq!(
+        listing(&lines)[..2],
+        ["folder mimir [folded]", "folder notes"]
+    );
+}
+
+#[test]
+fn an_agent_that_waits_in_a_folder_lights_the_lamp() {
+    let mut overview = with_folders();
+    overview.folders[0].rows[0].state = Some(AgentState::Waiting);
+    assert_eq!(waiting_count(&overview), 1);
+}
+
+#[gpui::test]
+fn an_empty_folder_says_so_and_a_pane_in_a_folder_carries_its_host(cx: &mut TestAppContext) {
+    let (_sidebar, cx, _events) = open(cx, with_folders());
+    // The count of the empty folder stands where the number would.
+    assert!(shown_at(cx, "sidebar-folder-count-2".into()).is_some());
+    assert!(shown_at(cx, "sidebar-folder-count-0".into()).is_some());
+    // The host of the pane in the folder, as a quiet tag at its end.
+    assert!(shown_at(cx, "sidebar-tag-2-0".into()).is_some());
+    // A pane under its host carries none.
+    assert!(shown_at(cx, "sidebar-tag-1-0".into()).is_none());
+}
+
+#[gpui::test]
+fn a_right_click_on_a_pane_offers_the_folders_and_choosing_one_puts_it_there(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+
+    right_click_line(cx, 5);
+    // A new folder, and both folders: the pane is in none.
+    assert!(shown_at(cx, "sidebar-choice-new-folder".into()).is_some());
+    assert!(shown_at(cx, format!("sidebar-choice-into-{FOLDER_B}")).is_some());
+    assert!(shown_at(cx, "sidebar-choice-out".into()).is_none());
+    click_painted(cx, format!("sidebar-choice-into-{FOLDER_A}"));
+
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::PaneFolderRequested {
+            pane: PaneId(1),
+            folder: Some(FOLDER_A.into()),
+        })
+    );
+    // The choices are gone once one is made.
+    assert!(!shown(&sidebar, cx)
+        .iter()
+        .any(|line| line.contains("choice")));
+
+    // A pane in a folder can leave it, and is not offered its own folder.
+    right_click_line(cx, 1);
+    assert!(shown_at(cx, format!("sidebar-choice-into-{FOLDER_A}")).is_none());
+    click_painted(cx, "sidebar-choice-out".into());
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::PaneFolderRequested {
+            pane: PaneId(2),
+            folder: None,
+        })
+    );
+}
+
+#[gpui::test]
+fn a_folder_is_moved_and_removed_only_on_the_second_step(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+
+    right_click_line(cx, 0);
+    // The first folder cannot go further up.
+    assert!(shown_at(cx, "sidebar-choice-up".into()).is_none());
+    click_painted(cx, "sidebar-choice-down".into());
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::FolderMoveRequested {
+            folder: FOLDER_A.into(),
+            up: false,
+        })
+    );
+
+    right_click_line(cx, 0);
+    click_painted(cx, "sidebar-choice-remove".into());
+    // Nothing is removed yet: the answer stands under the folder.
+    let asked = events.borrow().len();
+    assert!(shown_at(cx, "sidebar-choice-confirm-remove".into()).is_some());
+    // Escape takes it back.
+    cx.simulate_keystrokes("escape");
+    assert!(shown_at(cx, "sidebar-choice-confirm-remove".into()).is_none());
+    assert_eq!(events.borrow().len(), asked);
+
+    right_click_line(cx, 0);
+    click_painted(cx, "sidebar-choice-remove".into());
+    click_painted(cx, "sidebar-choice-confirm-remove".into());
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::FolderRemoveRequested {
+            folder: FOLDER_A.into(),
+        })
+    );
+    // Nothing asked to close or end anything.
+    assert!(!events
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, SidebarEvent::SessionEndRequested { .. })));
+    let _ = sidebar;
+}
+
+#[gpui::test]
+fn a_folder_is_named_in_a_field_in_the_list(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    let naming = |sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, cx| {
+            sidebar
+                .naming_folder()
+                .map(|folder| folder.map(str::to_owned))
+                .zip(sidebar.folder_name_field(cx))
+        })
+    };
+
+    // "+ Folder" in the first row opens an empty field after the folders.
+    click_painted(cx, "sidebar-new-folder".into());
+    assert_eq!(naming(&sidebar, cx), Some((None, String::new())));
+    assert!(shown(&sidebar, cx).contains(&"new folder".to_owned()));
+    cx.simulate_input("ops");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::FolderCreateRequested {
+            name: "ops".into(),
+            pane: None,
+        })
+    );
+    assert_eq!(naming(&sidebar, cx), None);
+
+    // An empty name makes no folder, and Escape drops what was typed.
+    let made = events.borrow().len();
+    click_painted(cx, "sidebar-new-folder".into());
+    cx.simulate_input("   ");
+    cx.simulate_keystrokes("enter");
+    click_painted(cx, "sidebar-new-folder".into());
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(events.borrow().len(), made);
+
+    // A click on the name of a folder opens the field with its name.
+    click_painted(cx, "sidebar-folder-name-0".into());
+    assert_eq!(
+        naming(&sidebar, cx),
+        Some((Some(FOLDER_A.to_owned()), "mimir".to_owned()))
+    );
+    cx.simulate_input("proj");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::FolderRenameRequested {
+            folder: FOLDER_A.into(),
+            name: "proj".into(),
+        })
+    );
+
+    // "Into a new folder" under a pane names the folder the pane goes to.
+    right_click_line(cx, 5);
+    click_painted(cx, "sidebar-choice-new-folder".into());
+    cx.simulate_input("build");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::FolderCreateRequested {
+            name: "build".into(),
+            pane: Some(PaneId(1)),
+        })
+    );
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_the_choices_of_a_folder(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, with_folders());
+    cx.focus(&sidebar);
+    // The cursor starts at the top: the first folder.
+    assert_eq!(cursor(&sidebar, cx), Some(Target::Folder(FOLDER_A.into())));
+
+    // Shift+F10 shows what can be done; the first choice renames.
+    cx.simulate_keystrokes("shift-f10");
+    assert!(shown_at(cx, "sidebar-choice-rename".into()).is_some());
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        sidebar.read_with(cx, |sidebar, _| sidebar
+            .naming_folder()
+            .map(|folder| folder.map(str::to_owned))),
+        Some(Some(FOLDER_A.to_owned()))
+    );
+    cx.simulate_keystrokes("escape");
+
+    // Delete asks; the answer under the folder removes it.
+    cx.focus(&sidebar);
+    cx.simulate_keystrokes("delete");
+    assert!(shown_at(cx, "sidebar-choice-confirm-remove".into()).is_some());
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SidebarEvent::FolderRemoveRequested {
+            folder: FOLDER_A.into(),
+        })
+    );
 }

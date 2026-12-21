@@ -471,6 +471,23 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
         Tool::OpenLink { url: String::new() },
         // The text size, as the settings page sets it.
         Tool::SetTextSize { size: 14 },
+        // The folders of the sidebar: read like the panes, arranged like
+        // them.
+        Tool::ListFolders {},
+        Tool::CreateFolder {
+            name: String::new(),
+        },
+        Tool::MoveToFolder {
+            pane: 0,
+            folder: None,
+        },
+        Tool::MoveFolder {
+            folder: String::new(),
+            up: true,
+        },
+        Tool::RemoveFolder {
+            folder: String::new(),
+        },
         Tool::WriteText {
             pane: 0,
             text: String::new(),
@@ -554,6 +571,17 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             words: tool_words(naming.name()),
         });
     }
+    // A name for a folder, asked every time like the name of a pane.
+    let folder_naming = Tool::RenameFolder {
+        folder: String::new(),
+        name: String::new(),
+    };
+    if folder_naming.level() == level {
+        lines.push(ToolLine {
+            name: folder_naming.name(),
+            words: tool_words(folder_naming.name()),
+        });
+    }
     lines
 }
 
@@ -588,6 +616,12 @@ fn tool_words(name: &str) -> String {
         "open_host_session" => t!("ai.tool_open_host_session").into_owned(),
         "end_host_session" => t!("ai.tool_end_host_session").into_owned(),
         "name_pane" => t!("ai.tool_name_pane").into_owned(),
+        "list_folders" => t!("ai.tool_list_folders").into_owned(),
+        "create_folder" => t!("ai.tool_create_folder").into_owned(),
+        "move_to_folder" => t!("ai.tool_move_to_folder").into_owned(),
+        "move_folder" => t!("ai.tool_move_folder").into_owned(),
+        "remove_folder" => t!("ai.tool_remove_folder").into_owned(),
+        "rename_folder" => t!("ai.tool_rename_folder").into_owned(),
         _ => String::new(),
     }
 }

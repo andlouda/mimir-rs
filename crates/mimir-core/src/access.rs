@@ -35,8 +35,9 @@
 //! [`offer_for`], next to the levels: a tool that reaches another machine
 //! (`connect_profile`, `open_host_session`, `end_host_session`) offers
 //! once and no, and no rule or pane permission ever applies to it, whatever
-//! a file says. So does `name_pane`: a name decides which pane the user
-//! takes for which, and the owner wants each one confirmed. The order of the gate: level; isolated pane (no rule
+//! a file says. So do `name_pane` and `rename_folder`: a name decides which
+//! pane or folder the user takes for which, and the owner wants each one
+//! confirmed ([`asks_every_time`]). The order of the gate: level; isolated pane (no rule
 //! reaches one); a rule or a pane permission that covers the call lets it
 //! through without a question, and the audit entry says by which; else the
 //! user is asked. No answer is no. Rules are entries in the store
@@ -94,6 +95,17 @@
 //! confirm, would tell the two apart. `RefusalCode::Isolated` is never
 //! sent.
 //!
+//! # Folders
+//!
+//! The folders of the sidebar only sort panes. `list_folders` (level 1)
+//! tells each folder with the panes in it that are not isolated: the gate
+//! leaves isolated ones out once more after the window has answered, as
+//! for the list of panes. `move_to_folder` names a pane and is refused for
+//! an isolated one like for one that is not there. A folder is named by
+//! its id (32 characters of 0-9 and a-f); a name is cleaned like the name
+//! of a pane. No folder tool closes or ends a pane, and the audit entries
+//! name the tool and the pane, never a folder or its name.
+//!
 //! # What is kept out of logs
 //!
 //! The audit entries hold fixed words, numbers and the cleaned name of the
@@ -109,8 +121,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
-    AgentInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool, WaitingInfo,
-    MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
+    AgentInfo, FolderInfo, Level, Levels, PaneInfo, ProfileInfo, RefusalCode, ServerMessage, Tool,
+    WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
 };
 use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
 use serde::{Deserialize, Serialize};
@@ -264,7 +276,7 @@ impl Offer {
 /// Which answers the question before this call offers. The one place that
 /// says which tools never get more than once and no.
 pub fn offer_for(tool: &Tool) -> Offer {
-    if reaches_machine(tool) || is_enter(tool) || names_pane(tool) {
+    if asks_every_time(tool) {
         Offer::Once
     } else if matches!(tool, Tool::OpenLink { .. }) {
         Offer::Host
@@ -288,6 +300,21 @@ pub fn is_enter(tool: &Tool) -> bool {
 /// opened is not this: the new pane has no other name yet.
 pub fn names_pane(tool: &Tool) -> bool {
     matches!(tool, Tool::NamePane { .. })
+}
+
+/// Whether a tool gives a folder another name (`rename_folder`). Asked
+/// once, every time, and nothing lasting covers it, for the reason of
+/// [`names_pane`]: a name decides which folder the user takes for which.
+pub fn names_folder(tool: &Tool) -> bool {
+    matches!(tool, Tool::RenameFolder { .. })
+}
+
+/// Whether the user is asked before every call of this tool, with once and
+/// no and nothing that lasts: a tool that reaches another machine, one
+/// that triggers the input of a pane, and one that names a pane or a
+/// folder. No rule, no permission for a pane and no mode covers it.
+pub fn asks_every_time(tool: &Tool) -> bool {
+    reaches_machine(tool) || is_enter(tool) || names_pane(tool) || names_folder(tool)
 }
 
 /// Whether a tool reaches another machine.
@@ -386,6 +413,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "write_text"
                 | "run_command"
                 | "name_pane"
+                | "rename_folder"
         )
 }
 
@@ -583,6 +611,11 @@ pub enum Carried {
     /// whose waiting could come from the agent of an isolated pane; the
     /// gate leaves out isolated panes once more.
     Inbox(Vec<WaitingInfo>),
+    /// The folders of the sidebar in their order, with their panes. The
+    /// window has left out isolated panes; the gate does so once more.
+    Folders(Vec<FolderInfo>),
+    /// The id of the folder that was made.
+    FolderCreated { folder: String },
 }
 
 impl fmt::Debug for Carried {
@@ -630,6 +663,12 @@ impl fmt::Debug for Carried {
                 .debug_struct("Inbox")
                 .field("count", &waiting.len())
                 .finish(),
+            // Their names are the user's words: how many, not which.
+            Carried::Folders(folders) => formatter
+                .debug_struct("Folders")
+                .field("count", &folders.len())
+                .finish(),
+            Carried::FolderCreated { .. } => formatter.write_str("FolderCreated"),
         }
     }
 }
@@ -1335,6 +1374,8 @@ impl Gate {
             Tool::ListHostSessions { profile } => Expected::HostSessions(profile.clone()),
             Tool::ReadAgent { pane } => Expected::Agent(*pane),
             Tool::ReadInbox {} => Expected::Inbox,
+            Tool::ListFolders {} => Expected::Folders,
+            Tool::CreateFolder { .. } => Expected::FolderCreated,
             Tool::EndHostSession { .. } => Expected::Done,
             Tool::FocusPane { .. }
             | Tool::OpenReference { .. }
@@ -1352,7 +1393,11 @@ impl Gate {
             | Tool::SetTextSize { .. }
             | Tool::ClosePane { .. }
             | Tool::DetachPane { .. }
-            | Tool::NamePane { .. } => Expected::Done,
+            | Tool::NamePane { .. }
+            | Tool::MoveToFolder { .. }
+            | Tool::RemoveFolder { .. }
+            | Tool::RenameFolder { .. }
+            | Tool::MoveFolder { .. } => Expected::Done,
         };
         let carried = self.executor.carry_out(tool).await.map_err(from_executor)?;
         match (expected, carried) {
@@ -1435,6 +1480,26 @@ impl Gate {
                     .collect();
                 Ok(ServerMessage::Inbox { id, waiting })
             }
+            // Only folders in the form the window keeps them: an id of the
+            // store's form and a name as the field for names leaves it.
+            // Their panes without the isolated ones, looked up after the
+            // window has answered.
+            (Expected::Folders, Carried::Folders(folders)) if folders.iter().all(folder_fits) => {
+                let isolated = self.isolated();
+                let folders = folders
+                    .into_iter()
+                    .map(|mut info| {
+                        info.panes.retain(|pane| !isolated.contains(pane));
+                        info
+                    })
+                    .collect();
+                Ok(ServerMessage::Folders { id, folders })
+            }
+            (Expected::FolderCreated, Carried::FolderCreated { folder })
+                if is_profile_id(&folder) =>
+            {
+                Ok(ServerMessage::FolderCreated { id, folder })
+            }
             // Anything else is not passed on, least of all the content of
             // another pane than the one that was asked for.
             _ => Err(fixed(RefusalCode::Busy, WRONG_ANSWER)),
@@ -1485,8 +1550,7 @@ impl Gate {
                 })
                 .map(|rule| rule.id);
         }
-        if tool.level() != Level::Run || reaches_machine(tool) || is_enter(tool) || names_pane(tool)
-        {
+        if tool.level() != Level::Run || asks_every_time(tool) {
             return None;
         }
         if let Some(pane) = tool.pane() {
@@ -1965,6 +2029,10 @@ enum Expected {
     Agent(u64),
     /// Who waits.
     Inbox,
+    /// The folders.
+    Folders,
+    /// The id of a new folder.
+    FolderCreated,
 }
 
 /// A refusal with one of the fixed sentences of this module.
@@ -2003,6 +2071,17 @@ const NOT_A_TEXT_SIZE: &str = "A text size is one of 12, 14, 16, 18 and 20 (pixe
 /// What a name is told that is longer than a name may be.
 const LONG_NAME: &str = "A pane name has at most 64 characters, once control and invisible \
      characters are dropped.";
+
+/// What a folder name is told that is longer than a name may be.
+const LONG_FOLDER_NAME: &str = "A folder name has at most 64 characters, once control and \
+     invisible characters are dropped.";
+
+/// What a folder name is told that is empty once it is cleaned.
+const EMPTY_FOLDER_NAME: &str = "A folder needs a name that is not empty.";
+
+/// What a call is told that names a folder by anything but its id.
+const NO_FOLDER_ID: &str =
+    "A folder is named by its id, as list_folders gives it: 32 characters of 0-9 and a-f.";
 
 /// What `Tool::ConnectProfile` is told when it names no id.
 const NO_PROFILE_ID: &str =
@@ -2056,9 +2135,43 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         | Tool::OpenPane {
             name: Some(name), ..
         } if pane_name::cleaned(name).is_err() => LONG_NAME,
+        // A folder's name follows the one rule for names, and is not empty:
+        // a folder without a name could not be told from another.
+        Tool::CreateFolder { name } | Tool::RenameFolder { name, .. } => {
+            match pane_name::cleaned(name) {
+                Err(_) => LONG_FOLDER_NAME,
+                Ok(None) => EMPTY_FOLDER_NAME,
+                Ok(Some(_)) => return folder_named(tool),
+            }
+        }
+        Tool::MoveToFolder { .. } | Tool::RemoveFolder { .. } | Tool::MoveFolder { .. } => {
+            return folder_named(tool)
+        }
         _ => return Ok(()),
     };
     Err(fixed(RefusalCode::Invalid, wrong))
+}
+
+/// Whether the folder a call names, if it names one, is named by an id of
+/// the store's form.
+fn folder_named(tool: &Tool) -> Result<(), Refusal> {
+    let folder = match tool {
+        Tool::MoveToFolder { folder, .. } => folder.as_deref(),
+        Tool::RemoveFolder { folder }
+        | Tool::RenameFolder { folder, .. }
+        | Tool::MoveFolder { folder, .. } => Some(folder.as_str()),
+        _ => None,
+    };
+    match folder {
+        Some(folder) if !is_profile_id(folder) => Err(fixed(RefusalCode::Invalid, NO_FOLDER_ID)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a folder the window tells of is in the form a client may get:
+/// an id of the store's form and a name as the field for names leaves it.
+fn folder_fits(info: &FolderInfo) -> bool {
+    is_profile_id(&info.folder) && pane_name::cleaned(&info.name) == Ok(Some(info.name.clone()))
 }
 
 /// The call with the name it gives as it will stand: without what a name
@@ -2066,6 +2179,13 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
 /// the name away; for `OpenPane` it is no name. Called after `valid`.
 fn with_clean_name(tool: Tool) -> Tool {
     match tool {
+        Tool::CreateFolder { name } => Tool::CreateFolder {
+            name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),
+        },
+        Tool::RenameFolder { folder, name } => Tool::RenameFolder {
+            folder,
+            name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),
+        },
         Tool::NamePane { pane, name } => Tool::NamePane {
             pane,
             name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),

@@ -544,3 +544,23 @@ Entschieden nach "Sicherheit und Stabilität zuerst" und der neuen Leitlinie, in
 3. **Entwurf statt sofortigem Schreiben** bei Bearbeiten, Entfernen, Hinzufügen; die empfohlene Einrichtung schreibt sofort.
 4. **Fuß der Sidebar:** In der ganz schmalen Form fällt "Hooks" weg, damit der Fuß nie höher als fünf Zeilen wird; die Seite KI hat dafür eine eigene Aktion.
 5. **Offen:** Die Seite hat noch keine Tab-Reihenfolge (nur Zeiger; Enter und Esc in den Feldern, Esc verlässt die Seite). Sehr lange Befehle ohne Leerzeichen können über ihre Zelle hinausragen. Verwaltete und Projekteinstellungen werden nicht gezeigt, nur in der Randspalte erklärt. Unbekannte Arten von Einträgen lassen sich nicht bearbeiten, nur sehen und entfernen.
+## Übersichten und gleiche Zeilen: Entscheidungen
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Panes" (Nie zwei gleiche Zeilen), "Übersicht der Terminals und der Agenten".
+
+1. **Eine Seite mit zwei Ansichten** statt zweier Seiten: beide zeigen dieselben Panes, der Fuß der Sidebar hat dann sieben Einträge in höchstens vier Zeilen. Die Seite steht im Fuß vorn, weil sie der Einstieg ist.
+2. **Zwei Werkzeuge** (`show_terminal_overview`, `show_agent_overview`, Stufe 2) statt eines mit Parameter, so wie `show_inbox`: kurz zu beschreiben, einzeln zu erlauben. Sie zeigen nur; lesen kann ein Client weiter nur über `list_panes` und `read_inbox`.
+3. **Unterscheiden statt umbenennen:** Mimir setzt nie selbst einen Namen; es zeigt nur mehr von dem, was ohnehin wahr ist (Verzeichnis, Host, Sitzung), zuletzt die Nummer.
+
+## Kopfzeile, Kennzeichen und Ordner: Entscheidungen beim Bau
+
+**Datum:** 21. Dezember 2026
+**Betrifft:** `docs/SPEC.md`, "Panes" (In der Leiste ändern, Nie zwei gleiche Zeilen), "Sidebar" (Ordner), "Werkzeuge für Ordner"; `crates/mimir-ui/src/tags.rs`, `distinct.rs`, `pane_folders.rs`, `sidebar.rs`, `workspace.rs`; `crates/mimir-core/src/access.rs`, `agent.rs`, `mcp.rs`.
+
+1. **Warum der Eigentümer nicht umbenennen konnte:** Beim Lesen fand sich kein Fehler im Weg über Strg+Shift+R (die Bindung des Fensters greift vor der Taste des Terminals; ein neuer Test drückt die Taste, während das Terminal die Tastatur hat, und findet den Namen danach gespeichert). Wahrscheinlich ist, dass der Weg nicht zu finden war: In einem Pane, dessen Programm die Maus nimmt (Claude Code), geht ein Rechtsklick an das Programm, und das Menü mit "Pane benennen" kommt nur mit Shift; nichts sagt das. Der Klick auf den Namen in der Kopfzeile ist jetzt der offensichtliche Weg. Nicht nachgeprüft am echten Bildschirm des Eigentümers.
+2. **`create_folder` und `rename_folder` lehnen einen leeren Namen ab** (`invalid`): Ein Ordner hat immer einen Namen. `create_folder` antwortet mit der ID des neuen Ordners.
+3. **Unterscheiden:** Das Verzeichnis im Vordergrund kommt jetzt als Pfad (statt nur als letzter Teil) vom Kern, damit das Fenster bei gleichen Zeilen mehr davon zeigen kann; ein Werkzeug bekommt es weiter nicht.
+4. **Zeile der Sidebar:** Kennzeichen und die Worte des Managers ("wartet auf 3 Unteragenten") stehen beide; die Worte kürzen sich in einer schmalen Sidebar zuerst. Ob die Zahl doppelt (Kennzeichen und Worte) zu laut ist, entscheidet der Eigentümer am gebauten Programm.
+5. **Bestehende Tests umgeschrieben:** In `crates/mimir-ui/tests/workspace.rs` erwarteten drei Stellen zwei gleiche Zeilen "Shell"; nach der neuen Regel des Eigentümers heißen sie jetzt "Shell #1" bis "Shell #3". In `crates/mimir-core/tests/agent.rs` erwartet der Test zum Vordergrund jetzt "/srv/work" statt "work" (Pfad statt letztem Teil). Listen und Zahlen der Werkzeuge sind gewachsen (27 auf 33). Nach der neuen Regel des Eigentümers umgeschrieben: `crates/mimir-ui/tests/sidebar.rs`, `a_pane_beside_such_sessions_behaves_as_before` und `nothing_but_a_session_can_be_asked_to_end` (ein Rechtsklick auf ein Pane bietet jetzt das Ordner-Menü; geprüft bleibt, dass er nie das Beenden einer Sitzung anbietet); `crates/mimir-ui/tests/workspace.rs`, `a_double_click_on_a_header_zooms_the_pane_and_another_takes_it_back` (der Doppelklick trifft die Kopfzeile neben dem Namen, weil ein Klick auf den Namen jetzt das Feld öffnet) und `copy_on_the_page_about_ai_puts_the_command_into_the_clipboard` (das Fenster ist höher, weil die Seite KI die neuen Werkzeuge listet).
+6. **Gleiche Namen:** Zwei Panes mit demselben Namen des Nutzers tragen ihn unverändert, mit der Nummer dahinter. Host und Sitzung kommen nur dazu, wo sie sich wirklich unterscheiden.

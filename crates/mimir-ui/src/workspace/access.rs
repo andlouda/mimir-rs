@@ -20,7 +20,7 @@
 
 use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Verdict};
 use mimir_proto::control::{
-    AgentInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
+    AgentInfo, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side, Tool,
     MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
@@ -226,6 +226,9 @@ fn check_words(check: &Check) -> String {
 /// The one answer for a pane a client may not reach, whether it is
 /// isolated or does not exist. The gate says the same.
 const UNKNOWN_PANE: &str = "There is no such pane.";
+
+/// What a call is told that names a folder that is not there.
+const NO_FOLDER: &str = "There is no such folder.";
 
 fn refusal(code: RefusalCode, message: &str) -> Refusal {
     Refusal {
@@ -502,6 +505,23 @@ impl Workspace {
                 }
                 text
             }
+            // The folder by the name it has now, and the new name as it
+            // will stand: both shown as data.
+            Tool::RenameFolder { folder, name } => {
+                let old = self
+                    .folders
+                    .iter()
+                    .find(|known| known.id == *folder)
+                    .map(|known| as_data(&known.name))
+                    .unwrap_or_default();
+                t!(
+                    "question.rename_folder",
+                    client = client,
+                    old = old,
+                    name = as_data(name)
+                )
+                .into_owned()
+            }
             Tool::ConnectProfile { profile } => {
                 // By what the user calls the profile. One that is not
                 // there has no name: the call is refused when it is
@@ -773,6 +793,29 @@ impl Workspace {
             .collect()
     }
 
+    /// The folders in their order, each with the panes in it a client may
+    /// know of: never an isolated one. A folder whose name is not one the
+    /// field for names leaves (it can only come from a changed file) is
+    /// not told.
+    fn folder_infos(&self) -> Vec<FolderInfo> {
+        let (folders, _) = self.panes_by_folder_and_host();
+        folders
+            .into_iter()
+            .filter(|(folder, _)| {
+                pane_names::normalized(&folder.name) == Ok(Some(folder.name.clone()))
+            })
+            .map(|(folder, panes)| FolderInfo {
+                folder: folder.id,
+                name: folder.name,
+                panes: panes
+                    .into_iter()
+                    .filter(|pane| !self.isolated.contains(pane))
+                    .map(|pane| pane.0)
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// The name the user gave a pane, as a client is told it: only a name
     /// as the field for names leaves it. A name that is not one (it can
     /// only come from a file that was changed) is not told at all.
@@ -886,6 +929,65 @@ impl Workspace {
                     )));
                 }
             },
+            Tool::ListFolders {} => {
+                let _ = reply.send(Ok(Carried::Folders(self.folder_infos())));
+            }
+            Tool::CreateFolder { name } => {
+                // The gate has cleaned the name; the window looks once
+                // more, as for a name the user types.
+                match self.create_folder(&name, None, cx) {
+                    Some(folder) => {
+                        self.note = Some(t!("notice.ai_folder_made").into_owned());
+                        let _ = reply.send(Ok(Carried::FolderCreated { folder }));
+                    }
+                    None => {
+                        let _ = reply.send(Err(refusal(
+                            RefusalCode::Invalid,
+                            "A folder needs a name of at most 64 characters, without control or \
+                             invisible characters, and not empty.",
+                        )));
+                    }
+                }
+            }
+            Tool::MoveToFolder { pane, folder } => {
+                let into = folder.is_some();
+                if self.put_in_folder(PaneId(pane), folder, cx) {
+                    self.note = Some(if into {
+                        t!("notice.ai_put_in_folder", pane = pane).into_owned()
+                    } else {
+                        t!("notice.ai_took_out_of_folder", pane = pane).into_owned()
+                    });
+                    let _ = reply.send(Ok(Carried::Done));
+                } else {
+                    let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
+                }
+            }
+            Tool::RemoveFolder { folder } => {
+                // Never a pane: its panes stay open under their hosts.
+                if self.remove_folder(&folder, cx) {
+                    self.note = Some(t!("notice.ai_folder_removed").into_owned());
+                    let _ = reply.send(Ok(Carried::Done));
+                } else {
+                    let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
+                }
+            }
+            Tool::RenameFolder { folder, name } => {
+                // The user has said yes to this name, as the question
+                // showed it.
+                if self.rename_folder(&folder, &name, cx) {
+                    self.note = Some(t!("notice.ai_folder_renamed").into_owned());
+                    let _ = reply.send(Ok(Carried::Done));
+                } else {
+                    let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
+                }
+            }
+            Tool::MoveFolder { folder, up } => {
+                if self.move_folder(&folder, up, cx) {
+                    let _ = reply.send(Ok(Carried::Done));
+                } else {
+                    let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
+                }
+            }
             Tool::ListProfiles {} => {
                 // Which profile, and what the user calls it. Nothing of
                 // how it logs in.

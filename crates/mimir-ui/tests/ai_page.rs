@@ -356,6 +356,7 @@ fn each_level_names_the_tools_it_covers() {
             "read_pane",
             "read_agent",
             "read_inbox",
+            "list_folders",
             "list_profiles",
             "list_host_sessions"
         ]
@@ -376,7 +377,11 @@ fn each_level_names_the_tools_it_covers() {
             "detach_pane",
             "open_reference",
             "open_link",
-            "set_text_size"
+            "set_text_size",
+            "create_folder",
+            "move_to_folder",
+            "move_folder",
+            "remove_folder"
         ]
     );
     // `send_key` stands at both levels it has: the keys that only move
@@ -397,12 +402,22 @@ fn each_level_names_the_tools_it_covers() {
             "write_text",
             "send_key",
             "run_command",
-            "name_pane"
+            "name_pane",
+            "rename_folder"
         ]
     );
+    // A name for a folder is asked every time too, and says so.
+    let mut running_tools = level_tools(Level::Run);
+    let folder_naming = running_tools.pop().expect("a line");
+    assert_eq!(folder_naming.name, "rename_folder");
+    assert!(
+        folder_naming.words.contains("every time"),
+        "{folder_naming:?}"
+    );
+    assert!(mimir_ui::text("ai.tool_rename_folder", "de").contains("jedes Mal"));
     // A name for a pane is asked every time, once or no; its words say so
     // in both languages.
-    let naming = level_tools(Level::Run).pop().expect("a line");
+    let naming = running_tools.pop().expect("a line");
     assert_eq!(naming.name, "name_pane");
     assert!(naming.words.contains("every time"), "{naming:?}");
     assert!(mimir_ui::text("ai.tool_name_pane", "de").contains("jedes Mal"));

@@ -5,9 +5,9 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, ClientMessage, Level, Levels, NamedKey, PaneInfo, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, MAX_LINE, PROTOCOL,
-    TEXT_SIZES,
+    AgentInfo, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo, ReadWhat,
+    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
+    MAX_LINE, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::AgentKind;
 use serde::de::DeserializeOwned;
@@ -61,6 +61,12 @@ fn place(tool: &Tool) -> usize {
         Tool::DetachPane { .. } => 24,
         Tool::SetTextSize { .. } => 25,
         Tool::NamePane { .. } => 26,
+        Tool::ListFolders {} => 27,
+        Tool::CreateFolder { .. } => 28,
+        Tool::MoveToFolder { .. } => 29,
+        Tool::RemoveFolder { .. } => 30,
+        Tool::RenameFolder { .. } => 31,
+        Tool::MoveFolder { .. } => 32,
     }
 }
 
@@ -195,8 +201,45 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             },
             r#"{"type":"name_pane","pane":3,"name":"build"}"#,
         ),
+        (Tool::ListFolders {}, r#"{"type":"list_folders"}"#),
+        (
+            Tool::CreateFolder {
+                name: "mimir".to_owned(),
+            },
+            r#"{"type":"create_folder","name":"mimir"}"#,
+        ),
+        (
+            Tool::MoveToFolder {
+                pane: 3,
+                folder: Some(FOLDER.to_owned()),
+            },
+            r#"{"type":"move_to_folder","pane":3,"folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa"}"#,
+        ),
+        (
+            Tool::RemoveFolder {
+                folder: FOLDER.to_owned(),
+            },
+            r#"{"type":"remove_folder","folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa"}"#,
+        ),
+        (
+            Tool::RenameFolder {
+                folder: FOLDER.to_owned(),
+                name: "ops".to_owned(),
+            },
+            r#"{"type":"rename_folder","folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa","name":"ops"}"#,
+        ),
+        (
+            Tool::MoveFolder {
+                folder: FOLDER.to_owned(),
+                up: true,
+            },
+            r#"{"type":"move_folder","folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa","up":true}"#,
+        ),
     ]
 }
+
+/// The id of a folder, as the store makes ids.
+const FOLDER: &str = "5f0c2a9e7b3d41c8a6e2f90b1d47c3aa";
 
 fn write(text: &str) -> Tool {
     Tool::WriteText {
@@ -473,6 +516,49 @@ fn the_level_of_every_tool() {
             },
             Level::Navigate,
         ),
+        // The folders are read like the panes and arranged like them. A
+        // folder's name is asked every time, like a pane's.
+        (Tool::ListFolders {}, Level::Read),
+        (
+            Tool::CreateFolder {
+                name: "mimir".to_owned(),
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::MoveToFolder {
+                pane: 1,
+                folder: Some(FOLDER.to_owned()),
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::MoveToFolder {
+                pane: 1,
+                folder: None,
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::RemoveFolder {
+                folder: FOLDER.to_owned(),
+            },
+            Level::Navigate,
+        ),
+        (
+            Tool::RenameFolder {
+                folder: FOLDER.to_owned(),
+                name: "ops".to_owned(),
+            },
+            Level::Run,
+        ),
+        (
+            Tool::MoveFolder {
+                folder: FOLDER.to_owned(),
+                up: false,
+            },
+            Level::Navigate,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -523,7 +609,14 @@ fn the_pane_a_tool_touches() {
             | Tool::ShowInbox {}
             | Tool::HideAgentPanel {}
             // The text size is the whole window's.
-            | Tool::SetTextSize { .. } => {
+            | Tool::SetTextSize { .. }
+            // A folder is named by its id; only putting a pane into one
+            // or taking it out touches a pane.
+            | Tool::ListFolders {}
+            | Tool::CreateFolder { .. }
+            | Tool::RemoveFolder { .. }
+            | Tool::RenameFolder { .. }
+            | Tool::MoveFolder { .. } => {
                 assert_eq!(tool.pane(), None, "{tool:?}")
             }
             other => assert_eq!(other.pane(), Some(3), "{other:?}"),
@@ -1325,9 +1418,10 @@ fn a_pane_the_user_named_carries_its_name_beside_the_title() {
 fn only_name_pane_and_open_pane_set_the_name_of_a_pane() {
     // Since 21 December 2026: `name_pane`, asked every time, and a name
     // given when a pane is opened. No other tool and no other form.
+    // `rename_folder` names a folder, not a pane.
     let naming: Vec<&str> = Tool::NAMES
         .into_iter()
-        .filter(|name| name.contains("name"))
+        .filter(|name| name.contains("name") && name.contains("pane"))
         .collect();
     assert_eq!(naming, ["name_pane"]);
     assert_eq!(
@@ -1444,4 +1538,55 @@ fn a_text_size_is_a_number_of_pixels_and_nothing_else() {
     refused::<Tool>(r#"{"type":"set_text_size","size":14.5}"#);
     refused::<Tool>(r#"{"type":"set_text_size","size":4294967296}"#);
     refused::<Tool>(r#"{"type":"set_text_size","size":16,"pane":1}"#);
+}
+
+#[test]
+fn a_folder_is_named_by_its_id_and_a_pane_leaves_it_without_one() {
+    // Taking a pane out of its folder: the folder is left out, or null.
+    let out = Tool::MoveToFolder {
+        pane: 3,
+        folder: None,
+    };
+    pinned(&out, r#"{"type":"move_to_folder","pane":3}"#);
+    assert_eq!(
+        serde_json::from_str::<Tool>(r#"{"type":"move_to_folder","pane":3,"folder":null}"#)
+            .unwrap(),
+        out
+    );
+    // Nothing more and nothing less than each tool names.
+    refused::<Tool>(r#"{"type":"move_to_folder","folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa"}"#);
+    refused::<Tool>(r#"{"type":"list_folders","pane":1}"#);
+    refused::<Tool>(r#"{"type":"create_folder"}"#);
+    refused::<Tool>(r#"{"type":"create_folder","name":"a","panes":[1]}"#);
+    refused::<Tool>(r#"{"type":"remove_folder","folder":"x","close":true}"#);
+    refused::<Tool>(r#"{"type":"rename_folder","folder":"x"}"#);
+    refused::<Tool>(r#"{"type":"move_folder","folder":"x"}"#);
+    refused::<Tool>(r#"{"type":"move_folder","folder":"x","up":"yes"}"#);
+}
+
+#[test]
+fn the_folders_and_a_new_folder_on_the_wire() {
+    pinned(
+        &ServerMessage::Folders {
+            id: 4,
+            folders: vec![FolderInfo {
+                folder: FOLDER.to_owned(),
+                name: "mimir".to_owned(),
+                panes: vec![1, 3],
+            }],
+        },
+        concat!(
+            r#"{"type":"folders","id":4,"folders":[{"folder":"#,
+            r#""5f0c2a9e7b3d41c8a6e2f90b1d47c3aa","name":"mimir","panes":[1,3]}]}"#
+        ),
+    );
+    pinned(
+        &ServerMessage::FolderCreated {
+            id: 5,
+            folder: FOLDER.to_owned(),
+        },
+        r#"{"type":"folder_created","id":5,"folder":"5f0c2a9e7b3d41c8a6e2f90b1d47c3aa"}"#,
+    );
+    refused::<FolderInfo>(r#"{"folder":"a","name":"b","panes":[],"closed":true}"#);
+    refused::<FolderInfo>(r#"{"folder":"a","name":"b"}"#);
 }

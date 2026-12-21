@@ -274,7 +274,8 @@ async fn branches_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneBranch>
 pub(crate) const MAX_DIRECTORY_PART_CHARS: usize = 64;
 
 /// Finds what [`mimir_proto::Request::PaneForegrounds`] asks for: what runs
-/// in the foreground of each pane and the last part of where it works. The
+/// in the foreground of each pane and the end of where it works
+/// ([`shown_path`]). The
 /// hosts are asked side by side, each within `patience` for all of its
 /// panes, as for the branches; one that does not get through in time is
 /// left out with all of its panes. The answer comes in the order of the
@@ -323,7 +324,7 @@ async fn foregrounds_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneFore
             .await
             .ok()
             .flatten()
-            .and_then(|directory| last_part(&directory));
+            .and_then(|directory| shown_path(&directory));
         found.push(PaneForeground {
             pane,
             program: program_name(&front.command),
@@ -331,6 +332,50 @@ async fn foregrounds_on_host(host: &dyn Host, panes: Vec<Asked>) -> Vec<PaneFore
         });
     }
     found
+}
+
+/// The most parts of a path the end of a directory keeps, below the home
+/// directory or not.
+pub(crate) const MAX_DIRECTORY_PARTS: usize = 4;
+
+/// The end of a directory as the window may show it, so that it can tell
+/// panes apart by more than the last part: the home directory as "~" and
+/// what is below it ("~/src/mimir"), a short path whole ("/srv/work"), and
+/// of a longer one the last [`MAX_DIRECTORY_PARTS`] parts after "…/". The
+/// home directory is told by its place: "/root", or "/home/" and one name.
+/// Every part has to be as [`last_part`] lets it through; otherwise none.
+pub(crate) fn shown_path(directory: &str) -> Option<String> {
+    let last = last_part(directory)?;
+    if last == "/" {
+        return Some(last);
+    }
+    let parts: Vec<&str> = directory
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts
+        .iter()
+        .any(|part| last_part(part).as_deref() != Some(*part))
+    {
+        return None;
+    }
+    let below_home = match parts.as_slice() {
+        ["root", rest @ ..] if directory.starts_with('/') => Some(rest),
+        ["home", _, rest @ ..] if directory.starts_with('/') => Some(rest),
+        _ => None,
+    };
+    let (start, rest): (&str, &[&str]) = match below_home {
+        Some(rest) => ("~", rest),
+        None => ("", parts.as_slice()),
+    };
+    let kept = rest.len().min(MAX_DIRECTORY_PARTS);
+    let end = rest[rest.len() - kept..].join("/");
+    Some(match (start, kept < rest.len()) {
+        (_, true) => format!("\u{2026}/{end}"),
+        ("~", false) if end.is_empty() => "~".to_owned(),
+        ("~", false) => format!("~/{end}"),
+        (_, false) => format!("/{end}"),
+    })
 }
 
 /// The last part of a directory as a header may show it: one line without
@@ -1240,17 +1285,42 @@ mod tests {
                 PaneForeground {
                     pane: PaneId(1),
                     program: Some("claude".to_owned()),
-                    directory: Some("work".to_owned()),
+                    directory: Some("/srv/work".to_owned()),
                 },
                 PaneForeground {
                     pane: PaneId(3),
                     program: Some("bash".to_owned()),
-                    directory: Some("plain".to_owned()),
+                    directory: Some("/srv/plain".to_owned()),
                 },
             ]
         );
         // Git is not asked for this.
         assert!(host.asked_git.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_end_of_a_directory_shows_home_as_a_tilde_and_at_most_four_parts() {
+        assert_eq!(shown_path("/home/t3").as_deref(), Some("~"));
+        assert_eq!(shown_path("/home/t3/").as_deref(), Some("~"));
+        assert_eq!(
+            shown_path("/home/t3/src/mimir").as_deref(),
+            Some("~/src/mimir")
+        );
+        assert_eq!(shown_path("/root").as_deref(), Some("~"));
+        assert_eq!(shown_path("/srv/work").as_deref(), Some("/srv/work"));
+        assert_eq!(shown_path("/home").as_deref(), Some("/home"));
+        assert_eq!(shown_path("/").as_deref(), Some("/"));
+        assert_eq!(
+            shown_path("/srv/nvme/mimir/mimir-rs/crates/ui").as_deref(),
+            Some("\u{2026}/mimir/mimir-rs/crates/ui")
+        );
+        assert_eq!(
+            shown_path("/home/t3/a/b/c/d/e").as_deref(),
+            Some("\u{2026}/b/c/d/e")
+        );
+        // A part that is not plain makes the whole none.
+        assert_eq!(shown_path("/srv/a\u{202e}b/c"), None);
+        assert_eq!(shown_path(""), None);
     }
 
     #[test]

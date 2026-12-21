@@ -29,6 +29,7 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::layout::{layout_path, Fixed, Kept, Screen, Seen, WindowState};
+use mimir_ui::pane_folders::{self, PaneFolders};
 use mimir_ui::pane_names::{self, PaneNames, SessionKey};
 use mimir_ui::settings_page::{Place, PlaceKind, SettingsInfo};
 use mimir_ui::startup::{
@@ -269,6 +270,12 @@ fn main() -> ExitCode {
         .as_deref()
         .and_then(|directory| mimir_core::store::Store::open(directory).ok())
         .map(PaneNames::new);
+    // So are the folders of the sidebar and which pane is in which. If it
+    // cannot be opened, a folder lasts for the run.
+    let pane_folders = data_directory
+        .as_deref()
+        .and_then(|directory| mimir_core::store::Store::open(directory).ok())
+        .map(PaneFolders::new);
 
     // Test mode: a socket on which a test drives the program.
     let (questions, questions_receiver) = mpsc::channel(QUESTION_QUEUE);
@@ -306,6 +313,8 @@ fn main() -> ExitCode {
     let kept = |kind: &str| data_directory.as_ref().map(|data| data.join(kind));
     place(PlaceKind::HostSessions, kept("host_session"));
     place(PlaceKind::PaneNames, kept(pane_names::KIND));
+    place(PlaceKind::Folders, kept(pane_folders::FOLDER_KIND));
+    place(PlaceKind::PaneFolders, kept(pane_folders::MEMBER_KIND));
     place(PlaceKind::OldProfiles, old_profiles);
     place(PlaceKind::Profiles, data_directory.clone());
     place(PlaceKind::Vault, vault_directory);
@@ -376,6 +385,7 @@ fn main() -> ExitCode {
         kept,
         pane_names,
         hooks_setup,
+        pane_folders,
     };
 
     application().run(move |cx: &mut App| {
@@ -440,6 +450,8 @@ struct Start {
     pane_names: Option<PaneNames>,
     /// What the page "Hooks" works with.
     hooks_setup: HooksSetup,
+    /// Where the folders of the sidebar are kept, if anywhere.
+    pane_folders: Option<PaneFolders>,
 }
 
 /// What this run keeps in the layout file, and what it knows of the file.
@@ -639,6 +651,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         written,
         pane_names,
         hooks_setup,
+        pane_folders,
     } = start;
     // Drawn in software, the panes leave their black background to the
     // cleared window: that halves the work for every key press.
@@ -738,6 +751,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         });
         let _ = names.forget_gone(local_sessions.as_deref(), host_sessions.as_deref());
     }
+    // The same for which folder the pane of a session was in. The folders
+    // themselves stay.
+    if let Some(folders) = &pane_folders {
+        let host_sessions: Option<Vec<SessionKey>> = (!left.is_empty()).then(|| {
+            left.iter()
+                .map(|kept| SessionKey::host(kept.profile.clone(), kept.session.clone()))
+                .collect()
+        });
+        let _ = folders.forget_gone(local_sessions.as_deref(), host_sessions.as_deref());
+    }
     let profiles = match core.send(Request::ListProfiles {}).await {
         Response::Profiles { profiles, .. } => profiles,
         _ => Vec::new(),
@@ -769,6 +792,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 let mut workspace = Workspace::new(client, first, window, cx);
                 if let Some(names) = pane_names {
                     workspace.keep_pane_names(names);
+                }
+                if let Some(folders) = pane_folders {
+                    workspace.keep_pane_folders(folders);
                 }
                 workspace
             });

@@ -10,6 +10,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+/// Folders with their panes, in the order of the folders.
+type FolderPanes = Vec<(Folder, Vec<PaneId>)>;
+/// Hosts with their panes that are in no folder.
+type HostPanes = Vec<(String, Vec<PaneId>)>;
+
 use gpui::{
     actions, div, fill, font, outline, point, prelude::*, px, relative, rgb, rgba, size,
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
@@ -32,20 +37,23 @@ use crate::ai_page::{self, AiPage, AiPageEvent, AiState};
 use crate::audit_page::{self, AuditPage, AuditPageEvent, AuditState};
 use crate::client::CoreClient;
 use crate::desktop_notice::{DesktopNotifier, SilentNotifier};
+use crate::distinct::{self, Facts};
 use crate::hooks_page::{self, HooksPage, HooksPageEvent, HooksSetup};
 use crate::inbox::{self, Inbox};
 use crate::layout::{self, Layout};
+use crate::pane_folders::{Folder, PaneFolders};
 use crate::pane_names::{self, PaneNames, SessionKey};
 use crate::settings_page::{
     self, PlaceKind, SettingsInfo, SettingsPage, SettingsPageEvent, TextSizeKept,
 };
 use crate::sidebar::{
-    self, AgentRow, DirectoryGroup, HostGroup, Overview, PageKind, ProfileRow, SessionRow, Sidebar,
-    SidebarEvent,
+    self, AgentRow, DirectoryGroup, FolderGroup, HostGroup, Overview, PageKind, ProfileRow,
+    SessionRow, Sidebar, SidebarEvent,
 };
 use crate::split::{Axis, Border, Edge, Node, Rect, SplitTree};
 use crate::ssh_page::{self, SaveRequest, SshPage, SshPageEvent};
 use crate::startup::{Persistence, Settings};
+use crate::tags;
 use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, TextSize};
@@ -301,6 +309,9 @@ enum Drag {
         /// Whether the pointer has moved far enough for the pane to follow
         /// it. Until then a release is a click.
         moved: bool,
+        /// Whether the press was on the name of the pane: a click there
+        /// opens the field in which the pane is named.
+        on_name: bool,
         /// The pane under the pointer and the side of it the dragged pane
         /// would take.
         target: Option<(PaneId, Edge)>,
@@ -655,6 +666,17 @@ pub struct Workspace {
     new_sessions: HashSet<String>,
     /// The field in which the user names a pane, while it is open.
     naming: Option<Naming>,
+    /// The folders of the sidebar, in their order. Kept in the store where
+    /// there is one; for the run otherwise.
+    folders: Vec<Folder>,
+    /// The folder each pane in one is in, by the id of the folder.
+    pane_folder: HashMap<PaneId, String>,
+    /// Where the folders and which session's pane is in which are kept;
+    /// `None` without a place for Mimir's data.
+    pane_folders: Option<PaneFolders>,
+    /// Where the name of each pane stands in its header, as painted in the
+    /// last frame: a click there opens the field for its name.
+    name_spots: Vec<(PaneId, Bounds<Pixels>)>,
     /// The panes for which the core is being asked whether their shell
     /// waits, before they are closed.
     asking_to_close: HashSet<PaneId>,
@@ -783,6 +805,10 @@ impl Workspace {
             pane_names: None,
             new_sessions: HashSet::new(),
             naming: None,
+            folders: Vec::new(),
+            pane_folder: HashMap::new(),
+            pane_folders: None,
+            name_spots: Vec::new(),
             asking_to_close: HashSet::new(),
             detaching: HashSet::new(),
             branches: HashMap::new(),
@@ -1101,17 +1127,59 @@ impl Workspace {
     /// host without a name with the host behind it; with what is to be
     /// said about the state of the pane.
     pub fn pane_heading(&self, pane: PaneId) -> Option<String> {
+        let label = self.distinct_heading(pane)?;
+        Some(self.described(pane, label))
+    }
+
+    /// What tells a pane apart from the others it would look like, for its
+    /// header: see `distinct`. A name the user gave stays as it is.
+    fn distinct_heading(&self, pane: PaneId) -> Option<String> {
+        self.panes.get(&pane)?;
+        let mut all: Vec<PaneId> = self.panes.keys().copied().collect();
+        all.sort_unstable();
+        let facts: Vec<Facts> = all
+            .iter()
+            .map(|other| self.facts(*other, self.plain_heading(*other).unwrap_or_default()))
+            .collect();
+        all.iter()
+            .zip(distinct::distinct_labels(&facts))
+            .find(|(other, _)| **other == pane)
+            .map(|(_, label)| label)
+    }
+
+    /// What is known of a pane for telling it apart, with the label it
+    /// would have.
+    pub(crate) fn facts(&self, pane: PaneId, label: String) -> Facts {
+        Facts {
+            label,
+            fixed: self.names.contains_key(&pane),
+            directory: self
+                .foregrounds
+                .get(&pane)
+                .and_then(|front| front.directory.clone()),
+            host: Some(
+                self.pane_hosts
+                    .get(&pane)
+                    .cloned()
+                    .unwrap_or_else(|| self.host.clone()),
+            ),
+            session: self.sessions.get(&pane).cloned(),
+            pane: pane.0,
+        }
+    }
+
+    /// The header of a pane before it is told apart from the others.
+    fn plain_heading(&self, pane: PaneId) -> Option<String> {
         let label = self.pane_caption(pane)?;
         // The user's own name stands as they wrote it.
         let host = self
             .pane_hosts
             .get(&pane)
             .filter(|_| !self.names.contains_key(&pane));
-        let label = match host {
+        Some(match host {
             Some(host) => t!("pane.on_host", label = label, host = host).into_owned(),
             None => label,
-        };
-        Some(self.described(pane, label))
+        })
     }
 
     /// What tells a pane apart, without its host and its state: the name,
@@ -1129,7 +1197,11 @@ impl Workspace {
         }
         let front = self.foregrounds.get(&pane);
         let program = front.and_then(|front| front.program.clone());
-        let directory = front.and_then(|front| front.directory.clone());
+        // The last part of where it works; the home directory is "~".
+        let directory = front
+            .and_then(|front| front.directory.as_deref())
+            .map(distinct::last_part)
+            .filter(|part| !part.is_empty());
         Some(match (program, directory) {
             (Some(program), Some(directory)) => {
                 t!("pane.program_in", program = program, directory = directory).into_owned()
@@ -1157,6 +1229,205 @@ impl Workspace {
     /// [`Workspace::new`], before the core has answered for a pane.
     pub fn keep_pane_names(&mut self, names: PaneNames) {
         self.pane_names = Some(names);
+    }
+
+    /// From now on the folders of the sidebar, and which session's pane is
+    /// in which, are kept in this store; the folders it holds are shown
+    /// at once. To be called right after [`Workspace::new`], like
+    /// [`Workspace::keep_pane_names`].
+    pub fn keep_pane_folders(&mut self, folders: PaneFolders) {
+        match folders.folders() {
+            Ok(kept) => self.folders = kept,
+            Err(_) => self.notice = Some(t!("notice.folders_not_read").into_owned()),
+        }
+        self.pane_folders = Some(folders);
+    }
+
+    /// The folders of the sidebar in their order: id and name.
+    pub fn folders(&self) -> Vec<(String, String)> {
+        self.folders
+            .iter()
+            .map(|folder| (folder.id.clone(), folder.name.clone()))
+            .collect()
+    }
+
+    /// The id of the folder a pane is in, if it is in one.
+    pub fn pane_folder(&self, pane: PaneId) -> Option<&str> {
+        self.pane_folder.get(&pane).map(String::as_str)
+    }
+
+    /// The field for the name of a folder in the sidebar, while it is
+    /// open, and what it holds.
+    pub fn folder_naming(&self, cx: &App) -> Option<String> {
+        self.sidebar.read(cx).folder_name_field(cx)
+    }
+
+    /// Makes a folder at the end of the folders and puts `pane` into it,
+    /// if one is named. The name has to be one the field for names leaves
+    /// and not empty; otherwise no folder is made. Returns its id.
+    pub fn create_folder(
+        &mut self,
+        name: &str,
+        pane: Option<PaneId>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let Ok(Some(name)) = pane_names::normalized(name) else {
+            return None;
+        };
+        let Ok(id) = mimir_core::store::Store::new_id() else {
+            self.notice = Some(t!("notice.folder_not_made").into_owned());
+            cx.notify();
+            return None;
+        };
+        if let Some(store) = &self.pane_folders {
+            if store.create_with_id(&id, &name).is_err() {
+                self.notice = Some(t!("notice.folder_not_kept").into_owned());
+            }
+        }
+        self.folders.push(Folder {
+            id: id.clone(),
+            name,
+        });
+        if let Some(pane) = pane {
+            self.put_in_folder(pane, Some(id.clone()), cx);
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+        Some(id)
+    }
+
+    /// Gives a folder another name. `false` if there is no such folder or
+    /// the name is none a folder may have.
+    pub fn rename_folder(&mut self, id: &str, name: &str, cx: &mut Context<Self>) -> bool {
+        let Ok(Some(name)) = pane_names::normalized(name) else {
+            return false;
+        };
+        let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) else {
+            return false;
+        };
+        folder.name = name.clone();
+        if let Some(store) = &self.pane_folders {
+            if store.rename(id, &name).is_err() {
+                self.notice = Some(t!("notice.folder_not_kept").into_owned());
+            }
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+        true
+    }
+
+    /// Moves a folder one place up or down. `false` if there is no such
+    /// folder; at the top or the bottom it stays and that is no failure.
+    pub fn move_folder(&mut self, id: &str, up: bool, cx: &mut Context<Self>) -> bool {
+        let Some(place) = self.folders.iter().position(|folder| folder.id == id) else {
+            return false;
+        };
+        let to = if up {
+            place.checked_sub(1)
+        } else {
+            Some(place + 1).filter(|to| *to < self.folders.len())
+        };
+        if let Some(to) = to {
+            self.folders.swap(place, to);
+            if let Some(store) = &self.pane_folders {
+                let order: Vec<String> = self.folders.iter().map(|f| f.id.clone()).collect();
+                if store.reorder(&order).is_err() {
+                    self.notice = Some(t!("notice.folder_not_kept").into_owned());
+                }
+            }
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+        true
+    }
+
+    /// Removes a folder. Its panes stay open and stand under their hosts
+    /// again: no pane is closed and no program ends. `false` if there is
+    /// no such folder.
+    pub fn remove_folder(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let before = self.folders.len();
+        self.folders.retain(|folder| folder.id != id);
+        if self.folders.len() == before {
+            return false;
+        }
+        self.pane_folder.retain(|_, folder| folder != id);
+        if let Some(store) = &self.pane_folders {
+            if store.remove(id).is_err() {
+                self.notice = Some(t!("notice.folder_not_kept").into_owned());
+            }
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+        true
+    }
+
+    /// Puts a pane into a folder, or with `None` out of its folder, and
+    /// keeps that with its session if it has one. `false` if there is no
+    /// such pane or folder.
+    pub fn put_in_folder(
+        &mut self,
+        pane: PaneId,
+        folder: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.panes.contains_key(&pane) {
+            return false;
+        }
+        if let Some(folder) = &folder {
+            if !self.folders.iter().any(|known| known.id == *folder) {
+                return false;
+            }
+        }
+        match &folder {
+            Some(folder) => self.pane_folder.insert(pane, folder.clone()),
+            None => self.pane_folder.remove(&pane),
+        };
+        if let (Some(key), Some(store)) = (self.name_key(pane), &self.pane_folders) {
+            let kept = match &folder {
+                Some(folder) => store.put_member(&key, folder).is_ok(),
+                None => store.remove_member(&key).is_ok(),
+            };
+            if !kept {
+                self.notice = Some(t!("notice.folder_not_kept").into_owned());
+            }
+        }
+        self.update_sidebar(cx);
+        cx.notify();
+        true
+    }
+
+    /// The session of a pane has become known: a folder the pane is in
+    /// already is kept for the session; otherwise the folder kept for the
+    /// session, if one is and it is there, is the pane's. A session this
+    /// run made new takes over nothing.
+    fn folder_session_known(
+        &mut self,
+        pane: PaneId,
+        key: &SessionKey,
+        new: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = &self.pane_folders else {
+            return;
+        };
+        let kept = match self.pane_folder.get(&pane) {
+            Some(folder) => store.put_member(key, folder).is_ok(),
+            None if new => store.remove_member(key).is_ok(),
+            None => {
+                let folder = store
+                    .member(key)
+                    .filter(|folder| self.folders.iter().any(|known| known.id == *folder));
+                if let Some(folder) = folder {
+                    self.pane_folder.insert(pane, folder);
+                    self.update_sidebar(cx);
+                    cx.notify();
+                }
+                true
+            }
+        };
+        if !kept {
+            self.notice = Some(t!("notice.folder_not_kept").into_owned());
+        }
     }
 
     /// What a pane is called, with what is to be said about its state.
@@ -1220,6 +1491,7 @@ impl Workspace {
             return;
         };
         let new = key.profile.is_none() && self.new_sessions.remove(&key.session);
+        self.folder_session_known(pane, &key, new, cx);
         let Some(store) = &self.pane_names else {
             return;
         };
@@ -1240,8 +1512,14 @@ impl Workspace {
         }
     }
 
-    /// Removes the name kept for a session from the disk.
+    /// Removes the name kept for a session from the disk, and which folder
+    /// its pane was in: both went with the session.
     fn forget_name(&mut self, key: &SessionKey) {
+        if let Some(folders) = &self.pane_folders {
+            if folders.remove_member(key).is_err() {
+                self.notice = Some(t!("notice.folder_not_kept").into_owned());
+            }
+        }
         let Some(store) = &self.pane_names else {
             return;
         };
@@ -2030,6 +2308,8 @@ impl Workspace {
             }
         }
         self.names.remove(&id);
+        // The folder lets the pane go; the folder stays, empty or not.
+        self.pane_folder.remove(&id);
         if self.naming.as_ref().is_some_and(|naming| naming.pane == id) {
             self.naming = None;
         }
@@ -3408,12 +3688,101 @@ impl Workspace {
         }
     }
 
-    /// The panes in the order the sidebar lists them: as they were opened,
-    /// minimised ones included.
+    /// The panes in the order the sidebar lists them: those in folders
+    /// first, folder by folder, then the others by host; in each group as
+    /// they were opened, minimised ones included. The digits follow it.
     fn panes_in_order(&self) -> Vec<PaneId> {
-        self.panes_by_host()
+        let (folders, hosts) = self.panes_by_folder_and_host();
+        folders
             .into_iter()
             .flat_map(|(_, panes)| panes)
+            .chain(hosts.into_iter().flat_map(|(_, panes)| panes))
+            .collect()
+    }
+
+    /// The panes as the sidebar shows them: each folder with its panes, in
+    /// the order of the folders, and the panes in no folder by host as
+    /// [`Workspace::panes_by_host`] has them.
+    fn panes_by_folder_and_host(&self) -> (FolderPanes, HostPanes) {
+        let mut folders: Vec<(Folder, Vec<PaneId>)> = self
+            .folders
+            .iter()
+            .map(|folder| (folder.clone(), Vec::new()))
+            .collect();
+        let mut in_folder = HashSet::new();
+        let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        panes.sort_unstable();
+        for pane in panes {
+            let Some(folder) = self.pane_folder.get(&pane) else {
+                continue;
+            };
+            if let Some((_, panes)) = folders.iter_mut().find(|(known, _)| known.id == *folder) {
+                panes.push(pane);
+                in_folder.insert(pane);
+            }
+        }
+        let hosts = self
+            .panes_by_host()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(place, (host, panes))| {
+                let panes: Vec<PaneId> = panes
+                    .into_iter()
+                    .filter(|pane| !in_folder.contains(pane))
+                    .collect();
+                // This machine is always listed; another host only while it
+                // has a pane outside the folders or a session without one.
+                let listed = place == 0
+                    || !panes.is_empty()
+                    || !self.sessions_without_pane(&host).is_empty();
+                listed.then_some((host, panes))
+            })
+            .collect();
+        (folders, hosts)
+    }
+
+    /// The row of a pane in the sidebar, with its digit and its tags. A
+    /// pane in a folder carries its host.
+    fn agent_row(
+        &self,
+        pane: PaneId,
+        index: usize,
+        label: String,
+        in_folder: bool,
+        now: std::time::Instant,
+    ) -> AgentRow {
+        let (agent, state, tool) = self.agent_in_sidebar(pane, now);
+        AgentRow {
+            pane,
+            label,
+            agent,
+            state,
+            tool,
+            minimized: self.is_minimized(pane),
+            // The first nine can be reached with Ctrl+Shift+digit.
+            digit: u8::try_from(index).ok().filter(|digit| *digit <= 9),
+            host: in_folder.then(|| {
+                self.pane_hosts
+                    .get(&pane)
+                    .cloned()
+                    .unwrap_or_else(|| self.host.clone())
+            }),
+            tags: tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), None),
+            manager: self.manager_of(pane),
+        }
+    }
+
+    /// What the sidebar calls each pane, told apart where two would look
+    /// alike (see `distinct`).
+    fn sidebar_labels(&self) -> HashMap<PaneId, String> {
+        let mut all: Vec<PaneId> = self.panes.keys().copied().collect();
+        all.sort_unstable();
+        let facts: Vec<Facts> = all
+            .iter()
+            .map(|pane| self.facts(*pane, self.sidebar_label(*pane).unwrap_or_default()))
+            .collect();
+        all.into_iter()
+            .zip(distinct::distinct_labels(&facts))
             .collect()
     }
 
@@ -3468,8 +3837,27 @@ impl Workspace {
         }
         let mut index = 0;
         let now = cx.background_executor().now();
-        let hosts = self
-            .panes_by_host()
+        let mut labels = self.sidebar_labels();
+        let (in_folders, by_host) = self.panes_by_folder_and_host();
+        let folders = in_folders
+            .into_iter()
+            .map(|(folder, panes)| {
+                let rows = panes
+                    .into_iter()
+                    .map(|pane| {
+                        index += 1;
+                        let label = labels.remove(&pane).unwrap_or_default();
+                        self.agent_row(pane, index, label, true, now)
+                    })
+                    .collect();
+                FolderGroup {
+                    id: folder.id,
+                    name: folder.name,
+                    rows,
+                }
+            })
+            .collect();
+        let hosts = by_host
             .into_iter()
             .enumerate()
             .map(|(place, (host, panes))| {
@@ -3477,19 +3865,8 @@ impl Workspace {
                     .into_iter()
                     .map(|pane| {
                         index += 1;
-                        let (agent, state, tool) = self.agent_in_sidebar(pane, now);
-                        AgentRow {
-                            pane,
-                            label: self.sidebar_label(pane).unwrap_or_default(),
-                            agent,
-                            state,
-                            tool,
-                            minimized: self.is_minimized(pane),
-                            // The first nine can be reached with
-                            // Ctrl+Shift+digit.
-                            digit: u8::try_from(index).ok().filter(|digit| *digit <= 9),
-                            manager: self.manager_of(pane),
-                        }
+                        let label = labels.remove(&pane).unwrap_or_default();
+                        self.agent_row(pane, index, label, false, now)
                     })
                     .collect();
                 // This machine comes first.
@@ -3524,7 +3901,11 @@ impl Workspace {
                 label: profile.label(),
             })
             .collect();
-        let overview = Overview { hosts, profiles };
+        let overview = Overview {
+            hosts,
+            profiles,
+            folders,
+        };
         let active = self.active;
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_overview(overview, cx);
@@ -3568,6 +3949,21 @@ impl Workspace {
             }
             SidebarEvent::ConnectRequested { profile } => {
                 self.connect(profile.clone(), window, cx);
+            }
+            SidebarEvent::FolderCreateRequested { name, pane } => {
+                self.create_folder(name, *pane, cx);
+            }
+            SidebarEvent::FolderRenameRequested { folder, name } => {
+                self.rename_folder(folder, name, cx);
+            }
+            SidebarEvent::FolderMoveRequested { folder, up } => {
+                self.move_folder(folder, *up, cx);
+            }
+            SidebarEvent::FolderRemoveRequested { folder } => {
+                self.remove_folder(folder, cx);
+            }
+            SidebarEvent::PaneFolderRequested { pane, folder } => {
+                self.put_in_folder(*pane, folder.clone(), cx);
             }
         }
     }
@@ -4466,12 +4862,27 @@ impl Workspace {
             return;
         }
         self.activate(pane, window, cx);
+        let on_name = self
+            .name_spots
+            .iter()
+            .any(|(spot, bounds)| *spot == pane && bounds.contains(&position));
         self.drag = Some(Drag::Pane {
             pane,
             pressed: position,
             moved: false,
+            on_name,
             target: None,
         });
+    }
+
+    /// Where the name of a pane stands in its header, as painted in the
+    /// last frame: a click there opens the field for its name. `None`
+    /// while the field is open, and before the first frame.
+    pub fn header_name_bounds(&self, pane: PaneId) -> Option<Bounds<Pixels>> {
+        self.name_spots
+            .iter()
+            .find(|(spot, _)| *spot == pane)
+            .map(|(_, bounds)| *bounds)
     }
 
     /// The pointer moved with the left button held.
@@ -4509,6 +4920,7 @@ impl Workspace {
                 pane,
                 pressed,
                 moved,
+                on_name,
                 ..
             } => {
                 let moved = moved || has_left(pressed, position);
@@ -4521,6 +4933,7 @@ impl Workspace {
                     pane,
                     pressed,
                     moved,
+                    on_name,
                     target,
                 };
                 // Only a new side to mark or a new pointer shape is worth a
@@ -4544,15 +4957,25 @@ impl Workspace {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        if let Drag::Pane {
-            pane, moved: true, ..
-        } = drag
-        {
-            if let Some((target, edge)) = self.drop_target(pane, position) {
-                if self.tree.move_to(pane, target, edge) {
-                    self.activate(pane, window, cx);
+        match drag {
+            Drag::Pane {
+                pane, moved: true, ..
+            } => {
+                if let Some((target, edge)) = self.drop_target(pane, position) {
+                    if self.tree.move_to(pane, target, edge) {
+                        self.activate(pane, window, cx);
+                    }
                 }
             }
+            // A click on the name, without a drag: the field for the name
+            // opens, with the keyboard in it.
+            Drag::Pane {
+                pane,
+                moved: false,
+                on_name: true,
+                ..
+            } => self.start_naming(pane, window, cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -4670,6 +5093,40 @@ impl Workspace {
             let shown = header_buttons(header_of(rect, scale), scale, self.has_agent_action(id));
             shown.iter().map(|(_, place)| place.width).sum::<f32>()
         });
+        // The tags stand at the right end, before the buttons, and give way
+        // first: whole or not at all, in the room the name leaves. Counted
+        // in measures of the default text size.
+        let tags = self.pane_rect(id).map_or_else(Vec::new, |rect| {
+            let heading = self.pane_heading(id).unwrap_or_default();
+            let room = (rect.width - buttons) / scale
+                - 2. * theme::PAD
+                - heading.chars().count() as f32 * CELL;
+            // The host where the header does not name it already: a pane
+            // on a host that the user named. A pane of this machine names
+            // none, as its heading does not.
+            let host = self
+                .pane_hosts
+                .get(&id)
+                .filter(|_| self.names.contains_key(&id))
+                .map(String::as_str);
+            let wanted = tags::agent_tags(self.agents.get(&id), self.can_detach(id), host);
+            tags::fitting(&wanted, room)
+        });
+        let tag_row =
+            (!tags.is_empty() && self.naming.as_ref().is_none_or(|n| n.pane != id)).then(|| {
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .pl(theme::m(tags::TAG_GAP))
+                    .flex()
+                    .items_center()
+                    .gap(theme::m(tags::TAG_GAP))
+                    .children(
+                        tags.iter()
+                            .enumerate()
+                            .map(|(place, tag)| tags::chip(tag, format!("pane-tag-{id}-{place}"))),
+                    )
+            });
         div()
             .size_full()
             .flex()
@@ -4710,7 +5167,8 @@ impl Workspace {
                                 .text_color(rgb(theme::TEXT_FAINT))
                                 .child(t!("pane.program_has_mouse").into_owned()),
                         )
-                    }),
+                    })
+                    .children(tag_row),
             )
             .child(div().flex_1().min_h_0().child(pane.view.clone()))
             .into_any_element()
@@ -4990,6 +5448,44 @@ fn session_number(name: &str) -> Option<u64> {
     mimir_proto::pane_session_number(name)
 }
 
+/// Where the name in a header stands: from the padding at its left, as
+/// wide as the text is shaped in the type of the header, and no further
+/// than the room the buttons (`buttons` wide) leave. `None` for nothing.
+fn name_spot(
+    header: Bounds<Pixels>,
+    heading: &str,
+    buttons: f32,
+    scale: f32,
+    window: &mut Window,
+) -> Option<Bounds<Pixels>> {
+    if heading.is_empty() {
+        return None;
+    }
+    let run = TextRun {
+        len: heading.len(),
+        font: font(theme::MONO_FONT),
+        color: rgb(theme::TEXT).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(
+        SharedString::from(heading.to_owned()),
+        px(theme::TEXT_SIZE * scale),
+        &[run],
+        None,
+    );
+    let pad = theme::PAD * scale;
+    let room = f32::from(header.size.width) - buttons - 2. * pad;
+    let width = f32::from(shaped.width).min(room);
+    (width > 0.).then(|| {
+        Bounds::new(
+            point(header.left() + px(pad), header.top()),
+            size(px(width), header.size.height),
+        )
+    })
+}
+
 /// The header at the top of a pane, at a text size of this scale: a row of
 /// chrome in whole pixels, as the pane lays it out.
 fn header_of(pane: Rect, scale: f32) -> Rect {
@@ -5235,6 +5731,9 @@ enum Grip {
     Sidebar,
     /// A button in the header of a pane.
     Button(PaneId, HeaderButton),
+    /// The name in the header of a pane: a click opens the field for it,
+    /// a drag moves the pane as from anywhere in the header.
+    Name(PaneId),
     /// The edge between the panes and the agent panel.
     AgentEdge,
 }
@@ -5294,7 +5793,14 @@ impl Element for Arranger {
                 workspace
                     .headers()
                     .into_iter()
-                    .map(|(pane, header)| (pane, header, workspace.has_agent_action(pane)))
+                    .map(|(pane, header)| {
+                        (
+                            pane,
+                            header,
+                            workspace.has_agent_action(pane),
+                            workspace.pane_heading(pane).unwrap_or_default(),
+                        )
+                    })
                     .collect::<Vec<_>>(),
                 workspace.borders(),
                 workspace.sidebar_shown,
@@ -5304,15 +5810,25 @@ impl Element for Arranger {
         });
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
         let mut buttons = Vec::new();
-        for (pane, header, agent) in headers {
+        let mut spots = Vec::new();
+        for (pane, header, agent, heading) in headers {
+            let shown = header_buttons(to_rect(header), scale, agent);
             // The header in which a pane is being named is the field's:
             // a press there places the cursor and moves no pane.
             if naming != Some(pane) {
                 let hitbox = window.insert_hitbox(header, HitboxBehavior::Normal);
                 grips.push((Grip::Pane(pane), hitbox));
+                // The name: where its text stands, as far as the header
+                // leaves it room before the buttons.
+                let used: f32 = shown.iter().map(|(_, place)| place.width).sum();
+                if let Some(spot) = name_spot(header, &heading, used, scale, window) {
+                    let hitbox = window.insert_hitbox(spot, HitboxBehavior::Normal);
+                    grips.push((Grip::Name(pane), hitbox));
+                    spots.push((pane, spot));
+                }
             }
             // The buttons lie over the header and keep a press from it.
-            for (button, place) in header_buttons(to_rect(header), scale, agent) {
+            for (button, place) in shown {
                 let hitbox =
                     window.insert_hitbox(to_bounds(place), HitboxBehavior::BlockMouseExceptScroll);
                 grips.push((Grip::Button(pane, button), hitbox));
@@ -5349,6 +5865,8 @@ impl Element for Arranger {
             let hitbox = window.insert_hitbox(area, HitboxBehavior::BlockMouseExceptScroll);
             grips.push((Grip::AgentEdge, hitbox));
         }
+        self.view
+            .update(cx, |workspace, _| workspace.name_spots = spots);
         ArrangerPrepaint { grips, buttons }
     }
 
@@ -5399,6 +5917,21 @@ impl Element for Arranger {
                 }
                 Grip::Sidebar => window.set_cursor_style(resize_cursor(Axis::Row), hitbox),
                 Grip::Button(..) => window.set_cursor_style(CursorStyle::PointingHand, hitbox),
+                // The name says that it can be clicked: the pointer, and a
+                // faint line under it while the pointer rests there.
+                Grip::Name(_) => {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                    if hitbox.is_hovered(window) && drag_cursor.is_none() {
+                        let line = Bounds::new(
+                            point(
+                                hitbox.bounds.left(),
+                                hitbox.bounds.bottom() - px(4. * scale),
+                            ),
+                            size(hitbox.bounds.size.width, px(1.)),
+                        );
+                        window.paint_quad(fill(line, rgb(theme::TEXT_FAINT)));
+                    }
+                }
                 Grip::Pane(_) => {}
             }
         }
@@ -5438,7 +5971,9 @@ impl Element for Arranger {
                     Grip::Pane(pane) if event.click_count >= 2 => {
                         workspace.toggle_zoom(pane, window, cx)
                     }
-                    Grip::Pane(pane) => workspace.press_header(pane, event.position, window, cx),
+                    Grip::Pane(pane) | Grip::Name(pane) => {
+                        workspace.press_header(pane, event.position, window, cx)
+                    }
                     Grip::Button(pane, button) => workspace.press_button(pane, button, window, cx),
                     Grip::AgentEdge => workspace.grab_agent_edge(event.position, window, cx),
                     Grip::Border(border) => {

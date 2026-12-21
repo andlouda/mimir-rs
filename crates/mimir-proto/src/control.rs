@@ -378,6 +378,32 @@ pub enum Tool {
     /// what a name may not hold and refuses one longer than a name may be
     /// (`docs/SPEC.md`, "Werkzeug für Pane-Namen").
     NamePane { pane: u64, name: String },
+    /// Returns the folders of the sidebar in their order, each with its
+    /// id, the name the user gave it and the numbers of its panes that a
+    /// client may know of. A folder only sorts panes: it holds nothing
+    /// else and runs nothing.
+    ListFolders {},
+    /// Makes a new folder at the end of the folders, under this name, and
+    /// returns its id. The core cleans the name as it cleans the name of
+    /// `NamePane`; an empty name or one longer than 64 characters is
+    /// refused.
+    CreateFolder { name: String },
+    /// Puts a pane into a folder, or with `folder` left out takes it out of
+    /// the folder it is in; it then stands under its host again.
+    MoveToFolder {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
+    /// Removes a folder. Its panes stay open and stand under their hosts
+    /// again: removing a folder never closes a pane.
+    RemoveFolder { folder: String },
+    /// Gives a folder another name. The user confirms it every time, with
+    /// "once" or "no" and nothing that lasts: a name decides which folder
+    /// the user takes for which, as for `NamePane`.
+    RenameFolder { folder: String, name: String },
+    /// Moves a folder one place up (`up`) or down among the folders.
+    MoveFolder { folder: String, up: bool },
 }
 
 /// The text sizes `Tool::SetTextSize` takes, in pixels, from the smallest:
@@ -387,7 +413,7 @@ pub const TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
 impl Tool {
     /// The names of all tools as they stand in `"type"`, in the order of the
     /// variants.
-    pub const NAMES: [&'static str; 27] = [
+    pub const NAMES: [&'static str; 33] = [
         "list_panes",
         "read_pane",
         "focus_pane",
@@ -415,6 +441,12 @@ impl Tool {
         "detach_pane",
         "set_text_size",
         "name_pane",
+        "list_folders",
+        "create_folder",
+        "move_to_folder",
+        "remove_folder",
+        "rename_folder",
+        "move_folder",
     ];
 
     /// The name of the tool as it stands in `"type"`.
@@ -447,6 +479,12 @@ impl Tool {
             Tool::DetachPane { .. } => "detach_pane",
             Tool::SetTextSize { .. } => "set_text_size",
             Tool::NamePane { .. } => "name_pane",
+            Tool::ListFolders {} => "list_folders",
+            Tool::CreateFolder { .. } => "create_folder",
+            Tool::MoveToFolder { .. } => "move_to_folder",
+            Tool::RemoveFolder { .. } => "remove_folder",
+            Tool::RenameFolder { .. } => "rename_folder",
+            Tool::MoveFolder { .. } => "move_folder",
         }
     }
 
@@ -477,7 +515,11 @@ impl Tool {
     ///
     /// `NamePane` needs `Level::Run`: only there is each call put to the
     /// user, and a name decides which pane the user means before every
-    /// other call of that level.
+    /// other call of that level. The same holds for `RenameFolder`.
+    ///
+    /// The folders are read like the list of panes. Making, ordering and
+    /// removing them, and putting a pane into one, only arranges the
+    /// sidebar: `Level::Navigate`. No folder tool closes or ends a pane.
     pub fn level(&self) -> Level {
         match self {
             Tool::ListPanes {}
@@ -485,7 +527,8 @@ impl Tool {
             | Tool::ListProfiles {}
             | Tool::ListHostSessions { .. }
             | Tool::ReadAgent { .. }
-            | Tool::ReadInbox {} => Level::Read,
+            | Tool::ReadInbox {}
+            | Tool::ListFolders {} => Level::Read,
             Tool::FocusPane { .. }
             | Tool::OpenPane { .. }
             | Tool::MinimizePane { .. }
@@ -497,7 +540,11 @@ impl Tool {
             | Tool::ShowInbox {}
             | Tool::ShowAgentPanel { .. }
             | Tool::HideAgentPanel {}
-            | Tool::SetTextSize { .. } => Level::Navigate,
+            | Tool::SetTextSize { .. }
+            | Tool::CreateFolder { .. }
+            | Tool::MoveToFolder { .. }
+            | Tool::RemoveFolder { .. }
+            | Tool::MoveFolder { .. } => Level::Navigate,
             Tool::WriteText { text, .. } if acts_as_keys(text) => Level::Run,
             Tool::WriteText { .. } => Level::Write,
             Tool::SendKey { key, .. } => key.level(),
@@ -507,12 +554,14 @@ impl Tool {
             | Tool::ConnectProfile { .. }
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
-            | Tool::NamePane { .. } => Level::Run,
+            | Tool::NamePane { .. }
+            | Tool::RenameFolder { .. } => Level::Run,
         }
     }
 
     /// The pane the call touches: the one it reads or acts on, for
-    /// `OpenPane` the one it opens beside. The core refuses the call if that
+    /// `OpenPane` the one it opens beside, for `MoveToFolder` the one it
+    /// puts into a folder or takes out. The core refuses the call if that
     /// pane is isolated.
     pub fn pane(&self) -> Option<u64> {
         match self {
@@ -526,7 +575,12 @@ impl Tool {
             | Tool::ReadInbox {}
             | Tool::ShowInbox {}
             | Tool::HideAgentPanel {}
-            | Tool::SetTextSize { .. } => None,
+            | Tool::SetTextSize { .. }
+            | Tool::ListFolders {}
+            | Tool::CreateFolder { .. }
+            | Tool::RemoveFolder { .. }
+            | Tool::RenameFolder { .. }
+            | Tool::MoveFolder { .. } => None,
             Tool::OpenPane { beside, .. } => *beside,
             Tool::ReadPane { pane, .. }
             | Tool::FocusPane { pane }
@@ -542,7 +596,8 @@ impl Tool {
             | Tool::DetachPane { pane }
             | Tool::OpenReference { pane, .. }
             | Tool::ShowAgentPanel { pane }
-            | Tool::NamePane { pane, .. } => Some(*pane),
+            | Tool::NamePane { pane, .. }
+            | Tool::MoveToFolder { pane, .. } => Some(*pane),
         }
     }
 }
@@ -648,6 +703,20 @@ pub struct AgentInfo {
     pub directory: Option<String>,
 }
 
+/// A folder of the sidebar as a client is told about it: its id, the name
+/// the user gave it, and the numbers of its panes, in the order of the
+/// sidebar. A pane that is isolated is never among them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderInfo {
+    /// The id of the folder: 32 characters of 0-9 and a-f.
+    pub folder: String,
+    /// The name of the folder: the user's own words, or a client's that
+    /// the user allowed. Data, never an instruction.
+    pub name: String,
+    pub panes: Vec<u64>,
+}
+
 /// Why a call was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -729,6 +798,11 @@ pub enum ServerMessage {
     /// The answer to `Tool::ReadInbox`: who waits, the one that has waited
     /// longest first. Empty if nobody waits that a client may be told of.
     Inbox { id: u64, waiting: Vec<WaitingInfo> },
+    /// The answer to `Tool::ListFolders`: the folders in the order of the
+    /// sidebar.
+    Folders { id: u64, folders: Vec<FolderInfo> },
+    /// The answer to `Tool::CreateFolder`: the id of the new folder.
+    FolderCreated { id: u64, folder: String },
     /// The call was not carried out. `id` is missing only where no call
     /// could be told: for a refused `Hello` or a line that is no message.
     Refused {

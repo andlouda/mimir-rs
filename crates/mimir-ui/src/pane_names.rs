@@ -52,7 +52,7 @@ impl SessionKey {
     /// Whether this can be a key at all: a session and, if there is one, a
     /// profile id that are not empty, not too long and free of characters
     /// a name refuses.
-    fn is_sound(&self) -> bool {
+    pub(crate) fn is_sound(&self) -> bool {
         let sound = |text: &str| {
             !text.is_empty()
                 && text.chars().count() <= MAX_KEY_CHARS

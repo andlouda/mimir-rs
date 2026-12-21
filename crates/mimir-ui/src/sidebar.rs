@@ -100,6 +100,40 @@
 //!   user turns away. A key that is held down or a double click ends
 //!   nothing else and opens nothing.
 //!
+//! # Folders
+//!
+//! A folder is a place to sort panes, nothing more. The owner sorts panes
+//! by project with them: the folders stand at the top of the list, in
+//! their order, each a heading with its mark, its name and how many panes
+//! it holds, and its panes under it, a step in. A pane in a folder carries
+//! the name of its host at its end, as it does not stand under its host.
+//! The panes in no folder stand under their hosts as before. The digits
+//! run through the list in the order it shows.
+//!
+//! ```text
+//!  ▭ mimir           2   a folder: mark, name, how many panes
+//! 1    ○ manager  CC · working  tx  pi5
+//! 2    ○ build    CC · 3 subagents  pi5
+//!  ▭ notes        empty  a folder without panes
+//!  pi5                   the host, with the panes in no folder
+//! 3    zsh
+//! ```
+//!
+//! - **Made, named and ordered in the list itself.** "+ Folder" in the
+//!   first row and "Into a new folder" under a pane open a field in the
+//!   list for the name (Enter keeps, Escape drops; an empty name makes no
+//!   folder). A click on a folder's name, or "Rename" under it, opens the
+//!   same field with its name. Under a folder (right click, Shift+F10)
+//!   stand "Rename", "Move up", "Move down" and "Remove"; under a pane the
+//!   folders it can go into and "Out of the folder". These lines are lines
+//!   of the list like the answer under a session: the cursor walks over
+//!   them, Enter or a click chooses, Escape or leaving takes them away.
+//! - **Removing takes two steps and never closes a pane.** "Remove" (or
+//!   Delete on the folder) puts "Remove the folder? Its panes stay open."
+//!   under it; only choosing that removes it, and its panes go back under
+//!   their hosts.
+//! - **Folding a folder hides nothing that waits**, as for a host.
+//!
 //! # The foot: the way to the pages
 //!
 //! Under the list stand the places of the program: the pages "SSH",
@@ -156,15 +190,17 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::{
-    actions, div, img, prelude::*, px, rgb, transparent_black, App, Context, Div, EventEmitter,
-    FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, MouseButton, MouseDownEvent,
-    ScrollHandle, SharedString, Stateful, Window,
+    actions, div, img, prelude::*, px, rgb, transparent_black, AnyElement, App, Context, Div,
+    Entity, EventEmitter, FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding,
+    MouseButton, MouseDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window,
 };
 use mimir_proto::{PaneId, WaitsFor};
 use rust_i18n::t;
 
 use crate::page;
 use crate::shortcuts;
+use crate::tags::{self, Tag};
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{
     m, raster, scale, AgentKind, AgentState, FAILED, GAP, INDENT, LINE, MONO_FONT, ON_LAMP, PAD,
     PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
@@ -188,6 +224,11 @@ actions!(
         AskToEnd,
         /// Takes that question back.
         TakeBack,
+        /// Shows what can be done with the pane or the folder the cursor is
+        /// on, as lines under it.
+        ShowChoices,
+        /// Opens the field with the name of the folder the cursor is on.
+        RenameFolder,
     ]
 );
 
@@ -199,6 +240,8 @@ const OUTLINE: f32 = 1.;
 /// Registers the key bindings of the sidebar. They only apply while the
 /// sidebar has the keyboard.
 pub fn init(cx: &mut App) {
+    // The field in which a folder is named.
+    crate::text_field::init(cx);
     cx.bind_keys([
         KeyBinding::new("up", MoveUp, Some(KEY_CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(KEY_CONTEXT)),
@@ -207,6 +250,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", Unfold, Some(KEY_CONTEXT)),
         KeyBinding::new("delete", AskToEnd, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", TakeBack, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-f10", ShowChoices, Some(KEY_CONTEXT)),
+        KeyBinding::new("menu", ShowChoices, Some(KEY_CONTEXT)),
+        KeyBinding::new("f2", RenameFolder, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -219,6 +265,20 @@ pub struct Overview {
     /// The SSH profiles that have no pane and no session without a pane,
     /// in the order they are shown.
     pub profiles: Vec<ProfileRow>,
+    /// The folders the user sorts panes into, in their order. They stand
+    /// above the hosts; a pane in a folder is in no host's rows.
+    pub folders: Vec<FolderGroup>,
+}
+
+/// A folder and the panes in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderGroup {
+    /// The id of the folder, as it is kept.
+    pub id: String,
+    /// What the user called it.
+    pub name: String,
+    /// Its panes, each with its host in [`AgentRow::host`].
+    pub rows: Vec<AgentRow>,
 }
 
 /// An SSH profile nothing of which is open.
@@ -279,6 +339,12 @@ pub struct AgentRow {
     pub digit: Option<u8>,
     /// How many subagents the agent runs and what it waits for.
     pub manager: Manager,
+    /// The host of the pane, for a pane in a folder: it does not stand
+    /// under its host there. `None` under a host.
+    pub host: Option<String>,
+    /// The tags beside the label: the agent and what it does, its
+    /// subagents, whether the pane is held in a tmux session.
+    pub tags: Vec<Tag>,
 }
 
 /// How many subagents an agent runs right now and what it waits for, as
@@ -360,6 +426,7 @@ pub fn waiting_count(overview: &Overview) -> usize {
         .iter()
         .flat_map(|host| &host.directories)
         .flat_map(|directory| &directory.rows)
+        .chain(overview.folders.iter().flat_map(|folder| &folder.rows))
         .filter(|row| row.state == Some(AgentState::Waiting))
         .count()
 }
@@ -528,6 +595,8 @@ pub struct Folded {
     hosts: BTreeSet<String>,
     /// Host and path.
     directories: BTreeSet<(String, String)>,
+    /// By the id of the folder.
+    folders: BTreeSet<String>,
 }
 
 impl Folded {
@@ -547,6 +616,19 @@ impl Folded {
             self.hosts.insert(host.to_owned());
         } else {
             self.hosts.remove(host);
+        }
+    }
+
+    /// Whether the folder with this id is folded.
+    pub fn folder(&self, id: &str) -> bool {
+        self.folders.contains(id)
+    }
+
+    pub fn set_folder(&mut self, id: &str, folded: bool) {
+        if folded {
+            self.folders.insert(id.to_owned());
+        } else {
+            self.folders.remove(id);
         }
     }
 
@@ -574,6 +656,12 @@ impl Tally {
         for directory in &host.directories {
             tally.count(&directory.rows);
         }
+        tally
+    }
+
+    fn of_folder(folder: &FolderGroup) -> Self {
+        let mut tally = Self::default();
+        tally.count(&folder.rows);
         tally
     }
 
@@ -652,6 +740,53 @@ pub enum Line {
         /// Its place among such profiles, counted from 0.
         place: usize,
     },
+    /// The heading of a folder: it stands above the hosts.
+    Folder {
+        id: String,
+        name: String,
+        folded: bool,
+        /// Everything in the folder, shown or not.
+        tally: Tally,
+    },
+    /// A pane in a folder, under the heading of the folder.
+    InFolder(AgentRow),
+    /// The field for the name of a new folder, after the folders. It is
+    /// only in the list of a sidebar whose user is naming one.
+    NewFolder,
+    /// Something that can be done with a pane or a folder, under its line.
+    /// Only in the list while the user has asked what can be done.
+    Choice { about: About, choice: Choice },
+}
+
+/// What the lines with choices are about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum About {
+    Pane(PaneId),
+    /// A folder, by its id.
+    Folder(String),
+}
+
+/// What can be done with a pane or a folder from the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// Make a folder and put the pane into it.
+    IntoNewFolder,
+    /// Put the pane into the folder with this id.
+    Into {
+        folder: String,
+        name: String,
+    },
+    /// Take the pane out of its folder.
+    OutOfFolder,
+    /// Name the folder anew.
+    Rename,
+    /// Move the folder one place up or down.
+    Up,
+    Down,
+    /// Ask whether the folder is to be removed.
+    Remove,
+    /// The answer that removes the folder. Its panes stay open.
+    ConfirmRemove,
 }
 
 impl Line {
@@ -661,9 +796,9 @@ impl Line {
     /// session two.
     pub fn depth(&self) -> usize {
         match self {
-            Line::Host { .. } | Line::Profile { .. } => 0,
-            Line::Directory { .. } | Line::Pane(_) | Line::Session { .. } => 1,
-            Line::Agent(_) | Line::End { .. } => 2,
+            Line::Host { .. } | Line::Profile { .. } | Line::Folder { .. } | Line::NewFolder => 0,
+            Line::Directory { .. } | Line::Pane(_) | Line::Session { .. } | Line::InFolder(_) => 1,
+            Line::Agent(_) | Line::End { .. } | Line::Choice { .. } => 2,
         }
     }
 
@@ -675,10 +810,15 @@ impl Line {
                 host: host.clone(),
                 path: path.clone(),
             },
-            Line::Agent(agent) | Line::Pane(agent) => Target::Pane(agent.pane),
+            Line::Agent(agent) | Line::Pane(agent) | Line::InFolder(agent) => {
+                Target::Pane(agent.pane)
+            }
             Line::Session { session, .. } => Target::Session(session.clone()),
             Line::End { session, .. } => Target::End(session.clone()),
             Line::Profile { profile, .. } => Target::Profile(profile.id.clone()),
+            Line::Folder { id, .. } => Target::Folder(id.clone()),
+            Line::NewFolder => Target::NewFolder,
+            Line::Choice { about, choice } => Target::Choice(about.clone(), choice.clone()),
         }
     }
 }
@@ -704,6 +844,12 @@ pub enum Target {
     /// An SSH profile nothing of which is open, by its id: what it is
     /// called may change. Choosing it asks for a pane on its host.
     Profile(String),
+    /// A folder, by its id. Choosing it folds or unfolds it.
+    Folder(String),
+    /// The field for the name of a new folder.
+    NewFolder,
+    /// Something that can be done with a pane or a folder.
+    Choice(About, Choice),
 }
 
 /// The lines that are shown, top to bottom: every host, under it its
@@ -713,6 +859,20 @@ pub enum Target {
 /// nothing of which is open.
 pub fn visible_lines(overview: &Overview, folded: &Folded) -> Vec<Line> {
     let mut lines = Vec::new();
+    // The folders first, in their order, each with its panes unless it is
+    // folded.
+    for folder in &overview.folders {
+        let folder_folded = folded.folder(&folder.id);
+        lines.push(Line::Folder {
+            id: folder.id.clone(),
+            name: folder.name.clone(),
+            folded: folder_folded,
+            tally: Tally::of_folder(folder),
+        });
+        if !folder_folded {
+            lines.extend(folder.rows.iter().cloned().map(Line::InFolder));
+        }
+    }
     for host in &overview.hosts {
         let host_folded = folded.host(&host.host);
         lines.push(Line::Host {
@@ -802,6 +962,35 @@ pub enum SidebarEvent {
     SessionEndRequested { profile: String, session: String },
     /// The user wants a pane on the host of this profile.
     ConnectRequested { profile: String },
+    /// The user wants a new folder with this name, and this pane in it if
+    /// one is named. The name is what the field left; the owner cleans it.
+    FolderCreateRequested { name: String, pane: Option<PaneId> },
+    /// The user wants this folder to have this name.
+    FolderRenameRequested { folder: String, name: String },
+    /// The user wants this folder one place up or down.
+    FolderMoveRequested { folder: String, up: bool },
+    /// The user wants this folder removed, and has said so twice. Its
+    /// panes stay open.
+    FolderRemoveRequested { folder: String },
+    /// The user wants this pane in this folder, or out of its folder.
+    PaneFolderRequested {
+        pane: PaneId,
+        folder: Option<String>,
+    },
+}
+
+/// The mark of a folder: an outline that holds something, in the
+/// terminal's typeface. No state of an agent has that shape.
+pub const FOLDER_MARK: &str = "\u{25ad}";
+
+/// The field in which the user names a folder, while it is open.
+struct FolderNaming {
+    /// The folder that is renamed; `None` for a new one.
+    folder: Option<String>,
+    /// The pane that goes into the new folder, if one does.
+    pane: Option<PaneId>,
+    field: Entity<TextField>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// A page of the program that the foot of the sidebar leads to.
@@ -1099,7 +1288,7 @@ fn logo() -> Arc<Image> {
 /// The first row of the sidebar: the mark and the name. It is as high as
 /// the header of the pane beside it, in whole pixels as that one is, at a
 /// text size of this scale.
-fn brand_row(scale: f32) -> Div {
+fn brand_row(scale: f32, new_folder: Stateful<Div>) -> Div {
     div()
         .debug_selector(|| "sidebar-brand".into())
         .h(raster(ROW_HEIGHT, scale))
@@ -1114,7 +1303,8 @@ fn brand_row(scale: f32) -> Div {
                 .size(m(LOGO_SIZE))
                 .flex_none(),
         )
-        .child(NAME)
+        .child(div().flex_1().min_w_0().truncate().child(NAME))
+        .child(new_folder)
 }
 
 pub struct Sidebar {
@@ -1138,6 +1328,15 @@ pub struct Sidebar {
     answered: bool,
     /// Whether the sidebar had the keyboard in the last frame.
     had_keyboard: bool,
+    /// What the lines with choices under a pane or a folder are about,
+    /// while they are shown. Like the question about a session they are
+    /// open while the cursor is on their line or on one of them.
+    choices: Option<About>,
+    /// The folder the user has asked to remove: the answer that removes it
+    /// stands under its heading, under the same rules.
+    removing: Option<String>,
+    /// The field in which a folder is named, while it is open.
+    naming: Option<FolderNaming>,
     /// How wide the sidebar is, in pixels.
     width: f32,
     scroll: ScrollHandle,
@@ -1159,6 +1358,9 @@ impl Sidebar {
             asked: None,
             answered: false,
             had_keyboard: false,
+            choices: None,
+            removing: None,
+            naming: None,
             width: SIDEBAR_WIDTH,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -1171,8 +1373,23 @@ impl Sidebar {
         // nothing in it is new.
         if self.overview != overview {
             self.overview = overview;
-            // A session that is gone takes the question about it along.
+            // A session that is gone takes the question about it along,
+            // and a pane or a folder that is gone its choices.
             self.settle_question();
+            self.settle_choices();
+            // A folder that is gone takes the field with its name along.
+            let renamed_gone = self.naming.as_ref().is_some_and(|naming| {
+                naming.folder.as_ref().is_some_and(|folder| {
+                    !self
+                        .overview
+                        .folders
+                        .iter()
+                        .any(|known| known.id == *folder)
+                })
+            });
+            if renamed_gone {
+                self.naming = None;
+            }
             cx.notify();
         }
     }
@@ -1251,6 +1468,48 @@ impl Sidebar {
     /// it.
     pub fn lines(&self) -> Vec<Line> {
         let mut lines = visible_lines(&self.overview, &self.folded);
+        // The field for a new folder stands after the folders.
+        if self
+            .naming
+            .as_ref()
+            .is_some_and(|naming| naming.folder.is_none())
+        {
+            let after = lines
+                .iter()
+                .rposition(|line| matches!(line, Line::Folder { .. } | Line::InFolder(_)))
+                .map_or(0, |last| last + 1);
+            lines.insert(after, Line::NewFolder);
+        }
+        // What can be done with a pane or a folder, under its line; the
+        // answer that removes a folder in their place.
+        let under = match (&self.removing, &self.choices) {
+            (Some(folder), _) => Some((
+                Target::Folder(folder.clone()),
+                vec![Line::Choice {
+                    about: About::Folder(folder.clone()),
+                    choice: Choice::ConfirmRemove,
+                }],
+            )),
+            (None, Some(about)) => {
+                let choices = self
+                    .choices_for(about)
+                    .into_iter()
+                    .map(|choice| Line::Choice {
+                        about: about.clone(),
+                        choice,
+                    })
+                    .collect();
+                Some((about_target(about), choices))
+            }
+            (None, None) => None,
+        };
+        if let Some((target, choices)) = under {
+            if let Some(line) = lines.iter().position(|line| line.target() == target) {
+                let rest = lines.split_off(line + 1);
+                lines.extend(choices);
+                lines.extend(rest);
+            }
+        }
         if let Some(asked) = &self.asked {
             let line = lines
                 .iter()
@@ -1264,6 +1523,296 @@ impl Sidebar {
             }
         }
         lines
+    }
+
+    /// What can be done with a pane or a folder, in the order the lines
+    /// show it.
+    fn choices_for(&self, about: &About) -> Vec<Choice> {
+        let folders = &self.overview.folders;
+        match about {
+            About::Pane(pane) => {
+                let home = folders
+                    .iter()
+                    .find(|folder| folder.rows.iter().any(|row| row.pane == *pane))
+                    .map(|folder| folder.id.clone());
+                let mut choices = vec![Choice::IntoNewFolder];
+                choices.extend(
+                    folders
+                        .iter()
+                        .filter(|folder| Some(&folder.id) != home.as_ref())
+                        .map(|folder| Choice::Into {
+                            folder: folder.id.clone(),
+                            name: folder.name.clone(),
+                        }),
+                );
+                if home.is_some() {
+                    choices.push(Choice::OutOfFolder);
+                }
+                choices
+            }
+            About::Folder(id) => {
+                let Some(place) = folders.iter().position(|folder| folder.id == *id) else {
+                    return Vec::new();
+                };
+                let mut choices = vec![Choice::Rename];
+                if place > 0 {
+                    choices.push(Choice::Up);
+                }
+                if place + 1 < folders.len() {
+                    choices.push(Choice::Down);
+                }
+                choices.push(Choice::Remove);
+                choices
+            }
+        }
+    }
+
+    /// The folder that is being named right now, if a field is open:
+    /// `Some(None)` for a new one.
+    pub fn naming_folder(&self) -> Option<Option<&str>> {
+        self.naming.as_ref().map(|naming| naming.folder.as_deref())
+    }
+
+    /// What the field for a folder's name holds right now, while it is
+    /// open.
+    pub fn folder_name_field(&self, cx: &App) -> Option<String> {
+        self.naming
+            .as_ref()
+            .map(|naming| naming.field.read(cx).text().to_owned())
+    }
+
+    /// Opens the field for the name of a folder, gives it the keyboard and
+    /// takes away the choices. `folder` is the folder that is renamed,
+    /// `None` for a new one, into which `pane` goes if one is named.
+    pub fn start_naming(
+        &mut self,
+        folder: Option<String>,
+        pane: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = match &folder {
+            Some(id) => match self.overview.folders.iter().find(|known| known.id == *id) {
+                Some(known) => known.name.clone(),
+                // A listener as old as the last frame: the folder is gone.
+                None => return,
+            },
+            None => String::new(),
+        };
+        self.choices = None;
+        self.removing = None;
+        self.drop_question();
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.set_text(old, cx);
+            field.select_all(cx);
+            field.set_placeholder(t!("sidebar.folder_placeholder").into_owned(), cx);
+            field
+        });
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event: &TextFieldEvent, window, cx| {
+                this.folder_field_event(field, event, window, cx)
+            },
+        );
+        let field_id = field.entity_id();
+        let handle = field.focus_handle(cx);
+        let blurred = cx.on_blur(&handle, window, move |this, _, cx| {
+            // The keyboard went elsewhere: what was typed is dropped.
+            let open = this.naming.as_ref();
+            if open.is_some_and(|naming| naming.field.entity_id() == field_id) {
+                this.naming = None;
+                cx.notify();
+            }
+        });
+        handle.focus(window, cx);
+        // The cursor waits where the name will stand.
+        self.cursor = Some(match &folder {
+            Some(id) => Target::Folder(id.clone()),
+            None => Target::NewFolder,
+        });
+        self.naming = Some(FolderNaming {
+            folder,
+            pane,
+            field,
+            _subscriptions: [events, blurred],
+        });
+        let line = self
+            .lines()
+            .iter()
+            .position(|line| Some(line.target()) == self.cursor);
+        if let Some(line) = line {
+            self.scroll.scroll_to_item(line);
+        }
+        cx.notify();
+    }
+
+    /// What the field for a folder's name says: an edit, Enter or Escape.
+    fn folder_field_event(
+        &mut self,
+        field: &Entity<TextField>,
+        event: &TextFieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.naming.as_ref();
+        if !open.is_some_and(|naming| naming.field == *field) {
+            return;
+        }
+        match event {
+            // The field takes no character a name may not have, and no
+            // more of them than a name may have: the rule of pane names.
+            TextFieldEvent::Changed => {
+                let typed = field.read(cx).text().to_owned();
+                let accepted = crate::pane_names::accepted(&typed);
+                if accepted != typed {
+                    field.update(cx, |field, cx| field.set_text(accepted, cx));
+                }
+            }
+            TextFieldEvent::Submitted => {
+                let typed = field.read(cx).text().to_owned();
+                let Some(naming) = self.naming.take() else {
+                    return;
+                };
+                // An empty name makes no folder and changes no name.
+                if let Ok(Some(name)) = crate::pane_names::normalized(&typed) {
+                    match naming.folder {
+                        Some(folder) => {
+                            self.cursor = Some(Target::Folder(folder.clone()));
+                            cx.emit(SidebarEvent::FolderRenameRequested { folder, name });
+                        }
+                        None => cx.emit(SidebarEvent::FolderCreateRequested {
+                            name,
+                            pane: naming.pane,
+                        }),
+                    }
+                }
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+            }
+            TextFieldEvent::Cancelled => {
+                self.naming = None;
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Shows what can be done with a pane or a folder, under its line, or
+    /// takes it away if it is shown already.
+    fn show_choices(&mut self, about: About, cx: &mut Context<Self>) {
+        let target = about_target(&about);
+        // A press comes from a listener as old as the last frame.
+        if !self.stops().contains(&target) {
+            return;
+        }
+        self.drop_question();
+        self.removing = None;
+        if self.choices.as_ref() == Some(&about) {
+            self.choices = None;
+        } else {
+            self.choices = Some(about);
+            self.cursor = Some(target);
+            // The first choice comes into view with the line.
+            let line = self
+                .lines()
+                .iter()
+                .position(|line| matches!(line, Line::Choice { .. }));
+            if let Some(line) = line {
+                self.scroll.scroll_to_item(line);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks whether a folder is to be removed: the answer that removes it
+    /// comes to stand under its heading. Nothing is removed here.
+    fn ask_to_remove(&mut self, folder: String, cx: &mut Context<Self>) {
+        let target = Target::Folder(folder.clone());
+        if !self.stops().contains(&target) {
+            return;
+        }
+        self.drop_question();
+        self.choices = None;
+        self.removing = Some(folder);
+        self.cursor = Some(target);
+        cx.notify();
+    }
+
+    /// Does what a line with a choice says.
+    fn choose(
+        &mut self,
+        about: About,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choices = None;
+        self.removing = None;
+        match (about, choice) {
+            (About::Pane(pane), Choice::IntoNewFolder) => {
+                self.start_naming(None, Some(pane), window, cx);
+                return;
+            }
+            (About::Pane(pane), Choice::Into { folder, .. }) => {
+                self.cursor = Some(Target::Pane(pane));
+                cx.emit(SidebarEvent::PaneFolderRequested {
+                    pane,
+                    folder: Some(folder),
+                });
+            }
+            (About::Pane(pane), Choice::OutOfFolder) => {
+                self.cursor = Some(Target::Pane(pane));
+                cx.emit(SidebarEvent::PaneFolderRequested { pane, folder: None });
+            }
+            (About::Folder(folder), Choice::Rename) => {
+                self.start_naming(Some(folder), None, window, cx);
+                return;
+            }
+            (About::Folder(folder), choice @ (Choice::Up | Choice::Down)) => {
+                self.cursor = Some(Target::Folder(folder.clone()));
+                cx.emit(SidebarEvent::FolderMoveRequested {
+                    folder,
+                    up: choice == Choice::Up,
+                });
+            }
+            (About::Folder(folder), Choice::Remove) => {
+                self.ask_to_remove(folder, cx);
+                return;
+            }
+            (About::Folder(folder), Choice::ConfirmRemove) => {
+                cx.emit(SidebarEvent::FolderRemoveRequested { folder });
+            }
+            // No other pair is ever shown.
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Takes the choices and the question about a folder away if the
+    /// cursor has left them: they are open as long as the cursor is on
+    /// their line or on one of them, and that is shown.
+    fn settle_choices(&mut self) {
+        if self.choices.is_none() && self.removing.is_none() {
+            return;
+        }
+        let cursor = self.cursor();
+        let on = |about: &About| match &cursor {
+            Some(Target::Choice(other, _)) => other == about,
+            Some(target) => *target == about_target(about),
+            None => false,
+        };
+        if let Some(about) = &self.choices {
+            if !on(about) {
+                self.choices = None;
+            }
+        }
+        if let Some(folder) = &self.removing {
+            if !on(&About::Folder(folder.clone())) {
+                self.removing = None;
+            }
+        }
     }
 
     /// How many sessions on a host run without a pane.
@@ -1298,6 +1847,15 @@ impl Sidebar {
     /// group that holds it.
     fn home(&self) -> Option<Target> {
         let active = self.active?;
+        for folder in &self.overview.folders {
+            if folder.rows.iter().any(|row| row.pane == active) {
+                return Some(if self.folded.folder(&folder.id) {
+                    Target::Folder(folder.id.clone())
+                } else {
+                    Target::Pane(active)
+                });
+            }
+        }
         for host in &self.overview.hosts {
             for directory in &host.directories {
                 if !directory.rows.iter().any(|row| row.pane == active) {
@@ -1326,6 +1884,7 @@ impl Sidebar {
         // First: an answer the cursor has left is no line any more, and the
         // lines below it move up.
         self.settle_question();
+        self.settle_choices();
         let line = self
             .lines()
             .iter()
@@ -1358,7 +1917,7 @@ impl Sidebar {
     /// to its pane, a group folds or unfolds, a session without a pane is
     /// opened, the answer under a session ends it, and a profile nothing of
     /// which is open is connected to.
-    fn activate(&mut self, target: Target, cx: &mut Context<Self>) {
+    fn activate(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         // A click comes from a listener as old as the last frame; what it
         // was on may be gone, and a dark lamp does nothing. An answer is
         // only a stop while its question is open.
@@ -1399,10 +1958,13 @@ impl Sidebar {
             Target::Profile(profile) => cx.emit(SidebarEvent::ConnectRequested {
                 profile: profile.clone(),
             }),
-            Target::Host(_) | Target::Directory { .. } => {
+            Target::Host(_) | Target::Directory { .. } | Target::Folder(_) => {
                 let folded = self.is_folded(&target);
                 self.set_folded(&target, !folded, cx);
             }
+            // The field has the keyboard while it is open.
+            Target::NewFolder => {}
+            Target::Choice(about, choice) => self.choose(about.clone(), choice.clone(), window, cx),
         }
     }
 
@@ -1410,11 +1972,14 @@ impl Sidebar {
         match target {
             Target::Host(host) => self.folded.host(host),
             Target::Directory { host, path } => self.folded.directory(host, path),
+            Target::Folder(id) => self.folded.folder(id),
             Target::Lamp
             | Target::Pane(_)
             | Target::Session(_)
             | Target::End(_)
-            | Target::Profile(_) => false,
+            | Target::Profile(_)
+            | Target::NewFolder
+            | Target::Choice(..) => false,
         }
     }
 
@@ -1424,25 +1989,31 @@ impl Sidebar {
         match target {
             Target::Host(host) => self.folded.set_host(host, folded),
             Target::Directory { host, path } => self.folded.set_directory(host, path, folded),
+            Target::Folder(id) => self.folded.set_folder(id, folded),
             Target::Lamp
             | Target::Pane(_)
             | Target::Session(_)
             | Target::End(_)
-            | Target::Profile(_) => return,
+            | Target::Profile(_)
+            | Target::NewFolder
+            | Target::Choice(..) => return,
         }
         // The cursor stays on the group, also if it was only there because
         // it had not been put anywhere yet.
         self.cursor = Some(target.clone());
         // On a group it is on no session.
         self.drop_question();
+        self.settle_choices();
         cx.notify();
     }
 
     /// The left button went down on a line or on the lit lamp.
-    fn clicked(&mut self, target: Target, cx: &mut Context<Self>) {
+    fn clicked(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor = Some(target.clone());
-        self.activate(target, cx);
-        // A click elsewhere has left the question behind.
+        // A click elsewhere has left the question and the choices behind;
+        // a click on a choice is on them.
+        self.settle_choices();
+        self.activate(target, window, cx);
         self.settle_question();
         cx.notify();
     }
@@ -1460,6 +2031,8 @@ impl Sidebar {
         // start: Enter still opens the session, and ending it takes a step
         // on purpose.
         self.cursor = Some(target);
+        self.choices = None;
+        self.removing = None;
         self.asked = Some(session);
         // Asked anew, an answer that was given can be given again.
         self.answered = false;
@@ -1514,16 +2087,54 @@ impl Sidebar {
     }
 
     fn move_up(&mut self, _: &MoveUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.move_cursor(false, cx);
+        // While a folder is named, the keys are the field's.
+        if self.naming.is_none() {
+            self.move_cursor(false, cx);
+        }
     }
 
     fn move_down(&mut self, _: &MoveDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.move_cursor(true, cx);
+        if self.naming.is_none() {
+            self.move_cursor(true, cx);
+        }
     }
 
-    fn activate_cursor(&mut self, _: &Activate, _window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_cursor(&mut self, _: &Activate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming.is_some() {
+            return;
+        }
         if let Some(cursor) = self.cursor() {
-            self.activate(cursor, cx);
+            self.activate(cursor, window, cx);
+        }
+    }
+
+    fn show_choices_at_cursor(
+        &mut self,
+        _: &ShowChoices,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.naming.is_some() {
+            return;
+        }
+        match self.cursor() {
+            Some(Target::Pane(pane)) => self.show_choices(About::Pane(pane), cx),
+            Some(Target::Folder(folder)) => self.show_choices(About::Folder(folder), cx),
+            _ => {}
+        }
+    }
+
+    fn rename_folder_at_cursor(
+        &mut self,
+        _: &RenameFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.naming.is_some() {
+            return;
+        }
+        if let Some(Target::Folder(folder)) = self.cursor() {
+            self.start_naming(Some(folder), None, window, cx);
         }
     }
 
@@ -1542,14 +2153,48 @@ impl Sidebar {
     fn ask_cursor(&mut self, _: &AskToEnd, _window: &mut Window, cx: &mut Context<Self>) {
         // Only a session can be asked to end. On its answer the question
         // is open already, and a key that is held down changes nothing.
-        if let Some(Target::Session(session)) = self.cursor() {
-            self.ask_to_end(session, cx);
+        if self.naming.is_some() {
+            return;
+        }
+        match self.cursor() {
+            Some(Target::Session(session)) => self.ask_to_end(session, cx),
+            // Delete on a folder asks whether it is to be removed, in two
+            // steps like ending a session.
+            Some(Target::Folder(folder)) => self.ask_to_remove(folder, cx),
+            _ => {}
         }
     }
 
     fn take_back(&mut self, _: &TakeBack, _window: &mut Window, cx: &mut Context<Self>) {
         self.drop_question();
+        self.choices = None;
+        self.removing = None;
         cx.notify();
+    }
+
+    /// The quiet way to a new folder, at the end of the first row: faint
+    /// words that brighten under the pointer. A click opens the field for
+    /// its name in the list.
+    fn new_folder_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("sidebar-new-folder")
+            .debug_selector(|| "sidebar-new-folder".into())
+            .flex_none()
+            .px(m(PAD_SMALL))
+            .whitespace_nowrap()
+            .text_size(m(TEXT_SMALL))
+            .text_color(rgb(TEXT_FAINT))
+            .cursor_pointer()
+            .hover(|style| style.text_color(rgb(TEXT)))
+            .child(t!("sidebar.new_folder").into_owned())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.start_naming(None, None, window, cx);
+                }),
+            )
     }
 
     /// The first row: a lit tile across the row while someone waits, a dark
@@ -1599,7 +2244,7 @@ impl Sidebar {
                         // Where the keyboard goes from here is up to the
                         // owner; it does not stop at the sidebar on the way.
                         window.prevent_default();
-                        this.clicked(Target::Lamp, cx);
+                        this.clicked(Target::Lamp, window, cx);
                     }),
                 )
             })
@@ -1729,6 +2374,7 @@ impl Sidebar {
         index: usize,
         line: &Line,
         on_cursor: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let left = PAD - OUTLINE + INDENT * line.depth() as f32;
@@ -1773,7 +2419,11 @@ impl Sidebar {
         let row = match line {
             // What ends a program is never cut short: this line is as high
             // as its words need, and a row at least.
-            Line::End { .. } => row
+            Line::End { .. }
+            | Line::Choice {
+                choice: Choice::ConfirmRemove,
+                ..
+            } => row
                 .min_h(m(ROW_HEIGHT))
                 .py(m((ROW_HEIGHT - TEXT_LINE) / 2. - OUTLINE)),
             Line::Host { .. }
@@ -1781,7 +2431,11 @@ impl Sidebar {
             | Line::Agent(_)
             | Line::Pane(_)
             | Line::Session { .. }
-            | Line::Profile { .. } => row.h(m(ROW_HEIGHT)),
+            | Line::Profile { .. }
+            | Line::Folder { .. }
+            | Line::InFolder(_)
+            | Line::NewFolder
+            | Line::Choice { .. } => row.h(m(ROW_HEIGHT)),
         };
         match line {
             Line::Host {
@@ -1804,12 +2458,7 @@ impl Sidebar {
                     // Directories differ at the end of their paths, so a
                     // path that does not fit is cut at its start.
                     Line::Directory { .. } => name.text_ellipsis_start(),
-                    Line::Host { .. }
-                    | Line::Agent(_)
-                    | Line::Pane(_)
-                    | Line::Session { .. }
-                    | Line::End { .. }
-                    | Line::Profile { .. } => name.text_ellipsis(),
+                    _ => name.text_ellipsis(),
                 };
                 // Only a host has sessions of its own.
                 let sessions = if let Line::Host { host, .. } = line {
@@ -1824,11 +2473,43 @@ impl Sidebar {
                     .children(group_marks(index, sessions, *folded, *tally))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| this.clicked(target.clone(), cx)),
+                        cx.listener(move |this, _, window, cx| {
+                            this.clicked(target.clone(), window, cx)
+                        }),
                     )
             }
-            Line::Agent(agent) | Line::Pane(agent) => {
+            Line::Agent(agent) | Line::Pane(agent) | Line::InFolder(agent) => {
                 let pane = agent.pane;
+                // The tags, and in a folder the host, in the room the label
+                // leaves: they give way before it, whole or not at all.
+                let mut wanted = agent.tags.clone();
+                if let Some(host) = &agent.host {
+                    wanted.push(Tag {
+                        text: host.clone(),
+                        look: tags::TagLook::Quiet,
+                    });
+                }
+                let room = width
+                    - GAP
+                    - left
+                    - PAD
+                    - 2. * PAD_SMALL
+                    - CELL
+                    - CELL * agent.label.chars().count().min(LABEL_KEPT) as f32
+                    - running_width(agent);
+                let shown = tags::fitting(&wanted, room);
+                let tag_row = (!shown.is_empty()).then(|| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap(m(tags::TAG_GAP))
+                        .children(shown.iter().enumerate().map(|(place, tag)| {
+                            tags::chip(tag, format!("sidebar-tag-{}-{place}", pane.0))
+                        }))
+                });
                 // The digit stands at the very start of the line, in the
                 // room the indentation leaves.
                 let digit = agent.digit.map(|digit| {
@@ -1850,7 +2531,16 @@ impl Sidebar {
                     .relative()
                     .when(self.active == Some(pane), |row| row.bg(rgb(SURFACE_RAISED)))
                     .children(digit)
-                    .child(state_tile(agent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(m(tags::TAG_GAP))
+                            .child(state_tile(agent))
+                            .children(tag_row),
+                    )
                     .children(right_end(agent))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1858,7 +2548,153 @@ impl Sidebar {
                             // The owner gives the keyboard to the pane; it
                             // does not stop at the sidebar on the way.
                             window.prevent_default();
-                            this.clicked(Target::Pane(pane), cx);
+                            this.clicked(Target::Pane(pane), window, cx);
+                        }),
+                    )
+                    // What can be done with the pane: its folder.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.show_choices(About::Pane(pane), cx);
+                        }),
+                    )
+            }
+            Line::Folder {
+                id,
+                name,
+                folded,
+                tally,
+            } => {
+                let renaming = self
+                    .naming
+                    .as_ref()
+                    .filter(|naming| naming.folder.as_deref() == Some(id.as_str()));
+                let folder = id.clone();
+                let target = line.target();
+                let label: AnyElement = match renaming {
+                    Some(naming) => div()
+                        .debug_selector(|| "sidebar-folder-field".into())
+                        .flex_1()
+                        .min_w_0()
+                        .child(naming.field.clone())
+                        .into_any_element(),
+                    None => {
+                        let folder = folder.clone();
+                        // The name is a quiet way to rename: the pointer
+                        // shows it, and a click opens the field.
+                        div()
+                            .id(("sidebar-folder-name", index))
+                            .debug_selector(move || format!("sidebar-folder-name-{index}"))
+                            .min_w_0()
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(rgb(TEXT)))
+                            .child(name.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    this.start_naming(Some(folder.clone()), None, window, cx);
+                                }),
+                            )
+                            .into_any_element()
+                    }
+                };
+                // How many panes it holds; an empty one says so in words.
+                let count = if tally.rows == 0 {
+                    t!("sidebar.folder_empty").into_owned()
+                } else {
+                    tally.rows.to_string()
+                };
+                let count = (!*folded).then(|| {
+                    div()
+                        .debug_selector(move || format!("sidebar-folder-count-{index}"))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(m(TEXT_SMALL))
+                        .text_color(rgb(TEXT_FAINT))
+                        .child(count)
+                });
+                let about = About::Folder(folder);
+                row.pl(m(left))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(m(PAD_SMALL))
+                            .child(div().flex_none().w(m(INDENT / 2.)).child(FOLDER_MARK))
+                            .child(label),
+                    )
+                    .children(count)
+                    .children(folded_mark(*folded, *tally))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.clicked(target.clone(), window, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, cx| {
+                            this.show_choices(about.clone(), cx);
+                        }),
+                    )
+            }
+            Line::NewFolder => {
+                let field = self.naming.as_ref().map(|naming| naming.field.clone());
+                row.pl(m(left)).text_color(rgb(TEXT_MUTED)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(m(PAD_SMALL))
+                        .child(div().flex_none().w(m(INDENT / 2.)).child(FOLDER_MARK))
+                        .child(
+                            div()
+                                .debug_selector(|| "sidebar-folder-field".into())
+                                .flex_1()
+                                .min_w_0()
+                                .children(field),
+                        ),
+                )
+            }
+            Line::Choice { about, choice } => {
+                let chosen = line.target();
+                let selector = match (about, choice) {
+                    (_, Choice::Into { folder, .. }) => format!("sidebar-choice-into-{folder}"),
+                    (_, other) => format!("sidebar-choice-{}", choice_tag(other)),
+                };
+                // The answer that removes a folder is read before it is
+                // given: brighter, and never cut short.
+                let confirm = *choice == Choice::ConfirmRemove;
+                row.pl(m(left - INDENT + MARK_STEP))
+                    .text_color(rgb(if confirm { TEXT } else { TEXT_MUTED }))
+                    .child(
+                        div()
+                            .debug_selector(move || selector)
+                            .flex_1()
+                            .min_w_0()
+                            .when(!confirm, |words| words.truncate())
+                            .child(choice_words(choice)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            // A choice may give the keyboard to the field
+                            // for a name: the press goes no further, so
+                            // that nothing takes it back on its way.
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            // The second click of a double click is no
+                            // second wish.
+                            if event.click_count <= 1 {
+                                this.clicked(chosen.clone(), window, cx);
+                            }
                         }),
                     )
             }
@@ -1914,7 +2750,7 @@ impl Sidebar {
                             // The second click of a double click is no
                             // second wish.
                             if event.click_count <= 1 {
-                                this.clicked(chosen.clone(), cx);
+                                this.clicked(chosen.clone(), window, cx);
                             }
                         }),
                     )
@@ -1943,11 +2779,11 @@ impl Sidebar {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             // The second click of a double click is no
                             // second wish.
                             if event.click_count <= 1 {
-                                this.clicked(answer.clone(), cx);
+                                this.clicked(answer.clone(), window, cx);
                             }
                         }),
                     )
@@ -2037,12 +2873,67 @@ impl Sidebar {
                             // The second click of a double click is no
                             // second wish.
                             if event.click_count <= 1 {
-                                this.clicked(chosen.clone(), cx);
+                                this.clicked(chosen.clone(), window, cx);
                             }
                         }),
                     )
             }
         }
+    }
+}
+
+/// How many characters of a label a row keeps before its tags have room.
+const LABEL_KEPT: usize = 12;
+
+/// How wide what runs is at the end of a row, at the default text size.
+fn running_width(agent: &AgentRow) -> f32 {
+    if agent.minimized {
+        return CELL + PAD;
+    }
+    if agent.state != Some(AgentState::Working) {
+        return 0.;
+    }
+    agent.tool.as_ref().map_or(0., |tool| {
+        let duration = tool.running_for.map_or(0, |running_for| {
+            format_duration(running_for).chars().count()
+        });
+        PAD + (tool.name.chars().count() + duration + 1) as f32 * CELL_SMALL + PAD
+    })
+}
+
+/// The name of a choice for tests.
+fn choice_tag(choice: &Choice) -> &'static str {
+    match choice {
+        Choice::IntoNewFolder => "new-folder",
+        Choice::Into { .. } => "into",
+        Choice::OutOfFolder => "out",
+        Choice::Rename => "rename",
+        Choice::Up => "up",
+        Choice::Down => "down",
+        Choice::Remove => "remove",
+        Choice::ConfirmRemove => "confirm-remove",
+    }
+}
+
+/// The line the choices about a pane or a folder stand under.
+fn about_target(about: &About) -> Target {
+    match about {
+        About::Pane(pane) => Target::Pane(*pane),
+        About::Folder(folder) => Target::Folder(folder.clone()),
+    }
+}
+
+/// What a line with a choice says.
+fn choice_words(choice: &Choice) -> String {
+    match choice {
+        Choice::IntoNewFolder => t!("sidebar.into_new_folder").into_owned(),
+        Choice::Into { name, .. } => t!("sidebar.into_folder", name = name).into_owned(),
+        Choice::OutOfFolder => t!("sidebar.out_of_folder").into_owned(),
+        Choice::Rename => t!("sidebar.rename_folder").into_owned(),
+        Choice::Up => t!("sidebar.folder_up").into_owned(),
+        Choice::Down => t!("sidebar.folder_down").into_owned(),
+        Choice::Remove => t!("sidebar.remove_folder").into_owned(),
+        Choice::ConfirmRemove => t!("sidebar.confirm_remove_folder").into_owned(),
     }
 }
 
@@ -2329,8 +3220,11 @@ impl Render for Sidebar {
         if !has_keyboard {
             // A question is open only while the keys come here. Who has
             // gone elsewhere has not said yes, and the answer that ends a
-            // session must not lie in wait for a stray click.
+            // session must not lie in wait for a stray click. The same
+            // holds for the answer that removes a folder, and the choices.
             self.drop_question();
+            self.choices = None;
+            self.removing = None;
         }
         let waiting = waiting_count(&self.overview);
         let lines = self.lines();
@@ -2352,16 +3246,16 @@ impl Render for Sidebar {
         }
         self.had_keyboard = has_keyboard;
 
+        // Whatever counts what fits counts in measures of the default text
+        // size: at a larger one the sidebar is as much narrower in them.
+        let scale = scale(window);
         let mut rows = Vec::with_capacity(lines.len());
         for (index, line) in lines.iter().enumerate() {
             let on_cursor = cursor
                 .as_ref()
                 .is_some_and(|cursor| line.target() == *cursor);
-            rows.push(self.line_row(index, line, on_cursor, cx));
+            rows.push(self.line_row(index, line, on_cursor, self.width / scale, cx));
         }
-        // Whatever counts what fits counts in measures of the default text
-        // size: at a larger one the sidebar is as much narrower in them.
-        let scale = scale(window);
         let lamp = Self::lamp_row(
             waiting,
             self.width / scale,
@@ -2388,9 +3282,12 @@ impl Render for Sidebar {
             // Escape is taken only while there is a question to take back.
             // Otherwise it goes on to whoever else listens for it, such as
             // the workspace that gives up a drag.
-            .when(self.asked.is_some(), |sidebar| {
-                sidebar.on_action(cx.listener(Self::take_back))
-            })
+            .when(
+                self.asked.is_some() || self.choices.is_some() || self.removing.is_some(),
+                |sidebar| sidebar.on_action(cx.listener(Self::take_back)),
+            )
+            .on_action(cx.listener(Self::show_choices_at_cursor))
+            .on_action(cx.listener(Self::rename_folder_at_cursor))
             .bg(rgb(SURFACE))
             .border_r_1()
             .border_color(rgb(LINE))
@@ -2398,7 +3295,7 @@ impl Render for Sidebar {
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT))
-            .child(brand_row(scale))
+            .child(brand_row(scale, self.new_folder_button(cx)))
             .child(lamp)
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
             .child(

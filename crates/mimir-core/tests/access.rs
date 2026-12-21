@@ -12,7 +12,7 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_proto::control::{
-    AgentInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
+    AgentInfo, FolderInfo, Level, Levels, NamedKey, PaneInfo, ProfileInfo, ReadWhat, ReferenceKind,
     RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY, PROTOCOL, TEXT_SIZES,
 };
 use mimir_proto::AgentKind;
@@ -36,6 +36,9 @@ const SHOWN: &str = "shown-in-the-pane";
 const TYPED: &str = "typed-by-the-client";
 /// Where the window says the agent of a pane works.
 const WORKS_IN: &str = "/home/u/where-the-agent-works";
+/// The folder the window knows, by its id and the name the user gave it.
+const FOLDER: &str = "fedcba9876543210fedcba9876543210";
+const FOLDER_NAME: &str = "secret-project-x";
 
 const ALL: Levels = Levels {
     read: true,
@@ -317,6 +320,16 @@ impl Executor for Window {
             },
             // The agents of panes 3 and 1 wait, 3 the longer.
             Tool::ReadInbox {} => Carried::Inbox(vec![waits(3), waits(1)]),
+            // One folder with every pane in it, isolated ones included: the
+            // gate leaves those out.
+            Tool::ListFolders {} => Carried::Folders(vec![FolderInfo {
+                folder: FOLDER.to_owned(),
+                name: FOLDER_NAME.to_owned(),
+                panes: vec![1, 2, 3],
+            }]),
+            Tool::CreateFolder { .. } => Carried::FolderCreated {
+                folder: FOLDER.to_owned(),
+            },
             _ => Carried::Done,
         };
         self.remember(Asked::CarryOut(tool));
@@ -554,6 +567,10 @@ fn tools_on(pane: u64) -> Vec<Tool> {
             pane,
             name: "build".to_owned(),
         },
+        Tool::MoveToFolder {
+            pane,
+            folder: Some(FOLDER.to_owned()),
+        },
     ]
 }
 
@@ -589,6 +606,21 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::ShowInbox {},
         Tool::HideAgentPanel {},
         Tool::SetTextSize { size: 16 },
+        Tool::ListFolders {},
+        Tool::CreateFolder {
+            name: "mimir".to_owned(),
+        },
+        Tool::RemoveFolder {
+            folder: FOLDER.to_owned(),
+        },
+        Tool::RenameFolder {
+            folder: FOLDER.to_owned(),
+            name: "ops".to_owned(),
+        },
+        Tool::MoveFolder {
+            folder: FOLDER.to_owned(),
+            up: true,
+        },
     ];
     tools.extend(tools_on(pane));
     tools
@@ -609,8 +641,9 @@ fn the_calls_of_these_tests_cover_every_tool() {
     on_a_pane.dedup();
     // The lists, the connection to a host and the sessions there name
     // none, nor does `open_link`, nor who waits, the inbox and the side as
-    // a whole, nor the text size of the window.
-    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 11);
+    // a whole, nor the text size of the window, nor the tools for folders
+    // but the one that puts a pane into one.
+    assert_eq!(on_a_pane.len(), Tool::NAMES.len() - 16);
     assert!(tools_on(1).iter().all(|tool| tool.pane() == Some(1)));
 }
 
@@ -1195,8 +1228,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // Enter, Escape (a key that triggers something), closing a pane, text
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
-    // And a command, which is a chain here, and a name for a pane.
-    assert_eq!(expected.len(), 9);
+    // And a command, which is a chain here, a name for a pane and a name
+    // for a folder.
+    assert_eq!(expected.len(), 10);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -2813,4 +2847,243 @@ async fn every_text_size_of_the_list_is_taken_and_no_other_number() {
     }
     // None of them reached the window.
     assert_eq!(setup.window.carried(), taken);
+}
+
+// The folders of the sidebar.
+
+#[tokio::test]
+async fn the_folders_are_listed_without_the_isolated_panes_and_nobody_is_asked() {
+    let setup = setup(only(Level::Read));
+    setup.gate.set_isolated(2, true);
+
+    let answer = call(&setup, Tool::ListFolders {}).await;
+
+    assert_eq!(
+        answer,
+        ServerMessage::Folders {
+            id: ID,
+            folders: vec![FolderInfo {
+                folder: FOLDER.to_owned(),
+                name: FOLDER_NAME.to_owned(),
+                panes: vec![1, 3],
+            }],
+        }
+    );
+    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+    // The log names the tool, and neither a folder nor its name.
+    for entry in setup.log.entries() {
+        assert_eq!(entry.tool, "list_folders");
+        assert_eq!(entry.pane, None);
+        assert!(!format!("{entry:?}").contains(FOLDER_NAME), "{entry:?}");
+        assert!(!format!("{entry:?}").contains(FOLDER), "{entry:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_pane_isolated_while_the_folders_are_read_is_left_out_as_well() {
+    let setup = setup(ALL);
+    let gate = setup.gate.clone();
+    setup.window.meanwhile(move || gate.set_isolated(3, true));
+
+    let answer = call(&setup, Tool::ListFolders {}).await;
+
+    match answer {
+        ServerMessage::Folders { folders, .. } => assert_eq!(folders[0].panes, [1, 2]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn folders_the_window_tells_in_another_form_are_not_passed_on() {
+    for (folder, name) in [
+        ("not-an-id", FOLDER_NAME),
+        (FOLDER, "a\u{202e}b"),
+        (FOLDER, " padded"),
+        (FOLDER, ""),
+    ] {
+        let setup = setup(ALL);
+        setup.window.answers(Ok(Carried::Folders(vec![FolderInfo {
+            folder: folder.to_owned(),
+            name: name.to_owned(),
+            panes: vec![1],
+        }])));
+        let answer = call(&setup, Tool::ListFolders {}).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Busy, "{folder} {name:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_folder_returns_its_id_and_its_name_is_cleaned_before_the_window() {
+    let setup = setup(only(Level::Navigate));
+
+    let answer = call(
+        &setup,
+        Tool::CreateFolder {
+            name: "  mimir\u{200b}\u{1b} ".to_owned(),
+        },
+    )
+    .await;
+
+    assert_eq!(
+        answer,
+        ServerMessage::FolderCreated {
+            id: ID,
+            folder: FOLDER.to_owned(),
+        }
+    );
+    assert_eq!(
+        setup.window.carried(),
+        [Tool::CreateFolder {
+            name: "mimir".to_owned(),
+        }]
+    );
+    // Arranging the sidebar asks nobody.
+    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+}
+
+#[tokio::test]
+async fn an_empty_or_long_folder_name_and_a_folder_named_by_anything_but_its_id_are_refused() {
+    let setup = setup(ALL);
+    let long = "x".repeat(65);
+    let wrong = [
+        Tool::CreateFolder {
+            name: String::new(),
+        },
+        Tool::CreateFolder {
+            name: " \u{200b}\t".to_owned(),
+        },
+        Tool::CreateFolder { name: long.clone() },
+        Tool::RenameFolder {
+            folder: FOLDER.to_owned(),
+            name: String::new(),
+        },
+        Tool::RenameFolder {
+            folder: FOLDER.to_owned(),
+            name: long,
+        },
+        Tool::RenameFolder {
+            folder: "mimir".to_owned(),
+            name: "ops".to_owned(),
+        },
+        Tool::RemoveFolder {
+            folder: FOLDER.to_uppercase(),
+        },
+        Tool::MoveFolder {
+            folder: "../folder".to_owned(),
+            up: true,
+        },
+        Tool::MoveToFolder {
+            pane: 1,
+            folder: Some(String::new()),
+        },
+    ];
+    for tool in wrong {
+        let answer = call(&setup, tool.clone()).await;
+        assert_eq!(refused(&answer).0, RefusalCode::Invalid, "{tool:?}");
+    }
+    // Before anybody was asked and before the window.
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    // 64 characters are a name.
+    let longest = Tool::CreateFolder {
+        name: "ä".repeat(64),
+    };
+    assert!(matches!(
+        call(&setup, longest).await,
+        ServerMessage::FolderCreated { .. }
+    ));
+}
+
+#[tokio::test]
+async fn putting_an_isolated_pane_into_a_folder_is_refused_like_a_missing_pane() {
+    let setup = setup(ALL);
+    setup.gate.set_isolated(2, true);
+    let into = |pane| Tool::MoveToFolder {
+        pane,
+        folder: Some(FOLDER.to_owned()),
+    };
+    let out = |pane| Tool::MoveToFolder { pane, folder: None };
+
+    for (isolated, missing) in [(into(2), into(404)), (out(2), out(404))] {
+        let isolated = call(&setup, isolated).await;
+        let missing = call(&setup, missing).await;
+        assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
+        assert_eq!(isolated, missing);
+    }
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+
+    // A pane that is there goes in and out, and the log names it.
+    assert_eq!(call(&setup, into(1)).await, ServerMessage::Done { id: ID });
+    assert_eq!(call(&setup, out(1)).await, ServerMessage::Done { id: ID });
+    assert_eq!(setup.window.carried(), [into(1), out(1)]);
+    let last = setup.log.entries().pop().expect("an entry");
+    assert_eq!(last.tool, "move_to_folder");
+    assert_eq!(last.pane, Some(1));
+    assert_eq!(last.level, Some(2));
+}
+
+#[tokio::test]
+async fn renaming_a_folder_is_asked_every_time_and_the_log_names_no_folder() {
+    let setup = setup(ALL);
+    let rename = Tool::RenameFolder {
+        folder: FOLDER.to_owned(),
+        name: " ops\u{202e} ".to_owned(),
+    };
+    let cleaned = Tool::RenameFolder {
+        folder: FOLDER.to_owned(),
+        name: "ops".to_owned(),
+    };
+
+    setup.window.user_says(false);
+    let answer = call(&setup, rename.clone()).await;
+    assert_eq!(refused(&answer).0, RefusalCode::NotConfirmed);
+    setup.window.user_says(true);
+    for _ in 0..2 {
+        assert_eq!(
+            call(&setup, rename.clone()).await,
+            ServerMessage::Done { id: ID }
+        );
+    }
+
+    // The user saw the name as it will stand, each time.
+    assert_eq!(
+        setup.window.questions(),
+        [
+            question(cleaned.clone()),
+            question(cleaned.clone()),
+            question(cleaned.clone())
+        ]
+    );
+    assert_eq!(setup.window.carried(), [cleaned.clone(), cleaned]);
+    for entry in setup.log.entries() {
+        assert_eq!(entry.tool, "rename_folder");
+        assert_eq!(entry.pane, None);
+        assert_eq!(entry.level, Some(4));
+        let printed = format!("{entry:?}");
+        assert!(
+            !printed.contains("ops") && !printed.contains(FOLDER),
+            "{printed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_folder_tool_closes_a_pane() {
+    let setup = setup(ALL);
+    for tool in every_tool(1)
+        .into_iter()
+        .filter(|tool| tool.name().contains("folder"))
+    {
+        let name = tool.name();
+        let answer = call(&setup, tool).await;
+        assert!(
+            !matches!(answer, ServerMessage::Refused { .. }),
+            "{name}: {answer:?}"
+        );
+    }
+    // What reached the window are the folder tools themselves, and no
+    // tool that closes, ends or detaches.
+    for tool in setup.window.carried() {
+        assert!(tool.name().contains("folder"), "{tool:?}");
+    }
+    assert_eq!(setup.window.carried().len(), 6);
 }
