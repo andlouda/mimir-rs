@@ -5275,3 +5275,427 @@ fn alt_up_and_down_move_the_folder_the_cursor_is_on(cx: &mut TestAppContext) {
     );
     assert_eq!(folder_events(&events).len(), 2);
 }
+
+// Dragging in the cases the first tests left out: a list longer than its
+// room (the list scrolls while a row is held at its edge), every step of
+// the text size, SSH hosts with their sessions and profiles, rows with
+// tags, and a drag let go outside the window.
+
+/// How often the list scrolls while a row is held at its edge, as the
+/// sidebar does it; the tests let the clock run in such steps.
+const TICK: Duration = Duration::from_millis(50);
+
+/// Lets the clock run `ticks` steps, painting after each.
+fn let_time_pass(cx: &mut VisualTestContext, ticks: usize) {
+    for _ in 0..ticks {
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+    }
+}
+
+/// The long list with an empty folder above the host. Line 0 is the
+/// folder, line 1 the host, line 2 the directory, line `n + 2` pane `n`.
+fn long_with_folder() -> Overview {
+    let mut overview = long_overview(80);
+    overview.folders = vec![FolderGroup {
+        id: FOLDER_B.into(),
+        name: "notes".into(),
+        rows: Vec::new(),
+    }];
+    overview
+}
+
+/// Where the list of the sidebar begins: under the lamp row and its
+/// hairline.
+fn list_top(cx: &mut VisualTestContext) -> Pixels {
+    lamp_row(cx).bottom() + px(GAP)
+}
+
+/// Where the list ends: on the foot.
+fn list_bottom(cx: &mut VisualTestContext) -> Pixels {
+    foot(cx).top()
+}
+
+/// Scrolls the list to its end with the wheel.
+fn scroll_to_the_end(cx: &mut VisualTestContext) {
+    let at = line_row(cx, 3).center();
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Lines(point(0., -500.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_row_held_at_the_top_edge_of_a_long_list_scrolls_it_up_to_the_folder(cx: &mut TestAppContext) {
+    let (sidebar, cx, events) = open(cx, long_with_folder());
+    cx.run_until_parked();
+    scroll_to_the_end(cx);
+    let top = list_top(cx);
+    assert!(
+        line_row(cx, 0).bottom() <= top,
+        "the folder is out of view: {:?}",
+        line_row(cx, 0)
+    );
+
+    // Pane 80, the last line, is held and taken to the top of the list.
+    let held = line_row(cx, 82).center();
+    assert!(held.y < list_bottom(cx), "the last pane is in view");
+    press_at(cx, held);
+    let edge = point(held.x, top + px(3.));
+    drag_through(cx, &steps(held, edge));
+
+    // The pointer stays where it is; time alone scrolls the list, up to
+    // its start, and no further.
+    let_time_pass(cx, 400);
+    assert!(
+        near(line_row(cx, 0).top(), top),
+        "the list is at its start: {:?} under {top:?}",
+        line_row(cx, 0)
+    );
+    // What is under the pointer now counts, though it did not move.
+    assert_eq!(
+        drop_target(&sidebar, cx),
+        Some(DropTarget::Into(FOLDER_B.into()))
+    );
+    release_at(cx, edge);
+    assert_eq!(
+        folder_events(&events),
+        [SidebarEvent::PaneFolderRequested {
+            pane: PaneId(80),
+            folder: Some(FOLDER_B.into()),
+        }]
+    );
+
+    // With the row let go, time scrolls nothing.
+    scroll_to_the_end(cx);
+    let still = line_row(cx, 40);
+    let_time_pass(cx, 10);
+    assert_eq!(line_row(cx, 40), still);
+}
+
+#[gpui::test]
+fn a_row_held_at_the_bottom_edge_scrolls_down_until_the_pointer_leaves_the_edge(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, long_with_folder());
+    // Escape reaches the sidebar where it has the keyboard; in the window
+    // the window hands it on (`workspace.rs`).
+    cx.focus(&sidebar);
+    cx.run_until_parked();
+    let held = line_row(cx, 3).center();
+    press_at(cx, held);
+    let edge = point(held.x, list_bottom(cx) - px(3.));
+    drag_through(cx, &steps(held, edge));
+
+    let before = line_row(cx, 40);
+    let_time_pass(cx, 5);
+    let after = line_row(cx, 40);
+    assert!(
+        after.top() < before.top(),
+        "the list scrolled down: {before:?} to {after:?}"
+    );
+
+    // Back in the middle of the list: the list stands still.
+    let middle = point(held.x, (list_top(cx) + list_bottom(cx)) / 2.);
+    drag_through(cx, &steps(edge, middle));
+    let standing = line_row(cx, 40);
+    let_time_pass(cx, 10);
+    assert_eq!(line_row(cx, 40), standing);
+
+    // At the edge again until the end: the last line comes into view and
+    // the list goes no further.
+    drag_through(cx, &steps(middle, edge));
+    let_time_pass(cx, 400);
+    let last = line_row(cx, 82);
+    assert!(
+        near(last.bottom(), list_bottom(cx)) || last.bottom() < list_bottom(cx),
+        "the last line is in view: {last:?}"
+    );
+    let end = line_row(cx, 40);
+    let_time_pass(cx, 5);
+    assert_eq!(line_row(cx, 40), end);
+
+    // Escape gives the drag up, and with it the scrolling.
+    cx.simulate_keystrokes("escape");
+    assert!(!sidebar.read_with(cx, |sidebar, _| sidebar.is_dragging()));
+    release_at(cx, edge);
+    assert!(folder_events(&events).is_empty());
+}
+
+#[gpui::test]
+fn a_drag_let_go_outside_the_window_changes_nothing_and_stops_the_scrolling(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, long_with_folder());
+    cx.run_until_parked();
+    let held = line_row(cx, 3).center();
+    let folder = line_row(cx, 0).center();
+
+    // Over the folder, then above and left of the window, let go there.
+    let away = point(px(-40.), px(-40.));
+    press_at(cx, held);
+    drag_through(cx, &[steps(held, folder), steps(folder, away)].concat());
+    assert_eq!(drop_target(&sidebar, cx), None);
+    release_at(cx, away);
+    assert!(!sidebar.read_with(cx, |sidebar, _| sidebar.is_dragging()));
+    assert!(shown_at(cx, "sidebar-drag-ghost".into()).is_none());
+
+    // At the bottom edge, scrolling, then out under the window and let go
+    // there.
+    let edge = point(held.x, list_bottom(cx) - px(3.));
+    let under = point(held.x, room(cx).bottom() + px(60.));
+    press_at(cx, held);
+    drag_through(cx, &steps(held, edge));
+    let_time_pass(cx, 3);
+    drag_through(cx, &steps(edge, under));
+    release_at(cx, under);
+    assert!(!sidebar.read_with(cx, |sidebar, _| sidebar.is_dragging()));
+    let standing = line_row(cx, 40);
+    let_time_pass(cx, 10);
+    assert_eq!(line_row(cx, 40), standing, "nothing scrolls after the drag");
+
+    // Let go outside the window where the window did not see it: the next
+    // move comes without the button, and the scrolling ends with the drag.
+    let from = line_row(cx, 40).center();
+    press_at(cx, from);
+    let edge = point(from.x, list_bottom(cx) - px(3.));
+    drag_through(cx, &steps(from, edge));
+    cx.simulate_mouse_move(point(px(-5.), px(-5.)), None, Modifiers::none());
+    assert!(!sidebar.read_with(cx, |sidebar, _| sidebar.is_dragging()));
+    let standing = line_row(cx, 40);
+    let_time_pass(cx, 10);
+    assert_eq!(line_row(cx, 40), standing);
+
+    assert!(folder_events(&events).is_empty());
+}
+
+#[gpui::test]
+fn rows_are_dragged_the_same_way_at_every_text_size(cx: &mut TestAppContext) {
+    use mimir_ui::theme::{apply_text_size, TextSize};
+
+    let (sidebar, cx, events) = open(cx, with_folders());
+    for step in TextSize::STEPS {
+        cx.update(|window, _| apply_text_size(step, window));
+        cx.run_until_parked();
+        events.borrow_mut().clear();
+        let size = step.pixels();
+
+        // Pane 1 onto the empty folder "notes".
+        let pane = line_row(cx, 5).center();
+        let notes = line_row(cx, 2);
+        press_at(cx, pane);
+        drag_through(cx, &steps(pane, notes.center()));
+        let mark = shown_at(cx, "sidebar-drop-into".into()).expect("the folder is marked");
+        assert!(lies_over(mark, notes), "size {size}: {mark:?} {notes:?}");
+        release_at(cx, notes.center());
+
+        // Pane 2 out of "mimir" onto its host.
+        let in_folder = line_row(cx, 1).center();
+        let host = line_row(cx, 3);
+        press_at(cx, in_folder);
+        drag_through(cx, &steps(in_folder, host.center()));
+        let mark = shown_at(cx, "sidebar-drop-out".into()).expect("the host is marked");
+        assert!(lies_over(mark, host), "size {size}: {mark:?} {host:?}");
+        release_at(cx, host.center());
+
+        // "mimir" by its name below "notes": the folder moves, and no
+        // field opens.
+        let name = shown_at(cx, "sidebar-folder-name-0".into())
+            .expect("the name is shown")
+            .center();
+        let below = point(name.x, line_row(cx, 2).bottom() - px(2.));
+        press_at(cx, name);
+        drag_through(cx, &steps(name, below));
+        assert_eq!(
+            drop_target(&sidebar, cx),
+            Some(DropTarget::Place(1)),
+            "size {size}"
+        );
+        release_at(cx, below);
+        assert!(
+            sidebar.read_with(cx, |sidebar, _| sidebar.naming_folder().is_none()),
+            "size {size}: no field after a drag from the name"
+        );
+
+        assert_eq!(
+            folder_events(&events),
+            [
+                SidebarEvent::PaneFolderRequested {
+                    pane: PaneId(1),
+                    folder: Some(FOLDER_B.into()),
+                },
+                SidebarEvent::PaneFolderRequested {
+                    pane: PaneId(2),
+                    folder: None,
+                },
+                SidebarEvent::FolderPlaceRequested {
+                    folder: FOLDER_A.into(),
+                    place: 1,
+                },
+            ],
+            "size {size}"
+        );
+
+        // A click on the name still opens the field.
+        click_painted(cx, "sidebar-folder-name-0".into());
+        assert!(
+            sidebar.read_with(cx, |sidebar, _| sidebar.naming_folder().is_some()),
+            "size {size}: a click opens the field"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(sidebar.read_with(cx, |sidebar, _| sidebar.naming_folder().is_none()));
+    }
+}
+
+const PROFILE_VM: &str = "11111111-2222-3333-4444-555555555555";
+
+/// Panes on an SSH host with tags, one of them in a folder, the sessions
+/// without a pane of the host and a profile nothing of which is open:
+///
+///   0  ▭ vm (A)
+///   1      claude       pane 2, in A, tags and its host
+///   2  ▭ notes (B)      empty
+///   3  agent-vm
+///   4    ~/repo
+///   5      manager      pane 1, tags
+///   6    ◌ without a pane
+///   7    ◌ without a pane
+///   8  ╌ build-box      profile
+fn ssh_with_folders() -> Overview {
+    let tags = |words: &[&str]| -> Vec<mimir_ui::tags::Tag> {
+        words
+            .iter()
+            .map(|text| mimir_ui::tags::Tag {
+                text: (*text).into(),
+                look: mimir_ui::tags::TagLook::Quiet,
+            })
+            .collect()
+    };
+    let manager = AgentRow {
+        tags: tags(&["CC · working", "3 sub", "tx"]),
+        ..agent(1, "manager", AgentState::Working)
+    };
+    let in_folder = AgentRow {
+        host: Some("agent-vm".into()),
+        tags: tags(&["CC · done", "tx"]),
+        ..agent(2, "claude", AgentState::Done)
+    };
+    let session = |name: &str| SessionRow {
+        profile: PROFILE_VM.into(),
+        session: name.into(),
+    };
+    Overview {
+        hosts: vec![HostGroup {
+            host: "agent-vm".into(),
+            directories: vec![DirectoryGroup {
+                path: "~/repo".into(),
+                rows: vec![manager],
+            }],
+            without_pane: vec![
+                session("mimir-11111111-aaaaaaaaaaaa"),
+                session("mimir-11111111-bbbbbbbbbbbb"),
+            ],
+        }],
+        profiles: vec![ProfileRow {
+            id: "99999999-2222-3333-4444-555555555555".into(),
+            label: "build-box".into(),
+        }],
+        folders: vec![
+            FolderGroup {
+                id: FOLDER_A.into(),
+                name: "vm".into(),
+                rows: vec![in_folder],
+            },
+            FolderGroup {
+                id: FOLDER_B.into(),
+                name: "notes".into(),
+                rows: Vec::new(),
+            },
+        ],
+    }
+}
+
+#[gpui::test]
+fn ssh_rows_with_tags_are_dragged_by_their_tags_and_onto_sessions_and_profiles(
+    cx: &mut TestAppContext,
+) {
+    let (sidebar, cx, events) = open(cx, ssh_with_folders());
+    // Wide enough for the tags beside the names.
+    set_width(&sidebar, cx, 420.);
+    cx.run_until_parked();
+    assert_eq!(
+        shown(&sidebar, cx).len(),
+        9,
+        "the lines: {:?}",
+        shown(&sidebar, cx)
+    );
+
+    // Pane 1, held by one of its tags, into "vm".
+    // Tags are named for tests by pane and place.
+    let tag = shown_at(cx, "sidebar-tag-1-0".into())
+        .expect("the tag of the manager is shown")
+        .center();
+    let vm = line_row(cx, 0);
+    press_at(cx, tag);
+    drag_through(cx, &steps(tag, vm.center()));
+    assert_eq!(
+        drop_target(&sidebar, cx),
+        Some(DropTarget::Into(FOLDER_A.into()))
+    );
+    release_at(cx, vm.center());
+
+    // Pane 2, held by its first tag, onto a session of its host: out.
+    let host_tag = shown_at(cx, "sidebar-tag-2-0".into())
+        .expect("a tag of the pane in the folder is shown")
+        .center();
+    let session = line_row(cx, 6).center();
+    press_at(cx, host_tag);
+    drag_through(cx, &steps(host_tag, session));
+    assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Out));
+    release_at(cx, session);
+
+    // Onto the profile: out as well.
+    let profile = profile_row(cx, 0).center();
+    let in_folder = line_row(cx, 1).center();
+    press_at(cx, in_folder);
+    drag_through(cx, &steps(in_folder, profile));
+    assert_eq!(drop_target(&sidebar, cx), Some(DropTarget::Out));
+    release_at(cx, profile);
+
+    // A pane under its host onto a session of the host changes nothing.
+    let manager = line_row(cx, 5).center();
+    press_at(cx, manager);
+    drag_through(cx, &steps(manager, session));
+    assert_eq!(drop_target(&sidebar, cx), None);
+    release_at(cx, session);
+
+    assert_eq!(
+        folder_events(&events),
+        [
+            SidebarEvent::PaneFolderRequested {
+                pane: PaneId(1),
+                folder: Some(FOLDER_A.into()),
+            },
+            SidebarEvent::PaneFolderRequested {
+                pane: PaneId(2),
+                folder: None,
+            },
+            SidebarEvent::PaneFolderRequested {
+                pane: PaneId(2),
+                folder: None,
+            },
+        ]
+    );
+
+    // A session without a pane and a profile are no rows to drag.
+    for from in [session, profile] {
+        press_at(cx, from);
+        drag_through(cx, &steps(from, vm.center()));
+        assert_eq!(drop_target(&sidebar, cx), None);
+        assert!(shown_at(cx, "sidebar-drag-ghost".into()).is_none());
+        release_at(cx, vm.center());
+    }
+    assert_eq!(folder_events(&events).len(), 3);
+}

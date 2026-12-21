@@ -688,3 +688,11 @@ Ablehnungen, Rückmeldungen und `current_access`:
 7. **"gefragt" im Protokoll:** Der Kern schreibt `allowed` vor der Frage (kein Werkzeug und keine Frage ohne Eintrag). Statt ein neues Wort ins Format des Audit-Logs zu bringen (alle Leser und vorhandenen Dateien), zeigt die Seite "Protokoll" einen Eintrag `allowed` als "gefragt", wenn der nächste Eintrag desselben Aufrufs (Rolle, Client, Werkzeug, Pane, Stufe, Profil, Taste, Größe, Adresse; der erste ohne "erlaubt durch") `not_confirmed` ist. Das ist eine Zuordnung über gleiche Felder: Ruft derselbe Client über zwei Verbindungen gleichzeitig dasselbe Werkzeug im selben Pane, kann sie zwei Einträge vertauschen; es ändert sich nur das Wort einer Zeile, nie ein Eintrag. "gefragt" zählt weder als abgelehnt noch als ausgeführt.
 8. **Verweis auf `run_command`:** Die Beschreibungen von `send_enter` und `write_text` und die Ablehnung `not_confirmed` von `send_enter` sagen: "To run a command, use run_command: it is judged and can be allowed by a rule; send_enter always asks." Das ist kein Weg um eine Ablehnung herum: `run_command` prüft der Kern, und gefährliche Befehle fragen dort immer.
 9. **Nicht gelaufen:** Geschrieben ohne `cargo` (Vorgabe für diesen Schreiber); Bauen, Tests, `clippy` und ein Lauf im gebauten Programm mit echtem MCP-Client stehen aus.
+
+## Ziehen in der Sidebar, lange Liste: Entscheidungen beim Bau
+
+Auftrag vom 21. Dezember 2026 (Abend): Ziehen über eine lange Liste, alle Schriftgrößen, SSH-Zeilen und Kennzeichen, Ziehen ab dem Namen, Loslassen außerhalb des Fensters.
+
+1. **Blättern am Rand nur über der Breite der Liste.** Ein Zeiger über den Panes nahe dem oberen Fensterrand blättert die Sidebar nicht; sonst würde jedes Ziehen eines Panes zu einem Ordner hin die Liste unerwartet bewegen.
+2. **Zeitgeber statt Bewegung:** Die Liste blättert alle 50 ms, auch wenn der Zeiger still steht (wie die Auswahl im Terminal); ohne Zeitgeber müsste der Nutzer am Rand wackeln. Der Zeitgeber endet mit dem Ziehen, am Ende der Liste und wenn der Zeiger den Rand verlässt.
+3. **Gefunden beim Prüfen:** Fehler gab es nur beim Blättern (es fehlte). Ziehen bei jeder Schriftgröße, auf Kennzeichen begonnen, auf Sitzungen und Profile, ab dem Ordnernamen und Loslassen außerhalb des Fensters verhielten sich schon richtig; die neuen Tests halten das fest.

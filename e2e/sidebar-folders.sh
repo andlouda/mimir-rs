@@ -85,6 +85,12 @@ elif what[0] == "folders":
     print(" ".join(line["folder"] for line in lines if line["kind"] == "folder") or "missing")
 elif what[0] == "panes":
     print(len(panes))
+elif what[0] == "last-pane":
+    found = [line for line in lines if line["kind"] == "pane" and line.get("pane") is not None]
+    print(found[-1]["pane"] if found else "missing")
+elif what[0] == "y-of":
+    line = find("pane", "pane", what[1])
+    print(round(line["y"] + line["height"] / 2) if line else "missing")
 elif what[0] == "first-choice":
     line = find("choice")
     print(middle(line) if line else "missing")
@@ -146,9 +152,9 @@ drag() { # <from X,Y> <to X,Y> [picture]
 }
 
 # Starts the program in the work directory of the series; sets APP.
-start_app() {
+start_app() { # [size W,H]
   spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
-    --test-position 0,0 --test-size 1000,650
+    --test-position 0,0 --test-size "${1:-1000,650}"
 }
 stop_app() {
   kill "$APP" 2>/dev/null
@@ -236,6 +242,37 @@ XML
   until_rows "${label}after a restart both panes are in their folder" "2" 30 in-folder "$folder"
   until_rows "${label}and the sidebar has no other pane" "2" 5 panes
   screenshot "$W/after-restart.png"
+
+  # A list longer than its room: a low window and six more panes. The last
+  # pane, held at the top edge of the list, scrolls the list up to the
+  # folder by itself, and goes into it where it is let go.
+  stop_app
+  start_app 1000,300
+  until_rows "${label}the low window has both panes" "2" 30 in-folder "$folder"
+  heading="$(rows center folder folder "$folder")"
+  pointer move 520,200 click 1
+  for _ in 1 2 3 4 5 6; do keys chord ctrl+shift+d; sleep 0.6; done
+  until_rows "${label}eight panes" "8" 20 panes
+  local last first_y wheel_y
+  last="$(rows last-pane)"
+  first_y="$(rows center folder folder "$folder")"
+  pointer move "$(rows center host)" click 5 click 5 click 5 click 5 click 5 click 5 click 5 click 5
+  sleep 0.5
+  wheel_y="$(rows center folder folder "$folder")"
+  if [ "$first_y" != "$wheel_y" ]; then
+    record PASS "${label}the wheel scrolls the low list" "folder from $first_y to $wheel_y"
+  else
+    record FAIL "${label}the wheel scrolls the low list" "folder stays at $first_y"
+  fi
+  local from
+  from="$(rows center pane pane "$last")"
+  pointer move "$from" press 1 move "$heading" --steps 24 --step-ms 15 wait 4000 release 1 &
+  local helper=$!
+  sleep 3
+  screenshot "$W/drag-edge-scroll.png"
+  wait "$helper"
+  until_rows "${label}held at the top edge, the last pane reaches the folder" "$folder" 5 folder-of "$last"
+  until_rows "${label}and the list stands at its start" "$first_y" 3 center folder folder "$folder"
 
   stop_app
   run tmux -L mimir -f /dev/null kill-server 2>/dev/null

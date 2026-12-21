@@ -214,7 +214,7 @@ use gpui::{
     transparent_black, AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Div, Entity,
     EventEmitter, FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyBinding, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Subscription, Window,
+    SharedString, Stateful, Subscription, Task, Window,
 };
 use mimir_proto::{PaneId, WaitsFor};
 use rust_i18n::t;
@@ -1082,6 +1082,13 @@ struct RowDrag {
     target: Option<DropTarget>,
 }
 
+/// How near the top or bottom edge of the list, in rows, a held row makes
+/// the list scroll.
+const EDGE_ROWS: f32 = 2.;
+
+/// How often the list scrolls one step while a held row is at its edge.
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// How far the pointer has to move with the button held before a row
 /// follows it, in pixels: a click may wobble that much. As far as for the
 /// header of a pane.
@@ -1534,6 +1541,10 @@ pub struct Sidebar {
     painted: Vec<Line>,
     /// A row the left button holds.
     row_drag: Option<RowDrag>,
+    /// Scrolls the list while a held row is at its top or bottom edge;
+    /// dropped, and so stopped, when the pointer leaves the edge or the
+    /// drag ends.
+    edge_scroll: Option<Task<()>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
@@ -1560,6 +1571,7 @@ impl Sidebar {
             host_hooks: BTreeMap::new(),
             painted: Vec::new(),
             row_drag: None,
+            edge_scroll: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
@@ -1731,6 +1743,7 @@ impl Sidebar {
     /// Gives up a drag: the row stays where it was, and a release that
     /// follows is no click. Returns whether there was one.
     pub fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        self.edge_scroll = None;
         if self.row_drag.take().is_some() {
             cx.notify();
             true
@@ -1769,8 +1782,85 @@ impl Sidebar {
             drag.pointer = position;
             drag.target = target;
         }
+        // At the top or bottom edge of the list the list scrolls, also
+        // while the pointer stands still; elsewhere it stands.
+        if self.edge_step(position) == 0. {
+            self.edge_scroll = None;
+        } else if self.edge_scroll.is_none() {
+            self.edge_scroll = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(EDGE_SCROLL_INTERVAL).await;
+                let keep_going = this
+                    .update(cx, |this, cx| this.edge_scroll_tick(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }));
+        }
         // The ghost follows the pointer.
         cx.notify();
+    }
+
+    /// How far the list scrolls in one step for a held row with the
+    /// pointer here, in pixels: below zero up, above zero down, zero away
+    /// from the edges. Within `EDGE_ROWS` rows of an edge, and beyond it
+    /// over the width of the list, faster the nearer the pointer is to the
+    /// edge, at most one row a step. Only where the list can scroll that
+    /// way.
+    fn edge_step(&self, position: Point<Pixels>) -> f32 {
+        let list = self.scroll.bounds();
+        let row = self
+            .painted_bounds(0)
+            .map_or(0., |row| f32::from(row.size.height));
+        if row <= 0. || position.x < list.left() || position.x >= list.right() {
+            return 0.;
+        }
+        let zone = row * EDGE_ROWS;
+        let from_top = f32::from(position.y - list.top());
+        let from_bottom = f32::from(list.bottom() - position.y);
+        let offset = f32::from(self.scroll.offset().y);
+        let most = f32::from(self.scroll.max_offset().y);
+        // The share of a row: a quarter at the inner border of the zone,
+        // a whole row at the edge and beyond it.
+        let speed = |into: f32| row * (0.25 + 0.75 * ((zone - into) / zone).clamp(0., 1.));
+        if from_top < zone && from_top <= from_bottom {
+            // Up, while something is above.
+            if offset < 0. {
+                return -speed(from_top);
+            }
+        } else if from_bottom < zone && -offset < most {
+            return speed(from_bottom);
+        }
+        0.
+    }
+
+    /// One step of scrolling at an edge: the list moves, and what letting
+    /// go would do is read anew under the pointer, which has not moved but
+    /// has other rows under it now. Returns whether to go on.
+    fn edge_scroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.row_drag.as_ref().filter(|drag| drag.moved) else {
+            self.edge_scroll = None;
+            return false;
+        };
+        let pointer = drag.pointer;
+        let step = self.edge_step(pointer);
+        if step == 0. {
+            self.edge_scroll = None;
+            return false;
+        }
+        let offset = self.scroll.offset();
+        let most = f32::from(self.scroll.max_offset().y);
+        let y = (f32::from(offset.y) - step).clamp(-most, 0.);
+        self.scroll.set_offset(point(offset.x, px(y)));
+        // The rows stand where the next frame paints them: as they were laid
+        // out, moved by the new offset.
+        let dragged = drag.dragged.clone();
+        let target = self.drop_at(&dragged, pointer);
+        if let Some(drag) = &mut self.row_drag {
+            drag.target = target;
+        }
+        cx.notify();
+        true
     }
 
     /// The left button was let go: a row that was dragged goes where the
@@ -1781,6 +1871,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edge_scroll = None;
         let Some(drag) = self.row_drag.take() else {
             return;
         };
@@ -1824,6 +1915,7 @@ impl Sidebar {
     /// The button was let go where the window did not see it: nobody
     /// knows where, so nothing moves.
     fn release_missed(&mut self, cx: &mut Context<Self>) {
+        self.edge_scroll = None;
         if self.row_drag.take().is_some() {
             cx.notify();
         }
