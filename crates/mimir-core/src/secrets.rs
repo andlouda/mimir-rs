@@ -5,9 +5,10 @@
 //!
 //! Whoever needs a secret asks a [`SecretSource`] for it by its name
 //! ([`SecretId`]). The source of this machine is the [`Vault`]: a directory
-//! with one sealed file for each secret. The system's keyring is to become
-//! a second source; a profile names its source, and without a name the
-//! local one counts.
+//! with one sealed file for each secret. The system's keyring is a second
+//! source ([`crate::keyring`]). A profile names its source, and without a
+//! name the local one counts; [`Sources::named`] finds it and never puts
+//! another one in its place.
 //!
 //! # The vault
 //!
@@ -45,6 +46,22 @@
 //!   sealed under the key of the vault is touched, and no other way in.
 //! - **The end of a vault** takes its head first: see [`Vault::destroy`].
 //!
+//! # Export and import
+//!
+//! There is no export in clear. [`Vault::export_to`] writes every secret of
+//! the open vault into one new file, sealed with XChaCha20-Poly1305 under a
+//! key that Argon2id makes from a passphrase of the export's own, with the
+//! work the vault itself asks for. In clear the file has a magic word, its
+//! format, the work and the salt of Argon2id and the nonce; all of that is
+//! bound to the sealed part, so a changed byte anywhere opens nothing. How
+//! many secrets there are and what they are called is sealed too. The ways
+//! into the vault are not exported: a hardware key is bound to its vault.
+//!
+//! [`read_export`] opens such a file; [`Vault::plan_import`] says what an
+//! import would do, by name, never by value; [`Vault::import`] adds what is
+//! new and replaces a secret of another value only where the caller names
+//! it. Nothing is replaced without that.
+//!
 //! A secret is never written to a log, never part of a message of the
 //! protocol except where the user types it, and does not show itself when
 //! it is printed.
@@ -52,9 +69,11 @@
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::keyring::{Keyring, KEYRING};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -115,6 +134,21 @@ const CHECK_BOUND_TO: &[u8] = b"mimir vault head 2";
 /// and its kind: a wrapped key that is moved to another way opens nothing.
 const WAY_BOUND_TO: &str = "mimir vault way 2";
 const ENTRY_BOUND_TO: &str = "mimir vault secret 1";
+
+/// The first word of an export file: what it is.
+pub const EXPORT_MAGIC: &str = "mimir-vault-export";
+/// The format of an export file. Another number is not read.
+const EXPORT_FORMAT: u32 = 1;
+/// What the sealed part of an export is bound to, before what stands in
+/// clear beside it.
+const EXPORT_BOUND_TO: &str = "mimir vault export 1";
+/// The most secrets one export holds.
+pub const MAX_EXPORT_ENTRIES: usize = 4096;
+/// The most bytes the sealed part of an export may have once it is open.
+const MAX_EXPORT_PLAIN: usize = 8 << 20;
+/// The largest export file that is read: the sealed part as hex, and room
+/// for what stands beside it.
+const MAX_EXPORT_FILE: u64 = 2 * (MAX_EXPORT_PLAIN as u64 + 64) + 4096;
 
 /// A secret in memory. It is wiped when it is dropped, and printing it
 /// shows nothing of it.
@@ -207,6 +241,29 @@ pub enum SecretError {
     /// plain line: a key without a name could not be told from another.
     #[error("the hardware key has no name")]
     NoName,
+    /// An export passphrase shorter than a master password may be.
+    #[error("the passphrase of the export has fewer than {min} characters", min = MIN_MASTER)]
+    WeakPassphrase,
+    /// Something is at the path of an export already. It is never
+    /// written over.
+    #[error("a file is there already: nothing was written")]
+    FileThere,
+    /// The path of an export is not absolute, has no directory, lies in
+    /// a directory anybody may write to, or in the vault itself.
+    #[error("this is no place for an export of the vault")]
+    NoPlace,
+    /// The profile names a source of secrets this run does not have. No
+    /// other source stands in for it.
+    #[error("this run has no such source of secrets")]
+    NoSuchSource,
+    /// The system's keyring cannot be reached.
+    #[error("the system keyring cannot be reached")]
+    KeyringMissing,
+    #[error("the system keyring is locked")]
+    KeyringLocked,
+    /// The keyring answered, and not with what was asked.
+    #[error("the system keyring refused")]
+    KeyringRefused,
 }
 
 impl From<io::Error> for SecretError {
@@ -231,6 +288,64 @@ pub trait SecretSource: Send + Sync {
 
     /// The names of the secrets that are kept, sorted.
     fn kept(&self) -> Result<Vec<SecretId>, SecretError>;
+}
+
+/// The name of the local source in a profile: the vault. A profile that
+/// names no source has this one.
+pub const VAULT: &str = "vault";
+
+/// The sources of secrets of a run, and which one a profile names.
+///
+/// A profile reads and writes its secrets in the one source it names and
+/// in no other. A source that is not there is an error that says so,
+/// never a reason to go to another one: a secret the user put in the
+/// keyring does not turn up in the vault, nor the other way round.
+#[derive(Clone, Default)]
+pub struct Sources {
+    vault: Option<Arc<Vault>>,
+    keyring: Option<Arc<Keyring>>,
+}
+
+impl Sources {
+    pub fn new(vault: Option<Arc<Vault>>, keyring: Option<Arc<Keyring>>) -> Self {
+        Self { vault, keyring }
+    }
+
+    /// The names of the sources this run has, the local one first.
+    pub fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if self.vault.is_some() {
+            names.push(VAULT.to_owned());
+        }
+        if self.keyring.is_some() {
+            names.push(KEYRING.to_owned());
+        }
+        names
+    }
+
+    pub fn has_keyring(&self) -> bool {
+        self.keyring.is_some()
+    }
+
+    /// The source a profile names; `None` is the local vault. A keyring
+    /// that this run does not reach is [`SecretError::KeyringMissing`], a
+    /// vault it has no place for or a name no source has
+    /// [`SecretError::NoSuchSource`]. No source stands in for another.
+    pub fn named(&self, source: Option<&str>) -> Result<Arc<dyn SecretSource>, SecretError> {
+        match source.unwrap_or(VAULT) {
+            VAULT => self
+                .vault
+                .clone()
+                .map(|vault| vault as Arc<dyn SecretSource>)
+                .ok_or(SecretError::NoSuchSource),
+            KEYRING => self
+                .keyring
+                .clone()
+                .map(|keyring| keyring as Arc<dyn SecretSource>)
+                .ok_or(SecretError::KeyringMissing),
+            _ => Err(SecretError::NoSuchSource),
+        }
+    }
 }
 
 /// Whether the vault can hand out secrets.
@@ -974,6 +1089,361 @@ impl SecretSource for Vault {
         kept.sort();
         Ok(kept)
     }
+}
+
+/// An export file as it is written. Everything but `sealed` is in clear,
+/// and all of it is bound to `sealed`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportFile {
+    magic: String,
+    format: u32,
+    /// Always "argon2id".
+    key_from: String,
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+    salt: String,
+    nonce: String,
+    sealed: String,
+}
+
+/// What the sealed part of an export is bound to: everything that stands
+/// in clear beside it but the nonce, which the cipher binds itself.
+fn export_bound_to(file: &ExportFile) -> String {
+    let ExportFile {
+        magic,
+        format,
+        key_from,
+        memory_kib,
+        passes,
+        lanes,
+        salt,
+        ..
+    } = file;
+    format!("{EXPORT_BOUND_TO}\0{magic}\0{format}\0{key_from}\0{memory_kib}\0{passes}\0{lanes}\0{salt}")
+}
+
+/// The secrets of an export file, opened. Printing it shows the names and
+/// never a secret.
+pub struct Exported {
+    entries: Vec<(SecretId, Secret)>,
+}
+
+impl Exported {
+    /// The names of the secrets, sorted.
+    pub fn ids(&self) -> Vec<SecretId> {
+        let mut ids: Vec<SecretId> = self.entries.iter().map(|(id, _)| id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl fmt::Debug for Exported {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Exported")
+            .field("ids", &self.ids())
+            .finish()
+    }
+}
+
+/// What an import of an export would do to the open vault, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportPlan {
+    /// Names the vault does not have: they are added.
+    pub new: Vec<SecretId>,
+    /// Names the vault has with the same value: nothing changes.
+    pub same: Vec<SecretId>,
+    /// Names the vault has with another value: kept, unless the user
+    /// chose to replace them one by one.
+    pub conflicts: Vec<SecretId>,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Imported {
+    pub added: usize,
+    pub replaced: usize,
+    /// Conflicts that were not chosen for replacing.
+    pub kept: usize,
+    /// Secrets that were in the vault with the same value already.
+    pub same: usize,
+}
+
+impl Vault {
+    /// Writes every secret of the open vault into a new file at `file`,
+    /// sealed under a key that Argon2id makes from `passphrase` with the
+    /// work the vault asks for. Returns how many secrets were written.
+    ///
+    /// Refused: a locked vault ([`SecretError::Locked`]), a passphrase
+    /// shorter than a master password may be ([`SecretError::WeakPassphrase`]),
+    /// a path that is no place for it ([`SecretError::NoPlace`]: not
+    /// absolute, no directory, a directory anybody may write to, or the
+    /// vault's own), and anything at the path already
+    /// ([`SecretError::FileThere`]): an export never writes over a file.
+    /// The new file is for its owner alone (0600).
+    ///
+    /// Whether the user may export, and has proved that the vault is
+    /// theirs, is for whoever calls this to make sure of first.
+    pub fn export_to(&self, file: &Path, passphrase: &Secret) -> Result<usize, SecretError> {
+        self.may_export_to(file, passphrase)?;
+        let mut entries = Vec::new();
+        for id in self.kept()? {
+            if let Some(secret) = self.get(&id)? {
+                entries.push((id, secret));
+            }
+        }
+        let plain = plain_of(&entries)?;
+        let salt = random::<SALT_LENGTH>()?;
+        let own = key_from(passphrase, &salt, MEMORY_KIB, PASSES, LANES)?;
+        let mut written = ExportFile {
+            magic: EXPORT_MAGIC.to_owned(),
+            format: EXPORT_FORMAT,
+            key_from: "argon2id".to_owned(),
+            memory_kib: MEMORY_KIB,
+            passes: PASSES,
+            lanes: LANES,
+            salt: hex(&salt),
+            nonce: String::new(),
+            sealed: String::new(),
+        };
+        let bound = export_bound_to(&written);
+        let Sealed { nonce, sealed } = seal(&own, &plain, bound.as_bytes())?;
+        written.nonce = nonce;
+        written.sealed = sealed;
+        write_once(file, &as_text(&written)?)?;
+        Ok(entries.len())
+    }
+
+    /// Whether [`Vault::export_to`] would write this export, judged without
+    /// writing anything: the vault is open, the passphrase long enough,
+    /// the place one for an export and nothing there yet.
+    pub fn may_export_to(&self, file: &Path, passphrase: &Secret) -> Result<(), SecretError> {
+        self.opened()?;
+        if characters(passphrase) < MIN_MASTER {
+            return Err(SecretError::WeakPassphrase);
+        }
+        self.place_for_export(file)
+    }
+
+    /// Whether an export may be written at `file`.
+    fn place_for_export(&self, file: &Path) -> Result<(), SecretError> {
+        if !file.is_absolute() || file.file_name().is_none() {
+            return Err(SecretError::NoPlace);
+        }
+        let parent = file.parent().ok_or(SecretError::NoPlace)?;
+        let found = fs::metadata(parent).map_err(|_| SecretError::NoPlace)?;
+        // A directory anybody may write to (such as /tmp) is no place for
+        // the vault, sealed or not: somebody else could put something in
+        // its place or watch it come.
+        if !found.is_dir() || found.permissions().mode() & 0o002 != 0 {
+            return Err(SecretError::NoPlace);
+        }
+        let parent = fs::canonicalize(parent).map_err(|_| SecretError::NoPlace)?;
+        let own = fs::canonicalize(&self.directory).unwrap_or_else(|_| self.directory.clone());
+        if parent.starts_with(&own) {
+            return Err(SecretError::NoPlace);
+        }
+        // Whatever stands there, a link too, stays as it is.
+        if fs::symlink_metadata(file).is_ok() {
+            return Err(SecretError::FileThere);
+        }
+        Ok(())
+    }
+
+    /// What an import of `exported` would do to the open vault. Changes
+    /// nothing.
+    pub fn plan_import(&self, exported: &Exported) -> Result<ImportPlan, SecretError> {
+        self.opened()?;
+        let mut plan = ImportPlan::default();
+        for (id, secret) in &exported.entries {
+            match self.get(id)? {
+                None => plan.new.push(id.clone()),
+                Some(there) if there.expose() == secret.expose() => plan.same.push(id.clone()),
+                Some(_) => plan.conflicts.push(id.clone()),
+            }
+        }
+        plan.new.sort();
+        plan.same.sort();
+        plan.conflicts.sort();
+        Ok(plan)
+    }
+
+    /// Imports `exported` into the open vault: what is new is added, a
+    /// secret of another value is replaced only if its name is in
+    /// `replace`, and kept otherwise. A name in `replace` that is no
+    /// conflict changes nothing.
+    pub fn import(
+        &self,
+        exported: &Exported,
+        replace: &[SecretId],
+    ) -> Result<Imported, SecretError> {
+        let plan = self.plan_import(exported)?;
+        let mut done = Imported {
+            same: plan.same.len(),
+            ..Imported::default()
+        };
+        for (id, secret) in &exported.entries {
+            if plan.new.contains(id) {
+                self.put(id, secret)?;
+                done.added += 1;
+            } else if plan.conflicts.contains(id) {
+                if replace.contains(id) {
+                    self.put(id, secret)?;
+                    done.replaced += 1;
+                } else {
+                    done.kept += 1;
+                }
+            }
+        }
+        Ok(done)
+    }
+}
+
+/// Opens the export file at `file` with its passphrase. A passphrase that
+/// does not open it is [`SecretError::Wrong`]; a file that is no export,
+/// or asks for less work than the vault or for more than the limits, is
+/// [`SecretError::Damaged`].
+pub fn read_export(file: &Path, passphrase: &Secret) -> Result<Exported, SecretError> {
+    let opened = File::open(file)?;
+    let mut text = String::new();
+    match opened.take(MAX_EXPORT_FILE + 1).read_to_string(&mut text) {
+        Ok(read) if read as u64 <= MAX_EXPORT_FILE => {}
+        _ => return Err(SecretError::Damaged),
+    }
+    let written: ExportFile = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
+    let salt = unhex(&written.salt).ok_or(SecretError::Damaged)?;
+    if written.magic != EXPORT_MAGIC
+        || written.format != EXPORT_FORMAT
+        || written.key_from != "argon2id"
+        || !work_is_trusted(written.memory_kib, written.passes, written.lanes)
+        || salt.len() != SALT_LENGTH
+    {
+        return Err(SecretError::Damaged);
+    }
+    let own = key_from(
+        passphrase,
+        &salt,
+        written.memory_kib,
+        written.passes,
+        written.lanes,
+    )?;
+    let sealed = Sealed {
+        nonce: written.nonce.clone(),
+        sealed: written.sealed.clone(),
+    };
+    // The wrong passphrase, or a byte changed anywhere: nothing tells the
+    // two apart, and the answer does not guess.
+    let bound = export_bound_to(&written);
+    let plain = open(&own, &sealed, bound.as_bytes()).ok_or(SecretError::Wrong)?;
+    let entries = entries_of(plain.expose()).ok_or(SecretError::Damaged)?;
+    Ok(Exported { entries })
+}
+
+/// The sealed part of an export, open: the number of secrets, then each
+/// with the length of its name, the name, the length of the secret and
+/// the secret, every length big-endian.
+fn plain_of(entries: &[(SecretId, Secret)]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+    let size = 4 + entries
+        .iter()
+        .map(|(id, secret)| 6 + id.as_str().len() + secret.expose().len())
+        .sum::<usize>();
+    if entries.len() > MAX_EXPORT_ENTRIES || size > MAX_EXPORT_PLAIN {
+        return Err(SecretError::TooLarge);
+    }
+    let count = u32::try_from(entries.len()).map_err(|_| SecretError::TooLarge)?;
+    // Room for all of it at once: a buffer that grew would leave copies of
+    // secrets behind that nobody wipes.
+    let mut plain = Zeroizing::new(Vec::with_capacity(size));
+    plain.extend_from_slice(&count.to_be_bytes());
+    for (id, secret) in entries {
+        let name = u16::try_from(id.as_str().len()).map_err(|_| SecretError::TooLarge)?;
+        let length = u32::try_from(secret.expose().len()).map_err(|_| SecretError::TooLarge)?;
+        plain.extend_from_slice(&name.to_be_bytes());
+        plain.extend_from_slice(id.as_str().as_bytes());
+        plain.extend_from_slice(&length.to_be_bytes());
+        plain.extend_from_slice(secret.expose());
+    }
+    Ok(plain)
+}
+
+/// The secrets of an open export; `None` for anything that is not what
+/// [`plain_of`] writes: a name that is none, a secret too large, a name
+/// twice, a byte left over.
+fn entries_of(plain: &[u8]) -> Option<Vec<(SecretId, Secret)>> {
+    let mut rest = plain;
+    let count = u32::from_be_bytes(take(&mut rest, 4)?.try_into().ok()?);
+    let count = usize::try_from(count).ok()?;
+    if count > MAX_EXPORT_ENTRIES {
+        return None;
+    }
+    let mut entries: Vec<(SecretId, Secret)> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = u16::from_be_bytes(take(&mut rest, 2)?.try_into().ok()?);
+        let name = std::str::from_utf8(take(&mut rest, usize::from(name))?).ok()?;
+        let id = SecretId::new(name)?;
+        let length = u32::from_be_bytes(take(&mut rest, 4)?.try_into().ok()?);
+        let length = usize::try_from(length).ok()?;
+        if length > MAX_SECRET || entries.iter().any(|(known, _)| *known == id) {
+            return None;
+        }
+        let secret = Secret::new(take(&mut rest, length)?.to_vec());
+        entries.push((id, secret));
+    }
+    rest.is_empty().then_some(entries)
+}
+
+/// The next `count` bytes, and `rest` moved past them.
+fn take<'a>(rest: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
+    if rest.len() < count {
+        return None;
+    }
+    let (taken, left) = rest.split_at(count);
+    *rest = left;
+    Some(taken)
+}
+
+/// How many characters a typed secret has: as text, or as bytes if it is
+/// none.
+fn characters(secret: &Secret) -> usize {
+    let bytes = secret.expose();
+    std::str::from_utf8(bytes).map_or(bytes.len(), |text| text.chars().count())
+}
+
+/// Writes a file that must not be there yet, for its owner alone. If the
+/// writing fails, the file that was begun is removed again: an export is
+/// there whole or not at all.
+fn write_once(file: &Path, text: &str) -> Result<(), SecretError> {
+    let mut made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => SecretError::FileThere,
+            _ => error.into(),
+        })?;
+    let written = made
+        .write_all(text.as_bytes())
+        .and_then(|()| made.sync_all());
+    if let Err(error) = written {
+        drop(made);
+        let _ = fs::remove_file(file);
+        return Err(error.into());
+    }
+    if let Some(parent) = file.parent() {
+        let _ = sync_directory(parent);
+    }
+    Ok(())
 }
 
 /// What a sealed secret is bound to: the format and its name.

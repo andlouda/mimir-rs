@@ -122,6 +122,10 @@ impl Request {
             | Request::RemoveVaultWay { .. }
             | Request::ChangeMasterPassword { .. }
             | Request::DeleteVault { .. }
+            | Request::ExportVault { .. }
+            | Request::ReadVaultExport { .. }
+            | Request::ImportVault { .. }
+            | Request::SecretSources {}
             | Request::OpenSshPane { .. }
             | Request::ListHostHooks {}
             | Request::HostHooksFile { .. }
@@ -1432,6 +1436,31 @@ pub enum Request {
     /// Deletes the vault with everything in it. `name` is the name of the
     /// vault as the user typed it out.
     DeleteVault { proof: VaultProof, name: String },
+    /// Writes every secret of the open vault into a new file, sealed under
+    /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a
+    /// proof; `file` is an absolute path where nothing is yet. There is no
+    /// export in clear.
+    ExportVault {
+        proof: VaultProof,
+        file: String,
+        passphrase: SecretText,
+    },
+    /// Opens an export file with its passphrase and says what an import
+    /// of it into the open vault would do: the names, never a value.
+    /// Changes nothing.
+    ReadVaultExport { file: String, passphrase: SecretText },
+    /// Imports an export file into the open vault. New secrets are added;
+    /// a secret whose name is in the vault with another value is replaced
+    /// only if its name is in `replace`, and kept otherwise.
+    ImportVault {
+        file: String,
+        passphrase: SecretText,
+        #[serde(default)]
+        replace: Vec<String>,
+    },
+    /// Which sources of secrets this run has: `vault` if it has a place
+    /// for one, `keyring` if it reaches the system's keyring.
+    SecretSources {},
     /// Opens a pane with a shell on the host of an SSH profile. What `ssh`
     /// asks on the way (an unknown host key, a passphrase, a password) is
     /// asked in that pane.
@@ -1678,6 +1707,28 @@ pub enum Response {
         name: String,
         ways: Vec<VaultWay>,
     },
+    /// The vault was written into the export file: how many secrets.
+    VaultExported { secrets: u32 },
+    /// What an export file holds, by the names of its secrets (sorted),
+    /// against the open vault: names the vault does not have, names it
+    /// has with the same value, and names it has with another value.
+    /// Never a value.
+    VaultExportHolds {
+        new: Vec<String>,
+        same: Vec<String>,
+        conflicts: Vec<String>,
+    },
+    /// What an import did: secrets added, replaced (by choice), kept
+    /// (conflicts not chosen for replacing) and found the same.
+    VaultImported {
+        added: u32,
+        replaced: u32,
+        kept: u32,
+        same: u32,
+    },
+    /// The sources of secrets of this run, by the names a profile gives
+    /// them (`vault`, `keyring`).
+    SecretSources { sources: Vec<String> },
     /// What the hardware key says about itself.
     HardwareKey {
         status: KeyStatus,

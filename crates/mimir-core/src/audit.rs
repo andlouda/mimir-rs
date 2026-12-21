@@ -36,7 +36,8 @@
 //! settings file of Claude Code the user had Mimir write hooks into; their
 //! tool is one of `USER_ACTIONS`, `PANE_ACTIONS` (with the pane) or
 //! `HOOK_ACTIONS`, or `HOST_HOOK_ACTIONS` with the profile of the SSH host
-//! whose file it was. Entries with the role
+//! whose file it was, or one of `VAULT_ACTIONS` with nothing beside it for
+//! an export or import of the vault. Entries with the role
 //! `hook` and the client `claude-code` say that a hook of Claude Code told
 //! Mimir about an agent (`crate::hook_server`, `crate::remote_hooks`): their
 //! tool is one of `HOOK_EVENTS`, they name at most the pane the event was
@@ -184,6 +185,11 @@ pub const RECORD_ACTIONS: [&str; 4] = [
     "record_local_actions",
     "record_local_prompts",
 ];
+/// The words of the entries the core writes before the user exports the
+/// vault into a file or imports such a file into it (`docs/SPEC.md`,
+/// "Export und Import"). They belong to the role [`USER`] alone and name
+/// nothing: no path, no secret, no name of one.
+pub const VAULT_ACTIONS: [&str; 2] = ["vault_exported", "vault_imported"];
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it
 /// (`crate::askpass`), the only client such an entry may name, and the only
@@ -828,6 +834,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || HOST_HOOK_ACTIONS.contains(&tool)
             || CHECK_ACTIONS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
+            || VAULT_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {

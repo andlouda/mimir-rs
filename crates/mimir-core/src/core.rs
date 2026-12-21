@@ -32,9 +32,10 @@ use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
+use crate::keyring::{Keyring, KeyringBackend};
 use crate::secrets::{
-    KeyQuestion, Secret, SecretError, SecretId, SecretSource, Vault, VaultState, WayKind,
-    RELYING_PARTY,
+    read_export, Exported, KeyQuestion, Secret, SecretError, SecretId, SecretSource, Sources,
+    Vault, VaultState, WayKind, RELYING_PARTY,
 };
 use crate::sessions_on_host;
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
@@ -133,6 +134,10 @@ pub struct CoreOptions {
     /// OpenSSH's `ssh-keygen`, which makes a key on a hardware key in a
     /// pane.
     pub ssh_keygen: PathBuf,
+    /// The way to the system's keyring, the second source of secrets
+    /// (`crate::keyring`). Without it a profile that names the keyring
+    /// gets a clear refusal, and no other source stands in.
+    pub keyring: Option<Box<dyn KeyringBackend>>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -159,6 +164,7 @@ impl fmt::Debug for CoreOptions {
             .field("askpass", &self.askpass.as_ref().map(AskpassListener::path))
             .field("ssh_keys", &self.ssh_keys)
             .field("ssh_keygen", &self.ssh_keygen)
+            .field("keyring", &self.keyring.is_some())
             .finish()
     }
 }
@@ -209,6 +215,7 @@ impl Default for CoreOptions {
             askpass: None,
             ssh_keys: None,
             ssh_keygen: PathBuf::from("ssh-keygen"),
+            keyring: None,
         }
     }
 }
@@ -552,6 +559,11 @@ impl Core {
             .vault
             .as_deref()
             .map(|directory| Arc::new(Vault::open(directory)));
+        let keyring = options
+            .keyring
+            .take()
+            .map(|backend| Arc::new(Keyring::new(backend)));
+        let sources = Sources::new(vault.clone(), keyring);
         // Mimir as the password helper of `ssh`, with the secrets of this
         // vault; the window hears when a login waits for it to be opened.
         let askpass = options.askpass.take().map(|listener| {
@@ -582,6 +594,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             vault,
+            sources,
             askpass,
             ssh_key_runtime,
             options,
@@ -723,6 +736,9 @@ struct State {
     go_profiles: Option<PathBuf>,
     /// The vault of secrets, if the core has a place for one.
     vault: Option<Arc<Vault>>,
+    /// The sources of secrets of this run: the vault and, if the run
+    /// reaches it, the system's keyring. A profile names its own.
+    sources: Sources,
     /// Mimir as the password helper of `ssh`, if the core serves its
     /// socket. It ends with the core.
     askpass: Option<Arc<AskpassServer>>,
@@ -1432,15 +1448,18 @@ impl State {
                     end_forwards(host);
                 }
                 let profiles = self.profiles.clone();
-                let vault = self.vault.clone();
+                let sources = self.sources.clone();
                 answer_later(reply, move || {
+                    // The source of its secrets, read while it is there.
+                    let named = profiles.get(&id).ok().and_then(|gone| gone.secret_source);
                     let deleted = profiles.delete(&id);
                     // A profile that goes takes its secrets along: nothing
                     // of it is left to be found later.
-                    if let (Response::Done, Some(vault)) = (&deleted, vault) {
+                    if let (Response::Done, Ok(source)) = (&deleted, sources.named(named.as_deref()))
+                    {
                         for slot in [SecretSlot::Login, SecretSlot::Jump] {
                             if let Some(name) = secret_of(&id, slot) {
-                                let _ = vault.delete(&name);
+                                let _ = source.delete(&name);
                             }
                         }
                     }
@@ -1489,26 +1508,37 @@ impl State {
                 secret: typed,
             } => {
                 let profiles = self.profiles.clone();
-                let vault = self.vault.clone();
+                let (vault, sources) = (self.vault.clone(), self.sources.clone());
                 answer_later(reply, move || {
-                    with_vault(vault.as_deref(), |vault| {
-                        // A secret belongs to a profile that is there.
-                        let name = secret_of(&profile, slot)
-                            .filter(|_| profiles.get(&profile).is_ok())
-                            .ok_or(NoSuchProfile)?;
-                        Ok(vault.put(&name, &secret(&typed))?)
+                    with_vault(vault.as_deref(), |_| {
+                        // A secret belongs to a profile that is there, and
+                        // goes to the source it names and to no other.
+                        let found = profiles.get(&profile).map_err(|_| NoSuchProfile)?;
+                        let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
+                        let source = sources.named(found.secret_source.as_deref())?;
+                        Ok(source.put(&name, &secret(&typed))?)
                     })
                 });
                 return;
             }
             Request::ForgetSecret { profile, slot } => {
-                let vault = self.vault.clone();
+                let profiles = self.profiles.clone();
+                let (vault, sources) = (self.vault.clone(), self.sources.clone());
                 answer_later(reply, move || {
-                    with_vault(vault.as_deref(), |vault| {
+                    with_vault(vault.as_deref(), |_| {
                         let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
-                        vault.delete(&name)?;
+                        // The source the profile names; that of a profile
+                        // that is gone is the local one.
+                        let named = profiles.get(&profile).ok().and_then(|p| p.secret_source);
+                        sources.named(named.as_deref())?.delete(&name)?;
                         Ok(())
                     })
+                });
+                return;
+            }
+            Request::SecretSources {} => {
+                let _ = reply.send(Response::SecretSources {
+                    sources: self.sources.names(),
                 });
                 return;
             }
@@ -1579,6 +1609,39 @@ impl State {
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     either(delete_vault(vault, key, &proof, &name))
+                });
+                return;
+            }
+            Request::ExportVault {
+                proof,
+                file,
+                passphrase,
+            } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let log = self.hook_log.clone();
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(export_vault(vault, key, log.as_deref(), &proof, &file, &passphrase))
+                });
+                return;
+            }
+            Request::ReadVaultExport { file, passphrase } => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || {
+                    either(read_vault_export(vault.as_deref(), &file, &passphrase))
+                });
+                return;
+            }
+            Request::ImportVault {
+                file,
+                passphrase,
+                replace,
+            } => {
+                let vault = self.vault.clone();
+                let log = self.hook_log.clone();
+                answer_later(reply, move || {
+                    let (vault, log) = (vault.as_deref(), log.as_deref());
+                    either(import_vault(vault, log, &file, &passphrase, &replace))
                 });
                 return;
             }
@@ -3714,8 +3777,16 @@ fn vault_refusal(failure: SecretError) -> Response {
         | SecretError::TooLarge
         | SecretError::NoSuchWay
         | SecretError::TooManyWays
-        | SecretError::NoName => ErrorCode::Invalid,
-        SecretError::Damaged | SecretError::Io(_) => ErrorCode::Unavailable,
+        | SecretError::NoName
+        | SecretError::WeakPassphrase
+        | SecretError::FileThere
+        | SecretError::NoPlace => ErrorCode::Invalid,
+        SecretError::KeyringLocked => ErrorCode::Locked,
+        SecretError::Damaged
+        | SecretError::Io(_)
+        | SecretError::NoSuchSource
+        | SecretError::KeyringMissing
+        | SecretError::KeyringRefused => ErrorCode::Unavailable,
     };
     error(code, failure.to_string())
 }
@@ -4103,6 +4174,147 @@ fn delete_vault(
     // still kept, as it is found on disk.
     vault.destroy().map_err(vault_refusal)?;
     Ok(vault_state(Some(vault)))
+}
+
+// Export and import of the vault (`docs/SPEC.md`, "Export und Import").
+// Only into a file sealed under a passphrase of its own; nothing in clear.
+// Each is written into the log of hooks before it happens, without a path
+// and without a name; without that entry nothing happens.
+
+/// Writes the entry of an export or import into the log of hooks.
+fn vault_logged(log: Option<&AuditLog>, tool: &'static str) -> Result<(), Response> {
+    let refused = || {
+        error(
+            ErrorCode::Unavailable,
+            "the log cannot be written: nothing was done with the vault",
+        )
+    };
+    let log = log.ok_or_else(refused)?;
+    let entry = AuditEntry {
+        time: crate::hook_server::now_ms(),
+        role: USER,
+        client: crate::access::WINDOW.to_owned(),
+        tool,
+        level: None,
+        pane: None,
+        profile: None,
+        key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        named: false,
+        outcome: AuditOutcome::Done,
+        local_port: None,
+        remote_port: None,
+    };
+    log.record(&entry).map_err(|_| refused())
+}
+
+/// The vault, if it is open. A locked vault is said as such.
+fn vault_open(vault: &Vault) -> Result<(), Response> {
+    if vault.state() == VaultState::Unlocked {
+        Ok(())
+    } else {
+        Err(vault_refusal(SecretError::Locked))
+    }
+}
+
+/// Exports the open vault into a new file: only with a proof, and only
+/// where `Vault::may_export_to` allows it.
+fn export_vault(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    log: Option<&AuditLog>,
+    proof: &VaultProof,
+    file: &str,
+    passphrase: &SecretText,
+) -> Result<Response, Response> {
+    let vault = proved(vault, key, proof)?;
+    vault_open(vault)?;
+    let (file, passphrase) = (std::path::Path::new(file), secret(passphrase));
+    // What would refuse is said before anything is written, the log too.
+    vault
+        .may_export_to(file, &passphrase)
+        .map_err(vault_refusal)?;
+    vault_logged(log, "vault_exported")?;
+    let written = vault
+        .export_to(file, &passphrase)
+        .map_err(vault_refusal)?;
+    Ok(Response::VaultExported {
+        secrets: u32::try_from(written).unwrap_or(u32::MAX),
+    })
+}
+
+/// An export file opened with its passphrase, or why not in words that
+/// tell the user what to check.
+fn opened_export(file: &str, passphrase: &SecretText) -> Result<Exported, Response> {
+    let file = std::path::Path::new(file);
+    if !file.is_absolute() {
+        return Err(vault_refusal(SecretError::NoPlace));
+    }
+    read_export(file, &secret(passphrase)).map_err(|failure| match failure {
+        SecretError::Wrong => error(
+            ErrorCode::WrongSecret,
+            "this is not the passphrase of the export, or the file was changed",
+        ),
+        SecretError::Damaged => error(
+            ErrorCode::Invalid,
+            "this file is no export of a vault, or it is damaged",
+        ),
+        other => vault_refusal(other),
+    })
+}
+
+/// Says what an export file holds against the open vault. Changes
+/// nothing.
+fn read_vault_export(
+    vault: Option<&Vault>,
+    file: &str,
+    passphrase: &SecretText,
+) -> Result<Response, Response> {
+    let vault = vault_there(vault)?;
+    vault_open(vault)?;
+    let exported = opened_export(file, passphrase)?;
+    let plan = vault.plan_import(&exported).map_err(vault_refusal)?;
+    let names = |ids: Vec<SecretId>| -> Vec<String> {
+        ids.into_iter().map(|id| id.as_str().to_owned()).collect()
+    };
+    Ok(Response::VaultExportHolds {
+        new: names(plan.new),
+        same: names(plan.same),
+        conflicts: names(plan.conflicts),
+    })
+}
+
+/// Imports an export file into the open vault. The file is read anew: it
+/// may have changed since it was looked at. Only the conflicts named in
+/// `replace` are replaced.
+fn import_vault(
+    vault: Option<&Vault>,
+    log: Option<&AuditLog>,
+    file: &str,
+    passphrase: &SecretText,
+    replace: &[String],
+) -> Result<Response, Response> {
+    let vault = vault_there(vault)?;
+    vault_open(vault)?;
+    let exported = opened_export(file, passphrase)?;
+    // A name that is none replaces nothing.
+    let replace: Vec<SecretId> = replace
+        .iter()
+        .filter_map(|name| SecretId::new(name))
+        .collect();
+    vault_logged(log, "vault_imported")?;
+    let done = vault
+        .import(&exported, &replace)
+        .map_err(vault_refusal)?;
+    let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
+    Ok(Response::VaultImported {
+        added: count(done.added),
+        replaced: count(done.replaced),
+        kept: count(done.kept),
+        same: count(done.same),
+    })
 }
 
 /// Takes over the SSH profiles of the Go version from its file. A profile

@@ -23,6 +23,12 @@ thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
 
+[features]
+# The system keyring over D-Bus (`src/keyring_system.rs`). Off, and without
+# its crate, until `secret-service` is checked offline: see docs/BLOCKED.md,
+# "Vault-Export, -Import und Schlüsselbund: Entscheidungen beim Bau".
+system-keyring = []
+
 [dev-dependencies]
 tempfile.workspace = true
 # Time that stands still in tests of waits (`start_paused`).
