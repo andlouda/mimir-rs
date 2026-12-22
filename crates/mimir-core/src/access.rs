@@ -72,7 +72,11 @@
 //! that names SSH files, and text with keys in it carries the warning of
 //! its dangers. The question before `send_enter` shows the line at the
 //! cursor as the screen shows it ([`Executor::cursor_line`]), and that
-//! line is judged the same way. No rule ever covers Enter.
+//! line is judged the same way; so does the question before text with
+//! keys in it. No rule ever covers Enter. After the user's yes the gate
+//! looks once more ([`Gate::still_as_asked`]): the line has to be the one
+//! that was shown, and the shell of a command has to wait still, or
+//! nothing is sent.
 //!
 //! # Simple commands without a question, per pane
 //!
@@ -406,6 +410,8 @@ pub const SERVER_PROFILE: &str = "This profile is a server for maintenance: Mimi
 const BAD_WAIT: &str = "A wait takes timeout_ms from 1 to 240000 (four minutes).";
 const BAD_RECORD_LIMIT: &str = "A read of the record takes limit from 1 to 200.";
 const TOO_MANY_WAITS: &str = "Too many waits run at once; let one end before the next.";
+const LINE_CHANGED: &str = "The line at the cursor changed while the user was asked, so what \
+     the user confirmed is not what would run. Nothing was sent; ask again.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
      tell; write the text with write_text and send Enter with send_enter instead.";
 
@@ -1816,7 +1822,11 @@ impl Gate {
     ) -> Result<ServerMessage, Refusal> {
         let client = &record.client;
         let asks_for_host = opening.as_ref().is_some_and(|opening| opening.ask);
+        // The line the question is about, as it was judged.
+        let line_asked = judged.as_ref().and_then(|judged| judged.line.clone());
+        let mut asked_user = false;
         if (tool.level() == Level::Run && !covered) || asks_for_host {
+            asked_user = true;
             // A simple command with no danger may be allowed by its
             // beginning; everything else of Enter once or no.
             let offer = match &judged {
@@ -1888,6 +1898,10 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
+        // And what the user said yes to: the line, or the waiting shell.
+        if asked_user {
+            self.still_as_asked(&tool, line_asked.as_deref()).await?;
+        }
         let tool = if let Some(opening) = opening {
             Tool::OpenLink { url: opening.url }
         } else {
@@ -2232,6 +2246,7 @@ impl Gate {
                     may_rule,
                     only_remote: judgment.only_remote(),
                     words: judgment.words,
+                    line: None,
                 }))
             }
             Tool::WriteText { text, .. } => {
@@ -2243,29 +2258,86 @@ impl Gate {
                 if tool.level() != Level::Run {
                     return Ok(None);
                 }
-                Ok(Some(Judged::warning(judgment.dangers, None)))
+                // Its keys act on what stands at the cursor already: that
+                // line is judged and shown with it, as before Enter.
+                let Some(pane) = tool.pane() else {
+                    return Ok(Some(Judged::warning(judgment.dangers, None)));
+                };
+                let line = self.line_at_cursor(pane).await;
+                let mut dangers = judgment.dangers;
+                if let Some(line) = &line {
+                    let standing = command::judge_shown(line, &own);
+                    if standing.refused {
+                        return Err(fixed(RefusalCode::Barred, SSH_FILES));
+                    }
+                    dangers.extend(standing.dangers);
+                    dangers.sort();
+                    dangers.dedup();
+                }
+                Ok(Some(Judged::warning(dangers, line)))
             }
             Tool::SendEnter { pane } => {
-                let patience = self.state().remotes_patience;
-                let line = timeout(patience, self.executor.cursor_line(*pane))
-                    .await
-                    .ok()
-                    .flatten();
-                let Some(line) = line else {
-                    return Ok(None);
+                let line = self.line_at_cursor(*pane).await;
+                let Some(standing) = &line else {
+                    return Ok(Some(Judged::warning(Vec::new(), None)));
                 };
-                let judgment = command::judge_shown(&line, &own);
+                let judgment = command::judge_shown(standing, &own);
                 if judgment.refused {
                     return Err(fixed(RefusalCode::Barred, SSH_FILES));
                 }
-                let shown = one_line(&line, MAX_SHOWN_LINE);
-                Ok(Some(Judged::warning(
-                    judgment.dangers,
-                    (!shown.is_empty()).then_some(shown),
-                )))
+                Ok(Some(Judged::warning(judgment.dangers, line)))
             }
             _ => Ok(None),
         }
+    }
+
+    /// The line at the cursor of a pane as the executor tells it now, or
+    /// `None` if it does not in time.
+    async fn line_at_cursor(&self, pane: u64) -> Option<String> {
+        let patience = self.state().remotes_patience;
+        timeout(patience, self.executor.cursor_line(pane))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// After the user's yes, right before the call is carried out: whether
+    /// what the question was about still stands. The question stood for a
+    /// while, and meanwhile a client may have written into the pane, or a
+    /// program may have started there.
+    ///
+    /// - Enter, and text with keys: the line at the cursor is read again
+    ///   and has to be the one that was judged and shown, to the byte.
+    ///   Otherwise the user confirmed another line than would run.
+    /// - A command: the shell has to wait at its prompt still.
+    ///
+    /// What happens between this look and the bytes reaching the pane is
+    /// not seen; that is a moment, not the minutes a question may stand.
+    async fn still_as_asked(&self, tool: &Tool, line: Option<&str>) -> Result<(), Refusal> {
+        match tool {
+            Tool::SendEnter { pane } => {
+                if self.line_at_cursor(*pane).await.as_deref() != line {
+                    return Err(fixed(RefusalCode::NotConfirmed, LINE_CHANGED));
+                }
+            }
+            Tool::WriteText { pane, .. } if tool.level() == Level::Run => {
+                if self.line_at_cursor(*pane).await.as_deref() != line {
+                    return Err(fixed(RefusalCode::NotConfirmed, LINE_CHANGED));
+                }
+            }
+            Tool::RunCommand { pane, .. } => {
+                let patience = self.state().remotes_patience;
+                let waits = timeout(patience, self.executor.shell_waits(*pane))
+                    .await
+                    .ok()
+                    .flatten();
+                if waits != Some(true) {
+                    return Err(fixed(RefusalCode::Invalid, NOT_AT_PROMPT));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Counts an attempt to open an address for this client. Refused if the
@@ -2811,11 +2883,20 @@ struct Judged {
     only_remote: bool,
     /// All words of a simple command; empty otherwise.
     words: Vec<String>,
+    /// The line at the cursor as the executor told it when the call was
+    /// judged, whole, for a call that sends Enter or keys into it. Looked
+    /// at again after the user's yes ([`Gate::still_as_asked`]).
+    line: Option<String>,
 }
 
 impl Judged {
-    /// What only warns: no permission or rule may cover it.
-    fn warning(dangers: Vec<Danger>, shown: Option<String>) -> Self {
+    /// What only warns: no permission or rule may cover it. `line` is the
+    /// line at the cursor the question is about, if it is known.
+    fn warning(dangers: Vec<Danger>, line: Option<String>) -> Self {
+        let shown = line
+            .as_deref()
+            .map(shown_line)
+            .filter(|shown| !shown.is_empty());
         Self {
             check: Check {
                 dangers,
@@ -2825,6 +2906,7 @@ impl Judged {
             may_rule: false,
             only_remote: false,
             words: Vec::new(),
+            line,
         }
     }
 }
@@ -3399,6 +3481,41 @@ fn one_line(text: &str, limit: usize) -> String {
         .take(limit)
         .collect();
     line.trim_end().to_owned()
+}
+
+/// The most characters of a line that are read for a question: far more
+/// than a pane is wide, so that the end of a long line is seen.
+const MAX_READ_LINE: usize = 16 << 10;
+/// How many characters of the end of a line too long to show are kept.
+const SHOWN_END: usize = 100;
+
+/// The line at the cursor as a question shows it: one line, cleaned, every
+/// run of blanks one blank, at most [`MAX_SHOWN_LINE`] characters. A line
+/// longer than that is shown by its beginning and its end with a mark
+/// between that says how much is left out: what stands at the end runs
+/// too, and blanks must not push it out of sight.
+fn shown_line(line: &str) -> String {
+    let clean = one_line(line, MAX_READ_LINE);
+    let mut packed = String::with_capacity(clean.len());
+    for character in clean.chars() {
+        if character.is_whitespace() {
+            if !packed.ends_with(' ') {
+                packed.push(' ');
+            }
+        } else {
+            packed.push(character);
+        }
+    }
+    let count = packed.chars().count();
+    if count <= MAX_SHOWN_LINE {
+        return packed;
+    }
+    let mark_room = 32;
+    let head = MAX_SHOWN_LINE - SHOWN_END - mark_room;
+    let left_out = count - head - SHOWN_END;
+    let beginning: String = packed.chars().take(head).collect();
+    let end: String = packed.chars().skip(count - SHOWN_END).collect();
+    format!("{beginning} [… {left_out} more …] {end}")
 }
 
 /// A line break in any of its forms.

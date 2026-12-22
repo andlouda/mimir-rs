@@ -216,7 +216,7 @@ pub fn judge(command: &str, own: &[Vec<String>]) -> Judgment {
     {
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
-    compound |= found.too_deep;
+    compound |= found.too_deep || found.inline_code;
 
     // A simple command: one segment, a plain program in front.
     let mut words = Vec::new();
@@ -429,6 +429,8 @@ struct Found {
     refused: bool,
     dangers: Vec<Danger>,
     too_deep: bool,
+    /// A program is handed code in its arguments: never simple.
+    inline_code: bool,
 }
 
 /// A simple command as it was cut out of a line.
@@ -844,6 +846,9 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
             judge_words(&arguments[offset..], own, depth + 1, found);
         }
     }
+    if takes_code(program, arguments) {
+        found.inline_code = true;
+    }
     match program {
         "rm" => found.dangers.push(Danger::Remove),
         "eval" => judge_nested(&arguments.join(" "), own, depth, found),
@@ -970,6 +975,56 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
     }
 }
 
+/// Whether a program is handed code in its arguments: an interpreter with
+/// its option for a script in a word (`python -c`, `perl -e`, `node -e`),
+/// `awk` and `sed`, whose first argument is their program, an editor with a
+/// command (`vim -c`, `vim +…`), and `git -c`, which can name programs to
+/// run. Behind the name of such a program anything can follow, so a command
+/// with it is never simple: no rule and no switch of a pane covers it.
+fn takes_code(program: &str, arguments: &[String]) -> bool {
+    let option = |short: &[char], long: &[&str]| {
+        arguments.iter().any(|word| {
+            long.contains(&word.as_str())
+                || long.iter().any(|name| {
+                    word.strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('='))
+                })
+                || (is_short_cluster(word) && word[1..].contains(short))
+        })
+    };
+    let numbered = |name: &str| {
+        program
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    };
+    if numbered("python") || numbered("pypy") {
+        return option(&['c'], &[]);
+    }
+    if numbered("perl") {
+        return option(&['e', 'E'], &[]);
+    }
+    if numbered("ruby") || numbered("lua") || numbered("luajit") {
+        return option(&['e'], &[]);
+    }
+    if numbered("php") {
+        return option(&['r'], &[]);
+    }
+    match program {
+        "node" | "nodejs" | "deno" | "bun" => option(&['e', 'p'], &["--eval", "--print"]),
+        "awk" | "gawk" | "mawk" | "nawk" | "sed" | "gsed" => true,
+        "vim" | "vi" | "nvim" | "view" | "ex" | "gvim" => {
+            option(&['c', 'S', 's'], &["--cmd"])
+                || arguments.iter().any(|word| word.starts_with('+'))
+        }
+        "emacs" | "emacsclient" => option(&['e', 'l', 'f'], &["--eval", "--load", "--funcall"]),
+        "git" => arguments
+            .iter()
+            .take_while(|word| word.starts_with('-'))
+            .any(|word| word == "-c" || word.starts_with("--exec-path") || word == "--config-env"),
+        _ => false,
+    }
+}
+
 /// Judges a command line that stands inside another one.
 fn judge_nested(script: &str, own: &[Vec<String>], depth: usize, found: &mut Found) {
     if depth + 1 > MAX_DEPTH {
@@ -1013,6 +1068,12 @@ fn ssh_options<'a>(arguments: &'a [String], with_value: &str, found: &mut Found)
                 if option == 'o' && names_key_option(value) {
                     found.refused = true;
                 }
+                // An option that has a program run on this machine, or a
+                // file of options that may: the command does more than
+                // reach another machine, so it is never simple.
+                if runs_program_here(option, value) {
+                    found.inline_code = true;
+                }
                 break;
             }
         }
@@ -1021,28 +1082,73 @@ fn ssh_options<'a>(arguments: &'a [String], with_value: &str, found: &mut Found)
     &[]
 }
 
+/// Whether an option of `ssh`, `scp` or `sftp` with this value has a
+/// program run on this machine: `-o` with `ProxyCommand`, `LocalCommand`
+/// (and the switch that permits it), `KnownHostsCommand` or anything of
+/// `Match`; `-F` and `-o Include`, a file of options that can hold any of
+/// them; `-S`, the program `scp` and `sftp` use in place of `ssh`. (`ssh`
+/// takes `-S` for a socket; a command with it is asked about all the
+/// same.)
+fn runs_program_here(option: char, value: &str) -> bool {
+    match option {
+        'F' | 'S' => true,
+        'o' => {
+            let name: String = value
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            matches!(
+                name.as_str(),
+                "proxycommand"
+                    | "localcommand"
+                    | "permitlocalcommand"
+                    | "knownhostscommand"
+                    | "match"
+                    | "include"
+                    | "pkcs11provider"
+                    | "securitykeyprovider"
+                    | "xauthlocation"
+            )
+        }
+        _ => false,
+    }
+}
+
 /// Whether an option for `ssh -o` names a key file.
 fn names_key_option(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     lower.contains("identityfile") || lower.contains("certificatefile")
 }
 
-/// Whether a word names an SSH directory, a private key or a key program.
+/// Whether a word names an SSH directory, a private key or a key program,
+/// written out or by a pattern the shell would write out: braces are
+/// expanded first (`~/.{ssh,aws}`), and a glob in the place of a name
+/// counts as the name it can stand for (`~/.s*h`, `id_*`, `*.p?m`).
 fn word_names_ssh_file(word: &str) -> bool {
+    expand_braces(word)
+        .iter()
+        .any(|written| written_names_ssh_file(written))
+}
+
+/// [`word_names_ssh_file`] for one word without braces.
+fn written_names_ssh_file(word: &str) -> bool {
     let components: Vec<&str> = word.split('/').collect();
     if components.iter().any(|component| {
         component
             .rsplit(['=', ':', ',', '~'])
             .next()
-            .is_some_and(|tail| tail == ".ssh")
-            || *component == ".ssh"
+            .is_some_and(is_ssh_directory)
+            || is_ssh_directory(component)
     }) {
         return true;
     }
-    if components
-        .windows(2)
-        .any(|pair| pair[0].ends_with("etc") && pair[1] == "ssh")
-    {
+    if components.windows(2).any(|pair| {
+        (pair[0].ends_with("etc") || Glob::of(pair[0]).is_some_and(|glob| glob.is("etc")))
+            && (pair[1] == "ssh"
+                || Glob::of(pair[1]).is_some_and(|glob| glob.plain() >= 2 && glob.is("ssh")))
+    }) {
         return true;
     }
     if names_key_option(word) {
@@ -1054,7 +1160,15 @@ fn word_names_ssh_file(word: &str) -> bool {
         .any(names_key)
 }
 
-/// Whether a name is that of a private key or of a program for keys.
+/// Whether a name is `.ssh`, or a glob with at least two plain characters
+/// that can stand for it (`.s*`, `.??h`, `.ssh*`; not `.*`, which a shell
+/// takes for every hidden name).
+fn is_ssh_directory(name: &str) -> bool {
+    name == ".ssh" || Glob::of(name).is_some_and(|glob| glob.plain() >= 2 && glob.is(".ssh"))
+}
+
+/// Whether a name is that of a private key or of a program for keys, or a
+/// glob with at least three plain characters that can stand for one.
 fn names_key(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".pem") || lower.ends_with(".ppk") {
@@ -1066,10 +1180,206 @@ fn names_key(name: &str) -> bool {
     if name.starts_with("ssh_host_") && (name.ends_with("_key") || name.contains("_key.")) {
         return true;
     }
-    KEY_NAMES.iter().any(|key| {
+    if KEY_NAMES.iter().any(|key| {
         name.strip_prefix(key)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '-', '_']))
-    })
+    }) {
+        return true;
+    }
+    let Some(glob) = Glob::of(&lower) else {
+        return false;
+    };
+    if glob.plain() < 3 {
+        return false;
+    }
+    glob.can_end_with(".pem")
+        || glob.can_end_with(".ppk")
+        || glob.can_begin_with("ssh_host_")
+        || KEY_NAMES.iter().any(|key| {
+            glob.is(key)
+                || ['.', '-', '_']
+                    .iter()
+                    .any(|next| glob.can_begin_with(&format!("{key}{next}")))
+        })
+}
+
+/// The most words the braces of one word are written out to. A word with
+/// more is looked at as it stands.
+const MAX_BRACE_WORDS: usize = 64;
+
+/// A word as a shell writes out its braces with commas (`a{b,c}d` gives
+/// `abd` and `acd`), nested ones too. A word without such braces, or one
+/// that would give more than [`MAX_BRACE_WORDS`], comes back alone.
+fn expand_braces(word: &str) -> Vec<String> {
+    let mut done = Vec::new();
+    let mut open = vec![word.to_owned()];
+    while let Some(next) = open.pop() {
+        match first_braces(&next) {
+            Some((before, choices, after)) => {
+                for choice in choices {
+                    open.push(format!("{before}{choice}{after}"));
+                }
+            }
+            None => done.push(next),
+        }
+        if open.len() + done.len() > MAX_BRACE_WORDS {
+            return vec![word.to_owned()];
+        }
+    }
+    done
+}
+
+/// The first braces of a word that hold a comma at their own depth: what
+/// stands before them, their choices, and what stands after.
+fn first_braces(word: &str) -> Option<(&str, Vec<&str>, &str)> {
+    let bytes = word.as_bytes();
+    let mut from = 0;
+    while let Some(open) = word[from..].find('{').map(|at| at + from) {
+        let mut depth = 0_usize;
+        let mut cuts = Vec::new();
+        let mut close = None;
+        for (at, byte) in bytes.iter().enumerate().skip(open) {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(at);
+                        break;
+                    }
+                }
+                b',' if depth == 1 => cuts.push(at),
+                _ => {}
+            }
+        }
+        if let (Some(close), false) = (close, cuts.is_empty()) {
+            let mut choices = Vec::with_capacity(cuts.len() + 1);
+            let mut begin = open + 1;
+            for cut in cuts {
+                choices.push(&word[begin..cut]);
+                begin = cut + 1;
+            }
+            choices.push(&word[begin..close]);
+            return Some((&word[..open], choices, &word[close + 1..]));
+        }
+        from = open + 1;
+    }
+    None
+}
+
+/// One piece of a glob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    /// This character.
+    Plain(char),
+    /// Any one character: `?` or a class `[…]`.
+    One,
+    /// Any run of characters: `*`.
+    Many,
+}
+
+/// A name with `*`, `?` or `[…]` in it, as a shell matches it against the
+/// names of files. Read generously: a class stands for any character.
+struct Glob(Vec<Piece>);
+
+impl Glob {
+    /// The glob of a name, if the name holds one of `*`, `?` and `[`.
+    fn of(name: &str) -> Option<Self> {
+        let mut pieces = Vec::new();
+        let mut wild = false;
+        let mut chars = name.chars().peekable();
+        while let Some(character) = chars.next() {
+            match character {
+                '*' => {
+                    wild = true;
+                    if pieces.last() != Some(&Piece::Many) {
+                        pieces.push(Piece::Many);
+                    }
+                }
+                '?' => {
+                    wild = true;
+                    pieces.push(Piece::One);
+                }
+                '[' => {
+                    // A class up to its `]`; `]` right after `[` or `[!`
+                    // is a member. Without an end it is a plain `[`.
+                    let rest: String = chars.clone().collect();
+                    let skip = usize::from(rest.starts_with(['!', '^']));
+                    let end = rest
+                        .char_indices()
+                        .skip(skip + 1)
+                        .find(|(_, member)| *member == ']')
+                        .map(|(at, _)| at);
+                    match end {
+                        Some(end) => {
+                            wild = true;
+                            pieces.push(Piece::One);
+                            for _ in 0..rest[..=end].chars().count() {
+                                chars.next();
+                            }
+                        }
+                        None => pieces.push(Piece::Plain('[')),
+                    }
+                }
+                other => pieces.push(Piece::Plain(other)),
+            }
+        }
+        wild.then_some(Self(pieces))
+    }
+
+    /// How many plain characters it has.
+    fn plain(&self) -> usize {
+        self.0
+            .iter()
+            .filter(|piece| matches!(piece, Piece::Plain(_)))
+            .count()
+    }
+
+    /// Whether it can stand for exactly this name.
+    fn is(&self, name: &str) -> bool {
+        let name: Vec<char> = name.chars().collect();
+        fits(&self.0, &name)
+    }
+
+    /// Whether it can stand for a name that begins so.
+    fn can_begin_with(&self, start: &str) -> bool {
+        begins(self.0.iter().copied(), start.chars())
+    }
+
+    /// Whether it can stand for a name that ends so.
+    fn can_end_with(&self, end: &str) -> bool {
+        begins(self.0.iter().rev().copied(), end.chars().rev())
+    }
+}
+
+/// Whether the pieces can stand for exactly these characters.
+fn fits(pieces: &[Piece], name: &[char]) -> bool {
+    match pieces.split_first() {
+        None => name.is_empty(),
+        Some((Piece::Many, rest)) => (0..=name.len()).any(|taken| fits(rest, &name[taken..])),
+        Some((Piece::One, rest)) => !name.is_empty() && fits(rest, &name[1..]),
+        Some((Piece::Plain(plain), rest)) => name.first() == Some(plain) && fits(rest, &name[1..]),
+    }
+}
+
+/// Whether pieces, read from one end, can stand for a name that has these
+/// characters at that end. A `*` stands for the rest of them only after
+/// three plain characters have fit: `id_*` begins like `id_rsa`, `*.rs`
+/// does not begin like anything in particular.
+fn begins(pieces: impl Iterator<Item = Piece>, mut start: impl Iterator<Item = char>) -> bool {
+    let mut plain_fit = 0;
+    for piece in pieces {
+        let Some(wanted) = start.next() else {
+            return true;
+        };
+        match piece {
+            Piece::Many => return plain_fit >= 3,
+            Piece::One => {}
+            Piece::Plain(plain) if plain == wanted => plain_fit += 1,
+            Piece::Plain(_) => return false,
+        }
+    }
+    start.next().is_none()
 }
 
 /// Whether a word is `/`, `~` or the home, in one of their forms.
