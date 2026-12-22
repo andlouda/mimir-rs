@@ -522,8 +522,51 @@ pub enum ConnectFailure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocked: Option<OnlyChosenBlocked>,
     },
+    /// Mimir did not give the password or passphrase the vault keeps for
+    /// this login to `ssh` (`docs/SPEC.md`, "Gespeichertes Passwort oder
+    /// Passphrase", "Host-Schlüssel"): the user's own SSH settings do not
+    /// really check the host key of the host (`jump`: of the jump host), so
+    /// a host that is not the one the user means could get it. A note, not
+    /// an end: `ssh` asks in the pane, and the user may answer it there.
+    SecretWithheld {
+        jump: bool,
+        weakness: HostKeyWeakness,
+    },
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
+}
+
+/// What in the user's own SSH settings, as `ssh -G` prints them, keeps the
+/// host key of a host from being really checked
+/// ([`ConnectFailure::SecretWithheld`]). The first that applies, in this
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKeyWeakness {
+    /// `ssh -G` could not be asked or did not say whether host keys are
+    /// checked: not known is not allowed.
+    SettingsUnread,
+    /// `StrictHostKeyChecking no`: a changed or unknown key does not stop
+    /// the connection.
+    StrictOff,
+    /// `StrictHostKeyChecking accept-new`: the key of a host that is not
+    /// known yet is taken without asking.
+    AcceptNew,
+    /// `NoHostAuthenticationForLocalhost yes`: a host reached at a local
+    /// address is not checked at all.
+    LocalhostUnchecked,
+    /// `VerifyHostKeyDNS yes`: a key that DNS vouches for is taken without
+    /// asking; DNS decides, not a known file.
+    DnsTrusted,
+    /// `UserKnownHostsFile` and `GlobalKnownHostsFile` name no file but
+    /// `/dev/null` or `none`: there is nothing to check against.
+    NoKnownHosts,
+    /// `KnownHostsCommand`: a program says which keys are known, and Mimir
+    /// cannot see what it says.
+    KnownHostsCommand,
+    /// `GSSAPIKeyExchange yes` (a Debian extension of OpenSSH): Kerberos
+    /// may stand in for the host key, which is then not checked.
+    GssapiKeyExchange,
 }
 
 /// Why a login with a key of Mimir's did not go

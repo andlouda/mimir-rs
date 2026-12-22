@@ -6,8 +6,8 @@
 //! exact form. `ssh`'s own words stay in the terminal of the pane.
 
 use mimir_proto::ssh::{
-    AcceptedKey, AuthMethod, ConnectFailure, KeyFileProblem, KeyLoginProblem, OnlyChosenBlocked,
-    SshAuth, SshKeyInfo, SshLogin, SshProfile,
+    AcceptedKey, AuthMethod, ConnectFailure, HostKeyWeakness, KeyFileProblem, KeyLoginProblem,
+    OnlyChosenBlocked, SshAuth, SshKeyInfo, SshLogin, SshProfile,
 };
 use rust_i18n::t;
 
@@ -218,6 +218,14 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
             t!("connect_failure.other_keys", locale = locale),
             t!("connect_failure.todo_other_keys", locale = locale),
         ),
+        ConnectFailure::SecretWithheld { jump, weakness } => (
+            if *jump {
+                t!("connect_failure.secret_withheld_jump", locale = locale)
+            } else {
+                t!("connect_failure.secret_withheld", locale = locale)
+            },
+            std::borrow::Cow::Owned(withheld_todo(*weakness, locale)),
+        ),
         ConnectFailure::Other => (
             t!("connect_failure.other", locale = locale),
             t!("connect_failure.todo_other", locale = locale),
@@ -263,6 +271,39 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
         todo: todo.into_owned(),
         below: t!("connect_failure.below", locale = locale).into_owned(),
     }
+}
+
+/// What to do where a stored secret was withheld because the host key is
+/// not really checked: which setting it was, and how to change it.
+fn withheld_todo(weakness: HostKeyWeakness, locale: &str) -> String {
+    match weakness {
+        HostKeyWeakness::SettingsUnread => {
+            t!("connect_failure.todo_withheld_unread", locale = locale)
+        }
+        HostKeyWeakness::StrictOff => {
+            t!("connect_failure.todo_withheld_strict_off", locale = locale)
+        }
+        HostKeyWeakness::AcceptNew => {
+            t!("connect_failure.todo_withheld_accept_new", locale = locale)
+        }
+        HostKeyWeakness::LocalhostUnchecked => {
+            t!("connect_failure.todo_withheld_localhost", locale = locale)
+        }
+        HostKeyWeakness::DnsTrusted => t!("connect_failure.todo_withheld_dns", locale = locale),
+        HostKeyWeakness::NoKnownHosts => {
+            t!(
+                "connect_failure.todo_withheld_no_known_hosts",
+                locale = locale
+            )
+        }
+        HostKeyWeakness::KnownHostsCommand => {
+            t!("connect_failure.todo_withheld_command", locale = locale)
+        }
+        HostKeyWeakness::GssapiKeyExchange => {
+            t!("connect_failure.todo_withheld_gssapi", locale = locale)
+        }
+    }
+    .into_owned()
 }
 
 /// A way to log in, in Mimir's words.

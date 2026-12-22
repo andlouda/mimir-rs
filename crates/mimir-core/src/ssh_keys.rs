@@ -785,6 +785,41 @@ pub fn is_safe_for_ssh(path: &Path) -> bool {
         })
 }
 
+/// Why a directory of Mimir's is not used ([`own_directory`]).
+#[derive(Debug, thiserror::Error)]
+pub enum DirectoryRefused {
+    /// It is a link, no directory, or another user's.
+    #[error("it is a link, no directory, or belongs to another user")]
+    NotPrivate,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Makes ready a directory that is to be this user's alone: made with
+/// what is missing above it (0700) if it is not there; refused if it is a
+/// link (also one to a directory), no directory, or another user's; closed
+/// to everyone else (0700) if it is open to them. The one check for every
+/// private directory of Mimir's: the runtime directory of logins
+/// ([`RuntimeDir`]) and the directory of the sockets of the shared SSH
+/// connections (`docs/SPEC.md`, "Private Verzeichnisse", finding V5).
+pub fn own_directory(path: &Path) -> Result<(), DirectoryRefused> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    // The entry itself, not where a link leads.
+    let found = fs::symlink_metadata(path)?;
+    if !found.is_dir() || found.uid() != rustix::process::getuid().as_raw() {
+        return Err(DirectoryRefused::NotPrivate);
+    }
+    if found.mode() & 0o077 != 0 {
+        fs::set_permissions(path, Permissions::from_mode(0o700))?;
+        // Looked at again: what was closed is what was looked at.
+        let closed = fs::symlink_metadata(path)?;
+        if !closed.is_dir() || closed.ino() != found.ino() || closed.mode() & 0o077 != 0 {
+            return Err(DirectoryRefused::NotPrivate);
+        }
+    }
+    Ok(())
+}
+
 /// The directory of the short-lived files of logins: this user's alone
 /// (0700), with a path `ssh` takes as it is.
 #[derive(Debug, Clone)]
@@ -800,14 +835,10 @@ impl RuntimeDir {
         if !is_safe_for_ssh(path) {
             return Err(KeyError::UnsafePath);
         }
-        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-        let found = fs::symlink_metadata(path)?;
-        if !found.is_dir() || found.uid() != rustix::process::getuid().as_raw() {
-            return Err(KeyError::NotPrivate);
-        }
-        if found.mode() & 0o077 != 0 {
-            fs::set_permissions(path, Permissions::from_mode(0o700))?;
-        }
+        own_directory(path).map_err(|refused| match refused {
+            DirectoryRefused::NotPrivate => KeyError::NotPrivate,
+            DirectoryRefused::Io(error) => error.into(),
+        })?;
         Ok(Self {
             path: path.to_owned(),
         })
@@ -998,4 +1029,77 @@ pub fn config_forwards_agent(dump: &str) -> bool {
         }
     }
     said != Some("no")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_private_directory_is_made_for_the_user_alone() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("a").join("control");
+        own_directory(&path).expect("made");
+        let found = fs::symlink_metadata(&path).unwrap();
+        assert!(found.is_dir());
+        assert_eq!(found.mode() & 0o777, 0o700);
+        // Asked again, it stays as it is.
+        own_directory(&path).expect("there");
+    }
+
+    #[test]
+    fn a_private_directory_open_to_others_is_closed() {
+        let base = tempfile::tempdir().unwrap();
+        for mode in [0o755, 0o711, 0o777, 0o750] {
+            let path = base.path().join(format!("open-{mode:o}"));
+            fs::create_dir(&path).unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+            own_directory(&path).expect("closed, not refused");
+            let mode_now = fs::symlink_metadata(&path).unwrap().mode() & 0o777;
+            assert_eq!(mode_now, 0o700, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_private_directory_is_refused_and_left_alone() {
+        let base = tempfile::tempdir().unwrap();
+        // A link to a directory that is the user's and open to others:
+        // neither used nor closed through the link.
+        let target = base.path().join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
+        let link = base.path().join("control");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(matches!(
+            own_directory(&link),
+            Err(DirectoryRefused::NotPrivate)
+        ));
+        assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o755);
+        // A link to nowhere is refused as well, and nothing is made where
+        // it leads.
+        let dangling = base.path().join("dangling");
+        std::os::unix::fs::symlink(base.path().join("nowhere"), &dangling).unwrap();
+        assert!(own_directory(&dangling).is_err());
+        assert!(!base.path().join("nowhere").exists());
+        // So is a file.
+        let file = base.path().join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(own_directory(&file).is_err());
+    }
+
+    #[test]
+    fn another_users_directory_is_refused_and_left_alone() {
+        // The root directory belongs to root: for anybody else it is
+        // another user's, and nothing about it is changed.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        let root = Path::new("/");
+        let before = fs::symlink_metadata(root).unwrap().mode();
+        assert!(matches!(
+            own_directory(root),
+            Err(DirectoryRefused::NotPrivate)
+        ));
+        assert_eq!(fs::symlink_metadata(root).unwrap().mode(), before);
+    }
 }

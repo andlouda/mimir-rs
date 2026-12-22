@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use mimir_proto::ssh::{ConnectFailure, SshAuth, SshJump, SshProfile, SshShell};
+use mimir_proto::ssh::{ConnectFailure, HostKeyWeakness, SshAuth, SshJump, SshProfile, SshShell};
 use mimir_proto::{
     forward_problem, Exit, ForwardProblem, HostHooksForward, HostHooksProblem, PortForward,
     RecordLevel, FORWARD_BIND, MAX_FORWARDS_PER_PROFILE,
@@ -441,6 +441,56 @@ impl SshClient {
     /// sign.
     pub fn takes_path(path: &Path) -> bool {
         option_path(path).is_ok()
+    }
+
+    /// What `ssh -G` prints for this host and port with the files of known
+    /// hosts this client names: what the import of the Go version's known
+    /// hosts compares with (`crate::known_hosts::import_file_checked`). It
+    /// reads the configuration and connects to nothing. Blocking, for a
+    /// thread away from the runtime; `None` if `ssh` fails, prints what is
+    /// not text, or takes longer than a question about a connection may.
+    pub(crate) fn known_hosts_dump(&self, host: &str, port: u16) -> Option<String> {
+        check_word("host", host, 253, host_byte).ok()?;
+        let mut ssh = std::process::Command::new(&self.program);
+        if let Some(config) = &self.config {
+            ssh.arg("-F").arg(config);
+        }
+        if let Some(known_hosts) = &self.known_hosts {
+            let path = option_path(known_hosts).ok()?;
+            ssh.arg("-o").arg(format!("UserKnownHostsFile={path}"));
+        }
+        if let Some(global) = self.global_known_hosts().ok()? {
+            ssh.arg("-o").arg(format!("GlobalKnownHostsFile={global}"));
+        }
+        ssh.arg("-p")
+            .arg(port.to_string())
+            .args(["-G", "--", host])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = ssh.spawn().ok()?;
+        let until = Instant::now() + CHECK_PATIENCE;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        let mut printed = String::new();
+        let stdout = child.stdout.take()?;
+        std::io::Read::read_to_string(
+            &mut std::io::Read::take(stdout, MAX_OUTPUT as u64),
+            &mut printed,
+        )
+        .ok()?;
+        status.success().then_some(printed)
     }
 }
 
@@ -1904,28 +1954,45 @@ impl SshHost {
         }
     }
 
+    /// Whether the `ssh` to the jump host of the profile forwards an agent,
+    /// as `ssh -G` says with the words it is started with (which name
+    /// `ForwardAgent=no` themselves, [`jump_words_with`]): `Some(false)`
+    /// without a jump host, `None` where `ssh -G` could not be asked.
+    async fn jump_forwards_agent(&self) -> Option<bool> {
+        let (Some(jump), Some(words)) = (&self.profile.jump, &self.jump_words) else {
+            return Some(false);
+        };
+        let (program, options) = words.split_first()?;
+        let options = options.iter().map(OsString::from).collect();
+        let dump = dump_by(Path::new(program), options, &jump.host).await?;
+        Some(crate::ssh_keys::config_forwards_agent(&dump))
+    }
+
     /// Who may get a stored secret when the connection of this place is
     /// made: the `ssh` to the host if `own`, the one to the jump host if
     /// `jump` (and the profile has one). A hop is left out where the way
     /// of logging in asks for no secret (the agent), where `ssh -G` cannot
-    /// be asked or says that host keys are not checked: a changed host key
-    /// must stop a connection before any secret is given.
+    /// be asked or says that host keys are not really checked
+    /// ([`weakness_in`]): a host key that is not the known one must stop a
+    /// connection before any secret is given. What was withheld for that
+    /// comes back beside the hops, for the pane to say why
+    /// ([`ConnectFailure::SecretWithheld`]).
     pub(crate) async fn login_hops(
         &self,
         place: &Place,
         own: bool,
         jump: bool,
         home: Option<&Path>,
-    ) -> Vec<Hop> {
-        let mut hops = Vec::new();
+    ) -> LoginHops {
+        let mut found = LoginHops::default();
         if own {
             let profile = &self.profile;
             if let Some(asks) = asks_of(profile.auth, &profile.key_path, home) {
                 let mut words = self.options_on(place.carrier);
                 words.extend(self.making());
                 let configured = configured_by(&self.client.program, words, &profile.host).await;
-                if let Some(configured) = configured.filter(|found| !found.checks_off) {
-                    hops.push(Hop {
+                if let Some(configured) = found.checked(configured, false) {
+                    found.hops.push(Hop {
                         slot: mimir_proto::SecretSlot::Login,
                         user: profile.user.clone(),
                         hosts: names_in_question(&configured, &profile.host),
@@ -1945,8 +2012,8 @@ impl SshHost {
             if let (Some(asks), Some((program, options))) = (asks, words.split_first()) {
                 let options = options.iter().map(OsString::from).collect();
                 let configured = configured_by(Path::new(program), options, &to_jump.host).await;
-                if let Some(configured) = configured.filter(|found| !found.checks_off) {
-                    hops.push(Hop {
+                if let Some(configured) = found.checked(configured, true) {
+                    found.hops.push(Hop {
                         slot: mimir_proto::SecretSlot::Jump,
                         user: user.clone(),
                         hosts: names_in_question(&configured, &to_jump.host),
@@ -1955,7 +2022,7 @@ impl SshHost {
                 }
             }
         }
-        hops
+        found
     }
 
     async fn connect_on(
@@ -2031,10 +2098,17 @@ impl SshHost {
                 }
             }
             if let Some(key) = key {
+                // The target's settings, and those the `ssh` to the jump
+                // host reads for it (finding V4): forwarding to either, or
+                // not known, and the key does not come out of the vault.
                 let forwards = if wants_forward_check {
-                    configured
+                    let target = configured
                         .as_deref()
-                        .map(crate::ssh_keys::config_forwards_agent)
+                        .map(crate::ssh_keys::config_forwards_agent);
+                    match (target, self.jump_forwards_agent().await) {
+                        (Some(target), Some(jump)) => Some(target || jump),
+                        _ => None,
+                    }
                 } else {
                     None
                 };
@@ -3009,6 +3083,13 @@ fn listed_file(line: &str) -> Option<FileInfo> {
 /// asked with `ssh -G`, which reads the configuration and connects to
 /// nothing. `None` if it does not answer in time or not in full.
 async fn configured_by(program: &Path, options: Vec<OsString>, host: &str) -> Option<Configured> {
+    read_configured(dump_by(program, options, host).await?.as_bytes())
+}
+
+/// What `ssh -G` prints with these options for this host, whole. It reads
+/// the configuration and connects to nothing. `None` if it does not answer
+/// in time, fails, or prints what is not text.
+async fn dump_by(program: &Path, options: Vec<OsString>, host: &str) -> Option<String> {
     let mut ssh = tokio::process::Command::new(program);
     ssh.args(options)
         .args(["-G", "--"])
@@ -3021,7 +3102,7 @@ async fn configured_by(program: &Path, options: Vec<OsString>, host: &str) -> Op
     if !printed.status.success() {
         return None;
     }
-    read_configured(&printed.stdout)
+    String::from_utf8(printed.stdout).ok()
 }
 
 /// The options of a call of `ssh` without the configuration file of the
@@ -3229,6 +3310,47 @@ fn jump_words(
     jump: &SshJump,
     client: &SshClient,
 ) -> Result<Vec<String>, HostError> {
+    jump_words_with(profile, jump, client, users_agent())
+}
+
+/// The socket of the user's own SSH agent, as `SSH_AUTH_SOCK` named it when
+/// Mimir first asked (at the first host it made): never one of Mimir's own
+/// agents, which only ever go to an `ssh` as `-o IdentityAgent=`.
+fn users_agent() -> Option<&'static Path> {
+    static AGENT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from))
+        .as_deref()
+}
+
+/// The agent the `ssh` to a jump host may ask, as its `IdentityAgent`: the
+/// user's own (`users_agent`) where the client may use an agent and its
+/// path is one `ssh` takes as it is, `none` otherwise.
+///
+/// Always named (`docs/SPEC.md`, "Jump Host und Agenten", finding V4): the
+/// `ssh` to the jump host is started by the `ssh` of the login as its
+/// `ProxyCommand`, with that one's environment, and `ssh` puts the value of
+/// its own `IdentityAgent` into `SSH_AUTH_SOCK` before it starts it. For a
+/// login with a key of Mimir's that is Mimir's agent for this login, and
+/// the `ssh` to the jump host descends from the `ssh` of the login, so the
+/// agent would answer it: the jump host would get the key and signatures
+/// that are the target's alone.
+fn jump_agent(client: &SshClient, users: Option<&Path>) -> String {
+    match users {
+        Some(path) if client.agent && crate::ssh_keys::is_safe_for_ssh(path) => {
+            path.to_str().unwrap_or("none").to_owned()
+        }
+        _ => "none".to_owned(),
+    }
+}
+
+/// [`jump_words`] with the user's own agent given.
+fn jump_words_with(
+    profile: &SshProfile,
+    jump: &SshJump,
+    client: &SshClient,
+    users: Option<&Path>,
+) -> Result<Vec<String>, HostError> {
     check_word("jump host", &jump.host, 253, host_byte)?;
     // Without a user of its own the jump host is asked as the target's.
     let user = if jump.user.is_empty() {
@@ -3264,9 +3386,10 @@ fn jump_words(
     if let Some(global) = client.global_known_hosts()? {
         set("GlobalKnownHostsFile", &global);
     }
-    if !client.agent {
-        set("IdentityAgent", "none");
-    }
+    // Never the agent of the login it is started by, and nothing is
+    // forwarded to the jump host ([`jump_agent`]).
+    set("IdentityAgent", &jump_agent(client, users));
+    set("ForwardAgent", "no");
     match jump.auth {
         SshAuth::Key => {
             let path = &jump.key_path;
@@ -3303,16 +3426,46 @@ pub(crate) struct Configured {
     pub(crate) hostname: String,
     /// `hostkeyalias`, if one is set: `ssh` names the host so then.
     pub(crate) alias: Option<String>,
-    /// `stricthostkeychecking` is off: a changed host key would not stop
-    /// the connection.
-    pub(crate) checks_off: bool,
+    /// What keeps the host key from being really checked, if anything
+    /// does ([`weakness_in`]): then no stored secret is given for the host.
+    pub(crate) weakened: Option<HostKeyWeakness>,
+}
+
+/// Who may get a stored secret at a login ([`SshHost::login_hops`]), and
+/// why a secret was withheld from a hop, if one was.
+#[derive(Debug, Default)]
+pub(crate) struct LoginHops {
+    pub(crate) hops: Vec<Hop>,
+    /// The first hop whose secret was withheld because its host key is not
+    /// really checked, as the pane says it.
+    pub(crate) withheld: Option<ConnectFailure>,
+}
+
+impl LoginHops {
+    /// What `ssh -G` said for a hop, if its host key is really checked;
+    /// otherwise `None`, and the reason is noted for the pane.
+    fn checked(&mut self, configured: Option<Configured>, jump: bool) -> Option<Configured> {
+        let weakness = match &configured {
+            None => Some(HostKeyWeakness::SettingsUnread),
+            Some(found) => found.weakened,
+        };
+        match weakness {
+            None => configured,
+            Some(weakness) => {
+                if self.withheld.is_none() {
+                    self.withheld = Some(ConnectFailure::SecretWithheld { jump, weakness });
+                }
+                None
+            }
+        }
+    }
 }
 
 /// Reads what `ssh -G` printed. `None` if it does not say the host name
 /// and whether host keys are checked: then nothing is known.
 pub(crate) fn read_configured(printed: &[u8]) -> Option<Configured> {
     let text = std::str::from_utf8(printed).ok()?;
-    let (mut hostname, mut alias, mut checking) = (None, None, None);
+    let (mut hostname, mut alias, mut checking) = (None, None, false);
     for line in text.lines() {
         let Some((key, value)) = line.split_once(' ') else {
             continue;
@@ -3321,16 +3474,85 @@ pub(crate) fn read_configured(printed: &[u8]) -> Option<Configured> {
         match key {
             "hostname" if !value.is_empty() => hostname = Some(value.to_owned()),
             "hostkeyalias" if !value.is_empty() => alias = Some(value.to_owned()),
-            "stricthostkeychecking" => checking = Some(value.to_owned()),
+            "stricthostkeychecking" => checking = true,
             _ => {}
         }
     }
-    let checking = checking?;
+    if !checking {
+        return None;
+    }
     Some(Configured {
         hostname: hostname?,
         alias,
-        checks_off: matches!(checking.as_str(), "false" | "no" | "off"),
+        weakened: weakness_in(text),
     })
+}
+
+/// What in the dump of `ssh -G` keeps the host key from being really
+/// checked (`docs/SPEC.md`, "Gespeichertes Passwort oder Passphrase",
+/// "Host-Schlüssel"), the first in the order of [`HostKeyWeakness`]:
+///
+/// - `stricthostkeychecking` `false` (also written `no`, `off`): a changed
+///   or unknown key does not stop the connection; `accept-new`: the key of
+///   an unknown host is taken without asking. Not there at all: nothing is
+///   known ([`HostKeyWeakness::SettingsUnread`]).
+/// - `nohostauthenticationforlocalhost yes`: a host at a local address is
+///   not checked at all, whichever host that is behind a forward.
+/// - `verifyhostkeydns yes`: a key DNS vouches for is taken without asking;
+///   whoever answers DNS decides.
+/// - `userknownhostsfile` and `globalknownhostsfile` name nothing but
+///   `/dev/null` and `none`: there is no known key to compare with.
+/// - `knownhostscommand`: a program says which keys are known.
+/// - `gssapikeyexchange yes` (Debian's OpenSSH): Kerberos may stand in for
+///   the host key.
+///
+/// Not counted, because the key of this connection is still compared with
+/// the known ones: `checkhostip` (only the address is not compared as
+/// well), `hostkeyalias` (another name is looked up, and its key compared),
+/// `updatehostkeys` (keys are added only after the host proved the known
+/// one), `hostkeyalgorithms`, `revokedhostkeys` and certificate
+/// authorities in a known file (the user's own trust).
+pub(crate) fn weakness_in(dump: &str) -> Option<HostKeyWeakness> {
+    let mut found: Vec<HostKeyWeakness> = Vec::new();
+    let (mut checking, mut user_files, mut global_files) = (None, None, None);
+    for line in dump.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        let value = value.trim();
+        let yes = matches!(value, "yes" | "true");
+        match key {
+            "stricthostkeychecking" => checking = Some(value.to_owned()),
+            "nohostauthenticationforlocalhost" if yes => {
+                found.push(HostKeyWeakness::LocalhostUnchecked);
+            }
+            "verifyhostkeydns" if yes => found.push(HostKeyWeakness::DnsTrusted),
+            "knownhostscommand" if !value.is_empty() && value != "none" => {
+                found.push(HostKeyWeakness::KnownHostsCommand);
+            }
+            "gssapikeyexchange" if yes => found.push(HostKeyWeakness::GssapiKeyExchange),
+            "userknownhostsfile" => user_files = Some(value.to_owned()),
+            "globalknownhostsfile" => global_files = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+    match checking.as_deref() {
+        None => found.push(HostKeyWeakness::SettingsUnread),
+        Some("false" | "no" | "off") => found.push(HostKeyWeakness::StrictOff),
+        Some("accept-new") => found.push(HostKeyWeakness::AcceptNew),
+        Some(_) => {}
+    }
+    let nothing = |files: &str| {
+        files
+            .split_ascii_whitespace()
+            .all(|file| matches!(file, "/dev/null" | "none"))
+    };
+    if let (Some(user), Some(global)) = (&user_files, &global_files) {
+        if nothing(user) && nothing(global) {
+            found.push(HostKeyWeakness::NoKnownHosts);
+        }
+    }
+    found.into_iter().min_by_key(|weakness| *weakness as u8)
 }
 
 /// The names `ssh` may write for a host in its question: the alias of its
@@ -3457,7 +3679,7 @@ mod tests {
             Some(Configured {
                 hostname: "build.example".to_owned(),
                 alias: None,
-                checks_off: false,
+                weakened: None,
             })
         );
         let aliased = b"hostname 10.0.0.5\nhostkeyalias build\nstricthostkeychecking true\n";
@@ -3478,15 +3700,25 @@ mod tests {
         // Host keys not checked: a changed key would not stop the login.
         for off in ["false", "no", "off"] {
             let printed = format!("hostname h\nstricthostkeychecking {off}\n");
-            assert!(
-                read_configured(printed.as_bytes()).unwrap().checks_off,
+            assert_eq!(
+                read_configured(printed.as_bytes()).unwrap().weakened,
+                Some(HostKeyWeakness::StrictOff),
                 "{off}"
             );
         }
-        for on in ["true", "yes", "ask", "accept-new"] {
+        // Since 22 December 2026 (finding M6) `accept-new` withholds too:
+        // the key of a host that is not known yet is taken unasked.
+        assert_eq!(
+            read_configured(b"hostname h\nstricthostkeychecking accept-new\n")
+                .unwrap()
+                .weakened,
+            Some(HostKeyWeakness::AcceptNew)
+        );
+        for on in ["true", "yes", "ask"] {
             let printed = format!("hostname h\nstricthostkeychecking {on}\n");
-            assert!(
-                !read_configured(printed.as_bytes()).unwrap().checks_off,
+            assert_eq!(
+                read_configured(printed.as_bytes()).unwrap().weakened,
+                None,
                 "{on}"
             );
         }
@@ -3495,6 +3727,151 @@ mod tests {
         assert_eq!(read_configured(b"stricthostkeychecking ask\n"), None);
         assert_eq!(read_configured(b"\xff\xfe"), None);
         assert_eq!(read_configured(b""), None);
+    }
+
+    /// A dump of `ssh -G` as OpenSSH 9 prints it for a host whose key is
+    /// checked, with `changed` in the place of the line of the same key.
+    fn dump_with(changed: &[&str]) -> String {
+        let normal = [
+            "hostname h.example",
+            "stricthostkeychecking ask",
+            "nohostauthenticationforlocalhost no",
+            "verifyhostkeydns false",
+            "checkhostip no",
+            "userknownhostsfile ~/.ssh/known_hosts ~/.ssh/known_hosts2",
+            "globalknownhostsfile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2",
+            "updatehostkeys true",
+            "gssapikeyexchange no",
+        ];
+        let mut lines: Vec<String> = Vec::new();
+        for line in normal {
+            let key = line.split(' ').next().unwrap();
+            match changed
+                .iter()
+                .find(|new| new.split(' ').next() == Some(key))
+            {
+                Some(new) => lines.push((*new).to_owned()),
+                None => lines.push(line.to_owned()),
+            }
+        }
+        // A line of a key the normal dump does not have.
+        for new in changed {
+            let key = new.split(' ').next().unwrap();
+            if !normal
+                .iter()
+                .any(|line| line.split(' ').next() == Some(key))
+            {
+                lines.push((*new).to_owned());
+            }
+        }
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn a_stored_secret_is_withheld_wherever_the_host_key_is_not_really_checked() {
+        use mimir_proto::ssh::HostKeyWeakness::*;
+        let table: [(&[&str], Option<HostKeyWeakness>); 22] = [
+            (&[], None),
+            (&["stricthostkeychecking true"], None),
+            (&["stricthostkeychecking false"], Some(StrictOff)),
+            (&["stricthostkeychecking no"], Some(StrictOff)),
+            (&["stricthostkeychecking off"], Some(StrictOff)),
+            (&["stricthostkeychecking accept-new"], Some(AcceptNew)),
+            (
+                &["nohostauthenticationforlocalhost yes"],
+                Some(LocalhostUnchecked),
+            ),
+            (&["verifyhostkeydns yes"], Some(DnsTrusted)),
+            (&["verifyhostkeydns true"], Some(DnsTrusted)),
+            // `ask` shows what DNS says and still asks the user.
+            (&["verifyhostkeydns ask"], None),
+            (
+                &[
+                    "userknownhostsfile /dev/null",
+                    "globalknownhostsfile /dev/null",
+                ],
+                Some(NoKnownHosts),
+            ),
+            (
+                &[
+                    "userknownhostsfile none",
+                    "globalknownhostsfile /dev/null none",
+                ],
+                Some(NoKnownHosts),
+            ),
+            // One real file is enough to compare with.
+            (&["userknownhostsfile /dev/null"], None),
+            (
+                &[
+                    "userknownhostsfile /dev/null",
+                    "globalknownhostsfile /dev/null /etc/ssh/ssh_known_hosts",
+                ],
+                None,
+            ),
+            (
+                &["knownhostscommand /usr/local/bin/keys %H"],
+                Some(KnownHostsCommand),
+            ),
+            (&["knownhostscommand none"], None),
+            (&["gssapikeyexchange yes"], Some(GssapiKeyExchange)),
+            // Not counted: the key is still compared with the known ones.
+            (&["checkhostip yes"], None),
+            (&["hostkeyalias build"], None),
+            (&["updatehostkeys ask"], None),
+            // Several: the first in the order of the kind.
+            (
+                &["verifyhostkeydns yes", "stricthostkeychecking no"],
+                Some(StrictOff),
+            ),
+            (
+                &["gssapikeyexchange yes", "stricthostkeychecking accept-new"],
+                Some(AcceptNew),
+            ),
+        ];
+        for (changed, expected) in table {
+            let dump = dump_with(changed);
+            let configured = read_configured(dump.as_bytes()).expect("read");
+            assert_eq!(configured.weakened, expected, "{changed:?}");
+            assert_eq!(weakness_in(&dump), expected, "{changed:?}");
+        }
+        // Without the line of host key checking nothing is known.
+        assert_eq!(
+            weakness_in("hostname h\nuserknownhostsfile ~/.ssh/known_hosts\n"),
+            Some(SettingsUnread)
+        );
+    }
+
+    #[test]
+    fn a_hop_whose_host_key_is_not_really_checked_gets_nothing_and_the_pane_says_why() {
+        let mut found = LoginHops::default();
+        let checked = read_configured(dump_with(&[]).as_bytes());
+        assert!(found.checked(checked, false).is_some());
+        assert_eq!(found.withheld, None);
+        let weak = read_configured(dump_with(&["stricthostkeychecking accept-new"]).as_bytes());
+        assert!(found.checked(weak, true).is_none());
+        assert_eq!(
+            found.withheld,
+            Some(ConnectFailure::SecretWithheld {
+                jump: true,
+                weakness: HostKeyWeakness::AcceptNew,
+            })
+        );
+        // `ssh -G` that did not answer: nothing, and said as such; the
+        // first reason stays.
+        assert!(found.checked(None, false).is_none());
+        assert!(matches!(
+            found.withheld,
+            Some(ConnectFailure::SecretWithheld { jump: true, .. })
+        ));
+        let mut unread = LoginHops::default();
+        assert!(unread.checked(None, false).is_none());
+        assert_eq!(
+            unread.withheld,
+            Some(ConnectFailure::SecretWithheld {
+                jump: false,
+                weakness: HostKeyWeakness::SettingsUnread,
+            })
+        );
     }
 
     #[test]
@@ -3577,6 +3954,7 @@ mod tests {
                  '-o' 'ConnectTimeout=10' '-o' 'ServerAliveInterval=15' \
                  '-o' 'ServerAliveCountMax=2' '-o' 'UserKnownHostsFile=/k/known_hosts' \
                  '-o' 'GlobalKnownHostsFile=/dev/null' '-o' 'IdentityAgent=none' \
+                 '-o' 'ForwardAgent=no' \
                  '-o' 'IdentitiesOnly=yes' '-i' '~/keys/my key' '-p' '2222' '-l' 'dev' \
                  '-W' '[%h]:%p' '--' 'fe80::1%%eth0'"
             )
@@ -3724,6 +4102,97 @@ mod tests {
                 Ok(_) => panic!("a shell started without its connection"),
             }
         }
+    }
+
+    /// The values of every `-o name=…` of these words, in order.
+    fn option_values(words: &[String], name: &str) -> Vec<String> {
+        let prefix = format!("{name}=");
+        words
+            .windows(2)
+            .filter(|pair| pair[0] == "-o")
+            .filter_map(|pair| pair[1].strip_prefix(&prefix).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn the_ssh_to_a_jump_host_names_its_agent_and_never_inherits_the_logins() {
+        // Mimir's agent of a login lives below the runtime directory; `ssh`
+        // puts the value of its own `IdentityAgent` into `SSH_AUTH_SOCK`
+        // for its `ProxyCommand`, so a jump `ssh` that names none would ask
+        // Mimir's agent (finding V4).
+        let mimirs = "/run/user/1000/mimir-rs/ssh-keys/0123456789abcdef/agent.sock";
+        let users = Path::new("/run/user/1000/keyring/ssh");
+        let jump = SshJump {
+            host: "bastion.invalid".to_owned(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Agent,
+            key_path: String::new(),
+        };
+        for login in [
+            SshLogin::Configured,
+            SshLogin::VaultKey {
+                key: "k".to_owned(),
+                ignore_forward_agent: false,
+            },
+            SshLogin::HardwareKey {
+                key: "k".to_owned(),
+            },
+        ] {
+            let profile = SshProfile {
+                id: "0123456789abcdef0123456789abcdef".to_owned(),
+                host: "target.invalid".to_owned(),
+                user: "dev".to_owned(),
+                jump: Some(jump.clone()),
+                login,
+                ..SshProfile::default()
+            };
+            for agent in [true, false] {
+                let client = SshClient {
+                    program: "ssh".into(),
+                    config: Some("/dev/null".into()),
+                    known_hosts: Some("/k/known_hosts".into()),
+                    own_known_hosts: None,
+                    agent,
+                    control_directory: "/nonexistent/control".into(),
+                };
+                for given in [
+                    Some(users),
+                    None,
+                    // A path `ssh` would read as something else is not given.
+                    Some(Path::new("/tmp/my agent/sock")),
+                    Some(Path::new("/tmp/$HOME/sock")),
+                ] {
+                    let words = jump_words_with(&profile, &jump, &client, given).unwrap();
+                    let agents = option_values(&words, "IdentityAgent");
+                    let expected = if agent && given == Some(users) {
+                        users.to_str().unwrap()
+                    } else {
+                        "none"
+                    };
+                    assert_eq!(agents, [expected], "{words:?}");
+                    assert_eq!(option_values(&words, "ForwardAgent"), ["no"], "{words:?}");
+                    assert!(
+                        !words.iter().any(|word| word.contains("mimir-rs/ssh-keys")
+                            || word.contains(mimirs)),
+                        "{words:?}"
+                    );
+                }
+            }
+        }
+        // The line `ssh` runs is made of the same words.
+        let profile = SshProfile {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            host: "target.invalid".to_owned(),
+            user: "dev".to_owned(),
+            jump: Some(jump),
+            ..SshProfile::default()
+        };
+        let host = SshHost::new(profile, SshClient::for_user("/nonexistent/control".into()))
+            .expect("a good profile");
+        let line = host.jump.as_deref().unwrap();
+        assert!(line.contains("'-o' 'IdentityAgent="), "{line}");
+        assert!(line.contains("'-o' 'ForwardAgent=no'"), "{line}");
     }
 
     #[test]

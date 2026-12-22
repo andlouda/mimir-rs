@@ -399,6 +399,11 @@ fn a_file_with_nothing_to_take_writes_nothing() {
 fn core_with(data: &Path, old: Option<&Path>, own: Option<&Path>) -> Core {
     let mut client = SshClient::for_user(data.join("control"));
     client.own_known_hosts = own.map(Path::to_owned);
+    // The import asks `ssh -G` for the user's files of known hosts: here
+    // never the real ones of whoever runs the tests.
+    client.config = Some("/dev/null".into());
+    let users = data.with_file_name("users_known_hosts");
+    client.known_hosts = Some(users);
     let (core, _events) = Core::start(CoreOptions {
         shell: "/bin/sh".into(),
         data: Some(data.to_owned()),

@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -1729,13 +1728,10 @@ impl State {
             }
             Request::ImportGoKnownHosts {} => {
                 let old = self.options.go_known_hosts.clone();
-                let own = self
-                    .options
-                    .ssh
-                    .as_ref()
-                    .and_then(|ssh| ssh.own_known_hosts.clone());
+                let client = self.options.ssh.clone();
+                let home = self.options.home.clone();
                 answer_later(reply, move || {
-                    import_go_known_hosts(old.as_deref(), own.as_deref())
+                    import_go_known_hosts(old.as_deref(), client.as_ref(), home.as_deref())
                 });
                 return;
             }
@@ -3462,15 +3458,14 @@ impl State {
                 "the core was started without a place for SSH connections",
             );
         };
-        // The sockets of the connections are for the user alone.
-        let made = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&client.control_directory);
-        if let Err(failure) = made {
+        // The sockets of the connections are for the user alone: whoever
+        // could put one there could stand in for a connection. A link,
+        // another user's directory or no directory is refused; one that is
+        // open to others is closed (finding V5).
+        if let Err(failure) = crate::ssh_keys::own_directory(&client.control_directory) {
             return error(
                 ErrorCode::Unavailable,
-                format!("no place for SSH connections: {failure}"),
+                format!("no place for SSH connections: the directory of their sockets: {failure}"),
             );
         }
         let kept = self
@@ -4654,8 +4649,14 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
 
 /// Takes over the known hosts of the Go version from its file into Mimir's
 /// own file of known hosts (`crate::known_hosts`). The file of the Go
-/// version is read and nothing else.
-fn import_go_known_hosts(old: Option<&std::path::Path>, own: Option<&std::path::Path>) -> Response {
+/// version is read, and the user's own files of known hosts that `ssh -G`
+/// names for its hosts (compared with, never written; finding M8).
+fn import_go_known_hosts(
+    old: Option<&std::path::Path>,
+    client: Option<&SshClient>,
+    home: Option<&std::path::Path>,
+) -> Response {
+    let own = client.and_then(|client| client.own_known_hosts.as_deref());
     let Some(old) = old else {
         return error(
             ErrorCode::Unavailable,
@@ -4668,12 +4669,28 @@ fn import_go_known_hosts(old: Option<&std::path::Path>, own: Option<&std::path::
             "the core has no file of known hosts of its own",
         );
     };
-    match crate::known_hosts::import_file(old, own) {
+    // The files `ssh` reads for any host, and for each host of the old
+    // file: a `Host` block may name files of its own.
+    let users_files = |hosts: &[(String, u16)]| {
+        let client = client?;
+        if hosts.len() > crate::known_hosts::MAX_ASKED_HOSTS {
+            return None;
+        }
+        let any = ("known-hosts-import.invalid".to_owned(), 22);
+        let mut files = Vec::new();
+        for (host, port) in std::iter::once(&any).chain(hosts) {
+            let dump = client.known_hosts_dump(host, *port)?;
+            files.extend(crate::known_hosts::files_named(&dump, home));
+        }
+        Some(files)
+    };
+    match crate::known_hosts::import_file_checked(old, own, users_files) {
         Ok(report) => report.response(),
         Err(refused) => {
             let code = match refused {
                 crate::known_hosts::ImportError::NoFile
-                | crate::known_hosts::ImportError::OwnFile => ErrorCode::Unavailable,
+                | crate::known_hosts::ImportError::OwnFile
+                | crate::known_hosts::ImportError::UsersFiles => ErrorCode::Unavailable,
                 crate::known_hosts::ImportError::TooLarge
                 | crate::known_hosts::ImportError::NotText => ErrorCode::Invalid,
             };
@@ -4697,29 +4714,36 @@ impl LoginPlan {
     /// A ticket for the login of the connection of this place, if the vault
     /// holds a secret of the profile (only its names are looked at; a
     /// locked vault has them too) and `ssh` may be given one there.
+    ///
+    /// Beside it, why a secret the vault holds is withheld from a hop whose
+    /// host key is not really checked, for the pane to say
+    /// (`ConnectFailure::SecretWithheld`).
     async fn ticket(
         &self,
         host: &SshHost,
         place: &crate::ssh::Place,
         pane: PaneId,
-    ) -> Option<Ticket> {
+    ) -> (Option<Ticket>, Option<mimir_proto::ssh::ConnectFailure>) {
         let vault = Arc::clone(&self.vault);
-        let kept = tokio::task::spawn_blocking(move || vault.kept())
-            .await
-            .ok()?
-            .ok()?;
+        let kept = match tokio::task::spawn_blocking(move || vault.kept()).await {
+            Ok(Ok(kept)) => kept,
+            _ => return (None, None),
+        };
         let has = |slot| secret_of(&self.profile, slot).is_some_and(|name| kept.contains(&name));
         let (own, jump) = (has(SecretSlot::Login), has(SecretSlot::Jump));
         if !own && !jump {
-            return None;
+            return (None, None);
         }
-        let hops = host
+        let found = host
             .login_hops(place, own, jump, self.home.as_deref())
             .await;
-        if hops.is_empty() {
-            return None;
+        if found.hops.is_empty() {
+            return (None, found.withheld);
         }
-        self.server.issue(&self.profile, pane, hops)
+        (
+            self.server.issue(&self.profile, pane, found.hops),
+            found.withheld,
+        )
     }
 }
 
@@ -4798,10 +4822,16 @@ async fn run_stages(
     if !host.stands(&place).await {
         // A token for the password helper, if the vault holds a secret of
         // the profile: good for this step alone, and gone with it.
-        let ticket = match &login {
+        let (ticket, withheld) = match &login {
             Some(login) => login.ticket(&host, &place, plan.pane).await,
-            None => None,
+            None => (None, None),
         };
+        // A secret the vault holds and Mimir did not give, because the
+        // host key is not really checked there: the pane says why and how
+        // to change it, and `ssh` asks in the pane as it would anyway.
+        if let Some(withheld) = withheld {
+            let _ = pane.send(PtyEvent::Unreached(withheld)).await;
+        }
         let connecting = match host
             .connect_with_ticket(
                 &place,
