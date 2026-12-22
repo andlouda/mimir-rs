@@ -2171,6 +2171,16 @@ pub enum UiRequest {
     /// Test only: what a click on an action of the page "Verlauf" does:
     /// `again`, `copy`, `delete`, `confirm_delete` or `cancel_delete`.
     PressOnRecordPage { control: String },
+    /// Test only: shows the page "SSH" with the editor of a profile the
+    /// window knows, or of a new one (`None`), as "Edit" and "New profile"
+    /// open it.
+    EditProfile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// Test only: opens the bar of public keys for a pane, as "Insert
+    /// public key…" in its menu does.
+    OpenKeyPicker { pane: PaneId },
 }
 
 /// What the page "Verlauf" shows, for the test interface: counts and fixed
@@ -2206,6 +2216,9 @@ pub enum TestPage {
     OverviewTerminals,
     OverviewAgents,
     Hooks,
+    Ssh,
+    Vault,
+    Settings,
 }
 
 /// What a row of the window says of the agent of a pane, in fixed words.

@@ -39,6 +39,12 @@
 //!   has its frame in the colour of text. No action is a bare word.
 //! - **Keys are keys.** A shortcut is shown as the keys to press, each in
 //!   its own cap ([`keys`]).
+//! - **A form fits its window.** A row of a form ([`form_row`]) has its
+//!   name in a column of its own and its value beside it; where the value
+//!   would get less than [`FORM_VALUE_MIN`], it goes under the name and
+//!   takes the whole width. What stands beside a field ([`beside`]) goes
+//!   under it in the same way. Nothing of a form runs past the edge of
+//!   the page or is cut.
 //! - **Shape before colour.** The two lamps of the theme stay what they
 //!   are. On a page a state is told by a mark and by the weight of its
 //!   words.
@@ -277,6 +283,40 @@ pub fn column_head(name: String) -> Div {
 /// A cell of a table that is as wide as its column, whatever stands in it.
 pub fn cell(width: f32) -> Div {
     div().w(m(width)).flex_none().min_w_0()
+}
+
+/// The least width the value of a form row keeps beside its name: 32
+/// cells. In a narrower row the value goes under the name.
+pub const FORM_VALUE_MIN: f32 = INDENT * 16.;
+
+/// A row of a form: `name` (a cell of the width of the page's column of
+/// names) and `value` beside it. Where the row is too narrow for the name
+/// and [`FORM_VALUE_MIN`] of the value, the value goes under the name and
+/// takes the whole width of the row: a field or a button never runs past
+/// the edge, and the value is never squeezed to nothing.
+pub fn form_row(name: Div, value: Div) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap_x(m(PAD))
+        .child(name.flex_none())
+        .child(
+            value
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(m(FORM_VALUE_MIN))
+                .min_w(m(FORM_VALUE_MIN.min(INDENT * 8.)))
+                .max_w_full(),
+        )
+}
+
+/// Things side by side in a form, such as a field and its button: in a row
+/// too narrow for all of them the ones that do not fit go to the next line,
+/// each whole.
+pub fn beside() -> Div {
+    div().flex().flex_wrap().items_center().gap(m(PAD_SMALL))
 }
 
 /// The main part of a page beside the rail: it takes the room there is, up

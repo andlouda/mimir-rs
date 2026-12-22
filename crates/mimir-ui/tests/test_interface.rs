@@ -486,3 +486,59 @@ fn the_window_tells_where_the_sidebar_painted_its_lines_and_no_isolated_pane(
     assert!(panes.is_empty(), "{panes:?}");
     assert!(lines.iter().all(|line| line.pane.is_none()), "{lines:?}");
 }
+
+/// The pages a test of the whole program has to look at, reached by name as
+/// the user's keys reach them: the page "SSH" with the editor of a new
+/// profile, the vault, the settings, and the bar of public keys of a pane.
+#[gpui::test]
+fn a_test_reaches_the_pages_it_looks_at_and_the_bar_of_public_keys(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx);
+
+    show(&workspace, cx, TestPage::Ssh);
+    assert_eq!(panes_shown(&workspace, cx).page, "ssh");
+    let response = ask(&workspace, cx, UiRequest::EditProfile { profile: None });
+    assert_eq!(response, ControlResponse::Core(Response::Done));
+    cx.run_until_parked();
+    let view = workspace.update(cx, |workspace, cx| {
+        workspace.ssh_page().map(|page| page.read(cx).view())
+    });
+    assert_eq!(view, Some(mimir_ui::ssh_page::SshView::Editor));
+    // A profile the window does not know is said, and the editor stays.
+    let response = ask(
+        &workspace,
+        cx,
+        UiRequest::EditProfile {
+            profile: Some("no-such-profile".into()),
+        },
+    );
+    assert!(matches!(
+        response,
+        ControlResponse::Core(Response::Error {
+            code: ErrorCode::Invalid,
+            ..
+        })
+    ));
+
+    show(&workspace, cx, TestPage::Vault);
+    assert_eq!(panes_shown(&workspace, cx).page, "vault");
+    show(&workspace, cx, TestPage::Settings);
+    assert_eq!(panes_shown(&workspace, cx).page, "settings");
+    show(&workspace, cx, TestPage::Panes);
+    assert_eq!(panes_shown(&workspace, cx).page, "none");
+
+    // The bar of public keys, as the pane menu opens it; not for a pane
+    // that is not there.
+    let response = ask(&workspace, cx, UiRequest::OpenKeyPicker { pane: PaneId(1) });
+    assert_eq!(response, ControlResponse::Core(Response::Done));
+    cx.run_until_parked();
+    let picker = workspace.update(cx, |workspace, _| workspace.key_picker().map(|p| p.0));
+    assert_eq!(picker, Some(PaneId(1)));
+    let response = ask(&workspace, cx, UiRequest::OpenKeyPicker { pane: PaneId(9) });
+    assert!(matches!(
+        response,
+        ControlResponse::Core(Response::Error {
+            code: ErrorCode::UnknownPane,
+            ..
+        })
+    ));
+}

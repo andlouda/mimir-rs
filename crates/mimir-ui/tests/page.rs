@@ -283,3 +283,84 @@ fn in_a_window_of_the_usual_size_every_band_is_one_row_in_both_languages(cx: &mu
         }
     }
 }
+
+// A row of a form in a window that is wide or narrow.
+
+/// A row of a form as the pages build it: a name of 15 cells, and as value
+/// a field of 40 cells with a button beside it.
+struct FormRow;
+
+impl Render for FormRow {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let name = div()
+            .w(m(theme::INDENT * 15.))
+            .debug_selector(|| "name".into())
+            .child("Passphrase");
+        let field = div()
+            .w(m(theme::INDENT * 20.))
+            .max_w_full()
+            .h(m(TEXT_LINE))
+            .debug_selector(|| "field".into());
+        let button = page::button_look(div(), Tone::Plain, false)
+            .debug_selector(|| "button".into())
+            .child("Open the vault");
+        let value = div()
+            .debug_selector(|| "value".into())
+            .child(page::beside().child(field).child(button));
+        div()
+            .size_full()
+            .font_family(MONO_FONT)
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
+            .px(m(PAD))
+            .child(page::form_row(name, value))
+    }
+}
+
+fn open_form_row(cx: &mut TestAppContext, width: f32, text_size: u32) -> &mut VisualTestContext {
+    let (_row, cx) = cx.add_window_view(|_window, _cx| FormRow);
+    let text_size = TextSize::from_pixels(text_size).expect("a step");
+    cx.update(|window, _| theme::apply_text_size(text_size, window));
+    cx.simulate_resize(size(px(width), px(400.)));
+    cx.run_until_parked();
+    cx
+}
+
+#[gpui::test]
+fn a_form_row_keeps_its_value_beside_the_name_where_there_is_room(cx: &mut TestAppContext) {
+    let cx = open_form_row(cx, USUAL_ROOM, 14);
+    let (name, value) = (bounds(cx, "name"), bounds(cx, "value"));
+    assert_eq!(value.top(), name.top(), "{name:?} {value:?}");
+    assert!(value.left() >= name.right(), "{name:?} {value:?}");
+    // Field and button on one line.
+    let (field, button) = (bounds(cx, "field"), bounds(cx, "button"));
+    assert!(button.left() >= field.right(), "{field:?} {button:?}");
+}
+
+#[gpui::test]
+fn a_form_row_puts_its_value_under_the_name_where_it_would_be_squeezed(cx: &mut TestAppContext) {
+    for text_size in [14, 20] {
+        let cx = open_form_row(cx, NARROW_ROOM, text_size);
+        let at = format!("size {text_size}");
+        let (name, value) = (bounds(cx, "name"), bounds(cx, "value"));
+        let (field, button) = (bounds(cx, "field"), bounds(cx, "button"));
+        // Nothing runs past the edge of the room, and nothing is squeezed.
+        for (what, part) in [("value", value), ("field", field), ("button", button)] {
+            assert!(
+                part.right() <= px(NARROW_ROOM) + px(0.5),
+                "{at}: the {what} runs past the edge: {part:?}"
+            );
+        }
+        // A name of 30 cells and 32 cells of value are more than the room.
+        assert!(
+            value.top() >= name.bottom() - px(0.5),
+            "{at}: {name:?} {value:?}"
+        );
+        // The button is whole: at least as wide as its words.
+        let scale = cx.update(|window, _| theme::scale(window));
+        assert!(
+            f32::from(button.size.width) >= text_width("Open the vault", scale) - 0.5,
+            "{at}: {button:?}"
+        );
+    }
+}

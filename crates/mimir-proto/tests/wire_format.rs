@@ -496,6 +496,9 @@ fn the_test_interface_asks_the_window_what_it_shows_of_the_panes() {
         ("overview_terminals", TestPage::OverviewTerminals),
         ("overview_agents", TestPage::OverviewAgents),
         ("hooks", TestPage::Hooks),
+        ("ssh", TestPage::Ssh),
+        ("vault", TestPage::Vault),
+        ("settings", TestPage::Settings),
     ] {
         assert_eq!(
             control(json!({"type": "show_page", "page": word})),
@@ -512,9 +515,24 @@ fn the_test_interface_asks_the_window_what_it_shows_of_the_panes() {
         control(json!({"type": "answer_hooks_offer", "set_up": true})),
         ControlRequest::Ui(UiRequest::AnswerHooksOffer { set_up: true })
     );
+    assert_eq!(
+        control(json!({"type": "edit_profile"})),
+        ControlRequest::Ui(UiRequest::EditProfile { profile: None })
+    );
+    assert_eq!(
+        control(json!({"type": "edit_profile", "profile": "p-1"})),
+        ControlRequest::Ui(UiRequest::EditProfile {
+            profile: Some("p-1".into())
+        })
+    );
+    assert_eq!(
+        control(json!({"type": "open_key_picker", "pane": 3})),
+        ControlRequest::Ui(UiRequest::OpenKeyPicker { pane: PaneId(3) })
+    );
     // No page but these, and nothing more in a request.
     for wrong in [
-        json!({"type": "show_page", "page": "vault"}),
+        json!({"type": "show_page", "page": "log"}),
+        json!({"type": "open_key_picker"}),
         json!({"type": "show_page"}),
         json!({"type": "panes_shown", "all": true}),
         json!({"type": "answer_hooks_offer"}),

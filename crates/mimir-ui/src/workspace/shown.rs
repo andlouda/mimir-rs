@@ -250,7 +250,43 @@ impl Workspace {
             }
             TestPage::OverviewAgents => self.show_overview(OverviewView::Agents, true, window, cx),
             TestPage::Hooks => self.show_hooks(window, cx),
+            TestPage::Ssh => self.show_ssh(window, cx),
+            TestPage::Vault => self.show_vault(window, cx),
+            TestPage::Settings => self.show_settings(window, cx),
         }
+    }
+
+    /// Test only: the page "SSH" with the editor of a profile the window
+    /// knows, or of a new one, as "Edit" and "New profile" open it.
+    /// `false` for a profile the window does not know.
+    pub fn edit_profile_for_test(
+        &mut self,
+        profile: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if profile.is_some_and(|id| !self.profiles.iter().any(|known| known.id == id)) {
+            return false;
+        }
+        self.show_ssh(window, cx);
+        let Some(page) = self.ssh_page().cloned() else {
+            return false;
+        };
+        page.update(cx, |page, cx| match profile {
+            Some(id) => page.edit_profile(id, window, cx),
+            None => page.new_profile(window, cx),
+        });
+        true
+    }
+
+    /// Test only: the bar of public keys for a pane, as "Insert public
+    /// key…" in its menu opens it. `false` for a pane that is not there.
+    pub fn open_key_picker_for_test(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
+        if !self.panes.contains_key(&pane) {
+            return false;
+        }
+        self.open_key_picker(pane, cx);
+        true
     }
 
     /// Test only: a pane on the host of a profile the window knows, as

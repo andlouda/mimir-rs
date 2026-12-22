@@ -178,6 +178,20 @@ pub fn answer(
                 error(ErrorCode::Invalid, "no such action on the page Verlauf")
             }
         }
+        UiRequest::EditProfile { profile } => {
+            if workspace.edit_profile_for_test(profile.as_deref(), window, cx) {
+                ControlResponse::Core(Response::Done)
+            } else {
+                error(ErrorCode::Invalid, "the window knows no such profile")
+            }
+        }
+        UiRequest::OpenKeyPicker { pane } => {
+            if workspace.open_key_picker_for_test(*pane, cx) {
+                ControlResponse::Core(Response::Done)
+            } else {
+                error(ErrorCode::UnknownPane, "there is no such pane")
+            }
+        }
         UiRequest::ReadClipboard { primary } => {
             let item = if *primary {
                 cx.read_from_primary()
