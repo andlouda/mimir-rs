@@ -207,6 +207,29 @@ fn a_secret_that_was_moved_under_another_name_is_not_handed_out() {
 }
 
 #[test]
+fn an_entry_copied_from_another_vault_is_not_handed_out() {
+    // Two vaults with the same master password and an entry of the same
+    // name: each vault has a key of its own, so the file of the one does
+    // not open in the other.
+    let mine = tempfile::tempdir().unwrap();
+    let theirs = tempfile::tempdir().unwrap();
+    let (my_vault, their_vault) = (set_up(mine.path()), set_up(theirs.path()));
+    let name = password_of(PROFILE);
+    my_vault.put(&name, &secret(PASSWORD)).unwrap();
+    their_vault
+        .put(&name, &secret("not-their-password"))
+        .unwrap();
+    let entry_of = |directory: &Path| {
+        files(directory)
+            .into_iter()
+            .find(|file| holds(file.to_string_lossy().as_bytes(), "password"))
+            .unwrap()
+    };
+    std::fs::copy(entry_of(theirs.path()), entry_of(mine.path())).unwrap();
+    assert!(matches!(my_vault.get(&name), Err(SecretError::Damaged)));
+}
+
+#[test]
 fn an_entry_that_was_changed_on_disk_is_refused_and_not_guessed_at() {
     let directory = tempfile::tempdir().unwrap();
     let vault = set_up(directory.path());
