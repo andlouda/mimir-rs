@@ -138,16 +138,23 @@ impl Workspace {
             div()
                 .id(("pane-restarted", pane.0 as usize))
                 .debug_selector(move || format!("pane-restarted-{pane}"))
-                .flex_shrink_0()
+                // It lies over the lower part of the terminal and takes no
+                // room from it: when it goes at the first key, nothing of
+                // the terminal moves, and the program is not told of a new
+                // size. A shell that starts anew writes at the top.
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
                 // In a small pane the line takes at most half of it, as the
                 // words about a failed connection do: the title stays, the
-                // rest scrolls, and the shell below stays in view.
+                // rest scrolls, and the shell above stays in view.
                 .max_h(relative(0.5))
                 .flex()
                 .flex_col()
                 .px(theme::m(theme::PAD))
                 .py(theme::m(theme::PAD_SMALL))
-                .border_b_1()
+                .border_t_1()
                 .border_color(rgb(theme::WAITING))
                 .bg(rgb(theme::SURFACE_RAISED))
                 .text_color(rgb(theme::TEXT))

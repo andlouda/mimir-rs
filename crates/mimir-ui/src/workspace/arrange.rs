@@ -21,7 +21,6 @@ use super::{held_agent_width, no_such, Workspace};
 use crate::pane_names;
 use crate::sidebar::Target;
 use crate::split::Edge;
-use crate::theme;
 
 /// What a call is told that names no group a client may know of.
 const NO_GROUP: &str = "There is no such group in the sidebar.";
@@ -243,8 +242,7 @@ impl Workspace {
                     .filter(|_| self.sidebar_shown)
                     .map(|room| start + f32::from(room.size.width))
                     .unwrap_or(viewport - panel);
-                let most = (shared / 2.).max(theme::SIDEBAR_MIN_WIDTH);
-                self.set_sidebar_width(wanted, most, cx);
+                self.set_sidebar_width(wanted, shared / 2., cx);
                 self.sidebar.read(cx).width()
             }
             WindowPart::AgentPanel => {

@@ -262,6 +262,13 @@ enum Material {
     Signing(Box<VaultSigningKey>),
 }
 
+crate::secrets::never_implements!(
+    Material: Clone,
+    std::fmt::Debug,
+    std::fmt::Display,
+    serde::Serialize
+);
+
 /// Reads the key of this id, which must be of the kind the way names, and
 /// its secret out of the vault.
 fn read_material(

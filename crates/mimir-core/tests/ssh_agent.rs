@@ -301,6 +301,15 @@ async fn socket_and_public_key_are_private_and_gone_after_stop() {
             agent.public_key_file().display().to_string(),
             "-o".to_owned(),
             "ForwardAgent=no".to_owned(),
+            // This key alone (docs/SPEC.md, "Nur der gewählte Schlüssel").
+            "-o".to_owned(),
+            "PreferredAuthentications=publickey".to_owned(),
+            "-o".to_owned(),
+            "PasswordAuthentication=no".to_owned(),
+            "-o".to_owned(),
+            "KbdInteractiveAuthentication=no".to_owned(),
+            "-o".to_owned(),
+            "PKCS11Provider=none".to_owned(),
         ]
         .map(std::ffi::OsString::from)
     );

@@ -757,7 +757,16 @@ fn the_handle_of_a_login_is_a_private_file_that_goes() {
             "-o",
             "IdentityAgent=none",
             "-i",
-            file.to_str().unwrap()
+            file.to_str().unwrap(),
+            // This key alone (docs/SPEC.md, "Nur der gewählte Schlüssel").
+            "-o",
+            "PreferredAuthentications=publickey",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "PKCS11Provider=none",
         ]
         .map(std::ffi::OsString::from)
     );

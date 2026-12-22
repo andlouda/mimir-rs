@@ -1125,6 +1125,13 @@ impl SshHost {
     /// The same without what Mimir adds against the forwarding of an
     /// agent: for `ssh -G`, which is to say what the user's settings do.
     fn options_as_configured(&self, carrier: usize) -> Vec<OsString> {
+        self.options_with(carrier, true)
+    }
+
+    /// [`SshHost::options_as_configured`], with the key file of the profile
+    /// or without it (`key_file`): without, for `ssh -G` to say which keys
+    /// the user's settings add ([`SshHost::configured_for_login`]).
+    fn options_with(&self, carrier: usize, key_file: bool) -> Vec<OsString> {
         let mut options = Vec::new();
         if let Some(config) = &self.client.config {
             options.push("-F".into());
@@ -1149,10 +1156,17 @@ impl SshHost {
             option(&mut options, "IdentityAgent", "none");
         }
         match self.profile.auth {
+            // The key file the user chose, and no other key and no other
+            // way to log in (docs/SPEC.md, "Nur der gewählte Schlüssel").
+            // The agent may still hold it; `IdentitiesOnly` lets it offer
+            // only this one.
             SshAuth::Key => {
                 option(&mut options, "IdentitiesOnly", "yes");
-                options.push("-i".into());
-                options.push((&self.profile.key_path).into());
+                if key_file {
+                    options.push("-i".into());
+                    options.push((&self.profile.key_path).into());
+                }
+                crate::ssh_keys::only_this_key(&mut options);
             }
             SshAuth::Password => {
                 option(
@@ -1723,13 +1737,29 @@ impl SshHost {
         self.connect_on(place.carrier, size, ticket, key).await
     }
 
-    /// Whether the user's own SSH settings forward the agent to this host,
-    /// as `ssh -G` says with the options of a login: `None` if `ssh -G`
-    /// could not be asked. Reads the configuration and connects to nothing.
-    async fn agent_forwarded(&self, carrier: usize) -> Option<bool> {
+    /// Whether the login of this profile is one with a chosen key (a key
+    /// of Mimir's or the key file of the profile): such a login offers
+    /// that key and nothing else, or does not start.
+    pub(crate) fn chosen_key(&self) -> bool {
+        self.profile.login.key().is_some() || self.profile.auth == SshAuth::Key
+    }
+
+    /// What the user's own SSH settings make of a login to this host, as
+    /// `ssh -G` prints it with the options of a login and
+    /// [`crate::ssh_keys::STAND_IN_KEY`] in the place of the chosen key:
+    /// whether they forward the agent and which keys they add. `None` if
+    /// `ssh -G` could not be asked. Reads the configuration and connects to
+    /// nothing.
+    async fn configured_for_login(&self, carrier: usize) -> Option<String> {
         let mut ssh = tokio::process::Command::new(&self.client.program);
-        ssh.args(self.options_as_configured(carrier))
+        ssh.args(self.options_with(carrier, false))
             .args(self.making())
+            .args([
+                "-o",
+                "IdentitiesOnly=yes",
+                "-i",
+                crate::ssh_keys::STAND_IN_KEY,
+            ])
             .args(["-G", "--"])
             .arg(&self.profile.host)
             .stdin(Stdio::null())
@@ -1740,8 +1770,7 @@ impl SshHost {
         if !printed.status.success() {
             return None;
         }
-        let text = std::str::from_utf8(&printed.stdout).ok()?;
-        Some(crate::ssh_keys::config_forwards_agent(text))
+        String::from_utf8(printed.stdout).ok()
     }
 
     /// Who may get a stored secret when the connection of this place is
@@ -1814,9 +1843,28 @@ impl SshHost {
             vec!["-O".into(), "check".into(), "--".into()]
         } else {
             helper = ticket;
+            let wants_forward_check = key.is_some_and(KeyLogin::wants_forward_check);
+            let configured = if self.chosen_key() || wants_forward_check {
+                self.configured_for_login(carrier).await
+            } else {
+                None
+            };
+            // A login with a chosen key offers that key alone: if the
+            // user's settings add another (`IdentityFile`), or cannot be
+            // read, it does not start. Before anything else, so that no
+            // key comes out of the vault for it.
+            if self.chosen_key()
+                && configured
+                    .as_deref()
+                    .is_none_or(crate::ssh_keys::config_offers_other_keys)
+            {
+                return Err(HostError::Unreached(ConnectFailure::OtherKeys));
+            }
             if let Some(key) = key {
-                let forwards = if key.wants_forward_check() {
-                    self.agent_forwarded(carrier).await
+                let forwards = if wants_forward_check {
+                    configured
+                        .as_deref()
+                        .map(crate::ssh_keys::config_forwards_agent)
                 } else {
                     None
                 };

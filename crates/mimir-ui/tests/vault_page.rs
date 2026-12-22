@@ -3221,14 +3221,16 @@ fn the_texts_of_the_ways_say_what_happens_in_both_languages() {
     // How many secrets are lost with the vault, and that they do not come
     // back.
     assert_eq!(
-        loses_text(4),
-        "4 secrets are lost with the vault, and every way into it. They do not come back."
+        loses_text(4, &[]),
+        "Deleting the vault loses what it keeps: 4 passwords and passphrases of profiles, \
+         and every way into it. None of it comes back."
     );
-    assert!(loses_text(1).starts_with("1 secret is lost"));
-    assert!(loses_text(0).contains("no secret"));
-    for count in [0, 1, 4] {
-        assert!(loses_text(count).contains("not come back"), "{count}");
+    assert!(loses_text(1, &[]).contains(": 1 password or passphrase of a profile,"));
+    assert!(loses_text(0, &[]).contains("no secret"));
+    for count in [1, 4] {
+        assert!(loses_text(count, &[]).contains("comes back"), "{count}");
     }
+    assert!(loses_text(0, &[]).contains("not come back"));
     // Without a way in the vault cannot be deleted here, and can be
     // removed by hand.
     let by_hand = mimir_ui::text("vault.delete_by_hand", "en");
@@ -6717,4 +6719,119 @@ fn a_way_is_offered_for_removal_only_where_enough_ways_in_would_be_left(cx: &mut
     );
     assert!(!shown(cx, "vault-form-remove"));
     assert!(!shown(cx, "vault-way-remove-0") && shown(cx, "vault-way-remove-1"));
+}
+
+// Deleting the vault loses Mimir's SSH keys too (docs/SPEC.md, "Tresor
+// löschen"): the question counts and names them and the profiles that log
+// in with them.
+
+#[test]
+fn the_loss_of_a_vault_counts_its_keys_and_handles_besides_the_secrets_of_profiles() {
+    let keys = kept_keys();
+    // No secret of a profile, but keys: the vault does not keep "nothing".
+    let only_keys = loses_text(0, &keys);
+    assert_eq!(
+        only_keys,
+        "Deleting the vault loses what it keeps: 1 SSH key in the vault, the handle of 1 SSH \
+         key on a hardware key, and every way into it. None of it comes back."
+    );
+    let all = loses_text(
+        2,
+        &[
+            keys[0].clone(),
+            keys[0].clone(),
+            keys[1].clone(),
+            keys[1].clone(),
+        ],
+    );
+    for part in [
+        "2 passwords and passphrases of profiles",
+        "2 SSH keys in the vault",
+        "the handles of 2 SSH keys on hardware keys",
+    ] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+    // The same words in German, part by part.
+    for (key, german) in [
+        (
+            "vault.loses_secrets_one",
+            "1 Passwort oder Passphrase eines Profils",
+        ),
+        ("vault.loses_vault_keys_one", "1 SSH-Schlüssel im Tresor"),
+        (
+            "vault.loses_handles_one",
+            "das Handle von 1 SSH-Schlüssel auf einem Hardware-Schlüssel",
+        ),
+    ] {
+        assert_eq!(mimir_ui::text(key, "de"), german);
+    }
+    assert!(mimir_ui::text("vault.delete_loses", "de").contains("Nichts davon kommt zurück"));
+    assert!(mimir_ui::text("vault.delete_keys_users", "de").contains("können es danach nicht mehr"));
+
+    // Who can no longer log in, by name; and without a key nothing is said.
+    assert_eq!(
+        vault_page::keys_lost_text(&[], &["Build box".to_owned()]),
+        None
+    );
+    let users = vault_page::keys_lost_text(&keys, &["Build box".to_owned(), "Pi".to_owned()])
+        .expect("said");
+    assert!(
+        users.contains(
+            "These profiles log in with one of these keys and cannot any more \
+                        afterwards: Build box, Pi."
+        ),
+        "{users}"
+    );
+    assert!(users.contains("cannot make the same keys again"), "{users}");
+    let nobody = vault_page::keys_lost_text(&keys, &[]).expect("said");
+    assert!(
+        nobody.contains("A profile that logs in with one of these keys"),
+        "{nobody}"
+    );
+}
+
+#[gpui::test]
+fn the_question_before_deleting_the_vault_names_its_keys_and_who_logs_in_with_them(
+    cx: &mut TestAppContext,
+) {
+    let view = VaultView {
+        ssh_keys: kept_keys(),
+        key_users: vec!["Build box".to_owned()],
+        ..open_with(vec![master_way()], None)
+    };
+    let (page, cx, events) = open(cx, view);
+    click(cx, "vault-delete-vault");
+    assert!(shown(cx, "vault-form-delete"));
+    // Each key by name and kind, and the sentence about the profiles,
+    // inside the page and below what the vault loses.
+    let loses = bounds(cx, "vault-delete-loses");
+    for selector in [
+        "vault-delete-key-0",
+        "vault-delete-key-1",
+        "vault-delete-keys-lost",
+    ] {
+        let drawn = bounds(cx, selector);
+        assert!(inside(drawn, bounds(cx, "vault-main")), "{selector}");
+        assert!(drawn.top() >= loses.bottom() - px(0.5), "{selector}");
+    }
+    let view = view_of(&page, cx);
+    assert_eq!(view.key_users, ["Build box"]);
+    // Still hard to do: nothing is asked of the core before the proof and
+    // the name, and Enter in the fields deletes nothing.
+    type_into(cx, "vault-proof-master", MASTER);
+    type_into(cx, "vault-delete-name-field", VAULT);
+    cx.simulate_keystrokes("enter");
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, VaultPageEvent::DeleteVaultRequested { .. })),
+        "Enter deletes nothing"
+    );
+    // A vault without keys says nothing about keys.
+    click(cx, "vault-delete-vault-no");
+    set(&page, cx, open_with(vec![master_way()], None));
+    click(cx, "vault-delete-vault");
+    assert!(shown(cx, "vault-delete-loses"));
+    assert!(!shown(cx, "vault-delete-key-0") && !shown(cx, "vault-delete-keys-lost"));
 }

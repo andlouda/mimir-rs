@@ -225,8 +225,8 @@ use crate::tags::{self, Tag};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{
     m, raster, scale, AgentKind, AgentState, DROP_VEIL, FAILED, GAP, INDENT, LINE, MONO_FONT,
-    ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT,
-    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
+    ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, SURFACE,
+    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
 };
 
 actions!(
@@ -1603,8 +1603,14 @@ pub struct Sidebar {
     removing: Option<String>,
     /// The field in which a folder is named, while it is open.
     naming: Option<FolderNaming>,
-    /// How wide the sidebar is, in pixels.
-    width: f32,
+    /// How wide the user has made the sidebar, in pixels, if they have
+    /// dragged its edge (or a client of the control interface has set
+    /// it): that width holds at every text size. `None`: it has its width
+    /// at first, which follows the text size ([`SIDEBAR_WIDTH`] at 14).
+    dragged: Option<f32>,
+    /// The text size as a factor of the default: what the width at first
+    /// and the least width follow.
+    scale: f32,
     /// How the hooks of an SSH host stand, by the name the host has in
     /// the list, as the core said last. A host that is not in it says
     /// nothing about its hooks.
@@ -1644,7 +1650,8 @@ impl Sidebar {
             choices: None,
             removing: None,
             naming: None,
-            width: SIDEBAR_WIDTH,
+            dragged: None,
+            scale: 1.,
             host_hooks: BTreeMap::new(),
             session_about: Vec::new(),
             painted: Vec::new(),
@@ -1733,9 +1740,48 @@ impl Sidebar {
         }
     }
 
-    /// How wide the sidebar is, in pixels.
+    /// How wide the sidebar is, in pixels: as the user made it, or its
+    /// width at first, which follows the text size; never so narrow that a
+    /// mark that never gives way is cut ([`marks_width_of`]), also where a
+    /// pane with such a mark comes or the text size grows after the edge
+    /// was dragged. The other limits are its owner's to keep.
     pub fn width(&self) -> f32 {
-        self.width
+        self.dragged
+            .unwrap_or(SIDEBAR_WIDTH * self.scale)
+            .max(marks_width_of(&self.lines()) * self.scale)
+    }
+
+    /// The least width the edge can be dragged to, in pixels: room for a
+    /// mark and a few characters, and for the marks of every line that
+    /// never give way ("Server", "isolated", what an AI may do unasked)
+    /// whole, at this text size (`docs/SPEC.md`, "Sidebar", "Breite").
+    pub fn least_width(&self) -> f32 {
+        least_width_of(&self.lines()) * self.scale
+    }
+
+    /// What is kept of the width over a restart: the width the user made,
+    /// or [`SIDEBAR_WIDTH`], which says that the sidebar has its width at
+    /// first.
+    pub fn kept_width(&self) -> f32 {
+        self.dragged.unwrap_or(SIDEBAR_WIDTH)
+    }
+
+    /// Takes the width a restart kept ([`Sidebar::kept_width`]).
+    pub fn restore_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let dragged = (width != SIDEBAR_WIDTH).then_some(width);
+        if self.dragged != dragged {
+            self.dragged = dragged;
+            cx.notify();
+        }
+    }
+
+    /// The text size changed: the width at first and the least width
+    /// follow it; a width the user made holds.
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if self.scale != scale {
+            self.scale = scale;
+            cx.notify();
+        }
     }
 
     /// Tells the sidebar how many AI clients are connected right now. Its
@@ -1773,10 +1819,12 @@ impl Sidebar {
         self.open_page
     }
 
-    /// Makes the sidebar this wide. Its owner knows how much room there is.
+    /// Makes the sidebar this wide, as the user drags its edge. Its owner
+    /// knows how much room there is. The width holds from now on, also at
+    /// another text size.
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        if self.width != width {
-            self.width = width;
+        if self.dragged != Some(width) {
+            self.dragged = Some(width);
             cx.notify();
         }
     }
@@ -2237,7 +2285,7 @@ impl Sidebar {
                 div()
                     .debug_selector(|| "sidebar-drag-ghost".into())
                     .h(m(ROW_HEIGHT))
-                    .max_w(px(self.width))
+                    .max_w(px(self.width()))
                     .px(m(PAD))
                     .flex()
                     .items_center()
@@ -3182,7 +3230,7 @@ impl Sidebar {
     /// size the sidebar is as much narrower in those measures.
     fn foot(&self, scale: f32, cx: &mut Context<Self>) -> Div {
         let texts = FootTexts::shown();
-        let plan = foot_plan(self.width / scale, &texts, self.ai_clients);
+        let plan = foot_plan(self.width() / scale, &texts, self.ai_clients);
         let [overview, ssh, vault, ai, hooks, audit, settings] =
             PageKind::ALL.map(|page| self.page_entry(page, &texts, plan, cx));
         let foot = div()
@@ -3955,6 +4003,40 @@ fn marks_width(without_pane: usize, folded: bool, tally: Tally) -> f32 {
 }
 
 /// How wide what runs is at the end of a row, at the default text size.
+/// The least width of the sidebar at the default text size: room for a
+/// mark and a few characters ([`SIDEBAR_MIN_WIDTH`]), and on every line of
+/// a pane for its marks that never give way, whole, beside the mark of
+/// its state and what runs at its end: the label gives way first, to
+/// nothing. The same sums as the room of a line in [`Sidebar::line_row`],
+/// with no room for the label.
+pub fn least_width_of(lines: &[Line]) -> f32 {
+    marks_width_of(lines).max(SIDEBAR_MIN_WIDTH)
+}
+
+/// The width at the default text size the lines need for their marks that
+/// never give way, whole; 0 where no line has one.
+pub fn marks_width_of(lines: &[Line]) -> f32 {
+    lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Agent(agent) | Line::Pane(agent) | Line::InFolder(agent) => {
+                let fixed: f32 = agent
+                    .tags
+                    .iter()
+                    .filter(|tag| tag.look == tags::TagLook::Unasked || tags::is_steadfast(tag))
+                    .map(|tag| tags::TAG_GAP + tags::tag_width(tag))
+                    .sum();
+                (fixed > 0.).then(|| {
+                    let left = PAD - OUTLINE + INDENT * line.depth() as f32;
+                    GAP + left + PAD + 2. * PAD_SMALL + CELL + running_width(agent) + fixed
+                })
+            }
+            _ => None,
+        })
+        .fold(0., f32::max)
+        .ceil()
+}
+
 fn running_width(agent: &AgentRow) -> f32 {
     if agent.minimized {
         return CELL + PAD;
@@ -4297,6 +4379,7 @@ impl Render for Sidebar {
         }
         let waiting = waiting_count(&self.overview);
         let lines = self.lines();
+        let width = self.width();
         // The cursor is only to be seen while the keys come here.
         let cursor = if has_keyboard {
             self.cursor_among(&stops_of(waiting > 0, &lines))
@@ -4333,7 +4416,7 @@ impl Render for Sidebar {
                 .is_some_and(|cursor| line.target() == *cursor);
             let lifted = held.as_ref().is_some_and(|held| held.holds(line));
             let row = self
-                .line_row(index, line, on_cursor, self.width / scale, cx)
+                .line_row(index, line, on_cursor, width / scale, cx)
                 .relative()
                 .when(lifted, |row| row.opacity(LIFTED))
                 .children(marks.get(&index).map(|mark| mark_element(*mark)));
@@ -4344,17 +4427,12 @@ impl Render for Sidebar {
         self.painted = lines;
         let ghost = self.ghost(scale);
         let pointer = self.pointer_listener(cx);
-        let lamp = Self::lamp_row(
-            waiting,
-            self.width / scale,
-            cursor == Some(Target::Lamp),
-            cx,
-        );
+        let lamp = Self::lamp_row(waiting, width / scale, cursor == Some(Target::Lamp), cx);
         let foot = self.foot(scale, cx);
 
         div()
             .debug_selector(|| "sidebar".into())
-            .w(px(self.width))
+            .w(px(width))
             .h_full()
             .flex_none()
             .flex()

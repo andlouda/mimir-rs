@@ -4024,13 +4024,14 @@ fn vault_state(vault: Option<&Vault>) -> Response {
         VaultState::Unlocked => VaultStatus::Unlocked,
     };
     // Only what is a secret of a profile is named here: the secret parts of
-    // Mimir's SSH keys are listed with the keys. The same rule decides what
-    // an export takes along (`crate::secrets::may_leave_in_export`), so the
-    // count the page shows is the count that goes.
+    // Mimir's SSH keys are listed with the keys. The one rule that decides
+    // what an export takes along decides it (`may_leave_in_export`), so the
+    // count the page shows is the count that goes, also if the rule changes.
     let mut kept: Vec<KeptSecret> = vault
         .kept()
         .unwrap_or_default()
         .iter()
+        .filter(|id| crate::secrets::may_leave_in_export(id))
         .filter_map(crate::askpass::profile_secret)
         .map(|(profile, slot)| KeptSecret { profile, slot })
         .collect();
@@ -4738,9 +4739,13 @@ async fn run_stages(
         {
             Ok(connecting) => connecting,
             Err(failure) => {
-                // A login with a key of Mimir's that did not start says why
-                // in Mimir's words, as a connection that was not made.
-                if let Some(problem) = key.as_ref().and_then(KeyLogin::failure) {
+                // A login that Mimir did not start says why in Mimir's
+                // words, as a connection that was not made: a login with a
+                // chosen key that would offer others too, or one with a
+                // key of Mimir's that could not be made ready.
+                if let HostError::Unreached(said) = &failure {
+                    let _ = pane.send(PtyEvent::Unreached(said.clone())).await;
+                } else if let Some(problem) = key.as_ref().and_then(KeyLogin::failure) {
                     let failure = mimir_proto::ssh::ConnectFailure::KeyLogin { problem };
                     let _ = pane.send(PtyEvent::Unreached(failure)).await;
                 }

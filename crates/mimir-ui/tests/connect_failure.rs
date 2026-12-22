@@ -32,6 +32,7 @@ fn every_failure() -> Vec<ConnectFailure> {
             fingerprint: HostKeyFingerprint::parse(PRINT),
         },
         ConnectFailure::HostKeyChanged { fingerprint: None },
+        ConnectFailure::OtherKeys,
         ConnectFailure::Other,
     ]);
     for problem in [
@@ -83,6 +84,7 @@ fn each_kind_has_words_of_its_own() {
         ConnectFailure::HardwareKey { not_found: false },
         ConnectFailure::NoAgent,
         ConnectFailure::HostKeyChanged { fingerprint: None },
+        ConnectFailure::OtherKeys,
         ConnectFailure::Other,
     ];
     for locale in ["de", "en"] {

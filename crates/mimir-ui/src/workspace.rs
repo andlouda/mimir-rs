@@ -882,7 +882,8 @@ pub struct Workspace {
     keygen_retry: Option<ssh_keys::Keygen>,
     /// The panes that test the login of a profile, with the name of the
     /// profile (`docs/SPEC.md`, "Verbindung testen").
-    connection_tests: HashMap<PaneId, String>,
+    /// The panes that test a login: the profile's name and how it logs in.
+    connection_tests: HashMap<PaneId, (String, String)>,
     /// The profile a test of the connection is offered for, by its id,
     /// after it was switched to a key of Mimir's.
     test_offer: Option<String>,
@@ -1250,6 +1251,10 @@ impl Workspace {
     pub fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
         self.text_size = size;
         theme::apply_text_size(size, window);
+        // The sidebar's width at first follows the text size; one the user
+        // made holds.
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_scale(size.scale(), cx));
         self.tell_settings_text_size(cx);
         cx.notify();
     }
@@ -3291,6 +3296,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What the profiles that log in with one of Mimir's SSH keys are
+    /// called, sorted and each once.
+    fn key_users(&self) -> Vec<String> {
+        let mut users: Vec<String> = self
+            .profiles
+            .iter()
+            .filter(|profile| {
+                profile
+                    .login
+                    .key()
+                    .is_some_and(|key| self.ssh_key_list.iter().any(|kept| kept.id == key))
+            })
+            .map(|profile| profile.label())
+            .collect();
+        users.sort();
+        users.dedup();
+        users
+    }
+
     /// What the page "Vault" shows, from what the core last said.
     fn vault_view(&self) -> VaultView {
         let directory = self
@@ -3324,6 +3348,7 @@ impl Workspace {
                 kind: key.kind,
             })
             .collect();
+        let key_users = self.key_users();
         // What the profiles of this machine are called: the page names a
         // secret of an export file by its profile before it is imported.
         let profiles = self
@@ -3338,6 +3363,7 @@ impl Workspace {
             status,
             kept,
             ssh_keys,
+            key_users,
             profiles,
             directory,
             name,
@@ -4396,7 +4422,9 @@ impl Workspace {
                 }
                 isolated
             },
-            sidebar_width: self.sidebar.read(cx).width(),
+            // The width the user made, or the one at first, which follows
+            // the text size.
+            sidebar_width: self.sidebar.read(cx).kept_width(),
             sidebar_shown: self.sidebar_shown,
             // Where the shells of the sessions of this machine that panes
             // show work, as far as the core told it.
@@ -4423,7 +4451,7 @@ impl Workspace {
         self.directories = layout.directories.clone();
         let width = layout.sidebar_width.max(theme::SIDEBAR_MIN_WIDTH);
         self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_width(width, cx));
+            .update(cx, |sidebar, cx| sidebar.restore_width(width, cx));
         self.saved = Some(layout);
         cx.notify();
     }
@@ -6052,15 +6080,18 @@ impl Workspace {
         self.drag = Some(Drag::Sidebar {
             pressed: f32::from(position.x),
             start,
-            most: (shared / 2.).max(theme::SIDEBAR_MIN_WIDTH),
+            most: shared / 2.,
         });
         cx.notify();
     }
 
     /// Makes the sidebar as near to `width` wide as its limits allow: wide
-    /// enough to show something, and no wider than `most`.
+    /// enough to show something and the marks that never give way, whole
+    /// ([`Sidebar::least_width`], at this text size), and no wider than
+    /// `most` where that leaves room for them.
     fn set_sidebar_width(&mut self, width: f32, most: f32, cx: &mut Context<Self>) {
-        let width = width.clamp(theme::SIDEBAR_MIN_WIDTH, most);
+        let least = self.sidebar.read(cx).least_width();
+        let width = width.clamp(least, most.max(least));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_width(width, cx));
         cx.notify();
@@ -6567,10 +6598,17 @@ impl Workspace {
             // the pane above what ssh said, never over it.
             .children(self.unreached_line(id))
             // That the pane is new after a restart of the machine, where it
-            // starts and that nothing of before was kept: a line in the
-            // pane until it is used, never over it.
-            .children(self.restarted_line(id))
-            .child(div().flex_1().min_h_0().child(pane.view.clone()))
+            // starts and that nothing of before was kept: a line over the
+            // lower part of the terminal until it is used. It takes no room,
+            // so that nothing moves when it goes.
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(pane.view.clone())
+                    .children(self.restarted_line(id)),
+            )
             .into_any_element()
     }
 }

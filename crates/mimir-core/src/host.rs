@@ -198,6 +198,9 @@ pub enum HostError {
     /// A command on the host ended with this code.
     #[error("the command on the host ended with {0}")]
     Failed(i32),
+    /// Mimir did not start the login, for this reason in its own words.
+    #[error("Mimir did not start the login; the pane says why")]
+    Unreached(mimir_proto::ssh::ConnectFailure),
 }
 
 /// A program that runs on a host, and what it writes.

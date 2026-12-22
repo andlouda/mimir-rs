@@ -5,7 +5,10 @@
 //! is not Mimir's is the fingerprint, and the type of that has checked its
 //! exact form. `ssh`'s own words stay in the terminal of the pane.
 
-use mimir_proto::ssh::{AuthMethod, ConnectFailure, KeyFileProblem, KeyLoginProblem, SshAuth};
+use mimir_proto::ssh::{
+    AuthMethod, ConnectFailure, KeyFileProblem, KeyLoginProblem, SshAuth, SshKeyInfo, SshLogin,
+    SshProfile,
+};
 use rust_i18n::t;
 
 /// What a pane says about a connection that was not made.
@@ -38,6 +41,42 @@ impl ConnectFailureWords {
 }
 
 /// The words for `failure` in the language `locale`.
+/// The way a profile logs in, in words, as a passed connection test says
+/// it (`docs/SPEC.md`, "Verbindung testen"): the chosen key alone, named,
+/// or a password, or what the user's SSH settings offer. The way is that of
+/// the profile as it was saved when the test was asked for; the core lets a
+/// login with a chosen key offer that key and nothing else. A key that is
+/// not in `keys` is named by the way alone.
+pub fn tested_way(profile: &SshProfile, keys: &[SshKeyInfo], locale: &str) -> String {
+    let name = |id: &str| {
+        keys.iter()
+            .find(|key| key.id == id)
+            .map(|key| crate::ai_page::as_data(&key.name))
+    };
+    match &profile.login {
+        SshLogin::HardwareKey { key } => match name(key) {
+            Some(key) => t!("ssh_test.way_hardware_key", key = key, locale = locale),
+            None => t!("ssh_test.way_hardware_key_unnamed", locale = locale),
+        }
+        .into_owned(),
+        SshLogin::VaultKey { key, .. } => match name(key) {
+            Some(key) => t!("ssh_test.way_vault_key", key = key, locale = locale),
+            None => t!("ssh_test.way_vault_key_unnamed", locale = locale),
+        }
+        .into_owned(),
+        SshLogin::Configured => match profile.auth {
+            SshAuth::Key => t!(
+                "ssh_test.way_key_file",
+                file = crate::ai_page::as_data(&profile.key_path),
+                locale = locale
+            ),
+            SshAuth::Password => t!("ssh_test.way_password", locale = locale),
+            SshAuth::Agent => t!("ssh_test.way_configured", locale = locale),
+        }
+        .into_owned(),
+    }
+}
+
 pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
     let (what, todo) = match failure {
         ConnectFailure::LoginRefused { way, .. } => (
@@ -128,6 +167,10 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
                 t!("connect_failure.todo_key_refused", locale = locale),
             ),
         },
+        ConnectFailure::OtherKeys => (
+            t!("connect_failure.other_keys", locale = locale),
+            t!("connect_failure.todo_other_keys", locale = locale),
+        ),
         ConnectFailure::Other => (
             t!("connect_failure.other", locale = locale),
             t!("connect_failure.todo_other", locale = locale),

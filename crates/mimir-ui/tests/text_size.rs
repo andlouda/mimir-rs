@@ -305,10 +305,24 @@ fn the_headers_and_the_grid_follow_the_text_size_and_come_back_exactly(cx: &mut 
         assert!(large.grid.cell_width > small.grid.cell_width);
         assert!(large.fitting.0 < small.fitting.0, "{large:?}");
         assert!(large.fitting.1 < small.fitting.1, "{large:?}");
-        // The panes themselves keep their width: only what is in them
-        // grows.
-        assert_eq!(large.pane.size.width, small.pane.size.width);
     }
+    // The panes share what the sidebar leaves: its width at first follows
+    // the text size (docs/SPEC.md, "Sidebar", "Breite"), and the panes
+    // lose what it gains, nothing more.
+    let shared = |picture: &Picture| {
+        picture
+            .panes
+            .iter()
+            .map(|pane| f32::from(pane.pane.size.width))
+            .sum::<f32>()
+    };
+    let gained = mimir_ui::theme::SIDEBAR_WIDTH * (18. / 14. - 1.);
+    assert!(
+        (shared(&before) - shared(&larger) - gained).abs() <= 2.,
+        "{} -> {}",
+        shared(&before),
+        shared(&larger)
+    );
 
     setup.set_text_size(TextSize::DEFAULT);
     assert_eq!(

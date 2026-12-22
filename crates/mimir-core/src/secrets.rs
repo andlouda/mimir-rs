@@ -174,6 +174,35 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Fails to build if the type implements one of the traits: a guard for
+/// the types that hold secret bytes, so that none of them can be printed
+/// (`Display`), written out (`Serialize`) or copied where nobody wipes the
+/// copy (`Clone`) by a derive somebody adds one day. Their `Debug` is
+/// written by hand and shows nothing of the secret; a test reads it.
+///
+/// The way it works: the call of `some_item` is ambiguous, and so no
+/// program, as soon as a second impl of the helper trait applies.
+macro_rules! never_implements {
+    ($type:ty: $($bound:path),+ $(,)?) => {
+        const _: fn() = || {
+            trait AmbiguousIfImplemented<A> {
+                fn some_item() {}
+            }
+            impl<T: ?Sized> AmbiguousIfImplemented<()> for T {}
+            $({
+                #[allow(dead_code)]
+                struct Implemented;
+                impl<T: ?Sized + $bound> AmbiguousIfImplemented<Implemented> for T {}
+            })+
+            let _ = <$type as AmbiguousIfImplemented<_>>::some_item;
+        };
+    };
+}
+pub(crate) use never_implements;
+
+never_implements!(Secret: Clone, fmt::Display, serde::Serialize);
+never_implements!(Exported: Clone, fmt::Display, serde::Serialize);
+
 /// The name of a secret: parts of small ASCII letters, digits, `-` and `_`
 /// with a slash between them, such as `ssh/<id of the profile>/password`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

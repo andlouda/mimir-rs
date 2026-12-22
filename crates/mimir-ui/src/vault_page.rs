@@ -433,6 +433,10 @@ pub struct VaultView {
     /// key) is kept in this vault too, so the page names them among what
     /// it keeps; they are managed on the page "SSH".
     pub ssh_keys: Vec<KeptKey>,
+    /// What the profiles that log in with one of these keys are called,
+    /// sorted and each once: they cannot log in any more once the vault is
+    /// deleted, and the question before it names them.
+    pub key_users: Vec<String>,
     /// The profiles of this machine, by id, with what they are called: how
     /// a secret in an export file is named before it is imported.
     pub profiles: Vec<KnownProfile>,
@@ -883,14 +887,52 @@ pub fn export_text(count: usize) -> String {
     }
 }
 
-/// What is lost with the vault that keeps this many secrets, and that it
-/// does not come back.
-pub fn loses_text(count: usize) -> String {
-    match count {
-        0 => t!("vault.delete_loses_none").into_owned(),
-        1 => t!("vault.delete_loses_one").into_owned(),
-        _ => t!("vault.delete_loses_many", count = count).into_owned(),
+/// What is lost with the vault, counted, and that it does not come back:
+/// the passwords and passphrases of profiles (`secrets`), and the secret
+/// parts of Mimir's SSH keys it keeps: the seeds of keys in the vault and
+/// the handles of keys on a hardware key, as many as `keys` holds of each.
+pub fn loses_text(secrets: usize, keys: &[KeptKey]) -> String {
+    let in_vault = keys
+        .iter()
+        .filter(|key| key.kind == SshKeyKind::VaultKey)
+        .count();
+    let handles = keys.len() - in_vault;
+    let mut parts = Vec::new();
+    match secrets {
+        0 => {}
+        1 => parts.push(t!("vault.loses_secrets_one").into_owned()),
+        count => parts.push(t!("vault.loses_secrets_many", count = count).into_owned()),
     }
+    match in_vault {
+        0 => {}
+        1 => parts.push(t!("vault.loses_vault_keys_one").into_owned()),
+        count => parts.push(t!("vault.loses_vault_keys_many", count = count).into_owned()),
+    }
+    match handles {
+        0 => {}
+        1 => parts.push(t!("vault.loses_handles_one").into_owned()),
+        count => parts.push(t!("vault.loses_handles_many", count = count).into_owned()),
+    }
+    if parts.is_empty() {
+        return t!("vault.delete_loses_none").into_owned();
+    }
+    t!("vault.delete_loses", what = parts.join(", ")).into_owned()
+}
+
+/// What deleting the vault does to logins with Mimir's SSH keys: the
+/// profiles named in `users` log in with one of them and cannot any more,
+/// and the keys cannot be made again. `None` where the vault keeps no key.
+pub fn keys_lost_text(keys: &[KeptKey], users: &[String]) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    let who = if users.is_empty() {
+        t!("vault.delete_keys_no_users").into_owned()
+    } else {
+        let names: Vec<String> = users.iter().map(|user| as_data(user)).collect();
+        t!("vault.delete_keys_users", profiles = names.join(", ")).into_owned()
+    };
+    Some(format!("{who} {}", t!("vault.delete_keys_gone")))
 }
 
 /// Where the keyboard can be, in the order of the page.
@@ -1363,6 +1405,15 @@ impl VaultPage {
     /// The owner's list of Mimir's SSH keys, anew: a key was made or
     /// deleted. Only the list changes. This answers nothing the page asked
     /// for, so an open form and a request on its way stay as they are.
+    /// What the profiles that log in with one of Mimir's keys are called:
+    /// the question before deleting the vault names them.
+    pub fn set_key_users(&mut self, users: Vec<String>, cx: &mut Context<Self>) {
+        if self.view.key_users != users {
+            self.view.key_users = users;
+            cx.notify();
+        }
+    }
+
     pub fn set_ssh_keys(&mut self, keys: Vec<KeptKey>, cx: &mut Context<Self>) {
         if self.view.ssh_keys != keys {
             self.view.ssh_keys = keys;
@@ -3974,11 +4025,39 @@ impl VaultPage {
         );
         // What is lost, before anything is typed: as bright as text that
         // is read.
-        let loses = said(loses_text(self.view.kept.len()))
+        let loses = said(loses_text(self.view.kept.len(), &self.view.ssh_keys))
             .text_color(rgb(TEXT))
             .debug_selector(|| "vault-delete-loses".into());
         let row = form_row(None, value_column().child(loses), false);
         self.push(blocks, row.mt(m(PAD)));
+        // Mimir's SSH keys that go with it, each by name and kind, and who
+        // can no longer log in: a key in the vault is gone for good, and a
+        // key on a hardware key cannot be used without its handle.
+        if let Some(lost) = keys_lost_text(&self.view.ssh_keys, &self.view.key_users) {
+            let mut column = value_column().gap(m(PAD_SMALL));
+            for (place, key) in self.view.ssh_keys.iter().enumerate() {
+                column = column.child(
+                    div()
+                        .debug_selector(move || format!("vault-delete-key-{place}"))
+                        .flex()
+                        .flex_wrap()
+                        .gap(m(PAD_SMALL))
+                        .child(
+                            div()
+                                .text_color(rgb(TEXT))
+                                .font_family(MONO_FONT)
+                                .child(as_data(&key.name)),
+                        )
+                        .child(said(crate::ssh_page::key_kind_text(key.kind))),
+                );
+            }
+            column = column.child(
+                said(lost)
+                    .text_color(rgb(TEXT))
+                    .debug_selector(|| "vault-delete-keys-lost".into()),
+            );
+            self.push(blocks, form_row(None, column, false).mt(m(PAD_SMALL)));
+        }
 
         self.proof_blocks(blocks, true, problem, window, cx);
 

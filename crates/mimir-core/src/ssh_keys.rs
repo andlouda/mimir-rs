@@ -909,16 +909,19 @@ impl HandleFile {
         &self.file
     }
 
-    /// What `ssh` gets for this login: only this key, no agent.
+    /// What `ssh` gets for this login: only this key, no agent, no other
+    /// way to log in ([`only_this_key`]).
     pub fn ssh_arguments(&self) -> Vec<OsString> {
-        vec![
+        let mut arguments: Vec<OsString> = vec![
             "-o".into(),
             "IdentitiesOnly=yes".into(),
             "-o".into(),
             "IdentityAgent=none".into(),
             "-i".into(),
             self.file.clone().into_os_string(),
-        ]
+        ];
+        only_this_key(&mut arguments);
+        arguments
     }
 
     /// Removes the file and its directory now.
@@ -930,6 +933,52 @@ impl HandleFile {
     pub fn directory(&self) -> &Path {
         self.directory.path()
     }
+}
+
+// The chosen key and no other.
+
+/// What a login with a chosen key gets besides `IdentitiesOnly=yes` and
+/// the key (`docs/SPEC.md`, "Nur der gewählte Schlüssel"): no other way to
+/// log in than a key, and no keys of a PKCS#11 provider. Given on the
+/// command line, they come before anything of the user's settings, and
+/// `ssh` takes the first value of an option.
+///
+/// What these cannot take away are the `IdentityFile` lines of the user's
+/// settings: `ssh` adds every one of them to the keys it offers, and no
+/// option clears them. [`config_offers_other_keys`] finds them.
+pub const ONLY_THIS_KEY: [&str; 4] = [
+    "PreferredAuthentications=publickey",
+    "PasswordAuthentication=no",
+    "KbdInteractiveAuthentication=no",
+    "PKCS11Provider=none",
+];
+
+/// Adds [`ONLY_THIS_KEY`] to the arguments of an `ssh`.
+pub fn only_this_key(arguments: &mut Vec<OsString>) {
+    for option in ONLY_THIS_KEY {
+        arguments.push("-o".into());
+        arguments.push(option.into());
+    }
+}
+
+/// What stands in for the chosen key when `ssh -G` is asked which keys a
+/// login would offer: a file that is always there, so that `ssh` lists it
+/// and adds none of its default files (it does that only where no key was
+/// named at all).
+pub const STAND_IN_KEY: &str = "/dev/null";
+
+/// Whether the effective configuration, as `ssh -G` prints it when it was
+/// given [`STAND_IN_KEY`] as the only key, offers any other key: every
+/// `identityfile` line but exactly that one counts, from the user's own
+/// settings. A dump without the line counts as well: not known is not
+/// allowed.
+pub fn config_offers_other_keys(dump: &str) -> bool {
+    let files: Vec<&str> = dump
+        .lines()
+        .filter_map(|line| line.strip_prefix("identityfile "))
+        .map(str::trim)
+        .collect();
+    files != [STAND_IN_KEY]
 }
 
 // Agent forwarding.

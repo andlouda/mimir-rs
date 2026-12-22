@@ -856,6 +856,8 @@ impl std::fmt::Debug for Reply {
     }
 }
 
+crate::secrets::never_implements!(Reply: Clone, std::fmt::Display, serde::Serialize);
+
 /// Asks the core at `socket` for the answer to the question of `ssh`, with
 /// the token of the login, and waits at most `patience`. Anything but a
 /// whole answer of the core is [`Reply::Pane`].

@@ -4195,8 +4195,10 @@ fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
                     slot: SecretSlot::Jump,
                 },
             ],
-            // Mimir has no SSH key in this test.
+            // Mimir has no SSH key in this test, so no profile logs in
+            // with one.
             ssh_keys: Vec::new(),
+            key_users: Vec::new(),
             // The profiles of this machine, for naming what an export holds.
             profiles: vec![KnownProfile {
                 id: build_box().id,
@@ -4278,6 +4280,43 @@ fn the_page_vault_lists_the_ssh_keys_of_mimir_when_it_is_shown_and_when_they_cha
     let view = vault_view(&mut setup).expect("the page is shown");
     assert_eq!(view.status, Some(VaultStatus::Unlocked));
     assert_eq!(view.ssh_keys, [laptop, stick]);
+}
+
+#[gpui::test]
+fn the_page_vault_knows_the_profiles_that_log_in_with_a_key_of_mimir(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::SshLogin;
+    let mut setup = open_two(cx);
+    let key = listed_key();
+    setup.core.ssh_keys.borrow_mut().push(key.clone());
+    // Two profiles with the key, one without, one with a key that is gone.
+    let with_key = |id: &str, name: &str, key: &str| SshProfile {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        login: SshLogin::VaultKey {
+            key: key.to_owned(),
+            ignore_forward_agent: false,
+        },
+        ..build_box()
+    };
+    *setup.core.profiles.borrow_mut() = vec![
+        with_key("000000000000000000000000000000b1", "Pi", &key.id),
+        build_box(),
+        with_key("000000000000000000000000000000b2", "Agent VM", &key.id),
+        with_key(
+            "000000000000000000000000000000b3",
+            "Old",
+            "0".repeat(32).as_str(),
+        ),
+    ];
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.load_profiles(window, cx)
+        });
+    setup.cx.run_until_parked();
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.key_users, ["Agent VM", "Pi"]);
 }
 
 #[gpui::test]
@@ -17477,24 +17516,98 @@ fn a_pane_of_a_server_shows_server_and_isolated_in_its_header_and_row_at_sizes_1
             for chip in ["sidebar-server-3", "sidebar-isolated-3"] {
                 let drawn =
                     painted_at(&mut setup, chip).unwrap_or_else(|| panic!("no {chip} at {at}"));
-                // At text size 20 the sidebar keeps its 186 pixels (its
-                // width does not follow the text size, docs/BLOCKED.md):
-                // "Server" and "isolated" do not both fit, and "isolated"
-                // starts inside it and is cut at its edge. Open for the
-                // owner; at 14 both stand whole.
-                let whole = pixels == 14 || chip == "sidebar-server-3";
+                // Whole at every text size: the width of the sidebar at
+                // first follows the text size (186 pixels at 14, 266 at 20).
                 assert!(
                     drawn.left() >= sidebar.left() - px(0.5)
-                        && if whole {
-                            drawn.right() <= sidebar.right() + px(0.5)
-                        } else {
-                            drawn.left() + px(8.) <= sidebar.right()
-                        },
+                        && drawn.right() <= sidebar.right() + px(0.5),
                     "{chip} {drawn:?} in {sidebar:?} at {at}"
                 );
             }
         }
     }
+}
+
+/// The width the sidebar has at first at this text size.
+fn first_width(pixels: u32) -> f32 {
+    mimir_ui::theme::SIDEBAR_WIDTH * pixels as f32 / mimir_ui::theme::TEXT_SIZE
+}
+
+#[gpui::test]
+fn the_width_of_the_sidebar_follows_the_text_size_until_the_user_drags_it(cx: &mut TestAppContext) {
+    let mut setup = open(cx);
+    for pixels in [12, 14, 16, 18, 20, 14] {
+        set_text_size_of(&mut setup, pixels);
+        redraw(&mut setup);
+        assert!(
+            (f32::from(sidebar_width(&mut setup)) - first_width(pixels)).abs() < 1.,
+            "text size {pixels}: {:?}",
+            sidebar_width(&mut setup)
+        );
+    }
+    // What a restart keeps says that it has its width at first.
+    assert_eq!(
+        layout_of(&mut setup).sidebar_width,
+        mimir_ui::theme::SIDEBAR_WIDTH
+    );
+
+    // Dragged at 20, the user's width holds at every other size and over
+    // a restart.
+    set_text_size_of(&mut setup, 20);
+    redraw(&mut setup);
+    let edge = sidebar_edge(&mut setup);
+    setup.press(edge);
+    setup.drag_to(point(edge.x + px(30.), edge.y));
+    setup.release(point(edge.x + px(30.), edge.y));
+    let made = sidebar_width(&mut setup);
+    assert!(near(made, px(first_width(20) + 30.)), "{made:?}");
+    for pixels in [12, 14, 20] {
+        set_text_size_of(&mut setup, pixels);
+        redraw(&mut setup);
+        assert!(near(sidebar_width(&mut setup), made), "text size {pixels}");
+    }
+    assert!(near(px(layout_of(&mut setup).sidebar_width), made));
+}
+
+#[gpui::test]
+fn server_and_isolated_stand_whole_in_the_sidebar_at_its_least_width_at_every_text_size(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = a_server_pane_with_a_long_title(cx);
+    setup.cx.simulate_resize(size(px(1600.), px(700.)));
+    for pixels in [12, 14, 16, 18, 20] {
+        set_text_size_of(&mut setup, pixels);
+        redraw(&mut setup);
+        // Dragged as far to the left as it goes.
+        let edge = sidebar_edge(&mut setup);
+        setup.press(edge);
+        setup.drag_to(point(px(0.), edge.y));
+        setup.release(point(px(0.), edge.y));
+        redraw(&mut setup);
+        let at = format!("text size {pixels}");
+        let least = setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.sidebar().read(cx).least_width()
+        });
+        assert!(near(sidebar_width(&mut setup), px(least)), "{at}");
+        // Narrower than at first, but never so narrow that a mark that
+        // never gives way is cut.
+        assert!(least < first_width(pixels), "{at}: {least}");
+        let sidebar = painted_at(&mut setup, "sidebar").expect("the sidebar");
+        for chip in ["sidebar-server-3", "sidebar-isolated-3"] {
+            let drawn = painted_at(&mut setup, chip).unwrap_or_else(|| panic!("no {chip} at {at}"));
+            assert!(
+                drawn.left() >= sidebar.left() - px(0.5)
+                    && drawn.right() <= sidebar.right() + px(0.5),
+                "{chip} {drawn:?} in {sidebar:?} at {at}"
+            );
+        }
+    }
+    // Without such a mark the sidebar goes down to its least width of
+    // before, at the default text size.
+    assert_eq!(
+        mimir_ui::sidebar::least_width_of(&[]),
+        mimir_ui::theme::SIDEBAR_MIN_WIDTH
+    );
 }
 
 // Panes of this machine after a restart of the machine (docs/SPEC.md,
@@ -17704,6 +17817,55 @@ fn the_line_of_a_pane_started_anew_takes_at_most_half_of_a_small_pane_and_keeps_
             "{width}x{height}: {title:?} in {line:?}"
         );
     }
+}
+
+/// The rows the pane last told the core it has.
+fn rows_told(setup: &Setup, pane: u64) -> Option<u16> {
+    setup
+        .core
+        .requests
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|request| match request {
+            Request::Resize { pane: of, rows, .. } if *of == PaneId(pane) => Some(*rows),
+            _ => None,
+        })
+}
+
+#[gpui::test]
+fn the_line_of_a_pane_started_anew_moves_nothing_of_the_terminal_when_it_goes(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_after_restart(cx, &["pane-2"], layout_before_the_restart(), |_| {});
+    setup.announce(1);
+    setup.announce(2);
+    redraw(&mut setup);
+    assert!(restarted_words_of(&mut setup, 2).is_some());
+    // The two panes stand side by side and are as high as each other: the
+    // line takes no row from the terminal of the pane started anew.
+    let before = rows_told(&setup, 2).expect("the pane told its size");
+    assert_eq!(Some(before), rows_told(&setup, 1));
+    // It lies over the lower part of the terminal, inside the pane.
+    let pane = setup.pane_bounds(2);
+    let line = setup
+        .cx
+        .debug_bounds("pane-restarted-2")
+        .expect("the line is shown");
+    assert!(
+        (f32::from(line.bottom()) - f32::from(pane.bottom())).abs() <= 1.
+            && line.top() > pane.top(),
+        "{line:?} in {pane:?}"
+    );
+
+    // The first key: the line goes, and the terminal keeps its rows.
+    setup.cx.simulate_keystrokes("ctrl-shift-left");
+    assert_eq!(setup.active(), Some(PaneId(2)));
+    setup.cx.simulate_keystrokes("l");
+    redraw(&mut setup);
+    assert_eq!(restarted_words_of(&mut setup, 2), None);
+    assert!(setup.cx.debug_bounds("pane-restarted-2").is_none());
+    assert_eq!(rows_told(&setup, 2), Some(before));
 }
 
 #[gpui::test]
@@ -18053,8 +18215,16 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
         // for "Server" and "isolated", which never give way (its own test
         // goes narrower: `server_never_gives_way_in_a_narrow_header_...`).
         // Below this the header is narrower than both tags at this size
-        // (at size 20 both take 196 pixels).
-        let lowest = if pixels > 14 { 1040 } else { 720 };
+        // (at size 20 both take 196 pixels). Not down to 600 pixels, as
+        // this test once went (docs/BLOCKED.md, "Kennzeichen, die nie
+        // weichen, in einer schmalen Kopfzeile"): at 600 pixels a third of
+        // the room beside the sidebar is about 110 pixels at size 20 and
+        // 147 at size 12, and a header cannot be wider than its pane; the
+        // two tags take 196 and 118 pixels. Mimir does not shorten a word
+        // and keeps no least width of a pane. Since the sidebar at first
+        // follows the text size (266 pixels at 20), the header at size 20
+        // has 80 pixels less to share than before: 1120, not 1040.
+        let lowest = if pixels > 14 { 1120 } else { 720 };
         for width in (lowest..=4000).rev().step_by(20) {
             setup.cx.simulate_resize(size(px(width as f32), px(700.)));
             redraw(&mut setup);

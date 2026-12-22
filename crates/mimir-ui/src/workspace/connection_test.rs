@@ -40,6 +40,9 @@ impl Workspace {
             return;
         }
         let label = profile.label();
+        // How it logs in, as it is saved now: what the core tests.
+        let way =
+            crate::connect_failure::tested_way(profile, &self.ssh_key_list, &rust_i18n::locale());
         // A pane of a server begins isolated, as every pane of a server.
         let server = profile.is_server();
         if server {
@@ -71,7 +74,8 @@ impl Workspace {
                 }
                 match response {
                     Response::PaneOpened { pane } => {
-                        this.connection_tests.insert(pane, label.clone());
+                        this.connection_tests
+                            .insert(pane, (label.clone(), way.clone()));
                         this.pane_hosts.insert(pane, label.clone());
                         this.pane_profiles.insert(pane, id.clone());
                         // Nothing runs on the host: no session, and the
@@ -105,11 +109,11 @@ impl Workspace {
     /// A pane has ended: if it tested a login, the window says how the
     /// test went. Called before the pane is closed or kept.
     pub(super) fn connection_test_ended(&mut self, pane: PaneId, exit: Exit) {
-        let Some(label) = self.connection_tests.remove(&pane) else {
+        let Some((label, way)) = self.connection_tests.remove(&pane) else {
             return;
         };
         if exit == Exit::Code(0) {
-            self.note = Some(t!("ssh_test.passed", profile = label).into_owned());
+            self.note = Some(t!("ssh_test.passed", profile = label, way = way).into_owned());
             return;
         }
         let what = self

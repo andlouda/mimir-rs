@@ -230,6 +230,20 @@ impl fmt::Debug for SecretText {
     }
 }
 
+// A guard: printing a secret on its way is never possible by a derive or
+// an impl added one day (it fails to build). The call of `some_item` is
+// ambiguous as soon as `SecretText` implements `Display`.
+const _: fn() = || {
+    trait AmbiguousIfDisplay<A> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfDisplay<()> for T {}
+    #[allow(dead_code)]
+    struct Implemented;
+    impl<T: ?Sized + fmt::Display> AmbiguousIfDisplay<Implemented> for T {}
+    let _ = <SecretText as AmbiguousIfDisplay<_>>::some_item;
+};
+
 impl Drop for SecretText {
     fn drop(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.0);

@@ -119,6 +119,8 @@ impl fmt::Debug for VaultSigningKey {
     }
 }
 
+crate::secrets::never_implements!(VaultSigningKey: Clone, fmt::Display, serde::Serialize);
+
 impl VaultSigningKey {
     /// The key of the entry `id`, with its seed out of `vault`. The seed
     /// must make exactly the public key of the entry.
@@ -241,7 +243,7 @@ impl AgentForLogin {
     pub fn ssh_arguments(&self) -> Vec<OsString> {
         let mut agent = OsString::from("IdentityAgent=");
         agent.push(self.socket.as_os_str());
-        vec![
+        let mut arguments: Vec<OsString> = vec![
             "-o".into(),
             agent,
             "-o".into(),
@@ -250,7 +252,9 @@ impl AgentForLogin {
             self.public_file.clone().into_os_string(),
             "-o".into(),
             "ForwardAgent=no".into(),
-        ]
+        ];
+        crate::ssh_keys::only_this_key(&mut arguments);
+        arguments
     }
 
     /// Ends the agent now: once the master is up or `ssh` has ended.

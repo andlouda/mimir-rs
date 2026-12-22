@@ -408,6 +408,11 @@ pub enum ConnectFailure {
     /// The login with a key of Mimir's did not start, or the host refused
     /// that key.
     KeyLogin { problem: KeyLoginProblem },
+    /// The login with a chosen key (a key of Mimir's or the key file of
+    /// the profile) did not start: the user's own SSH settings add other
+    /// keys for this host (`IdentityFile`), which `ssh` would offer too, or
+    /// they could not be read.
+    OtherKeys,
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
 }

@@ -863,12 +863,14 @@ async fn the_handle_goes_to_ssh_with_i_alone_and_is_gone_when_ssh_has_ended() {
     let keygen = fake_keygen(server.directory.path(), "Stick", false);
     // A stand-in for `ssh` that only records what it was given, with what
     // was in the file after `-i`, and ends as a refused login does. Asked
-    // whether a connection stands (`-O`), it says no.
+    // whether a connection stands (`-O`), it says no. Asked what the
+    // settings make of a login (`-G`), it says what `ssh` with an empty
+    // configuration says: no forwarding, and only the keys it was given.
     let record = server.path("ssh-record");
     let ssh = script(
         &server.path("fake-ssh"),
         &format!(
-            "#!/bin/sh\nfor word in \"$@\"; do\n  if [ \"$word\" = -O ]; then exit 255; fi\ndone\nprintf '%s\\n' \"$@\" > '{record}'\nfor word in \"$@\"; do\n  if [ \"$previous\" = -i ]; then cat \"$word\" > '{record}.handle'; fi\n  previous=$word\ndone\nexit 255\n",
+            "#!/bin/sh\nfor word in \"$@\"; do\n  if [ \"$word\" = -O ]; then exit 255; fi\n  if [ \"$word\" = -G ]; then\n    echo 'forwardagent no'\n    for given in \"$@\"; do\n      if [ \"$before\" = -i ]; then echo \"identityfile $given\"; fi\n      before=$given\n    done\n    exit 0\n  fi\ndone\nprintf '%s\\n' \"$@\" > '{record}'\nfor word in \"$@\"; do\n  if [ \"$previous\" = -i ]; then cat \"$word\" > '{record}.handle'; fi\n  previous=$word\ndone\nexit 255\n",
             record = record.display()
         ),
     );
@@ -905,6 +907,16 @@ async fn the_handle_goes_to_ssh_with_i_alone_and_is_gone_when_ssh_has_ended() {
     let no_agent = at("IdentityAgent=none").expect("IdentityAgent=none");
     let i = at("-i").expect("-i");
     assert!(only < 2 && no_agent < 4 && i < 6, "first: {given:?}");
+    // And no other way to log in than with a key.
+    for option in [
+        "PreferredAuthentications=publickey",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+        "PKCS11Provider=none",
+    ] {
+        let at = at(option).unwrap_or_else(|| panic!("no {option}: {given:?}"));
+        assert_eq!(given[at - 1], "-o", "{given:?}");
+    }
     let file = PathBuf::from(&given[i + 1]);
     assert!(file.starts_with(server.runtime()), "{file:?}");
     assert_eq!(
@@ -962,4 +974,203 @@ async fn leftovers_of_an_earlier_run_go_when_the_core_starts() {
     let _ = ask(&core, Request::ListSshKeys {}).await;
     assert!(is_empty(&server.runtime()));
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+// The chosen key and no other (docs/SPEC.md, "Nur der gewählte Schlüssel").
+
+/// A key of the test's own, made with `ssh-keygen` in the test's directory,
+/// without a passphrase: its file and its public line.
+fn own_key(server: &Server, name: &str) -> (PathBuf, String) {
+    let file = server.path(name);
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+        .arg(&file)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(made.success());
+    let line = std::fs::read_to_string(file.with_extension("pub")).unwrap();
+    (file, line.trim().to_owned())
+}
+
+/// Asks the core to test the login of this profile, and gives back the
+/// pane of the test.
+async fn test_login(core: &Core, profile: &str) -> PaneId {
+    let request = Request::TestSshProfile {
+        profile: profile.to_owned(),
+        columns: 100,
+        rows: 30,
+    };
+    match ask(core, request).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("no pane for the test: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_login_with_a_chosen_key_never_logs_in_with_another_key_of_the_settings() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // The host knows only another key, and the user's settings offer that
+    // one for every host: the case the last look at the built program
+    // found, where a test passed although the chosen key was not there.
+    let (other, other_line) = own_key(&server, "other_key");
+    server.authorize(&other_line);
+    std::fs::write(
+        server.path("ssh_config"),
+        format!("Host *\n  IdentityFile {}\n", other.display()),
+    )
+    .unwrap();
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(5),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Chosen").await;
+    let refused = |failure: Option<ConnectFailure>, exit: Option<Exit>, said: &str| {
+        assert_eq!(failure, Some(ConnectFailure::OtherKeys), "{said}");
+        assert_eq!(exit, Some(Exit::Lost), "{said}");
+    };
+
+    // A key in the vault: the login does not start at all, also as a test.
+    let by_vault_key = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+    let pane = open_on_host(&core, &by_vault_key.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    refused(failure, exit, &said);
+    let pane = test_login(&core, &by_vault_key.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    refused(failure, exit, &said);
+    // Nothing came out of the vault for it.
+    assert!(!logins_log(&server)
+        .iter()
+        .any(|entry| entry.tool == "login_key_used"));
+    assert!(is_empty(&server.runtime()));
+
+    // The key file of the profile: the same.
+    let (chosen, _) = own_key(&server, "chosen_key");
+    let by_key_file = saved(
+        &core,
+        SshProfile {
+            name: "By key file".to_owned(),
+            auth: SshAuth::Key,
+            key_path: chosen.display().to_string(),
+            ..server.profile(SshLogin::Configured)
+        },
+    )
+    .await;
+    let pane = test_login(&core, &by_key_file.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    refused(failure, exit, &said);
+
+    // A password: no key at all, whatever the settings offer. The host
+    // takes no password, so the login is refused.
+    let by_password = saved(
+        &core,
+        SshProfile {
+            name: "By password".to_owned(),
+            auth: SshAuth::Password,
+            ..server.profile(SshLogin::Configured)
+        },
+    )
+    .await;
+    let pane = test_login(&core, &by_password.id).await;
+    let (said, failure, _, _) = until_there(&mut events, pane).await;
+    assert!(
+        matches!(failure, Some(ConnectFailure::LoginRefused { .. })),
+        "{failure:?}: {said}"
+    );
+    assert_eq!(server.logins(), 0, "nobody logged in with a key");
+
+    // "OpenSSH as configured" lets the settings decide, as before: the
+    // other key logs in. So it is the chosen key alone that kept the
+    // logins above out, not the host.
+    let as_configured = saved(
+        &core,
+        SshProfile {
+            name: "As configured".to_owned(),
+            ..server.profile(SshLogin::Configured)
+        },
+    )
+    .await;
+    let pane = test_login(&core, &as_configured.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
+    assert_eq!(server.logins(), 1);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[tokio::test]
+async fn a_chosen_key_that_the_host_does_not_know_is_refused_and_no_other_key_stands_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    // The host knows another key; the settings name none. The chosen key
+    // in the vault is not on the host: the login is refused by the host.
+    let (_, other_line) = own_key(&server, "other_key");
+    server.authorize(&other_line);
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(5),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Not there").await;
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+    let pane = test_login(&core, &profile.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!(
+        failure,
+        Some(ConnectFailure::KeyLogin {
+            problem: KeyLoginProblem::Refused
+        }),
+        "{said}"
+    );
+    assert!(
+        matches!(exit, Some(Exit::Code(code)) if code != 0),
+        "{exit:?}"
+    );
+    assert_eq!(server.logins(), 0);
+
+    // Once its line is on the host, the same test passes.
+    server.authorize(&key.public_key);
+    let pane = test_login(&core, &profile.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
+    assert_eq!(server.logins(), 1);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
+#[test]
+fn only_the_stand_in_key_in_the_dump_of_ssh_counts_as_no_other_key() {
+    use mimir_core::ssh_keys::{config_offers_other_keys, STAND_IN_KEY};
+    let alone = format!("user dev\nidentityfile {STAND_IN_KEY}\nforwardagent no\n");
+    assert!(!config_offers_other_keys(&alone));
+    for dump in [
+        // One of the user's settings, after the stand-in.
+        format!("identityfile {STAND_IN_KEY}\nidentityfile ~/.ssh/id_work\n"),
+        // The default files: no key was named, which Mimir never does.
+        "identityfile ~/.ssh/id_rsa\nidentityfile ~/.ssh/id_ed25519\n".to_owned(),
+        // Nothing said: not known is not allowed.
+        "user dev\n".to_owned(),
+        String::new(),
+    ] {
+        assert!(config_offers_other_keys(&dump), "{dump:?}");
+    }
 }

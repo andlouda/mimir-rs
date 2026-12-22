@@ -88,8 +88,11 @@ impl Workspace {
                 if let Some((page, _)) = &this.vault {
                     // Only the keys: this is no answer to anything the
                     // page asked for.
-                    let kept = this.vault_view().ssh_keys;
-                    page.update(cx, |page, cx| page.set_ssh_keys(kept, cx));
+                    let view = this.vault_view();
+                    page.update(cx, |page, cx| {
+                        page.set_ssh_keys(view.ssh_keys, cx);
+                        page.set_key_users(view.key_users, cx);
+                    });
                 }
                 let paste_target = this.key_target().is_some();
                 if let Some((page, _)) = &this.ssh {
