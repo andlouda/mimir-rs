@@ -112,6 +112,7 @@ impl Request {
             | Request::DeleteProfile { .. }
             | Request::ListKeys {}
             | Request::ImportGoProfiles {}
+            | Request::ImportGoKnownHosts {}
             | Request::Vault {}
             | Request::SetUpVault { .. }
             | Request::UnlockVault { .. }
@@ -130,6 +131,7 @@ impl Request {
             | Request::ImportVault { .. }
             | Request::SecretSources {}
             | Request::OpenSshPane { .. }
+            | Request::TestSshProfile { .. }
             | Request::ListHostHooks {}
             | Request::HostHooksFile { .. }
             | Request::PlanHostHooks { .. }
@@ -1442,6 +1444,14 @@ pub enum Request {
     /// file, once: a profile that is there already is not taken again.
     /// The file is only read. No secret comes with a profile.
     ImportGoProfiles {},
+    /// Takes over the known hosts of the Go version of Mimir from its file
+    /// into Mimir's own file of known hosts, which `ssh` reads beside the
+    /// user's (`docs/SPEC.md`, "Übernahme aus der Go-Version"). Every line
+    /// is checked; a line that names a host Mimir's file knows with
+    /// another key of the same kind is not taken. The file of the Go
+    /// version is only read, and nothing of the user's `~/.ssh` is read or
+    /// written. The answer is `Response::KnownHostsImported`.
+    ImportGoKnownHosts {},
     /// Whether the vault of secrets can be used, and which secrets of
     /// profiles are kept in it.
     Vault {},
@@ -1529,6 +1539,22 @@ pub enum Request {
         /// asks for sessions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        columns: u16,
+        rows: u16,
+    },
+    /// Tests the login of an SSH profile (`docs/SPEC.md`, "Verbindung
+    /// testen"): a pane on its host in which only the first step runs,
+    /// the one that makes the shared connection (`ssh -N`). What `ssh`
+    /// asks is asked in that pane and answered there by the user. The pane
+    /// ends with code 0 once the login is done, and nothing runs on the
+    /// host; a login that fails ends it the way a pane whose connection
+    /// was not made ends, with Mimir's words for why. If a connection of
+    /// the profile stands already the answer is
+    /// `Response::ConnectionStands` and no pane is opened: there would be
+    /// no login to test.
+    TestSshProfile {
+        /// The id of the profile.
+        profile: String,
         columns: u16,
         rows: u16,
     },
@@ -1841,6 +1867,34 @@ pub enum Response {
         connected: bool,
         sessions: Vec<SessionOnHost>,
     },
+    /// What an import of the known hosts of the Go version did, counted by
+    /// lines of its file. Host names are as the file has them (`host` or
+    /// `[host]:port`, in small letters); a hashed line has no name to show
+    /// and is only counted. No key is in here.
+    KnownHostsImported {
+        /// The names of the lines that were taken over, sorted, each once.
+        taken: Vec<String>,
+        /// How many hashed lines were taken over.
+        taken_hashed: u32,
+        /// How many lines Mimir's file knew already, with the same key.
+        known: u32,
+        /// The names for which Mimir's file knows another key of the same
+        /// kind: their lines were not taken, sorted, each once.
+        conflicts: Vec<String>,
+        /// How many hashed lines were not taken because Mimir's file has
+        /// the same hashed name with another key of the same kind.
+        conflicts_hashed: u32,
+        /// How many lines carry a marker (`@cert-authority`, `@revoked`):
+        /// not taken.
+        markers: u32,
+        /// How many lines are no entry Mimir takes: not readable, a key
+        /// of a kind OpenSSH no longer takes or does not know, a pattern
+        /// in the place of a name.
+        skipped: u32,
+    },
+    /// A connection of the profile to be tested stands already: nothing
+    /// was opened and nobody logged in.
+    ConnectionStands {},
     /// Whether the shared connection to a host stands.
     HostConnection {
         connected: bool,

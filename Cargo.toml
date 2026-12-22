@@ -52,6 +52,9 @@ ctap-hid-fido2 = "=3.6.1"
 # shows it, Base64 for the public key line. See docs/VERSIONS.md.
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast", "zeroize"] }
 sha2 = { version = "=0.11.3", default-features = false }
+# Hashed names in a file of known hosts are compared with HMAC-SHA1, as
+# OpenSSH makes them (docs/VERSIONS.md); never for a secret.
+sha1_smol = { version = "=1.0.1", default-features = false }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 # Texts of the user interface in German and English.
 rust-i18n = "=4.2.4"

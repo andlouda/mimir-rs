@@ -824,6 +824,8 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::PaneFolders,
         PlaceKind::PaneNumbers,
         PlaceKind::OldProfiles,
+        PlaceKind::OldKnownHosts,
+        PlaceKind::KnownHosts,
         PlaceKind::Vault,
         PlaceKind::ClaudeSettings,
         PlaceKind::Record,
@@ -839,6 +841,8 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::LoginLog,
         PlaceKind::HostHookSockets,
         PlaceKind::NotTakenOver,
+        PlaceKind::SshKeys,
+        PlaceKind::SshKeyLogins,
     ];
     // Every kind there is: a new one has to say what is kept there too.
     assert_eq!(kinds.as_slice(), PlaceKind::ALL.as_slice());
@@ -879,6 +883,18 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
     assert!(
         old.contains("only when you ask") && old.contains("never writes"),
         "{old}"
+    );
+    // The same for the known hosts of the old Mimir; Mimir's own file says
+    // that ssh never writes to it and how to take back what was taken.
+    let old = mimir_ui::text(place_key(PlaceKind::OldKnownHosts), "en");
+    assert!(
+        old.contains("only when you ask") && old.contains("never writes"),
+        "{old}"
+    );
+    let own = mimir_ui::text(place_key(PlaceKind::KnownHosts), "en");
+    assert!(
+        own.contains("never writes to it") && own.contains("If you delete the file"),
+        "{own}"
     );
 }
 

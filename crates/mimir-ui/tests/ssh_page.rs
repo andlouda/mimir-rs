@@ -2983,3 +2983,94 @@ fn the_hardware_key_is_recommended_to_whoever_opens_the_vault_with_one(cx: &mut 
         ssh_page::way_text(LoginWay::VaultKey)
     );
 }
+
+// "Verbindung testen" and "Profil duplizieren" (docs/SPEC.md).
+
+/// The name of a copy of the profile with this name, in either language.
+fn copy_names(name: &str) -> [String; 2] {
+    ["en", "de"].map(|locale| mimir_ui::text("ssh.copy_name", locale).replace("%{name}", name))
+}
+
+#[gpui::test]
+fn a_saved_profile_offers_a_test_of_its_connection(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+
+    // A new profile has nothing to test and nothing to copy.
+    click(cx, "ssh-new");
+    assert!(!shown(cx, "ssh-test") && !shown(cx, "ssh-duplicate"));
+    click(cx, "ssh-cancel");
+
+    click(cx, "ssh-edit-0");
+    // Under the login, in the main part, not in the band.
+    let test = bounds(cx, "ssh-test");
+    assert!(inside(test, bounds(cx, "ssh-main")));
+    assert!(!inside(test, bounds(cx, "ssh-band")));
+    assert!(shown(cx, "ssh-duplicate"));
+
+    click(cx, "ssh-test");
+
+    // The page tests nothing itself: the owner is asked, for this profile.
+    assert_eq!(
+        *events.borrow(),
+        [SshPageEvent::TestRequested {
+            id: "p-build".into()
+        }]
+    );
+}
+
+#[gpui::test]
+fn duplicate_opens_a_new_profile_with_the_same_settings_and_no_secret(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    let kept = vec![KeptSecret {
+        id: "p-lab".into(),
+        jump: false,
+    }];
+    page.update(cx, |page, cx| {
+        page.set_profiles(vec![build_server(), lab()], kept, cx)
+    });
+    click(cx, "ssh-edit-1");
+    assert_eq!(draft(&page, cx).id, "p-lab");
+
+    click(cx, "ssh-duplicate");
+
+    // A new profile, not saved yet, with every setting of the saved one
+    // and "(copy)" behind its name.
+    assert_eq!(view(&page, cx), SshView::Editor);
+    let copy = draft(&page, cx);
+    assert!(copy_names("Lab").contains(&copy.name), "{}", copy.name);
+    assert_eq!(
+        copy,
+        SshProfile {
+            id: String::new(),
+            name: copy.name.clone(),
+            ..lab()
+        }
+    );
+    // The kept password of the original is not the copy's: nothing to
+    // forget, and the page says that it did not come along.
+    assert!(!shown(cx, "ssh-forget"));
+    assert!(shown(cx, "ssh-copy-notice"));
+    // Nothing was asked of the owner: the copy is saved with Save.
+    assert_eq!(*events.borrow(), []);
+    // A new profile: no test and no copy of the copy before it is saved.
+    assert!(!shown(cx, "ssh-test") && !shown(cx, "ssh-duplicate"));
+    assert_eq!(rows(&page, cx).len(), 2);
+}
+
+#[gpui::test]
+fn test_and_duplicate_wait_until_the_changes_are_saved(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server()]);
+    click(cx, "ssh-edit-0");
+    assert!(shown(cx, "ssh-test"));
+
+    type_into(cx, "host", "elsewhere.example.org");
+
+    // What would be tested or copied is the profile as it is saved, not
+    // what is typed: the page says to save first.
+    assert!(unsaved(&page, cx));
+    assert!(!shown(cx, "ssh-test") && !shown(cx, "ssh-duplicate"));
+    assert!(shown(cx, "ssh-check-save-first"));
+    assert_eq!(*events.borrow(), []);
+}

@@ -380,6 +380,12 @@ pub struct SshClient {
     pub config: Option<PathBuf>,
     /// The file of known hosts; the user's own if `None`.
     pub known_hosts: Option<PathBuf>,
+    /// Mimir's own file of known hosts (`docs/SPEC.md`, "Übernahme aus der
+    /// Go-Version"): what the user took over from the old Mimir. `ssh`
+    /// reads it beside the others as one of its global files, which it
+    /// never writes; a key it learns goes where it always goes. `None`
+    /// for none. It has to be a path [`SshClient::takes_path`] takes.
+    pub own_known_hosts: Option<PathBuf>,
     /// Whether the SSH agent of the session may be asked for keys.
     pub agent: bool,
     /// Where the sockets of the shared connections are. It has to be an
@@ -394,9 +400,37 @@ impl SshClient {
             program: PathBuf::from("ssh"),
             config: None,
             known_hosts: None,
+            own_known_hosts: None,
             agent: true,
             control_directory,
         }
+    }
+
+    /// Whether `ssh` reads this path as it is meant when it is given as an
+    /// option: text without a blank, a quote, a backslash or a percent
+    /// sign.
+    pub fn takes_path(path: &Path) -> bool {
+        option_path(path).is_ok()
+    }
+}
+
+/// The files of known hosts of the system, as `ssh` reads them when
+/// nothing else is said (`GlobalKnownHostsFile`). Mimir's own file is read
+/// after them; naming the option replaces what it would be otherwise.
+const SYSTEM_KNOWN_HOSTS: &str = "/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2";
+
+impl SshClient {
+    /// The value of `GlobalKnownHostsFile` for this client, if it sets one:
+    /// with a file of known hosts of its own (tests) no file of the system
+    /// is read, and Mimir's own file is read after the system's.
+    fn global_known_hosts(&self) -> Result<Option<String>, HostError> {
+        let own = self.own_known_hosts.as_deref().map(option_path).transpose()?;
+        Ok(match (&self.known_hosts, own) {
+            (Some(_), Some(own)) => Some(own),
+            (Some(_), None) => Some("/dev/null".to_owned()),
+            (None, Some(own)) => Some(format!("{SYSTEM_KNOWN_HOSTS} {own}")),
+            (None, None) => None,
+        })
     }
 }
 
@@ -614,6 +648,7 @@ impl SshHost {
         let files = [
             Some(&client.control_directory),
             client.known_hosts.as_ref(),
+            client.own_known_hosts.as_ref(),
             client.config.as_ref(),
         ];
         for file in files.into_iter().flatten() {
@@ -1101,7 +1136,10 @@ impl SshHost {
                 "UserKnownHostsFile",
                 &known_hosts.to_string_lossy(),
             );
-            option(&mut options, "GlobalKnownHostsFile", "/dev/null");
+        }
+        // Checked when the host was made.
+        if let Ok(Some(global)) = self.client.global_known_hosts() {
+            option(&mut options, "GlobalKnownHostsFile", &global);
         }
         if !self.client.agent {
             option(&mut options, "IdentityAgent", "none");
@@ -2827,7 +2865,9 @@ fn jump_words(
     set("ServerAliveCountMax", ALIVE_COUNT);
     if let Some(known_hosts) = &client.known_hosts {
         set("UserKnownHostsFile", &option_path(known_hosts)?);
-        set("GlobalKnownHostsFile", "/dev/null");
+    }
+    if let Some(global) = client.global_known_hosts()? {
+        set("GlobalKnownHostsFile", &global);
     }
     if !client.agent {
         set("IdentityAgent", "none");
@@ -3118,6 +3158,7 @@ mod tests {
             program: "ssh".into(),
             config: Some("/dev/null".into()),
             known_hosts: Some("/k/known_hosts".into()),
+            own_known_hosts: None,
             agent: false,
             control_directory: "/nonexistent/control".into(),
         };
@@ -3154,6 +3195,53 @@ mod tests {
             .options()
             .iter()
             .any(|word| word.to_string_lossy().contains("ProxyCommand")));
+    }
+
+    #[test]
+    fn mimirs_own_file_of_known_hosts_is_read_as_a_global_file_never_as_the_users() {
+        let profile = SshProfile {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            host: "target.invalid".to_owned(),
+            user: "dev".to_owned(),
+            jump: Some(SshJump {
+                host: "bastion.invalid".to_owned(),
+                port: 22,
+                user: String::new(),
+                auth: SshAuth::Agent,
+                key_path: String::new(),
+            }),
+            ..SshProfile::default()
+        };
+        let mut client = SshClient::for_user("/nonexistent/control".into());
+        client.own_known_hosts = Some("/data/mimir-rs/known_hosts".into());
+        let host = SshHost::new(profile.clone(), client.clone()).expect("a good profile");
+        // The files of the system first, then Mimir's; no file of the
+        // user is named, so ssh keeps writing where it writes.
+        let global = "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts \
+                      /etc/ssh/ssh_known_hosts2 /data/mimir-rs/known_hosts";
+        let options: Vec<String> = host
+            .options()
+            .iter()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        assert!(options.iter().any(|word| word == global), "{options:?}");
+        assert!(
+            !options.iter().any(|word| word.contains("UserKnownHostsFile")),
+            "{options:?}"
+        );
+        // The jump host reads it the same way.
+        let jump = host.jump.as_deref().unwrap();
+        assert!(jump.contains(&format!("'-o' '{global}'")), "{jump}");
+        assert!(!jump.contains("UserKnownHostsFile"), "{jump}");
+
+        // A path ssh would read as more than one file is not taken.
+        client.own_known_hosts = Some("/data/my files/known_hosts".into());
+        assert!(matches!(
+            SshHost::new(profile, client),
+            Err(HostError::Invalid(_))
+        ));
+        assert!(!SshClient::takes_path(Path::new("/data/my files/known_hosts")));
+        assert!(SshClient::takes_path(Path::new("/data/mimir-rs/known_hosts")));
     }
 
     #[test]

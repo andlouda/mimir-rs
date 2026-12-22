@@ -265,6 +265,7 @@ impl Mimir {
             program: program.unwrap_or_else(|| "ssh".into()),
             config: Some("/dev/null".into()),
             known_hosts: Some(server.path("known_hosts")),
+            own_known_hosts: None,
             agent: false,
             control_directory: at("control"),
         };
@@ -311,6 +312,7 @@ impl Mimir {
             program: "ssh".into(),
             config: Some("/dev/null".into()),
             known_hosts: Some(self.known_hosts.clone()),
+            own_known_hosts: None,
             agent: false,
             control_directory: self.control.clone(),
         }

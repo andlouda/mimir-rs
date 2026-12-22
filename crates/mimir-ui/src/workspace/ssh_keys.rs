@@ -9,8 +9,8 @@
 //!   one line, so nothing asks); "Copy the command" and "Copy the public
 //!   key" put the one line onto the clipboard, as everything else the
 //!   window copies. Afterwards the bar offers to switch the profile of the
-//!   pane's host to that key. There is no test of the connection yet: the
-//!   bar says that the next connection uses the key.
+//!   pane's host to that key, and then to test the login with it in a pane
+//!   (`workspace/connection_test.rs`).
 //! - **Making a key on the hardware key.** `ssh-keygen` runs in a pane of
 //!   its own (`Request::MakeHardwareSshKey`), where it asks for touch and
 //!   PIN. When it has ended the core says what came of it
@@ -199,8 +199,8 @@ impl Workspace {
     }
 
     /// "Switch the profile to this key": the profile of the host of the
-    /// pane logs in with the key from its next connection on. There is no
-    /// test of the connection yet; the window says so.
+    /// pane logs in with the key from its next connection on. A bar then
+    /// offers to test the login with it.
     pub(super) fn switch_profile_to_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.key_picker.clone() else {
             return;
@@ -235,6 +235,9 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match response {
                     Response::ProfileSaved { profile } => {
+                        // The next step: testing the login with the key
+                        // (`docs/SPEC.md`, "Verbindung testen").
+                        this.test_offer = Some(profile.id.clone());
                         this.note =
                             Some(t!("ssh_keys.switched", profile = profile.label()).into_owned());
                         // The list of the profiles is the core's: asked anew.
@@ -541,7 +544,7 @@ impl Workspace {
 }
 
 /// A bar at the bottom of the window, as the offer for tmux has it.
-fn bar() -> Div {
+pub(super) fn bar() -> Div {
     div()
         .flex_shrink_0()
         .flex()
@@ -559,7 +562,7 @@ fn bar() -> Div {
 }
 
 /// A button of such a bar.
-fn bar_button(name: String, label: String) -> gpui::Stateful<Div> {
+pub(super) fn bar_button(name: String, label: String) -> gpui::Stateful<Div> {
     let selector = name.clone();
     div()
         .id(name)

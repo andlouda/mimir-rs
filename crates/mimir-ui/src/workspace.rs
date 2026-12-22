@@ -70,6 +70,7 @@ mod access;
 mod agent;
 mod arrange;
 mod branch;
+mod connection_test;
 mod host_clipboard;
 mod host_hooks;
 mod hosts_without_pane;
@@ -853,6 +854,12 @@ pub struct Workspace {
     /// The name of the key the hardware key refused `verify-required` for,
     /// while the window offers to make it without.
     keygen_retry: Option<String>,
+    /// The panes that test the login of a profile, with the name of the
+    /// profile (`docs/SPEC.md`, "Verbindung testen").
+    connection_tests: HashMap<PaneId, String>,
+    /// The profile a test of the connection is offered for, by its id,
+    /// after it was switched to a key of Mimir's.
+    test_offer: Option<String>,
     /// Why the connection of a pane on a host was not made, as the core
     /// said it: shown in the pane in Mimir's own words until it goes.
     unreached: HashMap<PaneId, mimir_proto::ssh::ConnectFailure>,
@@ -1050,6 +1057,8 @@ impl Workspace {
             key_picker: None,
             keygens: HashMap::new(),
             keygen_retry: None,
+            connection_tests: HashMap::new(),
+            test_offer: None,
             unreached: HashMap::new(),
             names: HashMap::new(),
             pane_names: None,
@@ -2338,6 +2347,8 @@ impl Workspace {
                 if self.pane_profiles.contains_key(&pane) {
                     self.ask_host_hooks(cx);
                 }
+                // A pane that tested a login: the window says how it went.
+                self.connection_test_ended(pane, exit);
                 // A connection that ended badly leaves its pane: what ssh
                 // said there is the only place that says why, and it must
                 // not vanish with the pane. The user closes it.
@@ -3668,6 +3679,7 @@ impl Workspace {
             }
             SshPageEvent::DeleteKeyRequested { id } => self.delete_ssh_key(id.clone(), cx),
             SshPageEvent::KeyIntoPaneRequested { id } => self.key_into_pane_from_page(id, cx),
+            SshPageEvent::TestRequested { id } => self.test_connection(id.clone(), window, cx),
             // Nothing is kept yet, so there is nothing to forget.
             SshPageEvent::ForgetSecretRequested { id, jump } => {
                 let slot = if *jump {
@@ -4160,12 +4172,16 @@ impl Workspace {
         .detach();
     }
 
-    /// Asks the core to take over the SSH profiles of the old Mimir, says
-    /// what came of it and shows the list as it is afterwards.
+    /// Asks the core to take over the SSH profiles and the known hosts of
+    /// the old Mimir, says what came of both and shows the list as it is
+    /// afterwards.
     fn import_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let response = self.client.send(Request::ImportGoProfiles {});
+        let hosts = self.client.send(Request::ImportGoKnownHosts {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
+            let hosts = known_hosts_said(&hosts.await);
+            let failed = matches!(response, Response::Error { .. });
             let _ = this.update_in(cx, |this, window, cx| {
                 match response {
                     Response::ProfilesImported {
@@ -4188,6 +4204,19 @@ impl Workspace {
                             Some(t!("notice.import_failed", reason = message).into_owned());
                     }
                     _ => {}
+                }
+                // What came of the known hosts follows what came of the
+                // profiles, in the same words at the bottom of the window.
+                if let Some(hosts) = hosts {
+                    let said = if failed {
+                        &mut this.notice
+                    } else {
+                        &mut this.note
+                    };
+                    *said = Some(match said.take() {
+                        Some(before) => format!("{before} {hosts}"),
+                        None => hosts,
+                    });
                 }
                 this.load_profiles(window, cx);
                 cx.notify();
@@ -6976,6 +7005,7 @@ impl Render for Workspace {
             .children(self.question_bar(window, cx))
             .children(self.tmux_offer_bar(cx))
             .children(self.ssh_key_bar(cx))
+            .children(self.connection_test_bar(cx))
             .children(self.notice().map(str::to_owned).map(|notice| {
                 // The colour of a failure is for failures. Anything else is
                 // said on chrome that is picked out.
@@ -7319,5 +7349,69 @@ impl Element for Arranger {
                 }
             }
         });
+    }
+}
+
+/// The most names of hosts the window lists after an import of known
+/// hosts, each list; the rest is counted.
+const KNOWN_HOSTS_LISTED: usize = 12;
+
+/// What the window says about an import of the known hosts of the old
+/// Mimir, after what it says about the profiles: how many were taken,
+/// known, not taken for another key, with a marker or unusable, and the
+/// names of the hosts that were taken and of those with another key. No
+/// key is in it. `None` where the core said nothing about it.
+fn known_hosts_said(response: &Response) -> Option<String> {
+    let list = |names: &[String]| {
+        if names.len() <= KNOWN_HOSTS_LISTED {
+            names.join(", ")
+        } else {
+            t!(
+                "known_hosts.more",
+                names = names[..KNOWN_HOSTS_LISTED].join(", "),
+                count = names.len() - KNOWN_HOSTS_LISTED
+            )
+            .into_owned()
+        }
+    };
+    match response {
+        Response::KnownHostsImported {
+            taken,
+            taken_hashed,
+            known,
+            conflicts,
+            conflicts_hashed,
+            markers,
+            skipped,
+        } => {
+            let mut said = t!(
+                "known_hosts.import_done",
+                taken = taken.len() + *taken_hashed as usize,
+                known = known,
+                conflicts = conflicts.len() + *conflicts_hashed as usize,
+                markers = markers,
+                skipped = skipped
+            )
+            .into_owned();
+            if !taken.is_empty() {
+                said.push(' ');
+                said.push_str(&t!("known_hosts.taken_names", names = list(taken)));
+            }
+            if *taken_hashed > 0 {
+                said.push(' ');
+                said.push_str(&t!("known_hosts.hashed", count = taken_hashed));
+            }
+            // A hashed name that clashes has nothing to show: it is
+            // counted in the sentence before.
+            if !conflicts.is_empty() {
+                said.push(' ');
+                said.push_str(&t!("known_hosts.conflict_names", names = list(conflicts)));
+            }
+            Some(said)
+        }
+        Response::Error { message, .. } => {
+            Some(t!("known_hosts.import_failed", reason = message).into_owned())
+        }
+        _ => None,
     }
 }

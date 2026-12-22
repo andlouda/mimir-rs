@@ -276,6 +276,10 @@ pub enum SshPageEvent {
     /// Write the command that puts this key on a host into the line of the
     /// pane the user worked in last, without Enter.
     KeyIntoPaneRequested { id: String },
+    /// Test the login of this saved profile (`docs/SPEC.md`, "Verbindung
+    /// testen"): the owner opens a pane in which only the login runs, and
+    /// says what came of it.
+    TestRequested { id: String },
 }
 
 /// The way of the login of a profile as the field "Anmeldung" offers it
@@ -837,6 +841,10 @@ enum Stop {
     Switch(Switch),
     /// The action that sets up Mimir's hooks on the host of the profile.
     SetUpHooks,
+    /// The actions that test the login of the saved profile and that copy
+    /// it into a new one.
+    Test,
+    Duplicate,
     /// The action that opens a port forward for the profile.
     AddForward,
     /// The action that ends a forward, by its place in the list of all.
@@ -907,6 +915,11 @@ enum Act {
     },
     /// Set up the hooks on the host of the saved profile with this id.
     SetUpHooks(String),
+    /// Test the login of the saved profile with this id.
+    Test(String),
+    /// Open the editor for a new profile that is a copy of the saved one
+    /// in the editor.
+    Duplicate,
     /// Open a forward for the profile of the editor, from its two fields.
     AddForward,
     /// End this forward.
@@ -937,7 +950,7 @@ enum Act {
 impl Act {
     /// Whether the owner decides where the keyboard goes after this.
     fn hands_over(&self) -> bool {
-        matches!(self, Act::Close | Act::Connect(_) | Act::SetUpHooks(_))
+        matches!(self, Act::Close | Act::Connect(_) | Act::SetUpHooks(_) | Act::Test(_))
     }
 }
 
@@ -1195,6 +1208,9 @@ struct Editor {
     /// The keys on this machine are listed under the key of the target
     /// (`false`) or of the jump host (`true`).
     choosing: Option<bool>,
+    /// The new profile is a copy of the saved profile with this name: the
+    /// page says so, and that its kept secrets did not come along.
+    copy_of: Option<String>,
 }
 
 /// The row the keyboard goes to once a profile is saved.
@@ -1588,6 +1604,33 @@ impl SshPage {
         }
     }
 
+    /// "Duplicate" (`docs/SPEC.md`, "Profil duplizieren"): the editor of a
+    /// new profile with every field of the saved profile that is open, and
+    /// the name with "(copy)" behind it. Nothing is saved before Save. The
+    /// copy has no id, so no secret kept for the profile in the vault is
+    /// its; a key of Mimir's it logs in with is named, not copied. Only
+    /// without unsaved changes: the copy is of the profile as it is saved.
+    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        if editor.draft.id.is_empty() || self.has_unsaved_changes(cx) {
+            return;
+        }
+        let original = editor.opened.clone();
+        let label = original.label();
+        let copy = SshProfile {
+            id: String::new(),
+            name: t!("ssh.copy_name", name = label).into_owned(),
+            ..original
+        };
+        self.open_editor(copy, window, cx);
+        if let Some(editor) = &mut self.editor {
+            editor.copy_of = Some(label);
+        }
+        cx.notify();
+    }
+
     /// Which view is shown.
     pub fn view(&self) -> SshView {
         if self.editor.is_some() {
@@ -1908,6 +1951,7 @@ impl SshPage {
             refused: false,
             saving: false,
             choosing: None,
+            copy_of: None,
         });
         self.asked = None;
         self.landing = None;
@@ -2640,6 +2684,8 @@ impl SshPage {
                 }
             }
             Act::SetUpHooks(id) => cx.emit(SshPageEvent::HooksSetUpRequested { id }),
+            Act::Test(id) => cx.emit(SshPageEvent::TestRequested { id }),
+            Act::Duplicate => self.duplicate(window, cx),
             Act::AddForward => self.request_forward(cx),
             Act::EndForward {
                 profile,
@@ -4006,6 +4052,84 @@ impl SshPage {
         self.push(blocks, block().mt(m(PAD_SMALL)).child(why));
     }
 
+    /// Under the login of a saved profile: "Test connection" and
+    /// "Duplicate" (`docs/SPEC.md`, "Verbindung testen", "Profil
+    /// duplizieren"). Both take the profile as it is saved, so they stand
+    /// only while nothing is changed; otherwise a line says to save first.
+    /// A new profile has neither.
+    fn check_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if draft.id.is_empty() {
+            return;
+        }
+        if self.has_unsaved_changes(cx) {
+            let hint = prose(t!("ssh.check_save_first").into_owned())
+                .text_color(rgb(TEXT_FAINT))
+                .debug_selector(|| "ssh-check-save-first".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(hint));
+            return;
+        }
+        let test = self.button(
+            Button {
+                stop: Some(Stop::Test),
+                act: Act::Test(draft.id.clone()),
+                selector: "ssh-test".into(),
+                label: t!("ssh.test").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let duplicate = self.button(
+            Button {
+                stop: Some(Stop::Duplicate),
+                act: Act::Duplicate,
+                selector: "ssh-duplicate".into(),
+                label: t!("ssh.duplicate").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(m(PAD))
+            .child(test)
+            .child(duplicate)
+            .child(prose(t!("ssh.test_help").into_owned()).text_color(rgb(TEXT_MUTED)));
+        self.push(
+            blocks,
+            block()
+                .mt(m(PAD_SMALL))
+                .debug_selector(|| "ssh-check".into())
+                .child(row),
+        );
+    }
+
+    /// Under the band of a copy that is not saved yet: whose copy it is,
+    /// and that the kept passwords and passphrases did not come along.
+    fn copy_notice(&self) -> Option<Div> {
+        let name = self.editor.as_ref()?.copy_of.clone()?;
+        Some(
+            div()
+                .debug_selector(|| "ssh-copy-notice".into())
+                .flex_none()
+                .px(m(PAD))
+                .py(m(PAD_SMALL))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(TEXT))
+                .child(t!("ssh.copy_notice", name = name).into_owned()),
+        )
+    }
+
     /// The switch for the hooks of the host, with what it does in one
     /// sentence, and for a saved profile the way to set them up on the
     /// host now: the page "Hooks" shows first what would be written.
@@ -4373,7 +4497,10 @@ impl SshPage {
         let draft = editor.draft.clone();
         let choosing = editor.choosing;
         let title = if draft.id.is_empty() {
-            t!("ssh.new").into_owned()
+            match &editor.copy_of {
+                Some(name) => t!("ssh.copy_title", name = name).into_owned(),
+                None => t!("ssh.new").into_owned(),
+            }
         } else {
             // The profile as it is saved: the name in the band does not
             // change while its field is typed in.
@@ -4383,7 +4510,7 @@ impl SshPage {
 
         let actions = self.save_actions(window, cx);
         let band = self.band(title, actions, window, cx);
-        let notice = self.refusal();
+        let notice = self.refusal().or_else(|| self.copy_notice());
 
         self.purpose_blocks(blocks, window, cx);
 
@@ -4396,6 +4523,7 @@ impl SshPage {
         self.section(blocks, t!("ssh.section_login").into_owned());
         self.login(blocks, false, &draft, choosing, window, cx);
         self.keyring_block(blocks, &draft, window, cx);
+        self.check_blocks(blocks, &draft, window, cx);
 
         self.section(blocks, t!("ssh.section_jump").into_owned());
         self.switch_block(blocks, Switch::Jump, None, window, cx);

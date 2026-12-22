@@ -25,6 +25,7 @@ pub mod keyring_system;
 pub mod host_load;
 mod host_sessions;
 mod key_login;
+pub mod known_hosts;
 pub mod mcp;
 mod pane;
 pub mod pane_mark;

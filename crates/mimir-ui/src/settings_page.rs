@@ -222,6 +222,20 @@ pub enum PlaceKind {
     /// The SSH profiles of the Go version of Mimir: read when the user
     /// asks for the import, never written.
     OldProfiles,
+    /// The known hosts of the Go version of Mimir: read when the user asks
+    /// for the import, never written.
+    OldKnownHosts,
+    /// Mimir's own file of known hosts: what the user took over from the
+    /// old Mimir. `ssh` reads it beside the user's files and never writes
+    /// it.
+    KnownHosts,
+    /// Mimir's SSH keys: one entry each with name, kind, public line and
+    /// fingerprint; never anything secret (`docs/SPEC.md`, "SSH-Schlüssel").
+    SshKeys,
+    /// The short-lived files of a login with one of Mimir's SSH keys: the
+    /// handle of a hardware key, a public key, the socket of Mimir's agent;
+    /// there only while a login runs.
+    SshKeyLogins,
     /// The vault: the secrets of profiles, each sealed in a file.
     Vault,
     /// Mimir's own settings file for Claude Code, with the hooks the user
@@ -283,7 +297,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 29] = [
+    pub const ALL: [PlaceKind; 33] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -298,6 +312,8 @@ impl PlaceKind {
         PlaceKind::PaneFolders,
         PlaceKind::PaneNumbers,
         PlaceKind::OldProfiles,
+        PlaceKind::OldKnownHosts,
+        PlaceKind::KnownHosts,
         PlaceKind::Vault,
         PlaceKind::ClaudeSettings,
         PlaceKind::Record,
@@ -313,6 +329,8 @@ impl PlaceKind {
         PlaceKind::LoginLog,
         PlaceKind::HostHookSockets,
         PlaceKind::NotTakenOver,
+        PlaceKind::SshKeys,
+        PlaceKind::SshKeyLogins,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -324,6 +342,8 @@ impl PlaceKind {
             | PlaceKind::HookSocket
             | PlaceKind::AskpassSocket
             | PlaceKind::OldProfiles
+            | PlaceKind::OldKnownHosts
+            | PlaceKind::KnownHosts
             | PlaceKind::ClaudeSettings
             | PlaceKind::Device
             | PlaceKind::TakenOver
@@ -343,8 +363,9 @@ impl PlaceKind {
             | PlaceKind::DeveloperMode
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
-            | PlaceKind::LoginLog => Reach::Inside,
-            PlaceKind::Vault | PlaceKind::Record => Reach::Below,
+            | PlaceKind::LoginLog
+            | PlaceKind::SshKeys => Reach::Inside,
+            PlaceKind::Vault | PlaceKind::Record | PlaceKind::SshKeyLogins => Reach::Below,
             PlaceKind::HostHookSockets => Reach::Pattern,
         }
     }
@@ -414,6 +435,10 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneFolders => "settings.place_pane_folders",
         PlaceKind::PaneNumbers => "settings.place_pane_numbers",
         PlaceKind::OldProfiles => "settings.place_old_profiles",
+        PlaceKind::OldKnownHosts => "settings.place_old_known_hosts",
+        PlaceKind::KnownHosts => "settings.place_known_hosts",
+        PlaceKind::SshKeys => "settings.place_ssh_keys",
+        PlaceKind::SshKeyLogins => "settings.place_ssh_key_logins",
         PlaceKind::Vault => "settings.place_vault",
         PlaceKind::ClaudeSettings => "settings.place_claude",
         PlaceKind::Record => "settings.place_record",

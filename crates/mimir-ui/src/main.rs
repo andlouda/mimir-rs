@@ -203,6 +203,25 @@ fn main() -> ExitCode {
     // Where the Go version of Mimir kept its SSH profiles. The core reads
     // the file when the user asks for the import, and never writes it.
     core_options.go_profiles = paths.old_profiles.clone();
+    // Its known hosts lie beside them, read the same way.
+    core_options.go_known_hosts = core_options
+        .go_profiles
+        .as_deref()
+        .and_then(|profiles| profiles.parent())
+        .map(|directory| directory.join("known_hosts"));
+    // Mimir's own file of known hosts, with what the user took over from
+    // the old Mimir: in its data, and read by `ssh` beside the user's own
+    // (`docs/SPEC.md`, "Übernahme aus der Go-Version"). A path `ssh` could
+    // not take as it is meant is not given to it, and no import writes
+    // there.
+    let own_known_hosts = core_options
+        .data
+        .as_deref()
+        .map(|data| data.join("known_hosts"))
+        .filter(|file| mimir_core::ssh::SshClient::takes_path(file));
+    if let Some(ssh) = &mut core_options.ssh {
+        ssh.own_known_hosts = own_known_hosts.clone();
+    }
     // The vault of secrets: beside the entries, never among them.
     core_options.vault = paths.vault.clone();
     // The record of what the agents did: beside the entries and the vault,

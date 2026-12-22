@@ -97,6 +97,10 @@ pub struct CoreOptions {
     /// The file in which the Go version of Mimir kept its SSH profiles,
     /// for the import the user can ask for. Never written.
     pub go_profiles: Option<PathBuf>,
+    /// The file in which the Go version of Mimir kept its known hosts, for
+    /// the import the user can ask for. Never written. What is taken goes
+    /// into the file of known hosts of `ssh` ([`SshClient::own_known_hosts`]).
+    pub go_known_hosts: Option<PathBuf>,
     /// The `ssh` program for the hosts of the profiles, with the place for
     /// the sockets of its shared connections. Without it no pane is opened
     /// on a host.
@@ -156,6 +160,7 @@ impl fmt::Debug for CoreOptions {
             .field("home", &self.home)
             .field("vault", &self.vault)
             .field("go_profiles", &self.go_profiles)
+            .field("go_known_hosts", &self.go_known_hosts)
             .field("ssh", &self.ssh)
             .field("agent_patience", &self.agent_patience)
             .field("hardware_key", &self.hardware_key.is_some())
@@ -206,6 +211,7 @@ impl Default for CoreOptions {
             ssh_directory: None,
             home: None,
             go_profiles: None,
+            go_known_hosts: None,
             vault: None,
             ssh: None,
             agent_patience: AGENT_PATIENCE,
@@ -252,6 +258,9 @@ enum Envelope {
         /// has lost it, any other has to be there.
         session: Option<(String, bool)>,
         size: PtySize,
+        /// Only the login is tested: the pane runs the first step alone
+        /// (`Request::TestSshProfile`).
+        test: bool,
         reply: oneshot::Sender<Response>,
     },
     /// The host has said whether a session of this machine that is to be
@@ -853,9 +862,10 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
                 profile,
                 session,
                 size,
+                test,
                 reply,
             }) => {
-                let _ = reply.send(state.open_on_host(*profile, session, size));
+                let _ = reply.send(state.open_on_host(*profile, session, size, test));
             }
             Some(Envelope::Reopen {
                 session,
@@ -1400,63 +1410,17 @@ impl State {
                 columns,
                 rows,
             } => {
-                if let Err(response) = check_size(columns, rows) {
-                    let _ = reply.send(response);
-                    return;
-                }
-                // The profile is read from the disk away from the core, and
-                // the core takes up the request again when it is there.
-                let profiles = self.profiles.clone();
-                let remembered = self.host_sessions.clone();
-                let back = self.back.clone();
-                tokio::spawn(async move {
-                    let wanted = session.clone();
-                    let read = tokio::task::spawn_blocking(move || {
-                        let profile = profiles.get(&profile)?;
-                        // A name is a way into a session only if it can be
-                        // one of this profile. Whether the session is to
-                        // be made anew if the host has lost it: only if
-                        // the core itself remembers it.
-                        match &wanted {
-                            Some(name) if !host_sessions::belongs(&profile.id, name) => Err(error(
-                                ErrorCode::Invalid,
-                                "this is no session of this profile",
-                            )),
-                            Some(name) => {
-                                let known = remembered.knows(&profile.id, name);
-                                Ok((profile, known))
-                            }
-                            None => Ok((profile, false)),
-                        }
-                    });
-                    let (profile, known) = match read.await {
-                        Ok(Ok((profile, known))) => (Box::new(profile), known),
-                        Ok(Err(response)) => {
-                            let _ = reply.send(response);
-                            return;
-                        }
-                        Err(_) => {
-                            let _ = reply.send(error(
-                                ErrorCode::Unavailable,
-                                "the profile could not be read",
-                            ));
-                            return;
-                        }
-                    };
-                    let size = PtySize { columns, rows };
-                    // A core that has stopped answers nothing: the reply
-                    // goes with the message, and the client hears that.
-                    if let Some(back) = back.upgrade() {
-                        let _ = back
-                            .send(Envelope::OpenOnHost {
-                                profile,
-                                session: session.map(|name| (name, known)),
-                                size,
-                                reply,
-                            })
-                            .await;
-                    }
-                });
+                self.open_ssh_pane(profile, session, columns, rows, false, reply);
+                return;
+            }
+            // `docs/SPEC.md`, "Verbindung testen": the same way as a pane,
+            // and only its first step.
+            Request::TestSshProfile {
+                profile,
+                columns,
+                rows,
+            } => {
+                self.open_ssh_pane(profile, None, columns, rows, true, reply);
                 return;
             }
             Request::ListProfiles {} => {
@@ -1725,6 +1689,18 @@ impl State {
                 let file = self.go_profiles.clone();
                 answer_later(reply, move || {
                     import_go_profiles(&profiles, file.as_deref())
+                });
+                return;
+            }
+            Request::ImportGoKnownHosts {} => {
+                let old = self.options.go_known_hosts.clone();
+                let own = self
+                    .options
+                    .ssh
+                    .as_ref()
+                    .and_then(|ssh| ssh.own_known_hosts.clone());
+                answer_later(reply, move || {
+                    import_go_known_hosts(old.as_deref(), own.as_deref())
                 });
                 return;
             }
@@ -3330,14 +3306,87 @@ impl State {
         Response::PaneOpened { pane }
     }
 
+    /// Reads the profile of a pane on a host from the disk, away from the
+    /// core, and takes the request up again when it is there. With `test`
+    /// the pane only tests the login (`Request::TestSshProfile`).
+    fn open_ssh_pane(
+        &mut self,
+        profile: String,
+        session: Option<String>,
+        columns: u16,
+        rows: u16,
+        test: bool,
+        reply: oneshot::Sender<Response>,
+    ) {
+        if let Err(response) = check_size(columns, rows) {
+            let _ = reply.send(response);
+            return;
+        }
+        let profiles = self.profiles.clone();
+        let remembered = self.host_sessions.clone();
+        let back = self.back.clone();
+        tokio::spawn(async move {
+            let wanted = session.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                let profile = profiles.get(&profile)?;
+                // A name is a way into a session only if it can be one of
+                // this profile. Whether the session is to be made anew if
+                // the host has lost it: only if the core itself remembers
+                // it.
+                match &wanted {
+                    Some(name) if !host_sessions::belongs(&profile.id, name) => Err(error(
+                        ErrorCode::Invalid,
+                        "this is no session of this profile",
+                    )),
+                    Some(name) => {
+                        let known = remembered.knows(&profile.id, name);
+                        Ok((profile, known))
+                    }
+                    None => Ok((profile, false)),
+                }
+            });
+            let (profile, known) = match read.await {
+                Ok(Ok((profile, known))) => (Box::new(profile), known),
+                Ok(Err(response)) => {
+                    let _ = reply.send(response);
+                    return;
+                }
+                Err(_) => {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the profile could not be read",
+                    ));
+                    return;
+                }
+            };
+            let size = PtySize { columns, rows };
+            // A core that has stopped answers nothing: the reply goes with
+            // the message, and the client hears that.
+            if let Some(back) = back.upgrade() {
+                let _ = back
+                    .send(Envelope::OpenOnHost {
+                        profile,
+                        session: session.map(|name| (name, known)),
+                        size,
+                        test,
+                        reply,
+                    })
+                    .await;
+            }
+        });
+    }
+
     /// Opens a pane with a shell on the host of a profile. The first pane
     /// of a host logs in in its own terminal; the later ones share its
-    /// connection.
+    /// connection. With `test` the pane runs that first step alone and
+    /// ends with it; it is not opened if a connection of the profile
+    /// stands already (`Response::ConnectionStands`).
     fn open_on_host(
         &mut self,
         profile: SshProfile,
         taken_up: Option<(String, bool)>,
         size: PtySize,
+        test: bool,
     ) -> Response {
         let Some(client) = self.options.ssh.clone() else {
             return error(
@@ -3400,6 +3449,13 @@ impl State {
                 host
             }
         };
+        // A test where a connection of the profile, as it is now, stands
+        // would test no login: nothing is opened, and the user is told.
+        // Only the socket of the connection is looked at, as for the
+        // sidebar.
+        if test && host.seems_connected() {
+            return Response::ConnectionStands {};
+        }
         // The host is as the profile on the disk says now: whether agents
         // are looked for on it is what that profile says, and no earlier
         // wish against it stands in the way.
@@ -3432,7 +3488,7 @@ impl State {
         let mark = PaneMark::new();
         // A session that is taken up is entered whatever the profile asks
         // for by now: it is there.
-        if wants_session || taken_up.is_some() {
+        if !test && (wants_session || taken_up.is_some()) {
             // A session that is only named, not remembered, has to be on
             // the host: naming it makes none.
             let must_be_there = matches!(taken_up, Some((_, false)));
@@ -3465,6 +3521,7 @@ impl State {
                 must_be_there,
                 scrollback: self.options.scrollback,
                 remembered: self.host_sessions.clone(),
+                test: false,
             };
             tokio::spawn(run_stages(host, stages, to_pane, plan));
             return Response::PaneOpened { pane };
@@ -3493,6 +3550,7 @@ impl State {
             must_be_there: false,
             scrollback: self.options.scrollback,
             remembered: self.host_sessions.clone(),
+            test,
         };
         tokio::spawn(run_stages(host, stages, to_pane, plan));
         Response::PaneOpened { pane }
@@ -4536,6 +4594,39 @@ fn import_go_profiles(profiles: &Profiles, file: Option<&std::path::Path>) -> Re
     }
 }
 
+/// Takes over the known hosts of the Go version from its file into Mimir's
+/// own file of known hosts (`crate::known_hosts`). The file of the Go
+/// version is read and nothing else.
+fn import_go_known_hosts(
+    old: Option<&std::path::Path>,
+    own: Option<&std::path::Path>,
+) -> Response {
+    let Some(old) = old else {
+        return error(
+            ErrorCode::Unavailable,
+            "the core was not told where the earlier Mimir kept its known hosts",
+        );
+    };
+    let Some(own) = own else {
+        return error(
+            ErrorCode::Unavailable,
+            "the core has no file of known hosts of its own",
+        );
+    };
+    match crate::known_hosts::import_file(old, own) {
+        Ok(report) => report.response(),
+        Err(refused) => {
+            let code = match refused {
+                crate::known_hosts::ImportError::NoFile
+                | crate::known_hosts::ImportError::OwnFile => ErrorCode::Unavailable,
+                crate::known_hosts::ImportError::TooLarge
+                | crate::known_hosts::ImportError::NotText => ErrorCode::Invalid,
+            };
+            error(code, refused.to_string())
+        }
+    }
+}
+
 /// What the login of a connection needs to get a stored secret of its
 /// profile through the password helper (`crate::askpass`).
 struct LoginPlan {
@@ -4608,6 +4699,9 @@ struct Plan {
     scrollback: usize,
     /// Where the session is written down for the next run.
     remembered: HostSessions,
+    /// The pane only tests the login (`Request::TestSshProfile`): it ends
+    /// with the first step, and nothing runs on the host.
+    test: bool,
 }
 
 /// Does something with the remembered sessions away from the runtime: it
@@ -4674,6 +4768,13 @@ async fn run_stages(
         // on the host, and what the session prints later never comes here.
         let mut said = Vec::new();
         match relay_noting(&mut events, &pane, &mut said).await {
+            // A test ends here: the login is done, and nothing is to run
+            // on the host. The connection stays for its while, as after
+            // the last pane.
+            Some(Exit::Code(0)) if plan.test => {
+                let _ = pane.send(PtyEvent::Exited(Exit::Code(0))).await;
+                return;
+            }
             Some(Exit::Code(0)) => stages.pause(),
             // No connection: the pane ends the way `ssh` did, with its
             // words in it, and with Mimir's own words for the window.
@@ -4686,6 +4787,11 @@ async fn run_stages(
             }
             None => return,
         }
+    } else if plan.test {
+        // The connection came up after the test was asked for: it stands,
+        // which is what the test wanted to know, and nobody logged in.
+        let _ = pane.send(PtyEvent::Exited(Exit::Code(0))).await;
+        return;
     }
     let Plan {
         pane: pane_id,
@@ -4699,6 +4805,7 @@ async fn run_stages(
         must_be_there,
         scrollback,
         remembered,
+        test: _,
     } = plan;
     // The connection stands: if the profile asks for the hooks of the
     // host, their socket is forwarded over it now, once for the

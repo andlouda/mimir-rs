@@ -534,6 +534,15 @@ fn the_pages_lead_to_their_tools_or_their_reasons() {
         parity(triggers::ssh_page_event(&SshPageEvent::KeysRequested)),
         Parity::Exception(Reason::SshFiles)
     ));
+    // "Test connection" is what connect_profile does for a client, here and
+    // in the offer after a profile was switched to a key of Mimir's.
+    assert!(
+        names(triggers::ssh_page_event(&SshPageEvent::TestRequested {
+            id: "p".into()
+        }))
+        .contains(&"connect_profile")
+    );
+    assert!(names(triggers::connection_test_offer(true)).contains(&"connect_profile"));
     assert!(names(triggers::settings_page_event(
         &SettingsPageEvent::TextSizeChosen(Default::default())
     ))

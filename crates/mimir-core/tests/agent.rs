@@ -1510,6 +1510,7 @@ impl NoSsh {
             program: self.path("ssh"),
             config: Some("/dev/null".into()),
             known_hosts: Some(self.path("known_hosts")),
+            own_known_hosts: None,
             agent: false,
             control_directory: self.path("control"),
         }

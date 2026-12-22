@@ -192,6 +192,31 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     place(PlaceKind::PaneFolders, kept(crate::pane_folders::MEMBER_KIND));
     place(PlaceKind::PaneNumbers, kept(mimir_core::pane_numbers::KIND));
     place(PlaceKind::OldProfiles, paths.old_profiles.clone());
+    // The known hosts of the old Mimir lie beside its profiles; Mimir only
+    // reads them. Its own file holds what was taken over from there.
+    place(
+        PlaceKind::OldKnownHosts,
+        paths
+            .old_profiles
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|directory| directory.join("known_hosts")),
+    );
+    place(
+        PlaceKind::KnownHosts,
+        paths.data.as_ref().map(|data| data.join("known_hosts")),
+    );
+    // Mimir's SSH keys: their public entries, and the short-lived files of
+    // a login with one of them (`docs/SPEC.md`, "SSH-Schlüssel").
+    place(PlaceKind::SshKeys, kept(mimir_core::ssh_keys::KIND));
+    place(
+        PlaceKind::SshKeyLogins,
+        paths
+            .ssh_sockets
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|mimir| mimir.join(mimir_core::ssh_keys::RUNTIME_DIRECTORY)),
+    );
     place(PlaceKind::Profiles, kept("ssh_profile"));
     place(PlaceKind::ApprovalRules, kept(mimir_core::access::RULE_KIND));
     place(PlaceKind::DangerPatterns, kept(mimir_core::access::DANGER_KIND));

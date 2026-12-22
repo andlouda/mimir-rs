@@ -186,8 +186,10 @@ impl Reason {
                  them, and no tool reads the rules: a client never widens its own rights."
             }
             Reason::Profiles => {
-                "A client that could make, change, delete or take over profiles could \
-                 set a target of its choice and have itself connected there."
+                "A client that could make, change, copy, delete or take over profiles \
+                 could set a target of its choice and have itself connected there; one \
+                 that could take over known hosts could have a host of its choice \
+                 trusted."
             }
             Reason::SshFiles => {
                 "Choosing a key lists the user's SSH files; no client may reach them."
@@ -796,8 +798,23 @@ const ALL: &[Trigger] = &[
         "event:SshPageEvent.KeysRequested",
         Parity::Exception(Reason::SshFiles),
     ),
+    // Taking over from the old Mimir: its profiles and its known hosts.
     entry("event:SshPageEvent.ImportRequested", PROFILES),
     entry("event:SshPageEvent.HooksSetUpRequested", HOOKS),
+    // "Test connection" (docs/SPEC.md, "Verbindung testen"): the login of
+    // a profile in a pane the user sees, which is what connect_profile
+    // does (level 4, asked every time, never for a server). A tool of its
+    // own would give a client nothing more (docs/BLOCKED.md, "Verbindung
+    // testen, Profil duplizieren, known_hosts: Entscheidungen beim Bau").
+    // "Duplicate" opens the form of a new profile: the profile form.
+    entry(
+        "event:SshPageEvent.TestRequested",
+        tools(&["connect_profile"]),
+    ),
+    // The offer to test after a profile was switched to a key of Mimir's,
+    // and closing it.
+    entry("click:connection-test-offer.test", tools(&["connect_profile"])),
+    entry("click:connection-test-offer.close", HAND),
     // "Forward" and "End" at the port forwards of a profile. Typing the
     // ports is the way of the hand (the text fields); which forwards stand
     // a client reads with list_forwards.
@@ -1176,6 +1193,17 @@ pub fn ssh_page_event(event: &SshPageEvent) -> &'static str {
         SshPageEvent::EndForwardRequested { .. } => {
             on_list!("event:SshPageEvent.EndForwardRequested")
         }
+        SshPageEvent::TestRequested { .. } => on_list!("event:SshPageEvent.TestRequested"),
+    }
+}
+
+/// The entry of a button of the offer to test the connection of a profile
+/// that was just switched to a key of Mimir's.
+pub fn connection_test_offer(test: bool) -> &'static str {
+    if test {
+        on_list!("click:connection-test-offer.test")
+    } else {
+        on_list!("click:connection-test-offer.close")
     }
 }
 

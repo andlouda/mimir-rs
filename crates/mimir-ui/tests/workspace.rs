@@ -119,6 +119,11 @@ struct FakeCore {
     /// What the core finds in the file of the old Mimir: the profiles it
     /// takes over, or why it takes none.
     old_profiles: RefCell<Option<Result<Vec<SshProfile>, String>>>,
+    /// What the core says about the known hosts of the old Mimir; without
+    /// a word it says nothing that is an answer.
+    old_known_hosts: RefCell<Option<Response>>,
+    /// Whether a connection of the profile to be tested stands already.
+    connection_stands: Cell<bool>,
     /// The agent the core finds in a pane, by the number of the pane.
     agents: RefCell<std::collections::HashMap<u64, AgentReport>>,
     /// Whether the core cannot tell what runs in a pane.
@@ -330,9 +335,19 @@ impl CoreClient for FakeCore {
                 code: ErrorCode::Spawn,
                 message: "ssh was not found".into(),
             },
-            // A key on a hardware key is made in a pane of its own.
+            Request::TestSshProfile { .. } if self.connection_stands.get() => {
+                Response::ConnectionStands {}
+            }
+            Request::ImportGoKnownHosts {} => self
+                .old_known_hosts
+                .borrow()
+                .clone()
+                .unwrap_or(Response::Done),
+            // A key on a hardware key is made in a pane of its own; a test
+            // of a connection has one too.
             Request::OpenPane { .. }
             | Request::OpenSshPane { .. }
+            | Request::TestSshProfile { .. }
             | Request::MakeHardwareSshKey { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneOpened {
@@ -17558,4 +17573,212 @@ fn the_shell_tag_gives_way_before_server_and_the_name_at_text_sizes_12_and_20(
             "at some width \"Server\" stands and the shell has given way, text size {pixels}"
         );
     }
+}
+
+// "Verbindung testen" (docs/SPEC.md): a pane in which only the login runs.
+
+fn tests_connection(setup: &mut Setup, pane: u64) -> bool {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.tests_connection(PaneId(pane))
+    })
+}
+
+/// Opens the editor of the build box on the page SSH and asks for a test
+/// of its connection. Gives back what was asked of the core.
+fn test_build_box(setup: &mut Setup) -> Vec<Request> {
+    setup.core.profiles.borrow_mut().push(build_box());
+    choose_in_sidebar(setup, SidebarEvent::SshRequested);
+    press(setup, "ssh-edit-0");
+    setup.core.take();
+    press(setup, "ssh-test");
+    setup.core.take()
+}
+
+fn asks_for_a_test(asked: &[Request]) -> bool {
+    asked.iter().any(|request| {
+        matches!(request, Request::TestSshProfile { profile, .. } if *profile == build_box().id)
+    })
+}
+
+#[gpui::test]
+fn a_connection_test_that_logs_in_closes_its_pane_and_says_so(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let asked = test_build_box(&mut setup);
+    assert!(asks_for_a_test(&asked), "{asked:?}");
+    // Only the test: no pane with a shell or a session.
+    assert!(
+        !asked
+            .iter()
+            .any(|request| matches!(request, Request::OpenSshPane { .. })),
+        "{asked:?}"
+    );
+    setup.announce(3);
+    assert!(tests_connection(&mut setup, 3));
+    // The pane is shown: what ssh asks is answered there.
+    assert!(!ssh_shown(&mut setup));
+    assert!(setup.pane_bounds(3).size.width > px(0.));
+
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(0),
+    });
+
+    // The login is done: the pane goes, and the window says so.
+    assert!(setup
+        .core
+        .take()
+        .contains(&Request::ClosePane { pane: PaneId(3) }));
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("Build box"), "{said}");
+    assert!(!says_a_failure(&mut setup));
+    assert!(!tests_connection(&mut setup, 3));
+}
+
+#[gpui::test]
+fn a_connection_test_that_fails_keeps_its_pane_and_says_why(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    test_build_box(&mut setup);
+    setup.announce(3);
+    let failure = ConnectFailure::LoginRefused {
+        methods: vec![AuthMethod::PublicKey],
+        way: SshAuth::Key,
+    };
+    setup.event(Event::Output {
+        pane: PaneId(3),
+        bytes: b"dev@10.0.0.5: Permission denied (publickey).\r\n".to_vec(),
+    });
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(3),
+        failure: failure.clone(),
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Code(255),
+    });
+
+    // The pane stays with the words of ssh and Mimir's line in it.
+    assert!(!setup
+        .core
+        .take()
+        .contains(&Request::ClosePane { pane: PaneId(3) }));
+    assert!(setup.pane_bounds(3).size.width > px(0.));
+    assert!(setup.row(3, 0).contains("Permission denied"));
+    // The window says that the test failed, in Mimir's words.
+    let said = notice_of(&mut setup).expect("the user is told");
+    let what = mimir_ui::connect_failure::words(&failure, "en").what;
+    assert!(said.contains("Build box") && said.contains(&what), "{said}");
+    assert!(says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_connection_test_where_a_connection_stands_says_so_and_opens_nothing(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    setup.core.connection_stands.set(true);
+
+    let asked = test_build_box(&mut setup);
+
+    assert!(asks_for_a_test(&asked), "{asked:?}");
+    assert_eq!(setup.core.panes_opened.get(), 2);
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("Build box"), "{said}");
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn switching_a_profile_to_a_key_offers_the_connection_test(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.ssh_keys.borrow_mut().push(listed_key());
+    connect_to_build_box(&mut setup);
+    insert_public_key(&mut setup, 3);
+    let into = painted_at(&mut setup, "key-picker-into-pane-0").expect("into the pane");
+    setup.cx.simulate_click(into.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    let switch = painted_at(&mut setup, "key-picker-switch").expect("the offer to switch");
+    setup.cx.simulate_click(switch.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    // Nothing is tested before the user asks: the key may not be on the
+    // host yet.
+    assert!(!asks_for_a_test(&setup.core.take()));
+    assert_eq!(
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace
+                .connection_test_offered()
+                .map(str::to_owned)),
+        Some(build_box().id)
+    );
+
+    let test = painted_at(&mut setup, "connection-test-offer-test").expect("the offer to test");
+    setup.cx.simulate_click(test.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+
+    assert!(asks_for_a_test(&setup.core.take()));
+    assert!(painted_at(&mut setup, "connection-test-offer").is_none());
+}
+
+// The known hosts of the old Mimir (docs/SPEC.md, "Bekannte Hosts der
+// Go-Version"): taken over with the profiles, said with them.
+
+#[gpui::test]
+fn taking_over_from_the_old_mimir_says_which_known_hosts_were_taken_and_which_clash(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    *setup.core.old_profiles.borrow_mut() = Some(Ok(vec![build_box()]));
+    *setup.core.old_known_hosts.borrow_mut() = Some(Response::KnownHostsImported {
+        taken: vec!["[10.0.0.6]:2222".to_owned(), "build.example.org".to_owned()],
+        taken_hashed: 1,
+        known: 4,
+        conflicts: vec!["old.example.org".to_owned()],
+        conflicts_hashed: 0,
+        markers: 1,
+        skipped: 2,
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    setup.core.take();
+
+    press(&mut setup, "ssh-import");
+
+    let asked = setup.core.take();
+    assert!(asked.contains(&Request::ImportGoProfiles {}), "{asked:?}");
+    assert!(asked.contains(&Request::ImportGoKnownHosts {}), "{asked:?}");
+    let said = notice_of(&mut setup).expect("the user is told");
+    // What became of the profiles, then of the known hosts: the hosts by
+    // their names, and the one with another key named on its own.
+    let profiles = said.find('1').expect("the profiles are counted");
+    let hosts = said.find("build.example.org").expect("the hosts are named");
+    assert!(profiles < hosts, "{said}");
+    for name in ["[10.0.0.6]:2222", "old.example.org"] {
+        assert!(said.contains(name), "{said}");
+    }
+    // Three taken (two named, one hashed), four known.
+    for number in ["3", "4"] {
+        assert!(said.contains(number), "{said}");
+    }
+    assert!(!says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn a_long_list_of_known_hosts_is_cut_and_the_rest_counted(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let taken: Vec<String> = (1..=20).map(|n| format!("host{n:02}.example.org")).collect();
+    *setup.core.old_known_hosts.borrow_mut() = Some(Response::KnownHostsImported {
+        taken,
+        taken_hashed: 0,
+        known: 0,
+        conflicts: Vec::new(),
+        conflicts_hashed: 0,
+        markers: 0,
+        skipped: 0,
+    });
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    press(&mut setup, "ssh-import");
+
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(said.contains("host12.example.org"), "{said}");
+    assert!(!said.contains("host13.example.org"), "{said}");
+    assert!(said.contains('8'), "{said}");
 }

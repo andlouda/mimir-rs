@@ -180,6 +180,7 @@ impl Server {
             program: "ssh".into(),
             config: Some("/dev/null".into()),
             known_hosts: Some(self.path("known_hosts")),
+            own_known_hosts: None,
             agent: false,
             control_directory: self.path("control"),
         }
@@ -725,6 +726,7 @@ fn values_that_ssh_would_read_as_something_else_are_refused() {
         program: "ssh".into(),
         config: Some("/dev/null".into()),
         known_hosts: None,
+        own_known_hosts: None,
         agent: false,
         control_directory: "/nonexistent/control".into(),
     };
@@ -2634,6 +2636,7 @@ fn values_of_a_jump_host_that_ssh_or_a_shell_would_read_differently_are_refused(
         program: "ssh".into(),
         config: Some("/dev/null".into()),
         known_hosts: None,
+        own_known_hosts: None,
         agent: false,
         control_directory: "/nonexistent/control".into(),
     };
@@ -5860,4 +5863,184 @@ async fn a_forward_neither_sends_nor_ends_a_forward_of_the_users_configuration()
     assert_eq!(echoed_at(here, "gone"), None);
     assert_eq!(echoed_at(own, "still").as_deref(), Some("still"));
     assert_eq!(host.forwards().await, Vec::<PortForward>::new());
+}
+
+// Mimir's own file of known hosts (docs/SPEC.md, "Bekannte Hosts der
+// Go-Version"): what the user took over from the old Mimir, read by ssh
+// beside the user's own file and never written by it.
+
+/// The line of the server's host key as a file of known hosts has it.
+fn host_key_line(server: &Server) -> String {
+    let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
+    let mut words = host_key.split_whitespace();
+    format!(
+        "[127.0.0.1]:{} {} {}\n",
+        server.port,
+        words.next().unwrap(),
+        words.next().unwrap()
+    )
+}
+
+/// Takes this file of the old Mimir over into Mimir's own file beside the
+/// server, and gives back the path of Mimir's file.
+fn taken_over(server: &Server, old: &str) -> PathBuf {
+    let go = server.path("go_known_hosts");
+    std::fs::write(&go, old).unwrap();
+    let own = server.path("mimir").join("known_hosts");
+    mimir_core::known_hosts::import_file(&go, &own).expect("taken over");
+    own
+}
+
+#[tokio::test]
+async fn a_host_known_only_from_the_old_mimir_is_known_to_ssh() {
+    let Some(server) = Server::start_unknown() else {
+        return;
+    };
+    // The test's own file of known hosts (the user's, in the program) does
+    // not know the host; only what was taken over from the old Mimir does.
+    let own = taken_over(&server, &host_key_line(&server));
+    let client = SshClient {
+        own_known_hosts: Some(own),
+        ..server.client()
+    };
+    let host = SshHost::new(server.profile(), client).expect("a good profile");
+
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+    let (output, exit) = to_the_end(&mut connecting).await;
+
+    // No question about an unknown host: the key is known.
+    assert!(!output.contains("(yes/no"), "{output}");
+    assert_eq!(exit, Exit::Code(0), "{output}");
+    assert!(host.connected().await);
+    // ssh wrote nothing into the file of the user: it knew the key.
+    assert!(!server.path("known_hosts").exists());
+}
+
+#[tokio::test]
+async fn a_host_whose_key_the_old_mimir_knew_otherwise_is_refused() {
+    let Some(server) = Server::start_unknown() else {
+        return;
+    };
+    // The old Mimir knew another key under this address.
+    let other = server.path("other_key");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "someone-else", "-f"])
+        .arg(&other)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let public = std::fs::read_to_string(server.path("other_key.pub")).unwrap();
+    let mut key = public.split_whitespace();
+    let line = format!(
+        "[127.0.0.1]:{} {} {}\n",
+        server.port,
+        key.next().unwrap(),
+        key.next().unwrap()
+    );
+    let own = taken_over(&server, &line);
+    let client = SshClient {
+        own_known_hosts: Some(own),
+        ..server.client()
+    };
+    let host = SshHost::new(server.profile(), client).expect("a good profile");
+
+    let mut connecting = host.connect(SIZE).await.expect("ssh starts");
+    let (output, exit) = to_the_end(&mut connecting).await;
+
+    // A key that is known and does not fit is a changed key, as ever.
+    assert!(
+        output.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"),
+        "{output}"
+    );
+    assert_ne!(exit, Exit::Code(0));
+    assert_eq!(server.logins(), 0);
+}
+
+// "Verbindung testen" (docs/SPEC.md): the first step of a pane and nothing
+// else.
+
+async fn test_profile(core: &Core, profile: &str) -> Response {
+    core.request(Request::TestSshProfile {
+        profile: profile.to_owned(),
+        columns: SIZE.columns,
+        rows: SIZE.rows,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_connection_test_logs_in_runs_nothing_and_ends_with_zero() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    // A profile that asks for a session: the test makes none.
+    let profile = stored(&core, &server, true).await;
+    let home = everything_in(&server.path("home"));
+
+    let Response::PaneOpened { pane } = test_profile(&core, &profile.id).await else {
+        panic!("no pane for the test");
+    };
+    let (output, said, exit) = to_the_end_of(&mut events, pane).await;
+
+    assert_eq!(exit, Exit::Code(0), "{output}");
+    assert_eq!(said, None);
+    assert_eq!(server.logins(), 1);
+    // Nothing ran on the host: no tmux server, nothing in the home.
+    assert_eq!(everything_in(&server.path("tmux")), Vec::<PathBuf>::new());
+    assert_eq!(everything_in(&server.path("home")), home);
+}
+
+#[tokio::test]
+async fn a_connection_test_where_the_connection_stands_opens_nothing() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = test_profile(&core, &profile.id).await else {
+        panic!("no pane for the test");
+    };
+    let (output, _, exit) = to_the_end_of(&mut events, pane).await;
+    assert_eq!(exit, Exit::Code(0), "{output}");
+
+    // The connection stays for its while: a second test would test no
+    // login, and nobody logs in again.
+    assert_eq!(
+        test_profile(&core, &profile.id).await,
+        Response::ConnectionStands {}
+    );
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn a_connection_test_that_is_refused_says_why_in_mimirs_words() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    // A key the server has never heard of.
+    let profile = stored_as(&core, &server, |profile| {
+        profile.key_path = server.path("host_key").to_string_lossy().into_owned();
+    })
+    .await;
+
+    let Response::PaneOpened { pane } = test_profile(&core, &profile.id).await else {
+        panic!("no pane for the test");
+    };
+    let (output, said, exit) = to_the_end_of(&mut events, pane).await;
+
+    assert!(output.contains("Permission denied"), "{output}");
+    assert_eq!(
+        said,
+        Some(ConnectFailure::LoginRefused {
+            methods: vec![AuthMethod::PublicKey],
+            way: SshAuth::Key,
+        })
+    );
+    assert_eq!(exit, Exit::Code(255));
+    assert_eq!(server.logins(), 0);
 }
