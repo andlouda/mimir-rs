@@ -13,9 +13,11 @@ import json
 import math
 import os
 import socket
+import struct
 import subprocess
 import sys
 import time
+import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYTHON = "/usr/bin/python3"
@@ -23,6 +25,36 @@ INPUT_HELPER = os.path.join(REPO, "e2e", "input-helper.py")
 CLIPBOARD_HELPER = os.path.join(REPO, "probe", "clipboard-helper.py")
 COLUMNS = 80
 ROWS = 24
+# Over SSH (--host-home): what the test interface cannot do, said as SKIP.
+SKIP_TEST_3 = (
+    "the code block is copied with its button in the agent panel; the test interface "
+    "neither finds that button nor says which block was copied, and there is no local "
+    "step for it in e2e/run.sh either (milestone 3)"
+)
+SKIP_TEST_4_AGENT = (
+    "needs a real Claude Code or OpenCode on the host to attach the picture; the test "
+    "host has none, and the user's is never used"
+)
+
+
+def small_png(width=16, height=16):
+    """A picture as a screenshot tool puts it into the clipboard: a PNG."""
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    rows = b"".join(
+        b"\x00" + bytes(value for x in range(width) for value in ((x * 16) % 256, (y * 16) % 256, 128))
+        for y in range(height)
+    )
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
 
 
 class Failure(Exception):
@@ -164,8 +196,9 @@ class Desktop:
         with open(out, "rb") as file:
             return file.read()
 
-    def offer(self, data):
-        """Puts `data` into the clipboard as another program would."""
+    def offer(self, data, mime=None):
+        """Puts `data` into the clipboard as another program would, as text
+        or, with `mime`, as that type alone."""
         source = os.path.join(self.work, "offer.txt")
         ready = os.path.join(self.work, "offer.ready")
         with open(source, "wb") as file:
@@ -173,7 +206,7 @@ class Desktop:
         if os.path.exists(ready):
             os.remove(ready)
         process = subprocess.Popen(
-            [PYTHON, "-I", CLIPBOARD_HELPER, f"{self.prefix}-copy", "--type", self.text_type,
+            [PYTHON, "-I", CLIPBOARD_HELPER, f"{self.prefix}-copy", "--type", mime or self.text_type,
              "--file", source, "--hold-ms", "120000", "--ready-file", ready],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
@@ -198,6 +231,8 @@ class Run:
         self.kind = arguments.kind
         self.origin = (arguments.window_x, arguments.window_y)
         self.failed = 0
+        # Over SSH: the home of the test host, where uploads land.
+        self.host_home = arguments.host_home
         self.pane = self.mimir.first_pane()
 
     def check(self, name, action):
@@ -216,6 +251,10 @@ class Run:
         seconds = time.monotonic() - started
         print(f"{verdict}  {self.kind:<7}  {name:<46}  {detail}  ({seconds:.1f} s)", flush=True)
         return verdict == "PASS"
+
+    def skip(self, name, reason):
+        """A step this run cannot take, said with its reason; never a pass."""
+        print(f"SKIP  {self.kind:<7}  {name:<46}  {reason}", flush=True)
 
     # Where things are on the screen.
 
@@ -399,6 +438,43 @@ class Run:
             raise Failure(f"unexpected marks: {sorted(os.listdir(marks))}")
         return "nothing ran before Enter, all 40 lines after it"
 
+    def test_4_upload(self):
+        """A picture in the clipboard, pasted into a pane on a host: it lands
+        on the host byte for byte and its path stands in the prompt, not run."""
+        picture = small_png()
+        uploads = os.path.join(self.host_home, ".cache", "mimir", "paste")
+
+        def pictures():
+            if not os.path.isdir(uploads):
+                return set()
+            return {name for name in os.listdir(uploads) if name.startswith("paste-")}
+
+        before = pictures()
+        self.mimir.type(self.pane, "clear\r")
+        self.mimir.wait_for("an empty screen", lambda: self.mimir.screen(self.pane) == "$")
+        self.desktop.offer(picture, mime="image/png")
+        self.desktop.pointer("move", self.cell(5, 5), "press", 1, "release", 1)
+        self.desktop.keys("chord", "ctrl+shift+v")
+        new = self.mimir.wait_for("the picture on the host", lambda: pictures() - before, 60)
+        if len(new) != 1:
+            raise Failure(f"{len(new)} new files in the upload directory of the host")
+        name = next(iter(new))
+        self.mimir.wait_for(
+            "the path in the prompt",
+            lambda: name in self.mimir.screen(self.pane).replace("\n", ""),
+        )
+        # Typed without Enter: nothing ran, one prompt only.
+        time.sleep(1.0)
+        screen = self.mimir.screen(self.pane)
+        if not screen.startswith("$ ") or "\n$" in screen:
+            raise Failure("the path was sent, not only typed into the prompt")
+        with open(os.path.join(uploads, name), "rb") as file:
+            got = file.read()
+        if got != picture:
+            raise Failure(f"expected {len(picture)} bytes on the host, got {len(got)}")
+        self.mimir.type(self.pane, "\x03")
+        return f"{len(picture)} bytes identical on the host, path in the prompt, not run"
+
     def leave_a_mark(self):
         """Something on the screen to find again after a restart."""
         self.mimir.type(self.pane, "clear\r")
@@ -434,6 +510,11 @@ def main():
         "--phase", choices=["tests", "restored"], default="tests",
         help="tests: the acceptance tests; restored: only whether the session of the last run is back",
     )
+    parser.add_argument(
+        "--host-home", default=None,
+        help="the pane is on the private test host with this home (e2e/ssh-accept.sh): "
+        "adds test 4 and says as SKIP what cannot be checked",
+    )
     parser.add_argument("--window-x", type=int, default=0)
     parser.add_argument("--window-y", type=int, default=0)
     arguments = parser.parse_args()
@@ -451,6 +532,10 @@ def main():
             run.check(f"{label}test 1: 300 characters by dragging", run.test_1)
             run.check(f"{label}test 2: 5000 lines by dragging", run.test_2_drag)
             run.check(f"{label}test 2: 5000 lines by command", run.test_2_command)
+            if run.host_home:
+                run.skip(f"{label}test 3: code block of an answer", SKIP_TEST_3)
+                run.check(f"{label}test 4: picture onto the host", run.test_4_upload)
+                run.skip(f"{label}test 4: the agent attaches it", SKIP_TEST_4_AGENT)
             run.check(f"{label}test 5: 40 pasted lines", run.test_5)
             if label.startswith("tmux"):
                 run.check(f"{label}a mark for after the restart", run.leave_a_mark)

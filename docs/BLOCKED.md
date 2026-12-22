@@ -1195,3 +1195,13 @@ Nach "Sicherheit und Stabilität zuerst" selbst entschieden:
 9. **Duplizieren speichert nicht von selbst.** Es öffnet den Editor eines neuen Profils mit allen Angaben und "(Kopie)" am Namen; erst "Speichern" legt es an (neue ID vom Kern). So entsteht kein neues Ziel ohne Blick des Nutzers. Gespeicherte Geheimnisse kommen nicht mit (sie hängen an der ID), ein Schlüssel von Mimir wird nur benannt. Kein Werkzeug (`Reason::Profiles`), kein neuer Auslöser: Es ist ein Knopf des Formulars (`click:ssh-page.profile-form`), gespeichert wird über `SaveRequested`.
 10. **Nach "Profil auf diesen Schlüssel umstellen"** steht eine Leiste "Verbindung testen" / "Schließen" unten im Fenster; getestet wird erst auf Klick, denn der Schlüssel muss vorher auf dem Host stehen.
 11. **Nicht gelaufen:** Geschrieben ohne `cargo` (Vorgabe für diesen Schreiber). `Reason::SshKeys` gab es in diesem Stand noch nicht; die neuen Einträge der Paritätsliste brauchen keine.
+
+## Abnahmetests 1 bis 5 über SSH im Gesamt-App-Test: Entscheidungen beim Bau
+
+22. Dezember 2026, Meilenstein 2 ("Abnahmetests 1 bis 5 über SSH laufen noch nicht im Gesamt-App-Test"). Neues Skript `e2e/ssh-accept.sh`; `e2e/acceptance.py` bekommt den Schalter `--host-home`.
+
+1. **Dieselben Schritte wie lokal.** Das Skript verbindet ein Profil mit einem Wegwerf-`sshd` auf 127.0.0.1 (Schlüssel und Home im Arbeitsverzeichnis, `--test-ssh-config`, nie `~/.ssh`), schließt das Pane dieses Rechners und lässt `acceptance.py` mit genau den Schritten und Prüfungen von `e2e/run.sh` im Pane auf dem Host laufen. Weil Host und Testrechner dasselbe Dateisystem haben, liegen Testdaten (`lines.txt`) und Marken (Test 5) an denselben Pfaden.
+2. **Test 4, soweit der Testhost es erlaubt:** Ein PNG in der Zwischenablage, mit Strg+Shift+V eingefügt, muss byte-gleich unter `~/.cache/mimir/paste/` des Hosts liegen, sein Pfad im Prompt stehen und nicht ausgeführt sein. Dass Claude Code oder OpenCode das Bild anhängt, ist SKIP: Auf dem Testhost läuft keiner, und der des Nutzers wird nie benutzt.
+3. **Test 3 ist SKIP:** Der Codeblock wird mit dem Knopf im Agent-Panel kopiert; die Testschnittstelle findet diesen Knopf nicht und sagt nicht, welcher Block kopiert wurde, und `e2e/run.sh` hat lokal auch keinen Schritt dafür (Meilenstein 3). Ein SKIP zählt nie als bestanden; das Skript zählt bestanden, gescheitert und ausgelassen getrennt.
+4. **Neustart:** Mit tmux prüft das Skript nur, dass die Sitzung auf dem Host das Programm überlebt. Ob ein Neustart das Pane auf dem Host wieder öffnet, gehört nicht zu den Abnahmetests 1 bis 5 und ist hier nicht geprüft.
+5. **Keine neue Anfrage der Testschnittstelle**, kein Rust-Code.
