@@ -4,8 +4,10 @@
 //! ControlMaster): the shells of the panes, and beside them a side channel
 //! for commands and files. A connection is only ever made in a terminal,
 //! where the user sees what `ssh` asks: the question about an unknown host
-//! key, a passphrase, a password. The side channel never logs in by itself
-//! and never asks; without the shared connection it refuses at once.
+//! key, a passphrase, a password. Nothing else logs in by itself or asks:
+//! not the side channel, not the shell of a pane, not tmux. Every such call
+//! is built by `SshHost::riding`; without the shared connection it fails at
+//! once.
 //!
 //! The user's own SSH configuration applies, as the specification wants
 //! it. What a profile says goes on the command line and comes first. The
@@ -77,6 +79,30 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 pub const MAX_UPLOAD: u64 = 32 << 20;
 /// The exit code of `ssh` when it failed itself, not the command.
 const SSH_FAILED: i32 = 255;
+/// The options every `ssh` starts with that rides on a shared connection
+/// ([`SshHost::riding`]): never the one that makes a connection, no way to
+/// the host but the shared connection (`ProxyCommand` is a program that
+/// fails, so without the master `ssh` reaches nothing and offers no key),
+/// and never a question. `ssh` takes the first value of an option, so
+/// these stand before everything else.
+pub(crate) const RIDING: [&str; 6] = [
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ProxyCommand=false",
+    "-o",
+    "BatchMode=yes",
+];
+/// Mimir's words in a pane on a host whose shared connection is gone: the
+/// pane does not log in again behind the user's back
+/// (`docs/SPEC.md`, "Nur die Anmeldung meldet sich an").
+pub(crate) const MASTER_GONE: &str = "the connection to the host is gone, and Mimir does not \
+     log in again by itself: open the pane again to log in";
+
+/// The failure of a session that would ride on a connection that is gone.
+fn master_gone() -> HostError {
+    HostError::Spawn(MASTER_GONE.to_owned())
+}
 /// Starts the program that is named behind it with an environment made
 /// anew: only what the system and Mimir set (who, where, which terminal,
 /// the connection, tmux) and a search path of the system's own places.
@@ -1144,10 +1170,45 @@ impl SshHost {
     /// connection would otherwise ask for it as the user's settings say.
     fn options_on(&self, carrier: usize) -> Vec<OsString> {
         let mut options = self.options_as_configured(carrier);
-        if matches!(self.profile.login, SshLogin::VaultKey { .. }) {
-            option(&mut options, "ForwardAgent", "no");
-        }
+        self.no_forward_of_vault_key(&mut options);
         options
+    }
+
+    /// What Mimir adds against the forwarding of an agent: a profile with
+    /// a key in the vault never forwards one.
+    fn no_forward_of_vault_key(&self, options: &mut Vec<OsString>) {
+        if matches!(self.profile.login, SshLogin::VaultKey { .. }) {
+            option(options, "ForwardAgent", "no");
+        }
+    }
+
+    /// What every `ssh` starts with that rides on one of the shared
+    /// connections: the shell of a pane without tmux, the tmux client of a
+    /// pane with a session, and every command and file of the side
+    /// channel. This is the one place such a call is built
+    /// (`docs/SPEC.md`, "Nur die Anmeldung meldet sich an").
+    ///
+    /// Such a call never makes a connection and never logs in: if the
+    /// master of the connection is gone, it fails at once. Only the one
+    /// login in a terminal ([`SshHost::connect_with_ticket`]) authenticates,
+    /// with the chosen key, the private configuration of a login, the
+    /// password helper and the log of the logins; a call that rode past
+    /// the master would have none of them. [`RIDING`] stands first,
+    /// because `ssh` takes the first value it is given for an option; the
+    /// key file of the profile is left out, as the call offers no key.
+    fn riding(&self, carrier: usize) -> Vec<OsString> {
+        let mut options: Vec<OsString> = RIDING.iter().map(OsString::from).collect();
+        options.extend(self.options_with(carrier, false));
+        self.no_forward_of_vault_key(&mut options);
+        options
+    }
+
+    /// Whether the socket of one of the shared connections is there, asked
+    /// without touching it (see [`SshHost::seems_connected`]).
+    fn socket_there(&self, carrier: usize) -> bool {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::symlink_metadata(self.socket_of(carrier))
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
     }
 
     /// The same without what Mimir adds against the forwarding of an
@@ -1219,7 +1280,10 @@ impl SshHost {
     /// is shared, it stays for a while after its last user, and it goes
     /// through the jump host if the profile has one. Only such a call
     /// knows the way through the jump host; every other call is told that
-    /// there is no way but the shared connection.
+    /// there is no way but the shared connection ([`SshHost::riding`]).
+    ///
+    /// Only the login ([`SshHost::connect_with_ticket`]) and `ssh -G` for
+    /// what that login would be use it; never a session.
     fn making(&self) -> Vec<OsString> {
         let mut options = Vec::new();
         option(&mut options, "ControlMaster", "auto");
@@ -1249,13 +1313,12 @@ impl SshHost {
     /// `first` stands before every other option: the key of a login with
     /// a key of Mimir's (`crate::key_login`). `ssh` takes the first value
     /// it is given for an option, so nothing of the usual options can
-    /// stand in its way.
-    #[allow(clippy::too_many_arguments)]
+    /// stand in its way. `options` follow: those of the login, or those of
+    /// a call that rides on the shared connection ([`SshHost::riding`]).
     fn spawn_in_terminal(
         &self,
-        carrier: usize,
         first: &[OsString],
-        own_config: Option<&Path>,
+        options: Vec<OsString>,
         arguments: Vec<OsString>,
         size: PtySize,
         outlives_terminal: bool,
@@ -1272,12 +1335,6 @@ impl SshHost {
                 .arg(&self.client.program)
         } else {
             PtyCommand::new(&self.client.program)
-        };
-        // A configuration of the login's own (`first` names it) stands in
-        // the place of the usual one: `ssh` takes the last `-F`.
-        let options = match own_config {
-            Some(_) => without_config(self.options_on(carrier)),
-            None => self.options_on(carrier),
         };
         let command = first
             .iter()
@@ -1314,20 +1371,8 @@ impl SshHost {
         hooks: Option<(&PaneMark, &str)>,
     ) -> Result<Session, HostError> {
         let mut transport: Vec<OsString> = vec![(&self.client.program).into()];
-        transport.extend(self.options_on(carrier));
-        transport.extend(
-            [
-                "-o",
-                "ControlMaster=no",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ProxyCommand=false",
-                "-T",
-                "--",
-            ]
-            .map(OsString::from),
-        );
+        transport.extend(self.riding(carrier));
+        transport.extend(["-T", "--"].map(OsString::from));
         transport.push((&self.profile.host).into());
         let mut tmux = TmuxCommand::new(session)
             .history_limit(spec.scrollback)
@@ -1389,9 +1434,7 @@ impl SshHost {
     /// A socket left behind by a connection that was killed counts as
     /// standing until something uses it and fails; nothing logs in on that.
     pub fn seems_connected(&self) -> bool {
-        use std::os::unix::fs::FileTypeExt;
-        std::fs::symlink_metadata(self.socket_of(0))
-            .is_ok_and(|metadata| metadata.file_type().is_socket())
+        self.socket_there(0)
     }
 
     /// The shared connections this host may have by now: the first, and
@@ -1567,14 +1610,23 @@ impl SshHost {
             (None, None, _) if directory.is_empty() => None,
             (None, None, _) => Some(remote_command(SHELL_IN, &[directory])?),
         };
-        let mut arguments = self.making();
+        // The shell rides on the shared connection and never logs in by
+        // itself (`docs/SPEC.md`, "Nur die Anmeldung meldet sich an"). A
+        // connection whose socket is gone is said in Mimir's words before
+        // anything starts; one that goes in the moment between fails in
+        // `ssh` and the pane says the same when it ends.
+        if !self.socket_there(place.carrier) {
+            return Err(master_gone());
+        }
         // A terminal on the host, also for a named program.
-        arguments.extend(["-tt".into(), "--".into(), (&self.profile.host).into()]);
+        let mut arguments: Vec<OsString> = vec!["-tt".into(), "--".into()];
+        arguments.push((&self.profile.host).into());
         arguments.extend(remote.map(OsString::from));
         // This one stays for as long as its program runs and has to end
         // with its terminal.
+        let options = self.riding(place.carrier);
         let (pty, events, _) =
-            self.spawn_in_terminal(place.carrier, &[], None, arguments, spec.size, false, &[])?;
+            self.spawn_in_terminal(&[], options, arguments, spec.size, false, &[])?;
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
@@ -1678,9 +1730,8 @@ impl SshHost {
             return 0;
         };
         let mut ssh = tokio::process::Command::new(&self.client.program);
-        ssh.args(self.options_on(carrier))
-            .args(["-o", "ControlMaster=no", "-o", "BatchMode=yes"])
-            .args(["-o", "ProxyCommand=false", "-T", "--"])
+        ssh.args(self.riding(carrier))
+            .args(["-T", "--"])
             .arg(&self.profile.host)
             .arg(remote)
             .stdin(Stdio::piped())
@@ -2024,16 +2075,14 @@ impl SshHost {
         // The paths the chosen key is given to `ssh` with: the key that got
         // in is the chosen one if `ssh` names one of them.
         let chosen = chosen_paths(&first, &self.profile, keys.home.as_deref());
-        let own_config = private.as_ref().map(PrivateConfig::path);
-        let (pty, mut events, ssh) = self.spawn_in_terminal(
-            carrier,
-            &first,
-            own_config,
-            arguments,
-            size,
-            true,
-            &environment,
-        )?;
+        // A configuration of the login's own (`first` names it) stands in
+        // the place of the usual one: `ssh` takes the last `-F`.
+        let options = match &private {
+            Some(_) => without_config(self.options_on(carrier)),
+            None => self.options_on(carrier),
+        };
+        let (pty, mut events, ssh) =
+            self.spawn_in_terminal(&first, options, arguments, size, true, &environment)?;
         // Only what descends from this `ssh` gets an answer of the helper,
         // and of the agent of the key.
         if let (Some(ticket), Some(ssh)) = (helper, ssh) {
@@ -2345,12 +2394,11 @@ impl SshHost {
     ) -> Result<Vec<u8>, HostError> {
         let remote = remote_command(script, arguments)?;
         let mut ssh = tokio::process::Command::new(&self.client.program);
-        ssh.args(self.options_on(carrier))
-            // Never the one that makes a connection, never a question, and
-            // if the shared connection is not there, no way around it: the
-            // other way to the host is a program that fails.
-            .args(["-o", "ControlMaster=no", "-o", "BatchMode=yes"])
-            .args(["-o", "ProxyCommand=false", "-T", "--"])
+        // Never the one that makes a connection, never a question, and if
+        // the shared connection is not there, no way around it: the other
+        // way to the host is a program that fails.
+        ssh.args(self.riding(carrier))
+            .args(["-T", "--"])
             .arg(&self.profile.host)
             .arg(remote)
             .stdin(if input.is_some() {
@@ -2585,8 +2633,9 @@ impl Host for SshHost {
     }
 
     /// A program in a terminal on the host; the user's shell if none is
-    /// named. The first one logs in in its own terminal and makes the
-    /// connection that the later ones share.
+    /// named. It rides on the shared connection, which the login
+    /// ([`SshHost::connect`]) has made before; without it the program does
+    /// not start, and nobody logs in for it.
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
         // Whoever asks this way did not ask the connection first: the
         // place is the first that is free by Mimir's own count.
@@ -3541,6 +3590,140 @@ mod tests {
             .options()
             .iter()
             .any(|word| word.to_string_lossy().contains("ProxyCommand")));
+    }
+
+    /// Whether these options let `ssh` make a connection or log in by
+    /// itself: anything but `ControlMaster=no`, a way to the host other
+    /// than the program that fails, a connection that stays, a question,
+    /// a jump host, or a key file of its own.
+    fn could_log_in(options: &[OsString]) -> Vec<String> {
+        let words: Vec<String> = options
+            .iter()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        let mut found = Vec::new();
+        for (at, word) in words.iter().enumerate() {
+            let value = |name: &str| {
+                word.strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix('='))
+                    .map(str::to_owned)
+            };
+            if value("ControlMaster").is_some_and(|value| value != "no")
+                || value("ProxyCommand").is_some_and(|value| value != "false")
+                || value("BatchMode").is_some_and(|value| value != "yes")
+                || value("ControlPersist").is_some()
+                || value("ProxyJump").is_some()
+                || ["-i", "-J", "-M", "-S"].contains(&word.as_str())
+                    && words
+                        .get(at.wrapping_sub(1))
+                        .is_none_or(|before| before != "-o")
+            {
+                found.push(word.clone());
+            }
+        }
+        found
+    }
+
+    /// Hosts of every way to log in, with and without a jump host.
+    fn every_kind_of_host() -> Vec<SshHost> {
+        let jump = SshJump {
+            host: "jump.invalid".to_owned(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Key,
+            key_path: "/keys/jump".to_owned(),
+        };
+        let mut hosts = Vec::new();
+        for (auth, key_path) in [
+            (SshAuth::Key, "/keys/id_ed25519"),
+            (SshAuth::Password, ""),
+            (SshAuth::Agent, ""),
+        ] {
+            for jump in [None, Some(jump.clone())] {
+                for login in [
+                    SshLogin::Configured,
+                    SshLogin::VaultKey {
+                        key: "k".to_owned(),
+                        ignore_forward_agent: false,
+                    },
+                ] {
+                    let profile = SshProfile {
+                        id: "0123456789abcdef0123456789abcdef".to_owned(),
+                        host: "target.invalid".to_owned(),
+                        user: "dev".to_owned(),
+                        auth,
+                        key_path: key_path.to_owned(),
+                        jump: jump.clone(),
+                        login,
+                        ..SshProfile::default()
+                    };
+                    let client = SshClient {
+                        program: "ssh".into(),
+                        config: Some("/dev/null".into()),
+                        known_hosts: Some("/k/known_hosts".into()),
+                        own_known_hosts: None,
+                        agent: true,
+                        control_directory: "/nonexistent/control".into(),
+                    };
+                    hosts.push(SshHost::new(profile, client).expect("a good profile"));
+                }
+            }
+        }
+        hosts
+    }
+
+    #[test]
+    fn every_call_that_rides_on_the_shared_connection_cannot_log_in_by_itself() {
+        for host in every_kind_of_host() {
+            for carrier in [0, 1, 7] {
+                let riding = host.riding(carrier);
+                let words: Vec<String> = riding
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                // The three come first: `ssh` takes the first value of an
+                // option, so nothing after them can change them.
+                assert_eq!(&words[..6], &RIDING[..], "{words:?}");
+                assert_eq!(could_log_in(&riding), Vec::<String>::new(), "{words:?}");
+                // The master of this connection, and no other.
+                let path = format!("ControlPath={}", host.socket_of(carrier));
+                assert!(words.contains(&path), "{words:?}");
+                // A profile with a key in the vault forwards no agent on
+                // any call, also not over the shared connection.
+                if matches!(host.profile.login, SshLogin::VaultKey { .. }) {
+                    assert!(words.iter().any(|word| word == "ForwardAgent=no"));
+                }
+            }
+            // The login is the one call that may: it makes the connection,
+            // through the jump host if there is one.
+            let mut login = host.options_on(0);
+            login.extend(host.making());
+            assert!(!could_log_in(&login).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shell_without_a_session_does_not_start_where_the_connection_is_gone() {
+        // No socket of a shared connection there: the shell would have to
+        // log in by itself, and it does not start at all.
+        for host in every_kind_of_host() {
+            let place = host.place_by_count().expect("a place");
+            let spec = SessionSpec {
+                session: None,
+                command: None,
+                directory: None,
+                size: PtySize {
+                    columns: 80,
+                    rows: 24,
+                },
+                scrollback: 100,
+            };
+            match host.open_with_mark(&place, spec, None) {
+                Err(HostError::Spawn(said)) => assert_eq!(said, MASTER_GONE),
+                Err(other) => panic!("{other:?}"),
+                Ok(_) => panic!("a shell started without its connection"),
+            }
+        }
     }
 
     #[test]

@@ -337,6 +337,9 @@ async fn a_shell_on_the_host_has_a_terminal_of_the_size_of_its_pane() {
         return;
     };
     let host = server.host();
+    // The login comes first, in a terminal of its own; the shell rides on
+    // its connection and never logs in by itself.
+    connect(&host).await;
     let mut shell = host
         .open(SessionSpec {
             session: None,
@@ -351,7 +354,6 @@ async fn a_shell_on_the_host_has_a_terminal_of_the_size_of_its_pane() {
         })
         .expect("ssh starts");
 
-    // The first pane logs in by itself; nothing has to be connected before.
     let output = output_until(&mut shell, "term xterm-256color").await;
     assert!(output.contains("30 100"), "{output:?}");
 
@@ -718,6 +720,155 @@ async fn connecting_twice_makes_no_second_connection() {
     assert_eq!(exit, Exit::Code(0));
     assert!(host.connected().await);
     assert_eq!(server.logins(), 1);
+}
+
+/// The process of the master of the one shared connection of the test, as
+/// it names itself (`ssh -O check`: "Master running (pid=…)").
+fn master_pid(server: &Server) -> u32 {
+    let socket = std::fs::read_dir(server.path("control"))
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("the socket of the shared connection")
+        .path();
+    let said = Command::new("ssh")
+        .args(["-F", "/dev/null", "-o"])
+        .arg(format!("ControlPath={}", socket.display()))
+        .args(["-O", "check", "--", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("ssh runs");
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    let from = said.find("(pid=").expect("the master names itself") + "(pid=".len();
+    let digits: String = said[from..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().expect("a pid")
+}
+
+/// Ends the master of the shared connection with this signal, as a crash
+/// or the system would, and waits until it is gone.
+async fn kill_master(server: &Server, host: &SshHost, signal: &str) {
+    let pid = master_pid(server).to_string();
+    let killed = Command::new("kill")
+        .args([signal, "--", pid.as_str()])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success());
+    let gone = async {
+        while host.connected().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, gone).await.expect("the master is gone");
+}
+
+fn plain_shell(script: &str) -> SessionSpec {
+    SessionSpec {
+        session: None,
+        command: Some(words(&["/bin/sh", "-c", script])),
+        directory: None,
+        size: SIZE,
+        scrollback: 1000,
+    }
+}
+
+#[tokio::test]
+async fn a_shell_whose_master_was_killed_does_not_log_in_by_itself() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    assert_eq!(server.logins(), 1);
+
+    // Killed hard: its socket stays behind, and a shell finds it there.
+    // The key of the profile would let `ssh` in; only the login may use
+    // it (docs/SPEC.md, "Nur die Anmeldung meldet sich an").
+    kill_master(&server, &host, "-KILL").await;
+    let mut shell = host
+        .open(plain_shell("echo never-$((40 + 2))"))
+        .expect("ssh itself starts");
+    let (output, exit) = to_the_end(&mut shell).await;
+
+    assert_eq!(exit, Exit::Code(255), "{output}");
+    assert!(!output.contains("never-42"), "{output}");
+    assert!(!host.connected().await, "no connection was made");
+    assert_eq!(server.logins(), 1, "nobody logged in that Mimir did not");
+}
+
+#[tokio::test]
+async fn a_shell_whose_connection_is_gone_does_not_start_and_says_why() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+
+    // Ended as the system ends it: the master takes its socket along.
+    kill_master(&server, &host, "-TERM").await;
+    let socket_gone = async {
+        while std::fs::read_dir(server.path("control")).unwrap().count() > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(PATIENCE, socket_gone)
+        .await
+        .expect("the master took its socket along");
+    let refused = host.open(plain_shell("echo never")).err();
+
+    match refused {
+        Some(HostError::Spawn(said)) => {
+            assert!(said.contains("does not log in again"), "{said}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(server.logins(), 1);
+}
+
+#[tokio::test]
+async fn a_pane_whose_connection_is_killed_ends_in_mimirs_words_and_logs_in_only_anew() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, mut events) = core_for(&server, data.path());
+    let profile = stored_profile(&core, &server).await;
+    let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, pane).await;
+    core.request(Request::Input {
+        pane,
+        bytes: b"echo before-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, pane, "before-42").await;
+    assert_eq!(server.logins(), 1);
+
+    // The connection dies under the pane. The pane ends, says why in
+    // Mimir's words, and nothing logs in behind it.
+    let host = SshHost::new(profile.clone(), server.client()).unwrap();
+    kill_master(&server, &host, "-KILL").await;
+    printed(&mut events, pane, "does not log in again").await;
+    assert_ne!(ended(&mut events, pane).await, Exit::Code(0));
+    assert_eq!(server.logins(), 1);
+
+    // Opened again, the pane goes through the login: one more, and only
+    // that one.
+    let Response::PaneOpened { pane: again } = open_on_host(&core, &profile.id).await else {
+        panic!("no pane");
+    };
+    shell_is_there(&mut events, again).await;
+    core.request(Request::Input {
+        pane: again,
+        bytes: b"echo after-$((40 + 2))\n".to_vec(),
+    })
+    .await;
+    printed(&mut events, again, "after-42").await;
+    assert_eq!(server.logins(), 2);
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
 #[test]
@@ -2607,15 +2758,29 @@ async fn without_the_shared_connection_nothing_goes_through_the_jump_host() {
 }
 
 #[tokio::test]
-async fn a_shell_that_has_to_make_the_connection_itself_goes_through_the_jump_host_too() {
+async fn a_shell_never_makes_the_connection_itself_and_the_login_goes_through_the_jump_host() {
     let (Some(jump), Some(target)) = (Server::start(), Server::start()) else {
         return;
     };
     let host = behind(&jump, &target);
     assert!(!host.connected().await);
 
-    // Nobody made the shared connection: the shell makes it, and by the
-    // way the profile names, not straight to the target.
+    // Nobody made the shared connection: the shell does not make it either
+    // (`docs/SPEC.md`, "Nur die Anmeldung meldet sich an"); nobody logs in
+    // anywhere, not on the jump host, not on the target.
+    let refused = host.open(SessionSpec {
+        session: None,
+        command: Some(words(&["sh", "-c", "echo made-it-myself"])),
+        directory: None,
+        size: SIZE,
+        scrollback: 1000,
+    });
+    assert!(refused.is_err());
+    assert_eq!((jump.logins(), target.logins()), (0, 0));
+
+    // The login makes it, by the way the profile names, not straight to
+    // the target; the shell rides on it.
+    connect(&host).await;
     let mut shell = host
         .open(SessionSpec {
             session: None,

@@ -4972,6 +4972,14 @@ async fn run_stages(
         let name = session.clone();
         on_disk(move || remembered.forget(&name)).await;
     }
+    // A shell without a session rides on the shared connection and never
+    // logs in by itself (`docs/SPEC.md`, "Nur die Anmeldung meldet sich
+    // an"). Where `ssh` failed (255) and the connection is gone, the pane
+    // says so in Mimir's words; opening it again is the login.
+    if heard && !kept && matches!(exit, Some(Exit::Code(255))) && !host.stands(&place).await {
+        let line = format!("\r\n{}\r\n", crate::ssh::MASTER_GONE).into_bytes();
+        let _ = pane.send(PtyEvent::Output(line)).await;
+    }
     if let (true, Some(exit)) = (heard, exit) {
         let _ = pane.send(PtyEvent::Exited(exit)).await;
     }
