@@ -550,6 +550,42 @@ async fn a_profile_without_a_seal_counts_as_a_server_until_confirmed() {
     assert!(barred(&answer), "{answer:?}");
 }
 
+/// Finding H1 of the security review of 22 December 2026: while the vault
+/// is locked the pane of every agent host is kept back by its seal, and
+/// deleting the profile's entry in the store does not release it, then or
+/// after the vault opens. A profile that is gone says nothing about what
+/// its host is for.
+///
+/// On the old code the gate read a profile it did not have as one that
+/// grants nothing either way: the pane was released at the deletion.
+#[test]
+fn deleting_a_profile_releases_none_of_its_panes() {
+    let setup = setup();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    assert!(setup.gate.confirm(SealedKind::Profile, PROFILE));
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    assert!(!setup.gate.is_isolated(2), "sealed and open: reachable");
+    setup.place.lock();
+    assert!(setup.gate.is_isolated(2), "locked: kept back by its seal");
+
+    assert!(setup.store.delete(PROFILE_KIND, PROFILE).unwrap());
+
+    assert!(setup.gate.is_isolated(2), "a deletion releases nothing");
+    setup.place.unlock();
+    assert!(
+        setup.gate.is_isolated(2),
+        "nor does opening the vault after it"
+    );
+    assert!(
+        setup.gate.withheld_panes().is_empty(),
+        "no seal keeps it, so it is not marked as waiting for the vault"
+    );
+    assert!(!setup.gate.isolated_by_user(2));
+}
+
 #[test]
 fn a_server_needs_no_seal_and_is_not_listed() {
     let setup = setup();

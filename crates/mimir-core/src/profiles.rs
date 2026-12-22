@@ -293,26 +293,44 @@ fn kind_missing_problem() -> SshFieldProblem {
     }
 }
 
+/// How the gate of the control interface finds a stored profile
+/// (`crate::access`), from one read of its entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoredPurpose {
+    /// The store has no live entry of this id: there never was one, it
+    /// was deleted (its tombstone), or the id is no id. Nothing can be
+    /// said for it; what of it still lives (a pane, a forward) is kept
+    /// from clients, as for a server.
+    Absent,
+    /// The entry cannot be read or would not pass the check: nothing can
+    /// be said for it, and the gate refuses as for a server.
+    Unreadable,
+    /// A live entry that passes the check, with what it says it is for
+    /// (`None`: no kind chosen).
+    Live(Option<SshPurpose>),
+}
+
 /// What the stored profile with this id is for, as the gate of the control
-/// interface reads it (`crate::access`): `Ok(None)` for a profile that is
-/// not there (or was deleted) and for one without a kind; `Err(())` where
-/// the entry cannot be read or would not pass the check. Then nothing can
-/// be said for it, and the gate refuses as for a server.
-pub(crate) fn purpose_in(store: &Store, id: &str) -> Result<Option<SshPurpose>, ()> {
+/// interface reads it (`crate::access`). Absence is said as such, never as
+/// "no kind": a reader that forgot it would read a deleted profile as one
+/// that reaches its host.
+pub(crate) fn purpose_in(store: &Store, id: &str) -> StoredPurpose {
     match store.get::<SshProfile>(KIND, id) {
-        Ok(None) | Err(StoreError::InvalidId) => Ok(None),
-        Ok(Some(entry)) if entry.deleted.is_some() => Ok(None),
+        Ok(None) | Err(StoreError::InvalidId) => StoredPurpose::Absent,
+        Ok(Some(entry)) if entry.deleted.is_some() => StoredPurpose::Absent,
         Ok(Some(entry)) => {
             let stored = entry.value.map(|profile| SshProfile {
                 id: entry.id,
                 ..profile
             });
             match stored.as_ref().map(check) {
-                Some(Ok(profile)) if stored.as_ref() == Some(&profile) => Ok(profile.purpose),
-                _ => Err(()),
+                Some(Ok(profile)) if stored.as_ref() == Some(&profile) => {
+                    StoredPurpose::Live(profile.purpose)
+                }
+                _ => StoredPurpose::Unreadable,
             }
         }
-        Err(_) => Err(()),
+        Err(_) => StoredPurpose::Unreadable,
     }
 }
 

@@ -260,6 +260,7 @@ use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
 use crate::pane_name;
+use crate::profiles::StoredPurpose;
 use crate::seal::{self, Opened, Reading, SealState, Seals};
 use crate::store::Store;
 
@@ -1153,7 +1154,8 @@ struct State {
     held: BTreeMap<u64, String>,
     /// The SSH profile of each pane on a host, as the window says: a pane
     /// whose profile counts as a server is kept from clients like an
-    /// isolated one, also where only its missing seal makes it one.
+    /// isolated one, also where only its missing seal makes it one, and
+    /// where its entry is gone ([`ProfileStanding::keeps_from_clients`]).
     pane_profiles: BTreeMap<u64, String>,
     /// The panes in which the user lets simple commands run unasked, and
     /// where each runs. In memory only.
@@ -1308,8 +1310,9 @@ impl Gate {
         }
         let reading = self.seals().reading();
         let store = self.store();
+        let hides = |profile: String| self.standing(&reading, &profile).keeps_from_clients();
         held.is_some_and(|entry| !session_released(&reading, store.as_deref(), &entry))
-            || profile.is_some_and(|profile| self.server_in(&reading, &profile).0)
+            || profile.is_some_and(hides)
     }
 
     /// Whether the user isolated this pane, as the window shows it.
@@ -1357,10 +1360,11 @@ impl Gate {
             .filter(|(_, entry)| !session_released(&reading, store.as_deref(), entry))
             .map(|(pane, _)| pane)
             .collect();
+        let by_seal = |profile: &str| self.standing(&reading, profile).only_by_seal();
         withheld.extend(
             profiles
                 .into_iter()
-                .filter(|(_, profile)| self.server_in(&reading, profile).1)
+                .filter(|(_, profile)| by_seal(profile))
                 .map(|(pane, _)| pane),
         );
         withheld
@@ -1376,10 +1380,11 @@ impl Gate {
         hidden.extend(self.withheld_panes());
         if !profiles.is_empty() {
             let reading = self.seals().reading();
+            let hides = |profile: &str| self.standing(&reading, profile).keeps_from_clients();
             hidden.extend(
                 profiles
                     .into_iter()
-                    .filter(|(_, profile)| self.server_in(&reading, profile).0)
+                    .filter(|(_, profile)| hides(profile))
                     .map(|(pane, _)| pane),
             );
         }
@@ -2318,54 +2323,53 @@ impl Gate {
             | Tool::RemoveForward { profile, .. } => profile,
             _ => return Ok(()),
         };
-        // This machine is no profile, and no server.
-        if profile == THIS_MACHINE {
-            return Ok(());
-        }
-        if self.is_server(profile) {
-            Err(fixed(RefusalCode::Barred, SERVER_PROFILE))
-        } else {
-            Ok(())
+        match self.standing(&self.seals().reading(), profile) {
+            ProfileStanding::Reachable => Ok(()),
+            // A call that names a profile the store does not have reaches
+            // nothing: the window answers that there is none, and the core
+            // opens no connection for a profile it does not keep. What
+            // still lives of such a profile (a pane, a forward) is kept
+            // from clients all the same
+            // ([`ProfileStanding::keeps_from_clients`]).
+            ProfileStanding::Absent => Ok(()),
+            ProfileStanding::Server | ProfileStanding::WithoutSeal => {
+                Err(fixed(RefusalCode::Barred, SERVER_PROFILE))
+            }
         }
     }
 
-    /// Whether the stored profile of this id is a server, or counts as
-    /// one: its entry cannot be read, or, where there is a vault, does not
-    /// carry its seal (also while the vault is locked; `docs/SPEC.md`,
-    /// "Siegel über Einträge, die Rechte geben oder etwas verbergen").
-    /// Without a store the gate cannot tell: no.
-    fn is_server(&self, profile: &str) -> bool {
-        self.server_in(&self.seals().reading(), profile).0
-    }
-
-    /// Whether the profile counts as a server under this reading of the
-    /// seals, and whether only a seal makes it one (it says it is none, and
-    /// its seal is missing or cannot be checked).
-    fn server_in(&self, reading: &Reading, profile: &str) -> (bool, bool) {
+    /// How the stored profile of this id stands for clients under this
+    /// reading of the seals (`docs/SPEC.md`, "Siegel über Einträge, die
+    /// Rechte geben oder etwas verbergen"). The one place that reads a
+    /// profile for the gate: every pane, forward and call goes through it,
+    /// so that an entry that is missing, deleted or unreadable can never
+    /// read as one that reaches its host. This machine is no profile, and
+    /// no server; without a store the gate cannot tell, and the window
+    /// decides.
+    fn standing(&self, reading: &Reading, profile: &str) -> ProfileStanding {
         if profile == THIS_MACHINE {
-            return (false, false);
+            return ProfileStanding::Reachable;
         }
         let Some(store) = self.store() else {
-            return (false, false);
+            return ProfileStanding::Reachable;
         };
-        // A profile the store does not have grants nothing either way: it
-        // is left to the window, which has nothing to reach.
-        let there = matches!(
-            store.get::<serde_json::Value>(seal::PROFILE_KIND, profile),
-            Ok(Some(entry)) if entry.deleted.is_none()
-        );
         match crate::profiles::purpose_in(&store, profile) {
-            Ok(Some(mimir_proto::ssh::SshPurpose::Server)) | Err(()) => (true, false),
-            Ok(_) if !there => (false, false),
-            Ok(_) => {
-                let by_seal = match reading {
-                    Reading::Unsealed => false,
-                    Reading::Withheld(_) => true,
+            StoredPurpose::Live(Some(mimir_proto::ssh::SshPurpose::Server))
+            | StoredPurpose::Unreadable => ProfileStanding::Server,
+            StoredPurpose::Absent => ProfileStanding::Absent,
+            StoredPurpose::Live(_) => {
+                let holds = match reading {
+                    Reading::Unsealed => true,
+                    Reading::Withheld(_) => false,
                     Reading::Open(opened) => {
-                        !opened.entry_holds(&store, seal::PROFILE_KIND, profile)
+                        opened.entry_holds(&store, seal::PROFILE_KIND, profile)
                     }
                 };
-                (by_seal, by_seal)
+                if holds {
+                    ProfileStanding::Reachable
+                } else {
+                    ProfileStanding::WithoutSeal
+                }
             }
         }
     }
@@ -2697,9 +2701,13 @@ impl Gate {
             {
                 // A forward the user made to a server is the user's: a
                 // client is not told of it, as of nothing else of a server.
+                // One whose profile is gone or cannot be read is left out
+                // alike.
+                let reading = self.seals().reading();
+                let hides = |profile: &str| self.standing(&reading, profile).keeps_from_clients();
                 let forwards = forwards
                     .into_iter()
-                    .filter(|forward| !self.is_server(&forward.profile))
+                    .filter(|forward| !hides(&forward.profile))
                     .collect();
                 Ok(ServerMessage::Forwards { id, forwards })
             }
@@ -3408,6 +3416,41 @@ impl Drop for Unanswered<'_> {
                 AuditOutcome::Refused(RefusalCode::NotConfirmed),
             );
         }
+    }
+}
+
+/// How a stored profile stands for AI clients ([`Gate::standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileStanding {
+    /// It says it is no server, and where there is a vault its entry
+    /// carries its seal: its host is reached as the levels allow.
+    Reachable,
+    /// It says it is a server, or its entry cannot be read or would not
+    /// pass the check.
+    Server,
+    /// It says it is no server, and its seal is missing or cannot be
+    /// checked (also while the vault is locked): it counts as a server
+    /// until the seal reads.
+    WithoutSeal,
+    /// The store has no live entry of this id: never there, deleted, or
+    /// only its tombstone. Nothing says what it is for.
+    Absent,
+}
+
+impl ProfileStanding {
+    /// Whether what lives on its host (a pane, a forward) is kept from
+    /// clients: everything but a profile that is reachable. A pane whose
+    /// profile is gone is kept like one of a server: whoever deletes the
+    /// entry does not release what its seal was holding.
+    fn keeps_from_clients(self) -> bool {
+        self != Self::Reachable
+    }
+
+    /// Whether only a seal keeps it from clients: the window marks such a
+    /// pane as locked until the vault is open, and it is reachable again
+    /// the moment its seal reads.
+    fn only_by_seal(self) -> bool {
+        self == Self::WithoutSeal
     }
 }
 

@@ -2266,11 +2266,25 @@ impl Workspace {
             .any(|profile| profile.id == id && profile.is_server())
     }
 
-    /// Whether a pane is on the host of a server.
+    /// Whether a pane is on the host of a server. A pane whose profile the
+    /// window no longer has (deleted, or not handed out because it cannot
+    /// be read) counts as one, as the gate counts it (`docs/SPEC.md`,
+    /// "Siegel über Einträge, die Rechte geben oder etwas verbergen"):
+    /// nothing says any more that it may be reached.
     pub(crate) fn is_server_pane(&self, pane: PaneId) -> bool {
         self.pane_profiles
             .get(&pane)
-            .is_some_and(|id| self.is_server_profile(id))
+            .is_some_and(|id| self.is_server_or_gone(id))
+    }
+
+    /// Whether what still lives of the profile with this id (a pane, a
+    /// forward) is kept from AI clients as the window knows the profiles:
+    /// it is a server, or the window does not have it.
+    fn is_server_or_gone(&self, id: &str) -> bool {
+        !self
+            .profiles
+            .iter()
+            .any(|profile| profile.id == id && !profile.is_server())
     }
 
     /// A pane of a server is asked for: until its answer comes, every pane
@@ -5698,11 +5712,12 @@ impl Workspace {
             let _ = this.update(cx, |this, _| {
                 let answer = match response {
                     // Nothing of a server reaches a client, its forwards
-                    // neither (the gate leaves them out as well).
+                    // neither, nor those of a profile that is gone (the
+                    // gate leaves them out as well).
                     Response::Forwards { forwards } => Ok(Carried::Forwards(
                         forwards
                             .into_iter()
-                            .filter(|forward| !this.is_server_profile(&forward.profile))
+                            .filter(|forward| !this.is_server_or_gone(&forward.profile))
                             .collect(),
                     )),
                     _ => Err(Refusal {

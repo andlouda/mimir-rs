@@ -4790,6 +4790,88 @@ async fn a_profile_the_store_does_not_have_is_left_to_the_window() {
     );
 }
 
+/// Finding H1 of the security review of 22 December 2026: a pane whose
+/// profile entry is gone is not released. Whoever can write Mimir's data
+/// files but not the vault makes the user's server an agent host in its
+/// file (its seal no longer holds: the pane is kept back), then deletes
+/// the entry. Nothing says any more that the host may be reached, so the
+/// pane stays kept from clients, as one of a server.
+///
+/// On the old code the gate read a profile it did not have as one that
+/// grants nothing either way, and released the pane at the deletion: the
+/// list after it had pane 2 again.
+#[tokio::test]
+async fn a_pane_whose_profile_entry_is_deleted_is_not_released() {
+    let setup = setup(ALL);
+    let place = MemorySeals::open();
+    setup.gate.use_seals(Seals::new(place.clone()));
+    let data = store_profile(&setup, Some(mimir_proto::ssh::SshPurpose::Server));
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    let kept = ServerMessage::Panes {
+        id: ID,
+        panes: vec![pane(1), pane(3)],
+        isolated: 1,
+    };
+    assert_eq!(call(&setup, Tool::ListPanes {}).await, kept, "a server");
+
+    // A hand in the file: the server becomes an agent host.
+    let store = Store::open(data.path()).unwrap();
+    let flipped = mimir_proto::ssh::SshProfile {
+        name: PROFILE_NAME.to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        agent_host: true,
+        purpose: Some(mimir_proto::ssh::SshPurpose::AgentHost),
+        ..mimir_proto::ssh::SshProfile::default()
+    };
+    store.put(PROFILE_KIND, PROFILE, &flipped).unwrap();
+    assert_eq!(call(&setup, Tool::ListPanes {}).await, kept, "no seal");
+    assert_eq!(setup.gate.withheld_panes(), BTreeSet::from([2]));
+
+    // Then its entry is deleted: a tombstone is left.
+    assert!(store.delete(PROFILE_KIND, PROFILE).unwrap());
+    assert_eq!(call(&setup, Tool::ListPanes {}).await, kept, "deleted");
+    let focus = call(&setup, Tool::FocusPane { pane: 2 }).await;
+    assert_eq!(refused(&focus).0, RefusalCode::UnknownPane);
+
+    // Or the file is gone altogether.
+    let file = data
+        .path()
+        .join(PROFILE_KIND)
+        .join(format!("{PROFILE}.json"));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(call(&setup, Tool::ListPanes {}).await, kept, "no file");
+    assert!(setup.gate.is_isolated(2));
+    // No seal keeps it now, so the window does not mark it as waiting for
+    // the vault: opening it would not let the pane through.
+    assert!(setup.gate.withheld_panes().is_empty());
+    assert!(
+        !setup.gate.isolated_by_user(2),
+        "no isolation of the user's"
+    );
+}
+
+/// The same for a forward: one of a profile the store does not have is
+/// not told to a client. On the old code it was listed, read as a
+/// profile that is no server.
+#[tokio::test]
+async fn the_forwards_of_a_profile_that_is_gone_are_not_listed() {
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(data.path()).unwrap());
+    setup.gate.use_store(store, data.path().to_owned());
+
+    let listed = call(&setup, Tool::ListForwards {}).await;
+
+    assert_eq!(
+        listed,
+        ServerMessage::Forwards {
+            id: ID,
+            forwards: Vec::new(),
+        }
+    );
+}
+
 #[tokio::test]
 async fn the_list_of_profiles_passes_on_what_each_profile_is_for() {
     let setup = setup(ALL);
