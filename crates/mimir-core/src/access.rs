@@ -397,10 +397,10 @@ const TOO_MANY_OPENED: &str = "At most five addresses a minute are opened for a 
 const SIDE_WITHOUT_PANE: &str = "A side needs the pane to open beside.";
 const EMPTY_COMMAND: &str = "The command is empty.";
 const LONG_COMMAND: &str = "The command is longer than 4096 bytes.";
-const KEYS_IN_COMMAND: &str = "A command holds no control characters but line breaks and tabs; \
-     a key goes with send_key.";
-const SSH_FILES: &str = "Mimir never lets a client reach SSH files or the programs that handle \
-     keys; no answer, rule or mode changes that.";
+const KEYS_IN_COMMAND: &str = "A command holds no control characters but line breaks; a tab \
+     would be typed and have the shell complete a word nobody judged. A key goes with send_key.";
+const SSH_FILES: &str = "Mimir never lets a client reach SSH files, the programs that handle \
+     keys, or Mimir's own files; no answer, rule or mode changes that.";
 /// For a tool on the host of a profile that the user made a server
 /// (`docs/SPEC.md`, "Wofür ein Profil ist"). Names neither the profile nor
 /// its host.
@@ -3234,7 +3234,7 @@ fn valid(tool: &Tool) -> Result<(), Refusal> {
         Tool::RunCommand { command, .. }
             if command
                 .chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r')) =>
         {
             KEYS_IN_COMMAND
         }

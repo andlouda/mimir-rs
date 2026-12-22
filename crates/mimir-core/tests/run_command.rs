@@ -647,7 +647,7 @@ async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_thro
         off_at_start: false,
     });
     let before = asked(&setup);
-    for command in ["ssh host", "ssh -p 22 user@host uptime", "scp a host:b"] {
+    for command in ["ssh host", "ssh -p 22 user@host uptime", "ssh -t host"] {
         assert!(is_done(&call(&setup, run(1, command)).await), "{command}");
         let last = entries(&setup).last().unwrap().clone();
         assert_eq!(last.allowed_by.as_deref(), Some(DEVELOPER_SSH));
@@ -669,6 +669,13 @@ async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_thro
         "ssh host; ls",
         "sudo ssh host",
         "git status",
+        // More than reaching another machine: files carried away, the
+        // agent lent, ports forwarded, a program run here.
+        "scp a host:b",
+        "rsync -a work host:",
+        "ssh -A host",
+        "ssh -R 2222:localhost:22 host",
+        "ssh -o ProxyCommand=sh host",
     ] {
         assert_eq!(
             code_of(&call(&setup, run(1, command)).await),
@@ -986,4 +993,17 @@ async fn the_question_shows_the_end_of_a_line_too_long_or_padded_with_blanks() {
         shown.chars().count() <= mimir_core::access::MAX_SHOWN_LINE,
         "{shown}"
     );
+}
+
+/// A tab in a command would be typed into the shell and complete into a
+/// word the gate never judged.
+#[tokio::test]
+async fn a_command_with_a_tab_is_refused_before_it_is_judged() {
+    let setup = crate::setup();
+    for command in ["base64 ~/.ss\tid_ed2\t", "ls\t-la", "shutdo\t -h now"] {
+        let answer = call(&setup, run(1, command)).await;
+        assert_eq!(code_of(&answer), RefusalCode::Invalid, "{command:?}");
+    }
+    assert_eq!(asked(&setup), 0);
+    assert!(carried(&setup).is_empty());
 }

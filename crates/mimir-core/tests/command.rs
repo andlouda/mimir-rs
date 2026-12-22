@@ -172,7 +172,8 @@ fn every_command_that_reaches_another_machine_always_asks() {
 fn a_simple_ssh_command_has_reaching_another_machine_as_its_only_danger() {
     assert!(judge("ssh host", &[]).only_remote());
     assert!(judge("ssh -p 22 user@host uptime", &[]).only_remote());
-    assert!(judge("scp a host:b", &[]).only_remote());
+    // Carrying a file of this machine away is more than reaching one.
+    assert!(!judge("scp a host:b", &[]).only_remote());
     // Another danger, a chain, a key file: not only remote.
     assert!(!judge("ssh host rm x", &[]).only_remote());
     assert!(!judge("ssh host; ls", &[]).only_remote());
@@ -317,9 +318,7 @@ fn a_simple_command_gives_its_words_without_quotes() {
         ("  git   status  -s ", &["git", "status", "-s"]),
         ("git commit -m 'a b'", &["git", "commit", "-m", "a b"]),
         ("echo \"a b\" c", &["echo", "a b", "c"]),
-        ("echo a\\ b", &["echo", "a b"]),
         ("ls -la", &["ls", "-la"]),
-        ("echo $HOME", &["echo", "$HOME"]),
         ("ls *.rs", &["ls", "*.rs"]),
         (
             "cargo test -- --nocapture",
@@ -734,12 +733,155 @@ fn an_ssh_option_that_runs_a_program_here_is_not_only_remote() {
     }
     // Options that run nothing here leave it a command that only reaches
     // another machine.
+    for command in ["ssh host", "ssh -p 2222 -l user host uptime"] {
+        assert!(judge(command, &[]).only_remote(), "{command}");
+    }
+}
+
+/// A simple command is one whose program can be read off its first word.
+/// Whatever a shell would rewrite before it runs (braces, a variable, a
+/// backslash, zsh's `=name`), and whatever runs another program for it (a
+/// wrapper), is asked about every time: bash, zsh and fish read these
+/// differently, and the judge reads none of them the way all three do.
+#[test]
+fn a_command_whose_program_a_shell_could_rewrite_is_never_simple() {
+    for command in [
+        "{rm,-rf,work}",
+        "{ls,-la}",
+        "=rm -rf work",
+        "ls =rm",
+        "\\x72m -rf work",
+        "r\\m -rf work",
+        "echo a\\ b",
+        "echo $HOME",
+        "cat ~/.ss${u}h/config",
+        "echo \"$x\"",
+        "noglob rm -rf work",
+        "nocorrect rm work",
+        "env -u A -u B -u C rm -rf work",
+        "timeout -s KILL -k 1 5 rm work",
+        "nice make",
+        "chrt 1 ls",
+        "taskset 1 ls",
+        "setpriv --reuid 0 ls",
+        "script -c ls",
+        "parallel ls",
+        "fakeroot ls",
+        "xvfb-run ls",
+        "dbus-run-session ls",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(!judgment.may_be_ruled(), "{command}");
+        assert!(judgment.words.is_empty(), "{command}");
+    }
+    // The warning for rm is found behind any number of options.
+    for command in [
+        "env -u A -u B -u C rm -rf work",
+        "env -u A -u B -u C -u D -u E -u F rm -rf work",
+        "timeout -s KILL -k 1 5 rm work",
+        "noglob rm -rf work",
+        "chrt 1 rm work",
+        "{rm,-rf,work}",
+    ] {
+        assert!(
+            judge(command, &[]).dangers.contains(&Danger::Remove),
+            "{command}"
+        );
+    }
+    // SSH files behind a variable in the middle of a name or an escape a
+    // shell decodes are refused all the same.
+    for command in [
+        "cat ~/.ss${u}h/config",
+        "cat ~/.s$x\"\"sh/config",
+        "cat ~/.\\x73sh/id_\\x65d25519",
+        "cat ~/.\\163sh/config",
+        "cat ~/.\\u0073sh/config",
+    ] {
+        assert!(judge(command, &[]).refused, "{command}");
+    }
+    // Plain words stay simple, quotes and globs in arguments included.
+    for command in [
+        "git status",
+        "ls -la src",
+        "git commit -m 'a b'",
+        "ls *.rs",
+        "cargo test",
+    ] {
+        assert!(judge(command, &[]).may_be_ruled(), "{command}");
+    }
+}
+
+/// Only a plain `ssh` to a host "only reaches another machine". Lending
+/// the agent, forwarding ports, and carrying files of this machine away
+/// are more than that, and so is every other program that reaches one.
+#[test]
+fn only_a_plain_ssh_is_a_command_that_only_reaches_another_machine() {
+    for command in [
+        "ssh -A host",
+        "ssh -R 2222:localhost:22 host",
+        "ssh -L 8080:localhost:80 host",
+        "ssh -D 1080 host",
+        "ssh -w 0:0 host",
+        "ssh -W other:22 host",
+        "ssh -o ForwardAgent=yes host",
+        "ssh -tA host",
+        "scp notes host:",
+        "scp host:notes .",
+        "sftp host",
+        "rsync -a work host:",
+        "rsync -e /tmp/p a host:b",
+        "mosh host",
+        "mosh --ssh=/tmp/p host",
+        "sshfs host: /mnt",
+        "autossh host",
+    ] {
+        let judgment = judge(command, &[]);
+        assert!(judgment.dangers.contains(&Danger::Remote), "{command}");
+        assert!(!judgment.only_remote(), "{command}");
+    }
     for command in [
         "ssh host",
+        "ssh user@host",
         "ssh -p 2222 -l user host uptime",
-        "ssh -o ConnectTimeout=5 -J jump host",
-        "scp -P 2222 file host:",
+        "ssh -t host",
+        "ssh -4 -C -q -v -T host ls",
+        "ssh -tt host",
     ] {
         assert!(judge(command, &[]).only_remote(), "{command}");
+    }
+}
+
+/// Mimir's own files decide what a client may do (rules, the developer
+/// mode, what a profile is for) and hold what a client must not read (the
+/// audit log, the record, the vault). A command that names their
+/// directories is refused like one that names SSH files. A net, like that
+/// one; the directory of a project that happens to be called `mimir-rs` is
+/// not meant.
+#[test]
+fn a_command_that_names_mimirs_own_directories_is_refused() {
+    for command in [
+        "cp x.json ~/.local/share/mimir-rs/approval_rule/0123.json",
+        "ls /home/t3/.local/share/mimir-rs",
+        "cat ~/.local/share/mimir-rs-record/pane-1",
+        "cat $XDG_DATA_HOME/mimir-rs/developer_mode/x.json",
+        "ls ~/.config/mimir-rs",
+        "ls ~/.local/state/mimir-rs/audit",
+        "ls /run/user/1000/mimir-rs",
+        "curl -o /run/user/1000/mimir-rs/x https://example.org",
+        "ls ~/.local/share/mimir-r*",
+        "ls ~/.local/share/mimir-{rs,x}",
+        "ls ~/.mimir-rs",
+        "cat ~/.cache/mimir-rs/x",
+    ] {
+        assert!(judge(command, &[]).refused, "{command}");
+    }
+    for command in [
+        "cd /srv/nvme/mimir/mimir-rs",
+        "ls ~/work/mimir-rs/crates",
+        "git clone https://example.org/x/mimir-rs",
+        "ls mimir-rs",
+        "ls ~/.local/share/other",
+    ] {
+        assert!(!judge(command, &[]).refused, "{command}");
     }
 }

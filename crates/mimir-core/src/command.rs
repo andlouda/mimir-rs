@@ -52,6 +52,9 @@ const MAX_DEPTH: usize = 6;
 const MAX_SHOWN_STARTS: usize = 256;
 /// How many words after a wrapper are tried as the program it runs.
 const WRAPPED_TRIES: usize = 3;
+/// How many commands one judgment looks at, wrappers and nested ones
+/// counted. A line that needs more is taken for compound.
+const MAX_STEPS: usize = 4096;
 
 /// What stands in place of a private key in what a client reads.
 pub const KEY_HIDDEN: &str = "[Mimir: a private key stood here; it is not handed out]";
@@ -267,6 +270,98 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
 /// Whether a text names SSH files or the programs that handle keys: the
 /// check for text that `write_text` puts into a pane.
 pub fn names_ssh_file(text: &str) -> bool {
+    // Also as a shell would have it once it has dropped its variables
+    // (`.ss${u}h`) and decoded its escapes (fish: `.\x73sh`).
+    let decoded = decode_escapes(text);
+    let bare = without_variables(text);
+    let both = without_variables(&decoded);
+    as_written_names_ssh_file(text)
+        || (decoded != text && as_written_names_ssh_file(&decoded))
+        || (bare != text && as_written_names_ssh_file(&bare))
+        || (both != decoded && both != bare && as_written_names_ssh_file(&both))
+}
+
+/// A text with every `$name`, `${…}` and `$(…)`-less variable taken out, as
+/// if each were empty.
+fn without_variables(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '$' {
+            out.push(character);
+            continue;
+        }
+        match chars.peek() {
+            Some('{') => {
+                for inner in chars.by_ref() {
+                    if inner == '}' {
+                        break;
+                    }
+                }
+            }
+            Some(first) if first.is_ascii_alphanumeric() || *first == '_' => {
+                while chars
+                    .peek()
+                    .is_some_and(|next| next.is_ascii_alphanumeric() || *next == '_')
+                {
+                    chars.next();
+                }
+            }
+            _ => out.push('$'),
+        }
+    }
+    out
+}
+
+/// A text with the escapes decoded that a shell (fish, or bash inside
+/// `$'…'`) reads as one character: `\xHH`, `\uHHHH`, `\UHHHHHHHH` and
+/// `\NNN` in octal. Anything else stays as it is.
+fn decode_escapes(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if character != '\\' || index + 1 >= characters.len() {
+            out.push(character);
+            index += 1;
+            continue;
+        }
+        let (radix, most, skip) = match characters[index + 1] {
+            'x' | 'X' => (16, 2, 2),
+            'u' => (16, 4, 2),
+            'U' => (16, 8, 2),
+            '0'..='7' => (8, 3, 1),
+            _ => {
+                out.push(character);
+                index += 1;
+                continue;
+            }
+        };
+        let digits: String = characters[index + skip..]
+            .iter()
+            .take(most)
+            .take_while(|digit| digit.is_digit(radix))
+            .collect();
+        match u32::from_str_radix(&digits, radix)
+            .ok()
+            .and_then(char::from_u32)
+        {
+            Some(decoded) if !digits.is_empty() => {
+                out.push(decoded);
+                index += skip + digits.chars().count();
+            }
+            _ => {
+                out.push(character);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// [`names_ssh_file`] for a text as it stands.
+fn as_written_names_ssh_file(text: &str) -> bool {
     let strict = lex(text);
     let flat = flatten(text);
     strict
@@ -429,8 +524,12 @@ struct Found {
     refused: bool,
     dangers: Vec<Danger>,
     too_deep: bool,
-    /// A program is handed code in its arguments: never simple.
+    /// A program is handed code in its arguments, runs another program
+    /// for it, or does more than its name says: never simple.
     inline_code: bool,
+    /// How many commands were looked at; beyond [`MAX_STEPS`] the rest is
+    /// taken for too deep.
+    steps: usize,
 }
 
 /// A simple command as it was cut out of a line.
@@ -506,6 +605,9 @@ fn lex(text: &str) -> Lexed {
                 '"' => quote = Quote::None,
                 '\\' => match chars.peek() {
                     Some(&next @ ('$' | '`' | '"' | '\\')) => {
+                        // A shell may read a backslash another way than
+                        // this does (fish decodes `\x72`).
+                        lexed.compound = true;
                         word.push(next);
                         chars.next();
                     }
@@ -513,13 +615,15 @@ fn lex(text: &str) -> Lexed {
                         lexed.compound = true;
                         chars.next();
                     }
-                    _ => word.push('\\'),
+                    _ => {
+                        lexed.compound = true;
+                        word.push('\\');
+                    }
                 },
                 '`' => lexed.compound = true,
                 '$' => {
-                    if chars.peek() == Some(&'(') {
-                        lexed.compound = true;
-                    }
+                    // What it stands for is not on the line.
+                    lexed.compound = true;
                     loose = true;
                     word.push('$');
                 }
@@ -540,13 +644,18 @@ fn lex(text: &str) -> Lexed {
                         &mut to_target,
                     );
                 }
-                '\\' => match chars.next() {
-                    Some('\n') | None => lexed.compound = true,
-                    Some(next) => {
-                        word.push(next);
-                        has_word = true;
+                '\\' => {
+                    // Shells do not agree on what a backslash makes of the
+                    // next characters: never simple.
+                    lexed.compound = true;
+                    match chars.next() {
+                        Some('\n') | None => {}
+                        Some(next) => {
+                            word.push(next);
+                            has_word = true;
+                        }
                     }
-                },
+                }
                 '\'' => {
                     quote = Quote::Single;
                     has_word = true;
@@ -556,9 +665,23 @@ fn lex(text: &str) -> Lexed {
                     has_word = true;
                 }
                 '$' => {
-                    lexed.compound |= matches!(chars.peek(), Some('(' | '\''));
+                    // A variable or a substitution: what runs is not on
+                    // the line.
+                    lexed.compound = true;
                     loose = true;
                     word.push('$');
+                    has_word = true;
+                }
+                '{' | '}' => {
+                    // Braces are written out into words of their own.
+                    lexed.compound = true;
+                    word.push(character);
+                    has_word = true;
+                }
+                '=' if !has_word => {
+                    // zsh reads `=name` as the path of the program `name`.
+                    lexed.compound = true;
+                    word.push(character);
                     has_word = true;
                 }
                 '*' | '?' | '[' => {
@@ -691,7 +814,7 @@ const KEYWORDS: [&str; 12] = [
 ];
 
 /// Programs that run the program named in their arguments.
-const WRAPPERS: [&str; 26] = [
+const WRAPPERS: [&str; 39] = [
     "sudo",
     "doas",
     "pkexec",
@@ -718,6 +841,19 @@ const WRAPPERS: [&str; 26] = [
     "nsenter",
     "unshare",
     "busybox",
+    "noglob",
+    "nocorrect",
+    "chrt",
+    "taskset",
+    "setpriv",
+    "setarch",
+    "script",
+    "parallel",
+    "fakeroot",
+    "runuser",
+    "dbus-run-session",
+    "xvfb-run",
+    "sg",
 ];
 
 /// Shells: they run what they are handed as a command.
@@ -766,6 +902,18 @@ fn judge_segment(segment: &Segment, own: &[Vec<String>], depth: usize, found: &m
         found.dangers.push(Danger::Pattern(Pattern::PipeToShell));
     }
     judge_words(&segment.words, own, depth, found);
+    // Braces are written out into words of their own before a shell looks
+    // for the program: `{rm,-rf,x}` is `rm -rf x`.
+    if segment.words.iter().any(|word| word.contains('{')) {
+        let written: Vec<String> = segment
+            .words
+            .iter()
+            .flat_map(|word| expand_braces(word))
+            .collect();
+        if written != segment.words {
+            judge_words(&written, own, depth, found);
+        }
+    }
 }
 
 /// Whether the program of these words (after keywords, assignments and
@@ -798,7 +946,8 @@ fn program_start(words: &[String]) -> Option<usize> {
 
 /// Looks at the words of one command for dangers.
 fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut Found) {
-    if depth > MAX_DEPTH {
+    found.steps += 1;
+    if depth > MAX_DEPTH || found.steps > MAX_STEPS {
         found.too_deep = true;
         return;
     }
@@ -834,14 +983,15 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
         }
     }
     if WRAPPERS.contains(&program) {
-        // The program a wrapper runs is one of the next words that is no
-        // option; a value of an option (`-u root`, `timeout 5`) may stand
-        // in front of it.
+        // A wrapper runs another program: a rule for its name would cover
+        // any. The program is one of the next words that is no option;
+        // values of options (`-u root`, `timeout 5`) may stand in front of
+        // it, any number of them, so each such word is tried.
+        found.inline_code = true;
         for (offset, _) in arguments
             .iter()
             .enumerate()
             .filter(|(_, word)| !word.starts_with('-'))
-            .take(WRAPPED_TRIES)
         {
             judge_words(&arguments[offset..], own, depth + 1, found);
         }
@@ -922,6 +1072,11 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
         }
         "ssh" | "slogin" | "autossh" => {
             found.dangers.push(Danger::Remote);
+            // Lending the agent, forwarding a port, a tunnel, any `-o`:
+            // more than reaching a machine.
+            if program == "autossh" || !is_plain_ssh(arguments) {
+                found.inline_code = true;
+            }
             let rest = ssh_options(arguments, SSH_VALUE_OPTIONS, found);
             // What `ssh` runs on the host is a command line too: the words
             // after the host.
@@ -932,15 +1087,19 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
             }
         }
         "scp" | "sftp" => {
+            // Files of this machine may go with it: never "only reaches".
             found.dangers.push(Danger::Remote);
+            found.inline_code = true;
             ssh_options(arguments, SCP_VALUE_OPTIONS, found);
         }
         "sshfs" => {
             found.dangers.push(Danger::Remote);
+            found.inline_code = true;
             ssh_options(arguments, "op", found);
         }
         "mosh" => {
             found.dangers.push(Danger::Remote);
+            found.inline_code = true;
             for word in arguments {
                 if let Some(ssh) = word.strip_prefix("--ssh=") {
                     judge_nested(ssh, own, depth, found);
@@ -969,6 +1128,7 @@ fn judge_words(words: &[String], own: &[Vec<String>], depth: usize, found: &mut 
             }
             if remote {
                 found.dangers.push(Danger::Remote);
+                found.inline_code = true;
             }
         }
         _ => {}
@@ -1038,6 +1198,39 @@ fn judge_nested(script: &str, own: &[Vec<String>], depth: usize, found: &mut Fou
     if has_fork_bomb(script) {
         found.dangers.push(Danger::Pattern(Pattern::ForkBomb));
     }
+}
+
+/// The options of `ssh` that only say how to reach the host: the port and
+/// the user (with a value), a terminal or none, quiet, verbose, the
+/// address family, compression.
+const PLAIN_SSH_OPTIONS: &str = "pltTqv46C";
+
+/// Whether the options of an `ssh` are all of [`PLAIN_SSH_OPTIONS`], up to
+/// the host.
+fn is_plain_ssh(arguments: &[String]) -> bool {
+    let mut index = 0;
+    while index < arguments.len() {
+        let word = &arguments[index];
+        let Some(cluster) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+            return true;
+        };
+        if word == "--" {
+            return true;
+        }
+        for (position, option) in cluster.char_indices() {
+            if !PLAIN_SSH_OPTIONS.contains(option) {
+                return false;
+            }
+            if option == 'p' || option == 'l' {
+                if cluster[position + 1..].is_empty() {
+                    index += 1;
+                }
+                break;
+            }
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Reads the options of `ssh` and its kin. A key file (`-i`, or `-o` with
@@ -1154,10 +1347,60 @@ fn written_names_ssh_file(word: &str) -> bool {
     if names_key_option(word) {
         return true;
     }
+    if names_own_directory(&components) {
+        return true;
+    }
     components
         .iter()
         .flat_map(|component| component.split(['=', ':', ',', '@']))
         .any(names_key)
+}
+
+/// The directories that hold a user's data, settings, state and cache, by
+/// their last name, and the variables that name them.
+const USER_DIRECTORIES: [&str; 10] = [
+    "share",
+    "state",
+    "config",
+    ".config",
+    "cache",
+    ".cache",
+    "$XDG_DATA_HOME",
+    "$XDG_STATE_HOME",
+    "$XDG_CONFIG_HOME",
+    "$XDG_RUNTIME_DIR",
+];
+
+/// The names of Mimir's own directories below those.
+const OWN_DIRECTORIES: [&str; 2] = ["mimir-rs", "mimir-rs-record"];
+
+/// Whether the parts of a path name one of Mimir's own directories: its
+/// data (rules, the developer mode, profiles, the vault, the audit log),
+/// its record, its runtime directory with the sockets, or its directory on
+/// a host. Those decide what a client may do and hold what it must not
+/// read, so a command that names them is refused like one that names SSH
+/// files. A directory of that name anywhere else (a project) is not meant.
+fn names_own_directory(components: &[&str]) -> bool {
+    let is_own = |name: &str| {
+        OWN_DIRECTORIES.contains(&name)
+            || Glob::of(name).is_some_and(|glob| {
+                glob.plain() >= 4 && OWN_DIRECTORIES.iter().any(|own| glob.is(own))
+            })
+    };
+    if components
+        .iter()
+        .any(|name| *name == ".mimir-rs" || *name == "mimir-rs-record")
+    {
+        return true;
+    }
+    components.windows(2).any(|pair| {
+        let parent = pair[0].trim_start_matches("${").trim_end_matches('}');
+        let below_user_directory = USER_DIRECTORIES.contains(&pair[0])
+            || USER_DIRECTORIES.iter().any(|known| known[1..] == *parent)
+            // `/run/user/<uid>`.
+            || (!pair[0].is_empty() && pair[0].bytes().all(|byte| byte.is_ascii_digit()));
+        below_user_directory && is_own(pair[1])
+    })
 }
 
 /// Whether a name is `.ssh`, or a glob with at least two plain characters
@@ -1216,7 +1459,8 @@ fn expand_braces(word: &str) -> Vec<String> {
     while let Some(next) = open.pop() {
         match first_braces(&next) {
             Some((before, choices, after)) => {
-                for choice in choices {
+                // The last first, so that they come off in their order.
+                for choice in choices.into_iter().rev() {
                     open.push(format!("{before}{choice}{after}"));
                 }
             }
