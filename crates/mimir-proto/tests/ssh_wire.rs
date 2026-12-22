@@ -46,6 +46,7 @@ fn through_a_bastion() -> SshProfile {
         purpose: Some(SshPurpose::AgentHost),
         hooks_record: Default::default(),
         login: Default::default(),
+        other_keys: None,
     }
 }
 
@@ -158,6 +159,7 @@ fn a_new_profile_asks_the_agent_on_port_22_and_keeps_its_sessions_in_tmux() {
             purpose: None,
             hooks_record: Default::default(),
             login: Default::default(),
+            other_keys: None,
         }
     );
 }

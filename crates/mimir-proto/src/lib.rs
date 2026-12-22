@@ -67,6 +67,7 @@ impl Request {
     pub fn pane(&self) -> Option<PaneId> {
         match self {
             Request::ClosePane { pane }
+            | Request::AnswerOtherKeys { pane, .. }
             | Request::DetachPane { pane }
             | Request::UploadToPane { pane, .. }
             | Request::Input { pane, .. }
@@ -1575,6 +1576,21 @@ pub enum Request {
         columns: u16,
         rows: u16,
     },
+    /// The user's answer, in the window, to the question a pane on a host
+    /// asked because the user's own SSH settings would offer other keys
+    /// besides the chosen one (`ssh::ConnectFailure::OtherKeys`): a new
+    /// pane for the same profile logs in this way, this one time; with
+    /// `test` it only tests the login, as `TestSshProfile`. The pane that
+    /// asked must be a pane of a profile that logs in with a chosen key.
+    /// Not a tool of the control interface: no AI client answers this.
+    AnswerOtherKeys {
+        pane: PaneId,
+        answer: ssh::OtherKeysAnswer,
+        #[serde(default)]
+        test: bool,
+        columns: u16,
+        rows: u16,
+    },
     /// What Mimir can offer for the host of a pane of a profile that asks
     /// for sessions when that host keeps none. The core asks the host with
     /// a fixed script beside the sessions; the answer is
@@ -2069,6 +2085,15 @@ pub enum Event {
     PaneUnreached {
         pane: PaneId,
         failure: ssh::ConnectFailure,
+    },
+    /// A pane on a host whose login with a chosen key went as the user's
+    /// SSH settings say (`ssh::OtherKeysAnswer::AsConfigured`) got in:
+    /// which key the host took, read from `ssh`'s own log of that login on
+    /// a private stream, never from the terminal. Said once, right after
+    /// the login. Goes to the window only.
+    PaneLoggedIn {
+        pane: PaneId,
+        key: ssh::AcceptedKey,
     },
     /// The program has ended. The pane stays until it is closed.
     PaneExited {

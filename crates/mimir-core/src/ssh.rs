@@ -38,6 +38,7 @@ use crate::host::{
     MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
 use crate::key_login::{KeyHeld, KeyLogin};
+use crate::other_keys::{offered_keys, LogReading, LoginLog, PrivateConfig};
 use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
@@ -47,8 +48,11 @@ use crate::remote_hooks::{
     MAX_SOCKET_PATH as MAX_HOOK_SOCKET_PATH, REMOTE_DIRECTORY, SETTINGS_FILE,
 };
 use crate::sessions_on_host::parse_session_details;
+use crate::ssh_keys::RuntimeDir;
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
-use mimir_proto::ssh::{KeyLoginProblem, SshLogin};
+use mimir_proto::ssh::{
+    AcceptedKey, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshLogin,
+};
 
 /// Seconds `ssh` waits for a host to answer.
 const CONNECT_TIMEOUT: &str = "10";
@@ -1222,10 +1226,12 @@ impl SshHost {
     /// a key of Mimir's (`crate::key_login`). `ssh` takes the first value
     /// it is given for an option, so nothing of the usual options can
     /// stand in its way.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_in_terminal(
         &self,
         carrier: usize,
         first: &[OsString],
+        own_config: Option<&Path>,
         arguments: Vec<OsString>,
         size: PtySize,
         outlives_terminal: bool,
@@ -1243,10 +1249,16 @@ impl SshHost {
         } else {
             PtyCommand::new(&self.client.program)
         };
+        // A configuration of the login's own (`first` names it) stands in
+        // the place of the usual one: `ssh` takes the last `-F`.
+        let options = match own_config {
+            Some(_) => without_config(self.options_on(carrier)),
+            None => self.options_on(carrier),
+        };
         let command = first
             .iter()
             .cloned()
-            .chain(self.options_on(carrier))
+            .chain(options)
             .chain(arguments)
             .fold(start, |command, word| command.arg(word))
             .env("TERM", "xterm-256color");
@@ -1538,7 +1550,7 @@ impl SshHost {
         // This one stays for as long as its program runs and has to end
         // with its terminal.
         let (pty, events, _) =
-            self.spawn_in_terminal(place.carrier, &[], arguments, spec.size, false, &[])?;
+            self.spawn_in_terminal(place.carrier, &[], None, arguments, spec.size, false, &[])?;
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
@@ -1685,7 +1697,8 @@ impl SshHost {
     /// Two calls at the same time make one connection: the second waits
     /// for the first to end.
     pub async fn connect(&self, size: PtySize) -> Result<Session, HostError> {
-        self.connect_on(0, size, None, None).await
+        self.connect_on(0, size, None, None, &KeysWay::default())
+            .await
     }
 
     /// Why a connection was not made, in Mimir's words: from what the
@@ -1718,7 +1731,8 @@ impl SshHost {
 
     /// Makes the shared connection of a place, the same way.
     pub async fn connect_for(&self, place: &Place, size: PtySize) -> Result<Session, HostError> {
-        self.connect_on(place.carrier, size, None, None).await
+        self.connect_on(place.carrier, size, None, None, &KeysWay::default())
+            .await
     }
 
     /// The same, with Mimir as the password helper of the `ssh` that makes
@@ -1733,8 +1747,10 @@ impl SshHost {
         size: PtySize,
         ticket: Option<&Ticket>,
         key: Option<&KeyLogin>,
+        keys: &KeysWay,
     ) -> Result<Session, HostError> {
-        self.connect_on(place.carrier, size, ticket, key).await
+        self.connect_on(place.carrier, size, ticket, key, keys)
+            .await
     }
 
     /// Whether the login of this profile is one with a chosen key (a key
@@ -1771,6 +1787,46 @@ impl SshHost {
             return None;
         }
         String::from_utf8(printed.stdout).ok()
+    }
+
+    /// The configuration for a login with the chosen key alone, from the
+    /// dump of `ssh -G` for this login (`crate::other_keys`): written, and
+    /// read back with `ssh -G -F` to the same, or not used.
+    async fn only_chosen(
+        &self,
+        carrier: usize,
+        dump: &str,
+        runtime: Option<&RuntimeDir>,
+    ) -> Result<PrivateConfig, OnlyChosenBlocked> {
+        let text = crate::other_keys::private_config(dump)?;
+        let runtime = runtime.ok_or(OnlyChosenBlocked::NoPlace)?;
+        let config =
+            PrivateConfig::write(runtime, &text).map_err(|_| OnlyChosenBlocked::NoPlace)?;
+        let mut ssh = tokio::process::Command::new(&self.client.program);
+        ssh.arg("-F")
+            .arg(config.path())
+            .args(without_config(self.options_with(carrier, false)))
+            .args(self.making())
+            .args([
+                "-o",
+                "IdentitiesOnly=yes",
+                "-i",
+                crate::ssh_keys::STAND_IN_KEY,
+            ])
+            .args(["-G", "--"])
+            .arg(&self.profile.host)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let read_back = match timeout(CHECK_PATIENCE, ssh.output()).await {
+            Ok(Ok(printed)) if printed.status.success() => String::from_utf8(printed.stdout).ok(),
+            _ => None,
+        };
+        match read_back {
+            Some(back) if crate::other_keys::same_but_keys(dump, &back) => Ok(config),
+            _ => Err(OnlyChosenBlocked::NotCarried),
+        }
     }
 
     /// Who may get a stored secret when the connection of this place is
@@ -1833,11 +1889,17 @@ impl SshHost {
         size: PtySize,
         ticket: Option<&Ticket>,
         key: Option<&KeyLogin>,
+        keys: &KeysWay,
     ) -> Result<Session, HostError> {
         let turn = Arc::clone(&self.connecting).lock_owned().await;
         let mut helper = None;
         // The key of the login, while `ssh` needs it.
         let mut held: Option<KeyHeld> = None;
+        // The configuration of a login with the chosen key alone, and the
+        // log of one that goes as the user's settings say: while `ssh`
+        // needs them.
+        let mut private: Option<PrivateConfig> = None;
+        let mut login_log: Option<LoginLog> = None;
         let arguments: Vec<OsString> = if self.control(carrier, "check").await {
             // Says that it stands, and ends.
             vec!["-O".into(), "check".into(), "--".into()]
@@ -1849,16 +1911,49 @@ impl SshHost {
             } else {
                 None
             };
-            // A login with a chosen key offers that key alone: if the
+            // A login with a chosen key offers that key alone. If the
             // user's settings add another (`IdentityFile`), or cannot be
-            // read, it does not start. Before anything else, so that no
-            // key comes out of the vault for it.
+            // read, the user chooses in the pane what is to happen
+            // (`crate::other_keys`); nothing starts before the answer, so
+            // that no key comes out of the vault for it.
             if self.chosen_key()
                 && configured
                     .as_deref()
                     .is_none_or(crate::ssh_keys::config_offers_other_keys)
             {
-                return Err(HostError::Unreached(ConnectFailure::OtherKeys));
+                let offered = configured.as_deref().map(offered_keys).unwrap_or_default();
+                let ask = |blocked| {
+                    Err(HostError::Unreached(ConnectFailure::OtherKeys {
+                        offered: offered.clone(),
+                        blocked,
+                    }))
+                };
+                match (keys.answer, configured.as_deref()) {
+                    (Some(OtherKeysAnswer::AsConfigured), _) => {
+                        // Without a place for the log the login goes all
+                        // the same, and which key got in is not known.
+                        login_log = keys
+                            .runtime
+                            .as_ref()
+                            .and_then(|runtime| LoginLog::open(runtime).ok());
+                    }
+                    (_, None) => return ask(Some(OnlyChosenBlocked::SettingsUnread)),
+                    (Some(OtherKeysAnswer::OnlyChosen), Some(dump)) => {
+                        match self.only_chosen(carrier, dump, keys.runtime.as_ref()).await {
+                            Ok(config) => private = Some(config),
+                            Err(blocked) => return ask(Some(blocked)),
+                        }
+                    }
+                    (None, Some(dump)) => {
+                        // Asked first whether the chosen key alone could
+                        // be done here; nothing of it stays.
+                        let blocked = self
+                            .only_chosen(carrier, dump, keys.runtime.as_ref())
+                            .await
+                            .err();
+                        return ask(blocked);
+                    }
+                }
             }
             if let Some(key) = key {
                 let forwards = if wants_forward_check {
@@ -1892,12 +1987,29 @@ impl SshHost {
             .chain([OsString::from(&self.profile.host)])
             .collect();
         let environment = helper.map(Ticket::environment).unwrap_or_default();
-        let first = held
+        let mut first = held
             .as_ref()
             .map(KeyHeld::ssh_arguments)
             .unwrap_or_default();
-        let (pty, mut events, ssh) =
-            self.spawn_in_terminal(carrier, &first, arguments, size, true, &environment)?;
+        if let Some(config) = &private {
+            first.extend(["-F".into(), config.path().as_os_str().to_owned()]);
+        }
+        if let Some(log) = &login_log {
+            first.extend(log.ssh_arguments());
+        }
+        // The paths the chosen key is given to `ssh` with: the key that got
+        // in is the chosen one if `ssh` names one of them.
+        let chosen = chosen_paths(&first, &self.profile, keys.home.as_deref());
+        let own_config = private.as_ref().map(PrivateConfig::path);
+        let (pty, mut events, ssh) = self.spawn_in_terminal(
+            carrier,
+            &first,
+            own_config,
+            arguments,
+            size,
+            true,
+            &environment,
+        )?;
         // Only what descends from this `ssh` gets an answer of the helper,
         // and of the agent of the key.
         if let (Some(ticket), Some(ssh)) = (helper, ssh) {
@@ -1908,10 +2020,39 @@ impl SshHost {
         }
         // The turn is kept until this attempt has ended, whoever reads it.
         let (forward, forwarded) = mpsc::channel(64);
+        let record = keys.record.clone();
         tokio::spawn(async move {
             let _turn = turn;
             let mut held = held;
-            while let Some(event) = events.recv().await {
+            let mut private = private;
+            let mut login_log = login_log;
+            let mut reading = LogReading::default();
+            let mut pending = Vec::new();
+            loop {
+                let event = match login_log.as_mut() {
+                    Some(log) => {
+                        let mut buffer = [0u8; 4096];
+                        tokio::select! {
+                            event = events.recv() => event,
+                            read = log.receiver.read(&mut buffer) => {
+                                if let Ok(read @ 1..) = read {
+                                    pending.extend_from_slice(&buffer[..read]);
+                                    let said = read_log_lines(&mut pending, &mut reading);
+                                    if !said.is_empty()
+                                        && forward.send(PtyEvent::Output(said)).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    None => events.recv().await,
+                };
+                let Some(event) = event else {
+                    break;
+                };
                 let ended = matches!(event, PtyEvent::Exited(_));
                 // The connection stands (this `ssh` ends with 0 once the
                 // master is in the background) or `ssh` has ended: the
@@ -1919,6 +2060,29 @@ impl SshHost {
                 // hears of the end.
                 if ended {
                     drop(held.take());
+                    drop(private.take());
+                    if let Some(log) = login_log.take() {
+                        // What `ssh` wrote before it ended is in the pipe.
+                        let mut buffer = [0u8; 4096];
+                        while let Ok(read @ 1..) = log.receiver.try_read(&mut buffer) {
+                            pending.extend_from_slice(&buffer[..read]);
+                        }
+                        pending.push(b'\n');
+                        let said = read_log_lines(&mut pending, &mut reading);
+                        if !said.is_empty() {
+                            let _ = forward.send(PtyEvent::Output(said)).await;
+                        }
+                        // The pipe goes now: the master in the background
+                        // writes into nothing from here on.
+                        drop(log);
+                        if matches!(event, PtyEvent::Exited(Exit::Code(0))) {
+                            let accepted = reading.accepted(&chosen);
+                            if let Some(record) = &record {
+                                record.accepted(&accepted).await;
+                            }
+                            let _ = forward.send(PtyEvent::LoggedIn(accepted)).await;
+                        }
+                    }
                 }
                 if forward.send(event).await.is_err() || ended {
                     break;
@@ -2785,6 +2949,112 @@ async fn configured_by(program: &Path, options: Vec<OsString>, host: &str) -> Op
         return None;
     }
     read_configured(&printed.stdout)
+}
+
+/// The options of a call of `ssh` without the configuration file of the
+/// client (`-F` and its path), for a call that is given one of its own.
+fn without_config(options: Vec<OsString>) -> Vec<OsString> {
+    let mut kept = Vec::with_capacity(options.len());
+    let mut words = options.into_iter();
+    while let Some(word) = words.next() {
+        if word == "-F" {
+            words.next();
+            continue;
+        }
+        kept.push(word);
+    }
+    kept
+}
+
+/// The paths the chosen key of a login is given to `ssh` with (`-i`), the
+/// key file of the profile as `ssh` reads it (`~/` below the home).
+fn chosen_paths(first: &[OsString], profile: &SshProfile, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = first
+        .windows(2)
+        .filter(|pair| pair[0] == "-i")
+        .map(|pair| PathBuf::from(&pair[1]))
+        .collect();
+    if profile.auth == SshAuth::Key && !profile.key_path.is_empty() {
+        match (profile.key_path.strip_prefix("~/"), home) {
+            (Some(below), Some(home)) => paths.push(home.join(below)),
+            _ => paths.push(PathBuf::from(&profile.key_path)),
+        }
+    }
+    paths
+}
+
+/// Reads the whole lines of the log of a login out of `pending`; what
+/// `ssh` would have written to the terminal comes back.
+fn read_log_lines(pending: &mut Vec<u8>, reading: &mut LogReading) -> Vec<u8> {
+    let mut said = Vec::new();
+    while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+        let line: Vec<u8> = pending.drain(..=end).collect();
+        let line = String::from_utf8_lossy(&line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(passed) = reading.line(&line) {
+            said.extend_from_slice(passed.as_bytes());
+        }
+    }
+    said
+}
+
+/// What a login with a chosen key needs where the user's own SSH settings
+/// would offer other keys too (`crate::other_keys`).
+#[derive(Default, Clone)]
+pub(crate) struct KeysWay {
+    /// The answer for this login: the one given in the pane this one time,
+    /// or the one kept with the profile. `None`: the user is asked.
+    pub(crate) answer: Option<OtherKeysAnswer>,
+    /// The directory of the short-lived files of logins.
+    pub(crate) runtime: Option<RuntimeDir>,
+    /// The home of the user, for a key file under `~/`.
+    pub(crate) home: Option<PathBuf>,
+    /// Where it is written down which key got in.
+    pub(crate) record: Option<Arc<AcceptedRecord>>,
+}
+
+/// Writes down in the log of the logins which key got in where a login
+/// with a chosen key went as the user's settings say: the fingerprint and
+/// nothing else of the key, with the profile and the pane.
+pub(crate) struct AcceptedRecord {
+    pub(crate) log: Arc<crate::audit::AuditLog>,
+    pub(crate) profile: String,
+    pub(crate) pane: mimir_proto::PaneId,
+}
+
+impl AcceptedRecord {
+    async fn accepted(&self, accepted: &AcceptedKey) {
+        let (tool, fingerprint) = match accepted {
+            AcceptedKey::Key { fingerprint, .. } => ("login_key_accepted", Some(fingerprint)),
+            AcceptedKey::NoKey => ("login_without_key", None),
+            AcceptedKey::NotKnown => ("login_key_not_known", None),
+        };
+        let entry = crate::audit::AuditEntry {
+            time: crate::hook_server::now_ms(),
+            role: crate::audit::LOGIN,
+            client: crate::audit::LOGIN_CLIENT.to_owned(),
+            tool,
+            level: None,
+            pane: Some(self.pane.0),
+            profile: Some(self.profile.clone()),
+            key: None,
+            size: None,
+            address: None,
+            allowed_by: None,
+            named: false,
+            outcome: crate::audit::AuditOutcome::Done,
+            local_port: None,
+            remote_port: None,
+            ssh_key: fingerprint.cloned(),
+        };
+        let log = Arc::clone(&self.log);
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::audit::AuditSink::record(log.as_ref(), &entry)
+        })
+        .await;
+    }
 }
 
 fn invalid(message: impl Into<String>) -> HostError {

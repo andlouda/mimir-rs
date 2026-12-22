@@ -10,8 +10,12 @@
 //! goes into the terminal, so a client that reads the pane reads what it
 //! read before.
 
-use gpui::{div, prelude::*, relative, rgb, Div, FontWeight, Stateful};
-use mimir_proto::PaneId;
+use gpui::{
+    div, prelude::*, relative, rgb, App, Context, Div, FontWeight, MouseButton, Stateful, Window,
+};
+use mimir_proto::ssh::OtherKeysAnswer;
+use mimir_proto::{PaneId, Request, Response};
+use rust_i18n::t;
 
 use super::Workspace;
 use crate::connect_failure::{words, ConnectFailureWords};
@@ -31,8 +35,17 @@ impl Workspace {
         self.unreached_said(pane).map(|said| said.lines())
     }
 
-    /// The line in the pane, if its connection was not made.
-    pub(super) fn unreached_line(&self, pane: PaneId) -> Option<Stateful<Div>> {
+    /// The line in the pane, if its connection was not made. Not while
+    /// the pane asks about the other keys of the SSH settings: the
+    /// question says it all, and the line comes when it was cancelled.
+    pub(super) fn unreached_line(&self, pane: PaneId, cx: &App) -> Option<Stateful<Div>> {
+        let asking = self
+            .panes
+            .get(&pane)
+            .is_some_and(|shown| shown.view.read(cx).keys_question().is_some());
+        if asking {
+            return None;
+        }
         let said = self.unreached_said(pane)?;
         // The fingerprint stands on its own, in the letters of the
         // terminal, so that it can be compared character by character.
@@ -68,5 +81,107 @@ impl Workspace {
                 .child(div().child(said.todo))
                 .child(div().text_color(rgb(theme::TEXT_MUTED)).child(said.below)),
         )
+    }
+
+    /// The words of the line that names the key that got in, for tests.
+    pub fn logged_in_words(&self, pane: PaneId) -> Option<String> {
+        let key = self.logged_in.get(&pane)?;
+        let way = crate::connect_failure::accepted_words(key, &rust_i18n::locale());
+        Some(t!("other_keys.logged_in", way = way).into_owned())
+    }
+
+    /// The line in a pane whose login with a chosen key went as the user's
+    /// SSH settings say: which key got in, until the user has read it.
+    pub(super) fn logged_in_line(&self, pane: PaneId) -> Option<Div> {
+        let weak = self.weak.clone();
+        let words = self.logged_in_words(pane)?;
+        let dismiss = div()
+            .id("logged-in-dismiss")
+            .debug_selector(move || format!("logged-in-dismiss-{pane}"))
+            .flex_none()
+            .px(theme::m(theme::PAD))
+            .border_1()
+            .border_color(rgb(theme::LINE))
+            .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = crate::triggers::logged_in_dismiss();
+                cx.stop_propagation();
+                let _ = weak.update(cx, |this, cx| {
+                    this.logged_in.remove(&pane);
+                    cx.notify();
+                });
+            })
+            .child(t!("other_keys.dismiss").into_owned());
+        Some(
+            div()
+                .debug_selector(move || format!("pane-logged-in-{pane}"))
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::m(theme::PAD))
+                .px(theme::m(theme::PAD))
+                .py(theme::m(theme::PAD_SMALL))
+                .border_b_1()
+                .border_color(rgb(theme::LINE))
+                .bg(rgb(theme::SURFACE_RAISED))
+                .text_color(rgb(theme::TEXT))
+                .font_family(theme::PROSE_FONT)
+                .text_size(theme::m(theme::PROSE_SIZE))
+                .line_height(theme::m(theme::PROSE_LINE))
+                .child(div().flex_1().min_w_0().child(words))
+                .child(dismiss),
+        )
+    }
+
+    /// The user's answer in a pane to the question about the other keys of
+    /// the SSH settings. "Cancel" leaves the pane as it is, with Mimir's
+    /// line. Another answer is kept with the profile if the user ticked
+    /// "always" (saved, and shown in the profile form), and a new pane of
+    /// the same kind logs in that way; the pane that asked goes.
+    pub(super) fn answer_other_keys(
+        &mut self,
+        pane: PaneId,
+        answer: Option<OtherKeysAnswer>,
+        always: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(answer) = answer else {
+            cx.notify();
+            return;
+        };
+        let Some(id) = self.pane_profiles.get(&pane).cloned() else {
+            return;
+        };
+        if always {
+            if let Some(profile) = self.profiles.iter().find(|profile| profile.id == id) {
+                let mut kept = profile.clone();
+                kept.other_keys = Some(answer);
+                let saved = self.client.send(Request::SaveProfile {
+                    profile: Box::new(kept),
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let response = saved.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Response::Error { message, .. } = response {
+                            this.notice =
+                                Some(t!("notice.open_failed", reason = message).into_owned());
+                        }
+                        this.load_profiles(window, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        if self.keys_tests.remove(&pane) || self.connection_tests.remove(&pane).is_some() {
+            self.test_answered(id, Some((pane, answer)), window, cx);
+        } else {
+            self.connect_answered(id, None, Some((pane, answer)), window, cx);
+        }
+        // The pane that asked ran nothing: it goes.
+        drop(self.client.send(Request::ClosePane { pane }));
+        cx.notify();
     }
 }

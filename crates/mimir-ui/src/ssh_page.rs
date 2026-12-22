@@ -143,8 +143,8 @@ use gpui::{
     MouseDownEvent, ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
-    SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshKeyInfo, SshKeyKind, SshLogin,
-    SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
+    OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshKeyInfo, SshKeyKind,
+    SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
     ForwardProblem, PortForward, RecordLevel, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
@@ -738,6 +738,9 @@ enum Choice {
         jump: bool,
     },
     Shell,
+    /// What a login with a chosen key does where the user's own SSH
+    /// settings would offer other keys too.
+    OtherKeys,
 }
 
 /// One option of a choice.
@@ -747,6 +750,7 @@ enum Pick {
     Way(LoginWay),
     Auth { jump: bool, auth: SshAuth },
     Shell(SshShell),
+    OtherKeys(Option<OtherKeysAnswer>),
 }
 
 /// An option as it is shown: what it picks, its name for tests, its text.
@@ -809,6 +813,27 @@ fn options(choice: Choice) -> Vec<Shown> {
                 option(2, SshAuth::Password, t!("ssh.auth_password").into_owned()),
             ]
         }
+        // Asking first: nothing is kept until the user says so.
+        Choice::OtherKeys => [
+            (None, "ssh-other-keys-ask", t!("other_keys.kept_ask")),
+            (
+                Some(OtherKeysAnswer::OnlyChosen),
+                "ssh-other-keys-only",
+                t!("other_keys.kept_only"),
+            ),
+            (
+                Some(OtherKeysAnswer::AsConfigured),
+                "ssh-other-keys-as-configured",
+                t!("other_keys.kept_as_configured"),
+            ),
+        ]
+        .into_iter()
+        .map(|(answer, selector, label)| Shown {
+            pick: Pick::OtherKeys(answer),
+            selector,
+            label: label.into_owned(),
+        })
+        .collect(),
         Choice::Shell => vec![
             Shown {
                 pick: Pick::Shell(SshShell::Host),
@@ -1129,6 +1154,9 @@ struct Draft {
     /// "Weiterleitung aus meinen SSH-Einstellungen übergehen", for a key
     /// in the vault.
     ignore_forward_agent: bool,
+    /// The answer kept about other keys of the user's settings; `None`:
+    /// asked every time.
+    other_keys: Option<OtherKeysAnswer>,
 }
 
 impl Draft {
@@ -1145,6 +1173,7 @@ impl Draft {
                     ..
                 }
             ),
+            other_keys: profile.other_keys,
             id: profile.id.clone(),
             auth: profile.auth,
             jump: profile.jump.is_some(),
@@ -1210,6 +1239,12 @@ impl Draft {
     /// Mimir's.
     fn own_way(&self) -> bool {
         !self.way.with_key()
+    }
+
+    /// Whether the target logs in with a chosen key: a key of Mimir's or
+    /// the key file of the profile.
+    fn chosen_key(&self) -> bool {
+        self.way.with_key() || self.auth == SshAuth::Key
     }
 
     /// Whether the profile keeps a password or a passphrase, or can as it
@@ -1976,6 +2011,9 @@ impl SshPage {
             purpose: draft.purpose,
             hooks_record: draft.hooks_record,
             login: draft.login(),
+            // Kept only for a login with a chosen key; the core holds the
+            // same rule.
+            other_keys: draft.other_keys.filter(|_| draft.chosen_key()),
         })
     }
 
@@ -2256,6 +2294,7 @@ impl SshPage {
                 auth: draft.auth_of(jump),
             },
             Choice::Shell => Pick::Shell(draft.shell),
+            Choice::OtherKeys => Pick::OtherKeys(draft.other_keys),
         };
         options(choice)
             .iter()
@@ -2279,6 +2318,7 @@ impl SshPage {
                 }
             }
             Pick::Shell(shell) => editor.draft.shell = shell,
+            Pick::OtherKeys(answer) => editor.draft.other_keys = answer,
             Pick::Way(way) => {
                 let draft = &mut editor.draft;
                 draft.way = way;
@@ -3559,8 +3599,9 @@ impl SshPage {
             Choice::Auth { .. } | Choice::Purpose | Choice::Way => {
                 group.flex_wrap().items_center().gap(m(PAD))
             }
-            // The shells are sentences: one under the other.
-            Choice::Shell => group.flex_col().items_start(),
+            // The shells are sentences: one under the other. So are the
+            // answers about other keys.
+            Choice::Shell | Choice::OtherKeys => group.flex_col().items_start(),
         };
         for (place, option) in options(choice).into_iter().enumerate() {
             let on = chosen == Some(place);
@@ -3733,6 +3774,29 @@ impl SshPage {
             );
         }
         list
+    }
+
+    /// What a login with a chosen key does where the user's own SSH
+    /// settings would offer other keys too: asked in the pane every time,
+    /// or the answer kept for this profile (`docs/SPEC.md`, "Nur der
+    /// gewählte Schlüssel"). Shown and changed here; nothing is kept
+    /// unless the user chose it.
+    fn other_keys_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = self.choice(Choice::OtherKeys, window, cx);
+        let help = prose(t!("other_keys.kept_help").into_owned())
+            .mt(m(PAD_SMALL))
+            .debug_selector(|| "ssh-other-keys-help".into());
+        let value = div().flex().flex_col().child(choice).child(help);
+        let row = block().mt(m(PAD_SMALL)).child(page::form_row(
+            label_cell(t!("other_keys.kept_label").into_owned()),
+            value,
+        ));
+        self.push(blocks, row);
     }
 
     /// The choice of a login and what belongs to the chosen one, for the
@@ -4791,6 +4855,9 @@ impl SshPage {
 
         self.section(blocks, t!("ssh.section_login").into_owned());
         self.login(blocks, false, &draft, choosing, window, cx);
+        if draft.chosen_key() {
+            self.other_keys_block(blocks, window, cx);
+        }
         self.keyring_block(blocks, &draft, window, cx);
         self.check_blocks(blocks, &draft, window, cx);
 

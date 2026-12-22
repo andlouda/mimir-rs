@@ -1012,6 +1012,7 @@ fn bare() -> SshProfile {
         purpose: None,
         hooks_record: Default::default(),
         login: Default::default(),
+        other_keys: None,
     }
 }
 

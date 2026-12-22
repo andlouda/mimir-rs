@@ -261,6 +261,9 @@ enum Envelope {
         /// Only the login is tested: the pane runs the first step alone
         /// (`Request::TestSshProfile`).
         test: bool,
+        /// The user's answer to the question about other keys, for this
+        /// one login (`Request::AnswerOtherKeys`).
+        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
         reply: oneshot::Sender<Response>,
     },
     /// The host has said whether a session of this machine that is to be
@@ -863,9 +866,10 @@ async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
                 session,
                 size,
                 test,
+                once,
                 reply,
             }) => {
-                let _ = reply.send(state.open_on_host(*profile, session, size, test));
+                let _ = reply.send(state.open_on_host(*profile, session, size, test, once));
             }
             Some(Envelope::Reopen {
                 session,
@@ -1410,7 +1414,7 @@ impl State {
                 columns,
                 rows,
             } => {
-                self.open_ssh_pane(profile, session, columns, rows, false, reply);
+                self.open_ssh_pane(profile, session, columns, rows, false, None, reply);
                 return;
             }
             // `docs/SPEC.md`, "Verbindung testen": the same way as a pane,
@@ -1420,7 +1424,29 @@ impl State {
                 columns,
                 rows,
             } => {
-                self.open_ssh_pane(profile, None, columns, rows, true, reply);
+                self.open_ssh_pane(profile, None, columns, rows, true, None, reply);
+                return;
+            }
+            // The user's answer in the window to the question about the
+            // other keys of the settings: a new pane of the same profile
+            // logs in this way, this one time. Only for a pane on a host
+            // whose profile logs in with a chosen key.
+            Request::AnswerOtherKeys {
+                pane,
+                answer,
+                test,
+                columns,
+                rows,
+            } => {
+                let Some(host) = self.pane_hosts.get(&pane).filter(|host| host.chosen_key()) else {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "this pane asked nothing about other keys",
+                    ));
+                    return;
+                };
+                let profile = host.profile_id().to_owned();
+                self.open_ssh_pane(profile, None, columns, rows, test, Some(answer), reply);
                 return;
             }
             Request::ListProfiles {} => {
@@ -3191,6 +3217,34 @@ impl State {
         KeyLogin::new(&profile.id, pane, &profile.login, places)
     }
 
+    /// What a login with a chosen key of this pane does where the user's
+    /// settings would offer other keys too: the answer given this one time,
+    /// else the one kept with the profile (`docs/SPEC.md`, "Nur der
+    /// gewählte Schlüssel").
+    fn keys_way(
+        &self,
+        host: &SshHost,
+        pane: PaneId,
+        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
+    ) -> crate::ssh::KeysWay {
+        let kept = self
+            .ssh_hosts
+            .get(host.profile_id())
+            .and_then(|(profile, _)| profile.other_keys);
+        crate::ssh::KeysWay {
+            answer: once.or(kept),
+            runtime: self.ssh_key_runtime.clone(),
+            home: self.options.home.clone(),
+            record: self.key_log().map(|log| {
+                Arc::new(crate::ssh::AcceptedRecord {
+                    log,
+                    profile: host.profile_id().to_owned(),
+                    pane,
+                })
+            }),
+        }
+    }
+
     /// The log of the logins, where the SSH keys of Mimir are written
     /// down; only where the core serves the password helper.
     fn key_log(&self) -> Option<Arc<AuditLog>> {
@@ -3317,6 +3371,7 @@ impl State {
     /// Reads the profile of a pane on a host from the disk, away from the
     /// core, and takes the request up again when it is there. With `test`
     /// the pane only tests the login (`Request::TestSshProfile`).
+    #[allow(clippy::too_many_arguments)]
     fn open_ssh_pane(
         &mut self,
         profile: String,
@@ -3324,6 +3379,7 @@ impl State {
         columns: u16,
         rows: u16,
         test: bool,
+        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
         reply: oneshot::Sender<Response>,
     ) {
         if let Err(response) = check_size(columns, rows) {
@@ -3377,6 +3433,7 @@ impl State {
                         session: session.map(|name| (name, known)),
                         size,
                         test,
+                        once,
                         reply,
                     })
                     .await;
@@ -3395,6 +3452,7 @@ impl State {
         taken_up: Option<(String, bool)>,
         size: PtySize,
         test: bool,
+        once: Option<mimir_proto::ssh::OtherKeysAnswer>,
     ) -> Response {
         let Some(client) = self.options.ssh.clone() else {
             return error(
@@ -3523,6 +3581,7 @@ impl State {
                 mark,
                 login: self.login_plan(&host),
                 key: self.key_plan(&host, pane),
+                keys: self.keys_way(&host, pane, once),
                 own_settings: own_settings.clone(),
                 wants_session: true,
                 session,
@@ -3552,6 +3611,7 @@ impl State {
             mark,
             login: self.login_plan(&host),
             key: self.key_plan(&host, pane),
+            keys: self.keys_way(&host, pane, once),
             own_settings,
             wants_session: false,
             session: String::new(),
@@ -3764,13 +3824,15 @@ fn stop_hooks(host: &Arc<SshHost>) {
 }
 
 /// Whether two versions of a profile reach the host the same way: they
-/// differ at most in what they say about its hooks.
+/// differ at most in what they say about its hooks, and in the answer kept
+/// about other keys of the SSH settings (read for every login anew).
 fn same_way(known: &SshProfile, profile: &SshProfile) -> bool {
     let plain = |profile: &SshProfile| SshProfile {
         hooks: false,
         hooks_declined: false,
         hooks_check: false,
         hooks_record: Default::default(),
+        other_keys: None,
         ..profile.clone()
     };
     plain(known) == plain(profile)
@@ -4674,6 +4736,9 @@ struct Plan {
     /// What the login needs if the profile logs in with an SSH key of
     /// Mimir's.
     key: Option<KeyLogin>,
+    /// What a login with a chosen key does where the user's settings
+    /// would offer other keys too.
+    keys: crate::ssh::KeysWay,
     /// The local file with the user's own shell settings, if the profile
     /// asks for them: the shell of a new session starts with them.
     own_settings: Option<PathBuf>,
@@ -4734,7 +4799,13 @@ async fn run_stages(
             None => None,
         };
         let connecting = match host
-            .connect_with_ticket(&place, stages.size(), ticket.as_ref(), key.as_ref())
+            .connect_with_ticket(
+                &place,
+                stages.size(),
+                ticket.as_ref(),
+                key.as_ref(),
+                &plan.keys,
+            )
             .await
         {
             Ok(connecting) => connecting,
@@ -4792,6 +4863,7 @@ async fn run_stages(
         mark,
         login: _,
         key: _,
+        keys: _,
         own_settings,
         wants_session,
         session,

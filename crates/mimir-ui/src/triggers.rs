@@ -562,6 +562,12 @@ const ALL: &[Trigger] = &[
     // Mimir's SSH keys (docs/SPEC.md, "SSH-Schlüssel"): the pane menu, its
     // picker and the keys on the page SSH are the user's alone.
     entry("event:TerminalViewEvent.PublicKeyRequested", SSH_KEYS),
+    // The answer to the question about other keys of the SSH settings: the
+    // user's alone (docs/SPEC.md, "Nur der gewählte Schlüssel"); no AI
+    // client chooses which keys a login may offer.
+    entry("event:TerminalViewEvent.KeysAnswered", SSH_KEYS),
+    // "Understood" under the line that names the key that got in.
+    entry("click:logged-in.dismiss", HAND),
     entry("event:SshPageEvent.MakeVaultKeyRequested", SSH_KEYS),
     entry("event:SshPageEvent.MakeHardwareKeyRequested", SSH_KEYS),
     entry("event:SshPageEvent.DeleteKeyRequested", SSH_KEYS),
@@ -1110,6 +1116,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
         TerminalViewEvent::RecordRequested => on_list!("event:TerminalViewEvent.RecordRequested"),
+        TerminalViewEvent::KeysAnswered { .. } => {
+            on_list!("event:TerminalViewEvent.KeysAnswered")
+        }
         TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
     }
 }
@@ -1208,6 +1217,12 @@ pub fn connection_test_offer(test: bool) -> &'static str {
     } else {
         on_list!("click:connection-test-offer.close")
     }
+}
+
+/// The entry of "Understood" under the line that names the key that got
+/// in.
+pub fn logged_in_dismiss() -> &'static str {
+    on_list!("click:logged-in.dismiss")
 }
 
 /// The entry of what the page Vault asks of the window.

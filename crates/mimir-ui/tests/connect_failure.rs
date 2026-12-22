@@ -2,8 +2,11 @@
 //! languages (`docs/SPEC.md`, "SSH und Persistenz", "Wenn die Verbindung
 //! nicht zustande kommt").
 
-use mimir_proto::ssh::{AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, SshAuth};
-use mimir_ui::connect_failure::words;
+use mimir_proto::ssh::{
+    AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, OnlyChosenBlocked,
+    SshAuth,
+};
+use mimir_ui::connect_failure::{accepted_words, blocked_words, words};
 
 const PRINT: &str = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 
@@ -32,7 +35,14 @@ fn every_failure() -> Vec<ConnectFailure> {
             fingerprint: HostKeyFingerprint::parse(PRINT),
         },
         ConnectFailure::HostKeyChanged { fingerprint: None },
-        ConnectFailure::OtherKeys,
+        ConnectFailure::OtherKeys {
+            offered: vec!["~/.ssh/id_work".to_owned()],
+            blocked: None,
+        },
+        ConnectFailure::OtherKeys {
+            offered: vec![],
+            blocked: Some(OnlyChosenBlocked::SettingsUnread),
+        },
         ConnectFailure::Other,
     ]);
     for problem in [
@@ -84,7 +94,10 @@ fn each_kind_has_words_of_its_own() {
         ConnectFailure::HardwareKey { not_found: false },
         ConnectFailure::NoAgent,
         ConnectFailure::HostKeyChanged { fingerprint: None },
-        ConnectFailure::OtherKeys,
+        ConnectFailure::OtherKeys {
+            offered: vec![],
+            blocked: None,
+        },
         ConnectFailure::Other,
     ];
     for locale in ["de", "en"] {
@@ -164,4 +177,53 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
     }
     // Other failures have no line for a fingerprint.
     assert_eq!(words(&ConnectFailure::PortClosed, "en").fingerprint, None);
+}
+
+#[test]
+fn the_question_about_other_keys_and_the_key_that_got_in_are_said_in_both_languages() {
+    let blocked = [
+        OnlyChosenBlocked::SettingsUnread,
+        OnlyChosenBlocked::JumpInSettings,
+        OnlyChosenBlocked::NotCarried,
+        OnlyChosenBlocked::NoPlace,
+    ];
+    let accepted = [
+        AcceptedKey::Key {
+            fingerprint: PRINT.to_owned(),
+            path: Some("/home/me/.ssh/id_work".to_owned()),
+            chosen: false,
+        },
+        AcceptedKey::Key {
+            fingerprint: PRINT.to_owned(),
+            path: None,
+            chosen: false,
+        },
+        AcceptedKey::Key {
+            fingerprint: PRINT.to_owned(),
+            path: None,
+            chosen: true,
+        },
+        AcceptedKey::NoKey,
+        AcceptedKey::NotKnown,
+    ];
+    for locale in ["de", "en"] {
+        let mut seen: Vec<String> = blocked.iter().map(|b| blocked_words(*b, locale)).collect();
+        seen.extend(accepted.iter().map(|key| accepted_words(key, locale)));
+        for said in &seen {
+            assert!(!said.contains("%{"), "{locale}: a placeholder left: {said}");
+        }
+        let count = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), count, "{locale}: each says its own");
+    }
+    // The key that got in is named by fingerprint and path, and a key
+    // that is not the chosen one says so.
+    let other = accepted_words(&accepted[0], "en");
+    assert!(
+        other.contains(PRINT) && other.contains("/home/me/.ssh/id_work"),
+        "{other}"
+    );
+    assert!(other.contains("not with the chosen one"), "{other}");
+    assert_ne!(accepted_words(&accepted[0], "de"), other);
 }

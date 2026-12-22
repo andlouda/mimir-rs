@@ -36,6 +36,9 @@ pub enum PtyEvent {
     /// Said once by a pane on a host whose connection was not made, right
     /// before its `Exited`: why, in Mimir's own words.
     Unreached(mimir_proto::ssh::ConnectFailure),
+    /// Said once by a pane on a host whose login with a chosen key went as
+    /// the user's settings say, right after the login: which key got in.
+    LoggedIn(mimir_proto::ssh::AcceptedKey),
 }
 
 /// The session a program on a host is kept in.

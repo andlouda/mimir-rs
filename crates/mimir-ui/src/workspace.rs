@@ -890,6 +890,12 @@ pub struct Workspace {
     /// Why the connection of a pane on a host was not made, as the core
     /// said it: shown in the pane in Mimir's own words until it goes.
     unreached: HashMap<PaneId, mimir_proto::ssh::ConnectFailure>,
+    /// Which key got in, for panes whose login with a chosen key went as
+    /// the user's SSH settings say, until the user has read it.
+    logged_in: HashMap<PaneId, mimir_proto::ssh::AcceptedKey>,
+    /// The panes of connection tests that ask about the other keys of the
+    /// SSH settings: their answer starts a test again, not a pane.
+    keys_tests: HashSet<PaneId>,
     /// The names the user gave panes. The user's text, never an
     /// instruction. AI clients are told them by `list_panes`, as data; no
     /// tool sets one.
@@ -1089,6 +1095,8 @@ impl Workspace {
             connection_tests: HashMap::new(),
             test_offer: None,
             unreached: HashMap::new(),
+            logged_in: HashMap::new(),
+            keys_tests: HashSet::new(),
             names: HashMap::new(),
             pane_names: None,
             new_sessions: HashSet::new(),
@@ -2388,8 +2396,30 @@ impl Workspace {
             // Mimir's own words for a connection that was not made; the
             // end of the pane comes right after.
             Event::PaneUnreached { pane, failure } => {
-                if self.panes.contains_key(&pane) {
+                if let Some(shown) = self.panes.get(&pane) {
+                    // Other keys of the settings: a question in the pane,
+                    // answered by the user alone.
+                    if let mimir_proto::ssh::ConnectFailure::OtherKeys { offered, blocked } =
+                        &failure
+                    {
+                        let (offered, blocked) = (offered.clone(), *blocked);
+                        if self.connection_tests.contains_key(&pane) {
+                            self.keys_tests.insert(pane);
+                        }
+                        shown
+                            .view
+                            .update(cx, |view, cx| view.ask_about_keys(offered, blocked, cx));
+                    }
                     self.unreached.insert(pane, failure);
+                    cx.notify();
+                }
+            }
+            // Which key got in where the login went as the user's settings
+            // say: said in the pane, and by a test that passes.
+            Event::PaneLoggedIn { pane, key } => {
+                if self.panes.contains_key(&pane) {
+                    self.connection_test_logged_in(pane, &key);
+                    self.logged_in.insert(pane, key);
                     cx.notify();
                 }
             }
@@ -2861,6 +2891,8 @@ impl Workspace {
         // once its pane has gone (`ssh_keys`).
         let back_to_ssh = self.panes.contains_key(&id) && self.keygen_pane_gone(id);
         self.unreached.remove(&id);
+        self.logged_in.remove(&id);
+        self.keys_tests.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
         self.git_tops.remove(&id);
@@ -3913,6 +3945,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.connect_answered(id, asked, None, window, cx);
+    }
+
+    /// The same, where `answered` is the user's answer in a pane to the
+    /// question about other keys of the SSH settings
+    /// (`Request::AnswerOtherKeys`): the new pane logs in that way.
+    pub(super) fn connect_answered(
+        &mut self,
+        id: String,
+        asked: Option<access::Answer>,
+        answered: Option<(PaneId, mimir_proto::ssh::OtherKeysAnswer)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let refuse = |asked: Option<access::Answer>, code, words: &str| {
             if let Some(asked) = asked {
                 let _ = asked.send(Err(mimir_core::access::Refusal {
@@ -3958,11 +4004,20 @@ impl Workspace {
         if let Some(page) = &page {
             page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
         }
-        let response = self.client.send(Request::OpenSshPane {
-            profile: id.clone(),
-            session: None,
-            columns: FIRST_COLUMNS,
-            rows: FIRST_ROWS,
+        let response = self.client.send(match answered {
+            Some((pane, answer)) => Request::AnswerOtherKeys {
+                pane,
+                answer,
+                test: false,
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+            },
+            None => Request::OpenSshPane {
+                profile: id.clone(),
+                session: None,
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+            },
         });
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -5697,6 +5752,9 @@ impl Workspace {
                 drop(self.client.send(Request::ClosePane { pane }));
             }
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
+            TerminalViewEvent::KeysAnswered { answer, always } => {
+                self.answer_other_keys(pane, *answer, *always, window, cx);
+            }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
@@ -6596,7 +6654,10 @@ impl Workspace {
             .children(self.hooks_offer_line(id))
             // Why the connection was not made, in Mimir's words: a line in
             // the pane above what ssh said, never over it.
-            .children(self.unreached_line(id))
+            .children(self.unreached_line(id, cx))
+            // Which key got in, where the login went as the user's SSH
+            // settings say.
+            .children(self.logged_in_line(id))
             // That the pane is new after a restart of the machine, where it
             // starts and that nothing of before was kept: a line over the
             // lower part of the terminal until it is used. It takes no room,

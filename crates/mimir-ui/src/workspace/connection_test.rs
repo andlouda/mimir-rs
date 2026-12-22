@@ -16,6 +16,7 @@
 //! test.
 
 use gpui::{div, prelude::*, Context, Div, MouseButton, Window};
+use mimir_proto::ssh::{AcceptedKey, OtherKeysAnswer};
 use mimir_proto::{Exit, PaneId, Request, Response};
 use rust_i18n::t;
 
@@ -32,6 +33,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.test_answered(id, None, window, cx);
+    }
+
+    /// The same, where `answered` is the user's answer in the pane of a
+    /// test to the question about other keys of the SSH settings: the new
+    /// test logs in that way.
+    pub(super) fn test_answered(
+        &mut self,
+        id: String,
+        answered: Option<(PaneId, OtherKeysAnswer)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = self.profiles.iter().find(|profile| profile.id == id) else {
             return;
         };
@@ -41,8 +55,18 @@ impl Workspace {
         }
         let label = profile.label();
         // How it logs in, as it is saved now: what the core tests.
-        let way =
-            crate::connect_failure::tested_way(profile, &self.ssh_key_list, &rust_i18n::locale());
+        let way = match answered {
+            // As the settings say: which key got in is said when the core
+            // knows it (`connection_test_logged_in`).
+            Some((_, OtherKeysAnswer::AsConfigured)) => {
+                t!("other_keys.accepted_not_known").into_owned()
+            }
+            _ => crate::connect_failure::tested_way(
+                profile,
+                &self.ssh_key_list,
+                &rust_i18n::locale(),
+            ),
+        };
         // A pane of a server begins isolated, as every pane of a server.
         let server = profile.is_server();
         if server {
@@ -52,10 +76,19 @@ impl Workspace {
         if let Some(page) = &page {
             page.update(cx, |page, cx| page.set_connecting(&id, true, cx));
         }
-        let response = self.client.send(Request::TestSshProfile {
-            profile: id.clone(),
-            columns: FIRST_COLUMNS,
-            rows: FIRST_ROWS,
+        let response = self.client.send(match answered {
+            Some((pane, answer)) => Request::AnswerOtherKeys {
+                pane,
+                answer,
+                test: true,
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+            },
+            None => Request::TestSshProfile {
+                profile: id.clone(),
+                columns: FIRST_COLUMNS,
+                rows: FIRST_ROWS,
+            },
         });
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -116,6 +149,15 @@ impl Workspace {
             self.note = Some(t!("ssh_test.passed", profile = label, way = way).into_owned());
             return;
         }
+        // A test that asks about the other keys of the SSH settings has
+        // not failed: it waits for the answer in its pane.
+        if matches!(
+            self.unreached.get(&pane),
+            Some(mimir_proto::ssh::ConnectFailure::OtherKeys { .. })
+        ) {
+            self.note = Some(t!("other_keys.test_waits", profile = label).into_owned());
+            return;
+        }
         let what = self
             .unreached
             .get(&pane)
@@ -124,6 +166,14 @@ impl Workspace {
             Some(what) => t!("ssh_test.failed", profile = label, what = what).into_owned(),
             None => t!("ssh_test.failed_unsaid", profile = label).into_owned(),
         });
+    }
+
+    /// Which key got in, for a test whose login went as the user's SSH
+    /// settings say: the test that passes says that key.
+    pub(super) fn connection_test_logged_in(&mut self, pane: PaneId, key: &AcceptedKey) {
+        if let Some((_, way)) = self.connection_tests.get_mut(&pane) {
+            *way = crate::connect_failure::accepted_words(key, &rust_i18n::locale());
+        }
     }
 
     /// Whether a pane tests a login; for tests.

@@ -44,6 +44,7 @@
 use crate::agent_panel::{names_another_address, reference_address};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme;
+use mimir_proto::ssh::{OnlyChosenBlocked, OtherKeysAnswer};
 use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
@@ -142,6 +143,14 @@ pub enum TerminalViewEvent {
     /// the host into this pane, without Enter, or to copy it. The user's
     /// own act alone: no tool leads here.
     PublicKeyRequested,
+    /// The user answered the question about the other keys of the SSH
+    /// settings ([`TerminalView::ask_about_keys`]): `answer` is `None` for
+    /// "Cancel"; `always` keeps it for the profile. The user's own act
+    /// alone: no tool leads here.
+    KeysAnswered {
+        answer: Option<OtherKeysAnswer>,
+        always: bool,
+    },
     /// The user chose "Record of the agents" in the context menu: the
     /// owner shows the page "Verlauf" for this pane (docs/SPEC.md,
     /// "Aufzeichnung der Agenten", "Im Fenster").
@@ -388,6 +397,60 @@ impl CloseQuestion {
     }
 }
 
+/// An answer to the question about the other keys of the SSH settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysChoice {
+    /// Log in with the chosen key alone (recommended).
+    OnlyChosen,
+    /// Log in as OpenSSH is set up; other keys may get in.
+    AsConfigured,
+    /// Do not log in.
+    Cancel,
+}
+
+/// The question a pane on a host asks where a login with a chosen key
+/// would offer other keys of the user's SSH settings too
+/// (`docs/SPEC.md`, "Nur der gewählte Schlüssel").
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeysQuestion {
+    /// The paths of the other keys, as the core named them.
+    offered: Vec<String>,
+    /// Why "only the chosen key" cannot be done here, if it cannot.
+    blocked: Option<OnlyChosenBlocked>,
+    /// The answer the keyboard stands on.
+    choice: KeysChoice,
+    /// "Always for this profile".
+    always: bool,
+}
+
+impl KeysQuestion {
+    /// The answers in the order they stand, from left to right.
+    fn choices(&self) -> Vec<KeysChoice> {
+        let mut choices = Vec::with_capacity(3);
+        if self.blocked.is_none() {
+            choices.push(KeysChoice::OnlyChosen);
+        }
+        choices.extend([KeysChoice::AsConfigured, KeysChoice::Cancel]);
+        choices
+    }
+
+    /// Moves the keyboard by `step` answers; `wrap` goes round at the ends.
+    fn step(&mut self, step: isize, wrap: bool) {
+        let choices = self.choices();
+        let count = choices.len() as isize;
+        let at = choices
+            .iter()
+            .position(|choice| *choice == self.choice)
+            .unwrap_or(choices.len() - 1) as isize;
+        let next = if wrap {
+            (at + step).rem_euclid(count)
+        } else {
+            (at + step).clamp(0, count - 1)
+        };
+        self.choice = choices[next as usize];
+    }
+}
+
 /// A left button held down after a press inside the pane.
 struct Drag {
     /// The pressed cell.
@@ -416,6 +479,9 @@ pub struct TerminalView {
     /// The question before the pane is closed, while it waits for an
     /// answer.
     close_question: Option<CloseQuestion>,
+    /// The question about the other keys of the SSH settings, while it
+    /// waits for an answer.
+    keys_question: Option<KeysQuestion>,
     /// Whether the pane is held in a session that outlives it, as its
     /// owner said: only then are "Detach" and the entry of the context
     /// menu offered.
@@ -477,6 +543,7 @@ impl TerminalView {
             cell_size: None,
             held_back_paste: None,
             close_question: None,
+            keys_question: None,
             detachable: false,
             simple_commands_unasked: false,
             menu: None,
@@ -581,6 +648,67 @@ impl TerminalView {
             choice: CloseChoice::Cancel,
         });
         cx.notify();
+    }
+
+    /// Asks the user, in the pane, how its login with a chosen key is to
+    /// go where the user's SSH settings would offer other keys too. The
+    /// keyboard starts on "Only the chosen key", or on "Cancel" where that
+    /// cannot be done: never on the way that lets other keys in.
+    pub fn ask_about_keys(
+        &mut self,
+        offered: Vec<String>,
+        blocked: Option<OnlyChosenBlocked>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        let choice = if blocked.is_none() {
+            KeysChoice::OnlyChosen
+        } else {
+            KeysChoice::Cancel
+        };
+        self.keys_question = Some(KeysQuestion {
+            offered,
+            blocked,
+            choice,
+            always: false,
+        });
+        cx.notify();
+    }
+
+    /// The answer the keyboard stands on in the question about other keys,
+    /// the answers it offers and whether "always for this profile" is
+    /// ticked; `None` while no such question is asked.
+    pub fn keys_question(&self) -> Option<(KeysChoice, Vec<KeysChoice>, bool)> {
+        self.keys_question
+            .as_ref()
+            .map(|question| (question.choice, question.choices(), question.always))
+    }
+
+    /// Carries out an answer to the question about other keys.
+    fn answer_keys(&mut self, choice: KeysChoice, cx: &mut Context<Self>) {
+        let Some(question) = self.keys_question.take() else {
+            return;
+        };
+        let answer = match choice {
+            KeysChoice::OnlyChosen if question.blocked.is_none() => {
+                Some(OtherKeysAnswer::OnlyChosen)
+            }
+            KeysChoice::AsConfigured => Some(OtherKeysAnswer::AsConfigured),
+            KeysChoice::OnlyChosen | KeysChoice::Cancel => None,
+        };
+        cx.emit(TerminalViewEvent::KeysAnswered {
+            answer,
+            always: question.always && answer.is_some(),
+        });
+        cx.notify();
+    }
+
+    /// Ticks or clears "always for this profile".
+    fn toggle_keys_always(&mut self, cx: &mut Context<Self>) {
+        if let Some(question) = &mut self.keys_question {
+            question.always = !question.always;
+            cx.notify();
+        }
     }
 
     /// The answer the keyboard stands on in the question before closing;
@@ -945,6 +1073,43 @@ impl TerminalView {
                 return;
             }
         }
+        if let Some(mut question) = self.keys_question.clone() {
+            // Enter takes the answer the keyboard stands on; Space ticks
+            // "always for this profile"; Escape cancels.
+            let shift = keystroke.modifiers.shift;
+            let answer = match keystroke.key.as_str() {
+                "enter" => Some(question.choice),
+                "escape" => Some(KeysChoice::Cancel),
+                "space" => {
+                    question.always = !question.always;
+                    None
+                }
+                "left" | "up" => {
+                    question.step(-1, false);
+                    None
+                }
+                "right" | "down" => {
+                    question.step(1, false);
+                    None
+                }
+                "tab" if shift => {
+                    question.step(-1, true);
+                    None
+                }
+                "tab" => {
+                    question.step(1, true);
+                    None
+                }
+                _ => None,
+            };
+            match answer {
+                Some(choice) => self.answer_keys(choice, cx),
+                None => self.keys_question = Some(question),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(mut question) = self.close_question {
             // Enter takes the answer the keyboard stands on, which is
             // "Cancel" until the user moved: Enter alone never closes.
@@ -1168,6 +1333,118 @@ impl TerminalView {
         Some(bar.child(answers).child(t!("close.keys").into_owned()))
     }
 
+    /// The question about the other keys of the SSH settings, laid over
+    /// the pane like the question before closing: what the settings would
+    /// offer (paths only), why the chosen key alone cannot be done if it
+    /// cannot, the answers, and "always for this profile". The answer the
+    /// keyboard stands on has a frame in the colour of text.
+    fn keys_question_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let question = self.keys_question.as_ref()?;
+        let locale = rust_i18n::locale();
+        let mut answers = div().flex().flex_wrap().gap_2();
+        for choice in question.choices() {
+            let (selector, label) = match choice {
+                KeysChoice::OnlyChosen => ("keys-answer-only", t!("other_keys.only")),
+                KeysChoice::AsConfigured => {
+                    ("keys-answer-as-configured", t!("other_keys.as_configured"))
+                }
+                KeysChoice::Cancel => ("keys-answer-cancel", t!("other_keys.cancel")),
+            };
+            let chosen = choice == question.choice;
+            answers = answers.child(
+                div()
+                    .debug_selector(move || selector.into())
+                    // A long answer wraps in a narrow pane.
+                    .max_w_full()
+                    .px_2()
+                    .border_1()
+                    .border_color(rgb(if chosen { FOREGROUND } else { QUESTION_BORDER }))
+                    .when(chosen, |answer| answer.font_weight(FontWeight::BOLD))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.answer_keys(choice, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(label.into_owned()),
+            );
+        }
+        let always = div()
+            .debug_selector(|| "keys-always".into())
+            .flex()
+            .gap_2()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_keys_always(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .child(if question.always { "[x]" } else { "[ ]" }),
+            )
+            // The words wrap in a narrow pane; nothing is cut.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(t!("other_keys.always").into_owned()),
+            );
+        let title = if question.offered.is_empty() {
+            t!("other_keys.question_unread")
+        } else {
+            t!("other_keys.question")
+        };
+        // In a small pane the question scrolls rather than being cut.
+        let mut bar = div()
+            .id("keys-question")
+            .debug_selector(|| "keys-question".into())
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .max_h(relative(1.))
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .occlude()
+            .bg(rgb(QUESTION_BACKGROUND))
+            .border_t_1()
+            .border_color(rgb(QUESTION_BORDER))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(title.into_owned()),
+            );
+        for path in &question.offered {
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "keys-offered".into())
+                    .pl_2()
+                    .child(crate::ai_page::as_data(path)),
+            );
+        }
+        bar = bar.child(t!("other_keys.only_means").into_owned());
+        if let Some(blocked) = question.blocked {
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "keys-blocked".into())
+                    .child(crate::connect_failure::blocked_words(blocked, &locale)),
+            );
+        }
+        bar = bar.child(t!("other_keys.as_configured_means").into_owned());
+        Some(
+            bar.child(answers)
+                .child(always)
+                .child(t!("other_keys.keys").into_owned()),
+        )
+    }
+
     fn scroll_page_up(&mut self, _: &ScrollPageUp, _window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.terminal.screen_lines() as i32;
         self.scroll_display(rows, cx);
@@ -1228,6 +1505,7 @@ impl TerminalView {
         !modifiers.shift
             && self.held_back_paste.is_none()
             && self.close_question.is_none()
+            && self.keys_question.is_none()
             && self.terminal.display_offset() == 0
             && self.program_has_mouse()
     }
@@ -1507,6 +1785,7 @@ impl TerminalView {
         !modifiers.shift
             && self.held_back_paste.is_none()
             && self.close_question.is_none()
+            && self.keys_question.is_none()
             && self.terminal.alternate_screen()
             && self.terminal.alternate_scroll()
     }
@@ -2118,6 +2397,7 @@ impl Render for TerminalView {
             .children(self.link_target_line(scale))
             .children(self.paste_question())
             .children(self.close_question_bar(cx))
+            .children(self.keys_question_bar(cx))
             .children(self.context_menu(scale, window.viewport_size().width, cx))
             .children(self.search_bar(cx))
     }

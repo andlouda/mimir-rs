@@ -15,7 +15,7 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Markdown zerlegen | `pulldown-cmark` | 0.13.6 | Ohne Standard-Features, also nur der Parser. |
 | Laufzeit | `tokio` | 1.54.2 | Nur die benötigten Features. |
 | PTY für lokale Panes | `pty-process` | 0.5.4 | Feature `async`. Hält den `unsafe`-Teil des Prozessstarts in der Crate; der Workspace verbietet `unsafe`. |
-| Systemaufrufe ohne `unsafe` | `rustix` | 1.1.6 | Feature `termios`, für den UTF-8-Modus des Terminals. Dieselbe Version bringt `pty-process` ohnehin mit. |
+| Systemaufrufe ohne `unsafe` | `rustix` | 1.1.6 | Feature `termios`, für den UTF-8-Modus des Terminals; Feature `fs` (seit 22. Dezember 2026) für `mknodat`, die benannte Pipe, über die `ssh` sein Log einer Anmeldung an Mimir gibt (`crates/mimir-core/src/other_keys.rs`), ohne neuen Baustein. Dieselbe Version bringt `pty-process` ohnehin mit. |
 | Fehlerbehandlung | `thiserror` | 2.0.21 | In Bibliotheken. |
 | Nachrichten und Dateien | `serde`, `serde_json` | 1.0.230, 1.0.157 | `serde` mit `derive`. |
 | Tests | `tempfile` | 3.27.0 | Nur als Dev-Abhängigkeit. |

@@ -105,6 +105,7 @@ fn lab() -> SshProfile {
         purpose: None,
         hooks_record: Default::default(),
         login: Default::default(),
+        other_keys: None,
     }
 }
 
@@ -2718,7 +2719,7 @@ fn the_record_of_a_host_is_on_by_default_and_prompts_need_the_record(cx: &mut Te
 // The way of the login and the SSH keys of Mimir (`docs/SPEC.md`,
 // "SSH-Schlüssel: auf dem Hardware-Schlüssel und im Tresor").
 
-use mimir_proto::ssh::{SshKeyInfo, SshKeyKind, SshLogin};
+use mimir_proto::ssh::{OtherKeysAnswer, SshKeyInfo, SshKeyKind, SshLogin};
 use mimir_ui::ssh_page::LoginWay;
 
 const VAULT_KEY: &str = "0123456789abcdef0123456789abcdef"; // gitleaks:allow (test dummy, an id of no key)
@@ -2873,6 +2874,35 @@ fn going_ahead_although_the_settings_forward_the_agent_is_set_only_after_the_war
     click(cx, "ssh-switch-ignore-forward");
     assert!(!ignores(&page, cx));
     assert!(!shown(cx, "ssh-ignore-forward-yes"));
+}
+
+#[gpui::test]
+fn the_answer_about_other_keys_is_shown_for_a_chosen_key_and_kept_only_when_chosen(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    // The way as set up with the agent has no chosen key: nothing to ask.
+    assert!(!shown(cx, "ssh-other-keys-ask"));
+    click(cx, "ssh-way-vault-key");
+    // Asked every time until the user keeps an answer.
+    assert!(shown(cx, "ssh-other-keys-ask"));
+    assert_eq!(draft(&page, cx).other_keys, None);
+    click(cx, "ssh-other-keys-only");
+    assert_eq!(
+        draft(&page, cx).other_keys,
+        Some(OtherKeysAnswer::OnlyChosen)
+    );
+    click(cx, "ssh-other-keys-as-configured");
+    assert_eq!(
+        draft(&page, cx).other_keys,
+        Some(OtherKeysAnswer::AsConfigured)
+    );
+    // Back to a way without a chosen key: the answer is not kept.
+    click(cx, "ssh-way-configured");
+    assert!(!shown(cx, "ssh-other-keys-ask"));
+    assert_eq!(draft(&page, cx).other_keys, None);
 }
 
 #[gpui::test]

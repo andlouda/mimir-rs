@@ -23,8 +23,8 @@ use mimir_proto::control::{
     RefusalCode, ServerMessage, Side, Tool, WaitingInfo, MAX_AGENT_DIRECTORY,
 };
 use mimir_proto::ssh::{
-    AuthMethod, ConnectFailure, HostKeyFingerprint, SshAuth, SshField, SshFieldProblem, SshKey,
-    SshProblem, SshProfile,
+    AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, OtherKeysAnswer, SshAuth,
+    SshField, SshFieldProblem, SshKey, SshProblem, SshProfile,
 };
 use mimir_proto::{
     AgentKind, AgentPart, AgentReport, AgentSession, AgentStamp, AgentState, AgentTurn, ErrorCode,
@@ -348,6 +348,7 @@ impl CoreClient for FakeCore {
             Request::OpenPane { .. }
             | Request::OpenSshPane { .. }
             | Request::TestSshProfile { .. }
+            | Request::AnswerOtherKeys { .. }
             | Request::MakeHardwareSshKey { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneOpened {
@@ -18363,6 +18364,96 @@ fn a_connection_test_that_fails_keeps_its_pane_and_says_why(cx: &mut TestAppCont
     let what = mimir_ui::connect_failure::words(&failure, "en").what;
     assert!(said.contains("Build box") && said.contains(&what), "{said}");
     assert!(says_a_failure(&mut setup));
+}
+
+#[gpui::test]
+fn the_question_about_other_keys_is_answered_in_the_pane_and_the_test_names_the_key(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    test_build_box(&mut setup);
+    setup.announce(3);
+    setup.event(Event::PaneUnreached {
+        pane: PaneId(3),
+        failure: ConnectFailure::OtherKeys {
+            offered: vec!["/home/dev/.ssh/id_work".to_owned()],
+            blocked: None,
+        },
+    });
+    setup.event(Event::PaneExited {
+        pane: PaneId(3),
+        exit: Exit::Lost,
+    });
+    // The question stands in the pane instead of Mimir's line.
+    assert!(painted_at(&mut setup, "keys-question").is_some());
+    assert!(painted_at(&mut setup, "pane-unreached-3").is_none());
+    setup.core.take();
+
+    // "Always so", then "As OpenSSH is set up": kept with the profile,
+    // and a new test logs in that way; the pane that asked goes.
+    let always = painted_at(&mut setup, "keys-always").expect("always");
+    setup.cx.simulate_click(always.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    let answer = painted_at(&mut setup, "keys-answer-as-configured").expect("the answer");
+    setup.cx.simulate_click(answer.center(), Modifiers::none());
+    setup.cx.run_until_parked();
+    let asked = setup.core.take();
+    assert!(
+        asked.iter().any(|request| matches!(
+            request,
+            Request::SaveProfile { profile }
+                if profile.id == build_box().id
+                    && profile.other_keys == Some(OtherKeysAnswer::AsConfigured)
+        )),
+        "{asked:?}"
+    );
+    assert!(
+        asked.iter().any(|request| matches!(
+            request,
+            Request::AnswerOtherKeys {
+                pane: PaneId(3),
+                answer: OtherKeysAnswer::AsConfigured,
+                test: true,
+                ..
+            }
+        )),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&Request::ClosePane { pane: PaneId(3) }),
+        "{asked:?}"
+    );
+
+    // The new test pane logs in with another key: the pane and the test
+    // say which, never that the chosen key was used.
+    let pane = setup.core.panes_opened.get();
+    setup.announce(pane);
+    assert!(tests_connection(&mut setup, pane));
+    let key = AcceptedKey::Key {
+        fingerprint: "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s".to_owned(),
+        path: Some("/home/dev/.ssh/id_work".to_owned()),
+        chosen: false,
+    };
+    setup.event(Event::PaneLoggedIn {
+        pane: PaneId(pane),
+        key: key.clone(),
+    });
+    let line = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| {
+            workspace.logged_in_words(PaneId(pane))
+        })
+        .expect("the pane says which key");
+    assert!(line.contains("/home/dev/.ssh/id_work"), "{line}");
+    setup.event(Event::PaneExited {
+        pane: PaneId(pane),
+        exit: Exit::Code(0),
+    });
+    let said = notice_of(&mut setup).expect("the user is told");
+    assert!(
+        said.contains(&mimir_ui::connect_failure::accepted_words(&key, "en")),
+        "{said}"
+    );
 }
 
 #[gpui::test]

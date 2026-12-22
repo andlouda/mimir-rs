@@ -429,6 +429,7 @@ impl Pane {
                         Some(PtyEvent::Exited(exit)) => self.exited(exit),
                         Some(PtyEvent::Kept(kept)) => self.kept(kept),
                         Some(PtyEvent::Unreached(failure)) => self.unreached(failure),
+                        Some(PtyEvent::LoggedIn(key)) => self.logged_in(key),
                         None => self.exited(Exit::Unknown),
                     }
                 }
@@ -446,6 +447,7 @@ impl Pane {
         let mut exit = None;
         let mut kept = None;
         let mut unreached = None;
+        let mut logged_in = None;
         while bytes.len() < COALESCE_LIMIT {
             match pty_events.try_recv() {
                 Ok(PtyEvent::Output(more)) => bytes.extend_from_slice(&more),
@@ -463,6 +465,11 @@ impl Pane {
                     unreached = Some(failure);
                     break;
                 }
+                // Said after the output of the login, before any after.
+                Ok(PtyEvent::LoggedIn(key)) => {
+                    logged_in = Some(key);
+                    break;
+                }
                 Err(_) => break,
             }
         }
@@ -477,6 +484,9 @@ impl Pane {
         }
         if let Some(failure) = unreached {
             self.unreached(failure);
+        }
+        if let Some(key) = logged_in {
+            self.logged_in(key);
         }
         if let Some(exit) = exit {
             self.exited(exit);
@@ -506,6 +516,14 @@ impl Pane {
             pane: self.id,
             failure,
         });
+    }
+
+    /// Tells the client which key got in where a login with a chosen key
+    /// went as the user's settings say. Nothing of it goes into the
+    /// terminal.
+    fn logged_in(&mut self, key: mimir_proto::ssh::AcceptedKey) {
+        self.outbox
+            .push_back(Event::PaneLoggedIn { pane: self.id, key });
     }
 
     /// Carries out what the program asked of the terminal.
@@ -702,7 +720,12 @@ impl Pane {
             let exit = loop {
                 match pty_events.recv().await {
                     Some(PtyEvent::Exited(exit)) => break exit,
-                    Some(PtyEvent::Output(_) | PtyEvent::Kept(_) | PtyEvent::Unreached(_)) => {}
+                    Some(
+                        PtyEvent::Output(_)
+                        | PtyEvent::Kept(_)
+                        | PtyEvent::Unreached(_)
+                        | PtyEvent::LoggedIn(_),
+                    ) => {}
                     None => break Exit::Unknown,
                 }
             };

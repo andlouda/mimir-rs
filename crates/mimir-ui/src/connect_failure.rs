@@ -6,8 +6,8 @@
 //! exact form. `ssh`'s own words stay in the terminal of the pane.
 
 use mimir_proto::ssh::{
-    AuthMethod, ConnectFailure, KeyFileProblem, KeyLoginProblem, SshAuth, SshKeyInfo, SshLogin,
-    SshProfile,
+    AcceptedKey, AuthMethod, ConnectFailure, KeyFileProblem, KeyLoginProblem, OnlyChosenBlocked,
+    SshAuth, SshKeyInfo, SshLogin, SshProfile,
 };
 use rust_i18n::t;
 
@@ -75,6 +75,53 @@ pub fn tested_way(profile: &SshProfile, keys: &[SshKeyInfo], locale: &str) -> St
         }
         .into_owned(),
     }
+}
+
+/// Why "only the chosen key" cannot be done for a host, in Mimir's words.
+pub fn blocked_words(blocked: OnlyChosenBlocked, locale: &str) -> String {
+    match blocked {
+        OnlyChosenBlocked::SettingsUnread => t!("other_keys.blocked_unread", locale = locale),
+        OnlyChosenBlocked::JumpInSettings => t!("other_keys.blocked_jump", locale = locale),
+        OnlyChosenBlocked::NotCarried => t!("other_keys.blocked_not_carried", locale = locale),
+        OnlyChosenBlocked::NoPlace => t!("other_keys.blocked_no_place", locale = locale),
+    }
+    .into_owned()
+}
+
+/// Which key got in where a login with a chosen key went as the user's
+/// SSH settings say, in Mimir's words: the fingerprint, and the path where
+/// `ssh` named a file (both checked by the core, and shown as data).
+pub fn accepted_words(key: &AcceptedKey, locale: &str) -> String {
+    match key {
+        AcceptedKey::Key {
+            fingerprint,
+            path,
+            chosen,
+        } => {
+            let fingerprint = crate::ai_page::as_data(fingerprint);
+            match (chosen, path) {
+                (true, _) => t!(
+                    "other_keys.accepted_chosen",
+                    fingerprint = fingerprint,
+                    locale = locale
+                ),
+                (false, Some(path)) => t!(
+                    "other_keys.accepted_file",
+                    path = crate::ai_page::as_data(path),
+                    fingerprint = fingerprint,
+                    locale = locale
+                ),
+                (false, None) => t!(
+                    "other_keys.accepted_agent",
+                    fingerprint = fingerprint,
+                    locale = locale
+                ),
+            }
+        }
+        AcceptedKey::NoKey => t!("other_keys.accepted_no_key", locale = locale),
+        AcceptedKey::NotKnown => t!("other_keys.accepted_not_known", locale = locale),
+    }
+    .into_owned()
 }
 
 pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
@@ -167,7 +214,7 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
                 t!("connect_failure.todo_key_refused", locale = locale),
             ),
         },
-        ConnectFailure::OtherKeys => (
+        ConnectFailure::OtherKeys { .. } => (
             t!("connect_failure.other_keys", locale = locale),
             t!("connect_failure.todo_other_keys", locale = locale),
         ),

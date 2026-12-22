@@ -30,8 +30,8 @@ use mimir_core::audit::{AuditLog, ReadEntry};
 use mimir_core::ssh::SshClient;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::ssh::{
-    ConnectFailure, KeyLoginProblem, SshAuth, SshKeyInfo, SshKeyKind, SshLogin, SshProfile,
-    SshPurpose,
+    AcceptedKey, ConnectFailure, KeyLoginProblem, OnlyChosenBlocked, OtherKeysAnswer, SshAuth,
+    SshKeyInfo, SshKeyKind, SshLogin, SshProfile, SshPurpose,
 };
 use mimir_proto::{Event, Exit, PaneId, Request, Response, SecretText, SshKeygenOutcome};
 use tokio::sync::mpsc::Receiver;
@@ -175,8 +175,9 @@ impl Server {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
+impl Server {
+    /// Ends the shared connections that stand, as `ssh -O exit` does.
+    fn end_connections(&self) {
         let sockets = std::fs::read_dir(self.path("control"))
             .into_iter()
             .flatten()
@@ -189,6 +190,19 @@ impl Drop for Server {
                 .stderr(Stdio::null())
                 .status();
         }
+        // Until the socket is gone, a connection counts as standing.
+        for _ in 0..40 {
+            if is_empty(&self.path("control")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.end_connections();
         let _ = Command::new("kill")
             .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
             .stderr(Stdio::null())
@@ -1006,14 +1020,53 @@ async fn test_login(core: &Core, profile: &str) -> PaneId {
     }
 }
 
+/// Answers the question about the other keys of the settings for a pane,
+/// as the window does when the user chose: the pane of the answer.
+async fn answer(core: &Core, pane: PaneId, answer: OtherKeysAnswer, test: bool) -> PaneId {
+    let request = Request::AnswerOtherKeys {
+        pane,
+        answer,
+        test,
+        columns: 100,
+        rows: 30,
+    };
+    match ask(core, request).await {
+        Response::PaneOpened { pane } => pane,
+        other => panic!("no pane for the answer: {other:?}"),
+    }
+}
+
+/// The fingerprint of a public key file, as `ssh-keygen -l` prints it.
+fn fingerprint_of(public: &Path) -> String {
+    let printed = Command::new("ssh-keygen")
+        .arg("-lf")
+        .arg(public)
+        .output()
+        .unwrap();
+    String::from_utf8(printed.stdout)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_owned()
+}
+
+/// The answer the pane says about the key that got in, among the events.
+fn logged_in(events: &[Event], pane: PaneId) -> Option<AcceptedKey> {
+    events.iter().find_map(|event| match event {
+        Event::PaneLoggedIn { pane: of, key } if *of == pane => Some(key.clone()),
+        _ => None,
+    })
+}
+
 #[tokio::test]
-async fn a_login_with_a_chosen_key_never_logs_in_with_another_key_of_the_settings() {
+async fn other_keys_of_the_settings_are_asked_about_and_each_answer_does_what_it_says() {
     let Some(server) = Server::start() else {
         return;
     };
     // The host knows only another key, and the user's settings offer that
-    // one for every host: the case the last look at the built program
-    // found, where a test passed although the chosen key was not there.
+    // one for every host: the case the look at the built program found,
+    // where a test passed although the chosen key was not there.
     let (other, other_line) = own_key(&server, "other_key");
     server.authorize(&other_line);
     std::fs::write(
@@ -1029,12 +1082,20 @@ async fn a_login_with_a_chosen_key_never_logs_in_with_another_key_of_the_setting
     );
     set_up_vault(&core).await;
     let key = vault_key(&core, "Chosen").await;
-    let refused = |failure: Option<ConnectFailure>, exit: Option<Exit>, said: &str| {
-        assert_eq!(failure, Some(ConnectFailure::OtherKeys), "{said}");
+    let asked = |failure: Option<ConnectFailure>, exit: Option<Exit>, said: &str| {
+        assert_eq!(
+            failure,
+            Some(ConnectFailure::OtherKeys {
+                offered: vec![other.display().to_string()],
+                blocked: None,
+            }),
+            "{said}"
+        );
         assert_eq!(exit, Some(Exit::Lost), "{said}");
     };
 
-    // A key in the vault: the login does not start at all, also as a test.
+    // A key in the vault: nothing starts before the answer, also as a
+    // test, and nothing comes out of the vault for the question.
     let by_vault_key = saved(
         &core,
         server.profile(SshLogin::VaultKey {
@@ -1045,18 +1106,77 @@ async fn a_login_with_a_chosen_key_never_logs_in_with_another_key_of_the_setting
     .await;
     let pane = open_on_host(&core, &by_vault_key.id).await;
     let (said, failure, exit, _) = until_there(&mut events, pane).await;
-    refused(failure, exit, &said);
-    let pane = test_login(&core, &by_vault_key.id).await;
-    let (said, failure, exit, _) = until_there(&mut events, pane).await;
-    refused(failure, exit, &said);
-    // Nothing came out of the vault for it.
+    asked(failure, exit, &said);
+    let question = test_login(&core, &by_vault_key.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, question).await;
+    asked(failure, exit, &said);
     assert!(!logins_log(&server)
         .iter()
         .any(|entry| entry.tool == "login_key_used"));
     assert!(is_empty(&server.runtime()));
 
-    // The key file of the profile: the same.
-    let (chosen, _) = own_key(&server, "chosen_key");
+    // "Only the chosen key": the host knows only the other key, and
+    // refuses the login. So the other key of the settings was not offered.
+    let pane = answer(&core, question, OtherKeysAnswer::OnlyChosen, true).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!(
+        failure,
+        Some(ConnectFailure::KeyLogin {
+            problem: KeyLoginProblem::Refused
+        }),
+        "{said}"
+    );
+    assert!(
+        matches!(exit, Some(Exit::Code(code)) if code != 0),
+        "{exit:?}"
+    );
+    assert_eq!(server.logins(), 0, "nobody logged in with a key");
+    assert!(is_empty(&server.runtime()), "the own configuration is gone");
+
+    // With the chosen key on the host, the same answer gets in, and the
+    // settings of the host (its known hosts, from the file of the test)
+    // still hold.
+    server.authorize(&key.public_key);
+    let pane = answer(&core, question, OtherKeysAnswer::OnlyChosen, true).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
+    assert_eq!(server.logins(), 1);
+    assert!(is_empty(&server.runtime()), "the own configuration is gone");
+    // The test leaves the connection standing for its while.
+    server.end_connections();
+
+    // "As OpenSSH is set up": the other key may get in, and Mimir says
+    // that it was that one, and not the chosen key.
+    server.authorize(&other_line);
+    let pane = answer(&core, question, OtherKeysAnswer::AsConfigured, true).await;
+    let (said, failure, exit, others) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
+    let other_fingerprint = fingerprint_of(&other.with_extension("pub"));
+    assert_eq!(
+        logged_in(&others, pane),
+        Some(AcceptedKey::Key {
+            fingerprint: other_fingerprint.clone(),
+            path: Some(other.display().to_string()),
+            chosen: false,
+        })
+    );
+    // Nothing of the log of `ssh` is in the pane but what it says anyway.
+    assert!(!said.contains("debug1"), "{said}");
+    assert!(!said.contains("Authenticated to"), "{said}");
+    // The log of the logins names the fingerprint, and nothing else of it.
+    let accepted: Vec<_> = logins_log(&server)
+        .into_iter()
+        .filter(|entry| entry.tool == "login_key_accepted")
+        .collect();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(
+        accepted[0].ssh_key.as_deref(),
+        Some(other_fingerprint.as_str())
+    );
+    assert!(is_empty(&server.runtime()), "the pipe of the log is gone");
+
+    // The key file of the profile: asked the same way.
+    let (chosen, chosen_line) = own_key(&server, "chosen_key");
     let by_key_file = saved(
         &core,
         SshProfile {
@@ -1067,12 +1187,39 @@ async fn a_login_with_a_chosen_key_never_logs_in_with_another_key_of_the_setting
         },
     )
     .await;
-    let pane = test_login(&core, &by_key_file.id).await;
+    let question = test_login(&core, &by_key_file.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, question).await;
+    asked(failure, exit, &said);
+    // With its line on the host and the answer kept with the profile, the
+    // login asks nothing and gets in with it alone; and "as set up" names
+    // it as the chosen key.
+    server.authorize(&chosen_line);
+    let kept = saved(
+        &core,
+        SshProfile {
+            other_keys: Some(OtherKeysAnswer::OnlyChosen),
+            ..by_key_file.clone()
+        },
+    )
+    .await;
+    assert_eq!(kept.other_keys, Some(OtherKeysAnswer::OnlyChosen));
+    let pane = test_login(&core, &kept.id).await;
     let (said, failure, exit, _) = until_there(&mut events, pane).await;
-    refused(failure, exit, &said);
+    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
+    server.end_connections();
+    let pane = answer(&core, question, OtherKeysAnswer::AsConfigured, true).await;
+    let (said, failure, exit, others) = until_there(&mut events, pane).await;
+    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
+    assert!(
+        matches!(
+            logged_in(&others, pane),
+            Some(AcceptedKey::Key { chosen: true, .. })
+        ),
+        "{others:?}"
+    );
 
-    // A password: no key at all, whatever the settings offer. The host
-    // takes no password, so the login is refused.
+    // A password: no key at all, whatever the settings offer, and nothing
+    // asked. The host takes no password, so the login is refused.
     let by_password = saved(
         &core,
         SshProfile {
@@ -1088,23 +1235,79 @@ async fn a_login_with_a_chosen_key_never_logs_in_with_another_key_of_the_setting
         matches!(failure, Some(ConnectFailure::LoginRefused { .. })),
         "{failure:?}: {said}"
     );
-    assert_eq!(server.logins(), 0, "nobody logged in with a key");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
 
-    // "OpenSSH as configured" lets the settings decide, as before: the
-    // other key logs in. So it is the chosen key alone that kept the
-    // logins above out, not the host.
-    let as_configured = saved(
+#[tokio::test]
+async fn settings_that_cannot_be_carried_or_read_leave_only_the_way_as_set_up() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (other, _) = own_key(&server, "other_key");
+    let (chosen, _) = own_key(&server, "chosen_key");
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(5),
+    );
+    let profile = saved(
         &core,
         SshProfile {
-            name: "As configured".to_owned(),
+            auth: SshAuth::Key,
+            key_path: chosen.display().to_string(),
             ..server.profile(SshLogin::Configured)
         },
     )
     .await;
-    let pane = test_login(&core, &as_configured.id).await;
-    let (said, failure, exit, _) = until_there(&mut events, pane).await;
-    assert_eq!((failure, exit), (None, Some(Exit::Code(0))), "{said}");
-    assert_eq!(server.logins(), 1);
+    // A jump host of the settings: `ssh` would hand Mimir's own
+    // configuration on to that hop. Said in the question, and the kept
+    // answer "only the chosen key" asks again rather than guess.
+    std::fs::write(
+        server.path("ssh_config"),
+        format!(
+            "Host *\n  IdentityFile {}\n  ProxyJump nobody@127.0.0.1:1\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+    let pane = test_login(&core, &profile.id).await;
+    let (said, failure, _, _) = until_there(&mut events, pane).await;
+    assert_eq!(
+        failure,
+        Some(ConnectFailure::OtherKeys {
+            offered: vec![other.display().to_string()],
+            blocked: Some(OnlyChosenBlocked::JumpInSettings),
+        }),
+        "{said}"
+    );
+    let pane = answer(&core, pane, OtherKeysAnswer::OnlyChosen, true).await;
+    let (said, failure, _, _) = until_there(&mut events, pane).await;
+    assert!(
+        matches!(
+            failure,
+            Some(ConnectFailure::OtherKeys {
+                blocked: Some(OnlyChosenBlocked::JumpInSettings),
+                ..
+            })
+        ),
+        "{failure:?}: {said}"
+    );
+    assert_eq!(server.logins(), 0);
+    // Settings `ssh -G` cannot read: not known is not allowed, and the
+    // question says so with no key to name.
+    std::fs::write(server.path("ssh_config"), "NoSuchOption yes\n").unwrap();
+    let pane = test_login(&core, &profile.id).await;
+    let (said, failure, _, _) = until_there(&mut events, pane).await;
+    assert_eq!(
+        failure,
+        Some(ConnectFailure::OtherKeys {
+            offered: Vec::new(),
+            blocked: Some(OnlyChosenBlocked::SettingsUnread),
+        }),
+        "{said}"
+    );
+    assert!(is_empty(&server.runtime()));
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 

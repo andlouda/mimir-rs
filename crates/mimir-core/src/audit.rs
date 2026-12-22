@@ -205,6 +205,17 @@ pub const LOGIN_EVENTS: [&str; 2] = ["login_secret_given", "login_secret_withhel
 /// deleted (with the key alone). Nothing else stands beside them; never
 /// anything of the key but its id.
 pub const KEY_EVENTS: [&str; 3] = ["login_key_used", "ssh_key_made", "ssh_key_deleted"];
+/// The words of the entries about a login with a chosen key that went as
+/// the user's SSH settings say (`crate::other_keys`), in the same log with
+/// the same role and client: the host took a key (`ssh_key` is then its
+/// fingerprint, `SHA256:` and 43 characters, never its path or anything
+/// else of it), let the login in without a key, or it is not known with
+/// which. With the profile and the pane, nothing else.
+pub const ACCEPTED_EVENTS: [&str; 3] = [
+    "login_key_accepted",
+    "login_without_key",
+    "login_key_not_known",
+];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
 /// The most characters the name of a client may have.
@@ -826,7 +837,9 @@ fn encode(entry: &AuditEntry) -> Option<String> {
     let by_login = role == LOGIN;
     let role_is_known = (ROLES.contains(&role) || by_user || by_hook || by_login) && is_word(role);
     let tool_is_known = if by_login {
-        LOGIN_EVENTS.contains(&tool) || KEY_EVENTS.contains(&tool)
+        LOGIN_EVENTS.contains(&tool)
+            || KEY_EVENTS.contains(&tool)
+            || ACCEPTED_EVENTS.contains(&tool)
     } else if by_user {
         USER_ACTIONS.contains(&tool)
             || (PANE_ACTIONS.contains(&tool) && entry.pane.is_some())
@@ -1118,6 +1131,18 @@ fn ssh_key_fits(
     role: &str,
     tool: &str,
 ) -> bool {
+    if role == LOGIN && ACCEPTED_EVENTS.contains(&tool) {
+        // The fingerprint of the key the host took, beside that one alone.
+        return match ssh_key {
+            None => tool != "login_key_accepted" && has_profile && has_pane,
+            Some(fingerprint) => {
+                tool == "login_key_accepted"
+                    && crate::other_keys::is_fingerprint(fingerprint)
+                    && has_profile
+                    && has_pane
+            }
+        };
+    }
     let key_event = role == LOGIN && KEY_EVENTS.contains(&tool);
     match ssh_key {
         None => !key_event,

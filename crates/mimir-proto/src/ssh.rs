@@ -215,6 +215,65 @@ pub struct SshProfile {
     /// the key comes from here.
     #[serde(default, skip_serializing_if = "SshLogin::is_default")]
     pub login: SshLogin,
+    /// What a login with a chosen key does where the user's own SSH
+    /// settings would offer other keys too (`docs/SPEC.md`, "Nur der
+    /// gewählte Schlüssel"): the answer the user kept for this profile.
+    /// `None`: Mimir asks in the pane every time. Left out of the message
+    /// then, so that a profile without it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_keys: Option<OtherKeysAnswer>,
+}
+
+/// The answer to the question that a login with a chosen key asks where
+/// the user's own SSH settings would offer other keys too (`IdentityFile`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherKeysAnswer {
+    /// Log in with the chosen key alone: `ssh` gets a configuration of its
+    /// own for this login, made from what `ssh -G` says for the host with
+    /// the identity files left out.
+    OnlyChosen,
+    /// Log in as the user's SSH settings say: other keys may get in, and
+    /// Mimir says which one did.
+    AsConfigured,
+}
+
+/// Why "only the chosen key" cannot be offered for a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnlyChosenBlocked {
+    /// `ssh -G` could not be asked: Mimir does not know what the settings
+    /// say for this host.
+    SettingsUnread,
+    /// The settings reach this host through a jump host (`ProxyJump`):
+    /// `ssh` would hand Mimir's own configuration on to that hop.
+    JumpInSettings,
+    /// What `ssh -G` said does not read back the same from a file: Mimir
+    /// cannot carry these settings into a configuration of its own.
+    NotCarried,
+    /// The directory for the short-lived files of logins cannot be used.
+    NoPlace,
+}
+
+/// Which key got in where a login with a chosen key went as the user's
+/// SSH settings say ([`OtherKeysAnswer::AsConfigured`]), read from `ssh`'s
+/// own log of that login on a private stream, never from the terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AcceptedKey {
+    /// The host took this key. `fingerprint` in the exact form `SHA256:`
+    /// and 43 characters; `path` where `ssh` named a file; `chosen` if it
+    /// is the key the profile chose.
+    Key {
+        fingerprint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        chosen: bool,
+    },
+    /// The host let the login in without a key (a password, for one).
+    NoKey,
+    /// Nothing that says which key.
+    NotKnown,
 }
 
 impl Default for SshProfile {
@@ -243,6 +302,7 @@ impl Default for SshProfile {
             purpose: None,
             hooks_record: RecordLevel::default(),
             login: SshLogin::Configured,
+            other_keys: None,
         }
     }
 }
@@ -409,10 +469,17 @@ pub enum ConnectFailure {
     /// that key.
     KeyLogin { problem: KeyLoginProblem },
     /// The login with a chosen key (a key of Mimir's or the key file of
-    /// the profile) did not start: the user's own SSH settings add other
-    /// keys for this host (`IdentityFile`), which `ssh` would offer too, or
-    /// they could not be read.
-    OtherKeys,
+    /// the profile) did not start yet: the user's own SSH settings add
+    /// other keys for this host (`IdentityFile`), which `ssh` would offer
+    /// too, or they could not be read. A question to the user in the pane,
+    /// not an end: `offered` are the paths of those keys (paths only, as
+    /// `ssh -G` prints them); `blocked` says why "only the chosen key"
+    /// cannot be done here, if it cannot.
+    OtherKeys {
+        offered: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked: Option<OnlyChosenBlocked>,
+    },
     /// Something else: `ssh`'s own words in the pane are all there is.
     Other,
 }

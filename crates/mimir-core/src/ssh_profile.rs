@@ -259,6 +259,11 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         hooks_check: profile.checks_tool_calls(),
         purpose: profile.purpose,
         hooks_record: profile.hooks_record,
+        // The answer about other keys of the settings means something only
+        // for a login with a chosen key; for any other it is not kept.
+        other_keys: (login.key().is_some() || auth == SshAuth::Key)
+            .then_some(profile.other_keys)
+            .flatten(),
         login,
     })
 }
@@ -490,6 +495,7 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         hooks_record: Default::default(),
         // The Go version had no keys of Mimir's.
         login: SshLogin::Configured,
+        other_keys: None,
     };
     match check(&profile) {
         Ok(profile) => Ok(ImportedProfile {
