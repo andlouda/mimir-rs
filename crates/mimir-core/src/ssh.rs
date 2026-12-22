@@ -2157,8 +2157,8 @@ impl SshHost {
         };
         let (pty, mut events, ssh) =
             self.spawn_in_terminal(&first, options, arguments, size, true, &environment)?;
-        // Only what descends from this `ssh` gets an answer of the helper,
-        // and of the agent of the key.
+        // Only what descends from this `ssh` gets an answer of the helper;
+        // only this `ssh` itself one of the agent of the key.
         if let (Some(ticket), Some(ssh)) = (helper, ssh) {
             ticket.bind(ssh);
         }

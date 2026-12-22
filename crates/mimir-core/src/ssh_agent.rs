@@ -15,8 +15,12 @@
 //! Everything else (adding, removing, locking, extensions, anything
 //! unknown) gets `SSH_AGENT_FAILURE`. At most [`MAX_SIGNATURES`] signatures
 //! per login. Only a process of this user that passes the check of the
-//! login (it descends from the `ssh` of the login, [`SshProcess`]) gets an
-//! answer at all; any other connection is closed without one.
+//! login (it is the `ssh` of the login itself, [`SshProcess`]) gets an
+//! answer at all; any other connection is closed without one. Not even a
+//! child of that `ssh`: a `ProxyJump` or `ProxyCommand` of the user's own
+//! settings starts the `ssh` to the jump host as such a child, with this
+//! agent in its `SSH_AUTH_SOCK`, and the jump host would get signatures
+//! with the target's key (finding H3 of the review of 22 December 2026).
 //!
 //! The key is in memory only here, and wiped when the agent is dropped;
 //! the socket, the public key file and their directory go with it. A lock
@@ -77,9 +81,11 @@ const USERAUTH_REQUEST: u8 = 50;
 pub type PeerCheck = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
 /// The `ssh` of a login, once it runs. Its [`SshProcess::check`] lets
-/// through only what descends from it, by the parent chain in `/proc`, the
-/// same check the password helper makes; before [`SshProcess::bind`],
-/// nothing.
+/// through that process alone, by the number the system gives for the
+/// peer of the socket: nothing that descends from it (unlike the password
+/// helper, which `ssh` starts as a child), and before
+/// [`SshProcess::bind`], nothing. The `ssh` is started in place of the
+/// shell that starts it (`exec`), so its number is the one bound.
 #[derive(Debug, Clone, Default)]
 pub struct SshProcess(Arc<OnceLock<u32>>);
 
@@ -95,12 +101,7 @@ impl SshProcess {
 
     pub fn check(&self) -> PeerCheck {
         let ssh = Arc::clone(&self.0);
-        Arc::new(move |peer: u32| {
-            ssh.get().copied().is_some_and(|ssh| {
-                crate::hooks::ancestry(peer, crate::hooks::parent_in_proc)
-                    .is_some_and(|chain| chain.contains(&ssh))
-            })
-        })
+        Arc::new(move |peer: u32| ssh.get().copied() == Some(peer))
     }
 }
 

@@ -549,6 +549,67 @@ async fn a_configuration_that_forwards_the_agent_is_refused_unless_the_profile_s
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// A program the `ssh` of the login starts for the user's own settings
+/// (here a `KnownHostsCommand`, which runs after `ssh` has put its
+/// `IdentityAgent` into `SSH_AUTH_SOCK`) is a child of that `ssh` and must
+/// get nothing of the agent of the key: neither the key nor a signature
+/// (finding H3 of the review of 22 December 2026; before, every process
+/// that descended from the `ssh` of the login was answered). The program
+/// asks only an agent below the test's own runtime directory, never the
+/// user's.
+#[tokio::test]
+async fn a_program_the_login_starts_gets_nothing_of_the_agent_of_the_key() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let d = server.directory.path().display();
+    let run = server.path("run");
+    let asker = script(
+        &server.path("known_hosts_command"),
+        &format!(
+            "#!/bin/sh\ncase \"$SSH_AUTH_SOCK\" in\n  {}/*) ssh-add -L > {d}/seen 2>&1; echo \"exit $?\" >> {d}/seen ;;\n  *) echo not-mimirs >> {d}/seen ;;\nesac\nexit 0\n",
+            run.display()
+        ),
+    );
+    std::fs::write(
+        server.path("ssh_config"),
+        format!(
+            "Host 127.0.0.1\n  KnownHostsCommand {} %H\n",
+            asker.display()
+        ),
+    )
+    .unwrap();
+    let (core, mut events) = core_for(
+        &server,
+        Path::new("ssh"),
+        Path::new("ssh-keygen"),
+        Duration::from_secs(5),
+    );
+    set_up_vault(&core).await;
+    let key = vault_key(&core, "Child").await;
+    server.authorize(&key.public_key);
+    let profile = saved(
+        &core,
+        server.profile(SshLogin::VaultKey {
+            key: key.id.clone(),
+            ignore_forward_agent: false,
+        }),
+    )
+    .await;
+    let pane = open_on_host(&core, &profile.id).await;
+    let (said, failure, exit, _) = until_there(&mut events, pane).await;
+    // The login itself goes: the `ssh` of the login is answered.
+    assert_eq!((failure, exit), (None, None), "{said}");
+    assert_eq!(server.logins(), 1);
+    let seen = std::fs::read_to_string(server.path("seen")).expect("the program ran");
+    assert!(seen.contains("exit"), "it asked Mimir's agent: {seen}");
+    assert!(
+        !seen.contains("ssh-ed25519"),
+        "the child got the key: {seen}"
+    );
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+}
+
 #[tokio::test]
 async fn a_locked_vault_is_asked_for_and_nothing_connects_without_it() {
     let Some(server) = Server::start() else {

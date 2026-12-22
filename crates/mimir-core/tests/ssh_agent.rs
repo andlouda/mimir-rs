@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -489,25 +488,49 @@ async fn ssh_add_lists_exactly_the_one_key() {
         eprintln!("skipped: ssh-add is not installed");
         return;
     }
-    // ssh-add is a child of this test, so it passes the real check.
+    // ssh-add is bound as the ssh of the login, as the core binds its
+    // ssh: a shell that waits for the binding and then becomes ssh-add.
+    let ssh = SshProcess::new();
+    let running = start(ssh.check());
+    let socket = running.agent.socket().to_owned();
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read go; exec ssh-add -L"])
+        .env("SSH_AUTH_SOCK", &socket)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    ssh.bind(child.id());
+    let listed = tokio::task::spawn_blocking(move || {
+        let mut child = child;
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"go\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(listed, format!("{}\n", key().public().line()));
+
+    // A child of the bound process gets nothing: here this test is bound,
+    // and ssh-add is its child (finding H3 of the review of 22 December
+    // 2026: a jump of the user's own settings is such a child of the ssh
+    // of the login).
     let ssh = SshProcess::new();
     ssh.bind(std::process::id());
     let running = start(ssh.check());
     let socket = running.agent.socket().to_owned();
-    let listed = tokio::task::spawn_blocking(move || list_with_ssh_add(&socket))
-        .await
-        .unwrap();
-    assert_eq!(listed, format!("{}\n", key().public().line()));
-}
-
-fn list_with_ssh_add(socket: &Path) -> String {
-    let output = std::process::Command::new("ssh-add")
-        .arg("-L")
-        .env("SSH_AUTH_SOCK", socket)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap()
+    let refused = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("ssh-add")
+            .arg("-L")
+            .env("SSH_AUTH_SOCK", &socket)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
 }
 
 /// What OpenSSH 8.9 and later sign when the server offers

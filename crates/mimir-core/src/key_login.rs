@@ -90,8 +90,8 @@ impl KeyHeld {
         }
     }
 
-    /// Names the `ssh` the login was given to: only what descends from it
-    /// gets an answer of the agent.
+    /// Names the `ssh` the login was given to: only that process itself
+    /// gets an answer of the agent, none of its children.
     pub(crate) fn bind(&self, ssh: u32) {
         if let Self::Agent { ssh: process, .. } = self {
             process.bind(ssh);
