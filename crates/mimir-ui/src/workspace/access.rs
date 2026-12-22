@@ -1738,6 +1738,16 @@ impl Workspace {
                                 .collect(),
                             complete,
                         }),
+                        // Sealed with the vault, and the vault is locked:
+                        // said as such, never as an empty record. The gate
+                        // gives the client its one fixed sentence for it.
+                        Response::Error {
+                            code: ErrorCode::Locked,
+                            ..
+                        } => Err(refusal(
+                            RefusalCode::Locked,
+                            "The record is sealed with the vault, and the vault is locked.",
+                        )),
                         _ => Err(refusal(
                             RefusalCode::Busy,
                             "The core could not read the record of the pane.",

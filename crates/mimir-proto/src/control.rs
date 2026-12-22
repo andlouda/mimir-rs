@@ -1379,6 +1379,9 @@ pub enum RefusalCode {
     /// Mimir never does this for a client: no answer of the user, no rule
     /// and no mode changes it (a command or text that names SSH files).
     Barred,
+    /// What was asked is sealed with the vault, and the vault is locked
+    /// (the record of the agents). It may pass once the user opens it.
+    Locked,
 }
 
 /// What a call that has nothing to return changed, as the window tells it

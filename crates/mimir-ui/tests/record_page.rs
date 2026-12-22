@@ -14,7 +14,7 @@ use mimir_proto::{PaneId, RecordEntry, RecordLevel};
 use mimir_ui::page::WIDE_FROM;
 use mimir_ui::record_page::{
     self, copied_line, passes, result_text, row_of, RecordFilter, RecordFor, RecordPage,
-    RecordPageEvent, RecordState,
+    RecordPageEvent, RecordSeal, RecordState,
 };
 use mimir_ui::theme::{self, AgentState, TextSize};
 
@@ -374,6 +374,16 @@ fn every_word_of_the_page_is_there_in_both_languages() {
         "record.trust",
         "agent_panel.record",
         "tag.prompts_recorded",
+        "record.place_plain",
+        "record.no_vault",
+        "record.no_vault_action",
+        "record.locked",
+        "record.plain_offer",
+        "record.plain_seal",
+        "record.plain_remove",
+        "record.plain_remove_question",
+        "record.plain_remove_no",
+        "record.plain_remove_yes",
     ];
     for key in keys {
         for locale in ["de", "en"] {
@@ -384,9 +394,13 @@ fn every_word_of_the_page_is_there_in_both_languages() {
             );
         }
     }
-    // What the page says of itself: unencrypted, never output, unproven
-    // from a host.
-    assert!(mimir_ui::text("record.place", "de").contains("Unverschlüsselt"));
+    // What the page says of itself: sealed with the vault, unencrypted
+    // where there is none (changed with the owner's decision D3 of 22
+    // December 2026, "Mit dem Vault verschlüsseln"), never output,
+    // unproven from a host.
+    assert!(mimir_ui::text("record.place", "de").contains("Mit dem Vault verschlüsselt"));
+    assert!(mimir_ui::text("record.place_plain", "de").contains("Unverschlüsselt"));
+    assert!(mimir_ui::text("record.no_vault", "en").contains("unencrypted"));
     assert!(mimir_ui::text("record.what", "en").contains("Never the output"));
     assert!(mimir_ui::text("record.trust", "en").contains("could write them"));
 }
@@ -521,4 +535,78 @@ fn tab_walks_every_control_in_reading_order_and_enter_space_and_escape_act(
     cx.simulate_keystrokes("tab tab tab");
     cx.simulate_keystrokes("escape");
     assert_eq!(events.borrow().last(), Some(&RecordPageEvent::Closed));
+}
+
+// The seal with the vault (docs/SPEC.md, "Verschlüsselt mit dem Vault").
+
+/// Without a vault the record is plain: the page says so in plain words
+/// and offers the way to set up a vault; the place says "unencrypted".
+#[gpui::test]
+fn without_a_vault_the_page_says_unencrypted_and_offers_the_vault(cx: &mut TestAppContext) {
+    let mut plain = state(session());
+    plain.seal = RecordSeal {
+        vault: false,
+        ..RecordSeal::default()
+    };
+    let (page, cx, events) = open(cx, plain);
+    assert!(page.read_with(cx, |page, _| page.says_unencrypted()));
+    assert!(shown(cx, "record-no-vault"));
+    // The plain record is the record here: nothing to seal or remove apart
+    // from "Delete".
+    assert!(!shown(cx, "record-plain"));
+    click(cx, "record-vault");
+    assert_eq!(*events.borrow(), [RecordPageEvent::VaultRequested]);
+
+    // With a vault the notice and the way are gone.
+    page.update(cx, |page, cx| page.set_state(state(session()), cx));
+    assert!(!page.read_with(cx, |page, _| page.says_unencrypted()));
+    assert!(!shown(cx, "record-no-vault"));
+}
+
+/// A plain record beside the vault is named with its files, size and
+/// days, and is sealed or removed only on the owner's word; removing asks
+/// first, with the keyboard on the no.
+#[gpui::test]
+fn the_plain_record_beside_the_vault_goes_only_on_the_owners_word(cx: &mut TestAppContext) {
+    let mut beside = state(session());
+    beside.seal = RecordSeal {
+        plain_files: 3,
+        plain_bytes: 5000,
+        plain_oldest: Some(at(0)),
+        plain_newest: Some(at(0) + 86_400_000),
+        ..RecordSeal::default()
+    };
+    let (page, cx, events) = open(cx, beside.clone());
+    assert!(page.read_with(cx, |page, _| page.offers_plain()));
+    assert!(shown(cx, "record-plain"));
+    assert!(events.borrow().is_empty(), "nothing happens by itself");
+
+    click(cx, "record-plain-remove");
+    assert!(page.read_with(cx, |page, _| page.remove_plain_asked()));
+    assert!(
+        events.borrow().is_empty(),
+        "nothing removed by the question"
+    );
+    cx.simulate_keystrokes("enter");
+    assert!(!page.read_with(cx, |page, _| page.remove_plain_asked()));
+    assert!(events.borrow().is_empty());
+
+    click(cx, "record-plain-remove");
+    click(cx, "record-plain-remove-yes");
+    assert_eq!(*events.borrow(), [RecordPageEvent::RemovePlainRequested]);
+
+    events.borrow_mut().clear();
+    click(cx, "record-plain-seal");
+    assert_eq!(*events.borrow(), [RecordPageEvent::SealPlainRequested]);
+
+    // While the vault is locked the choice cannot be carried out: no
+    // offer, and the page says the vault is locked in the place of the
+    // entries.
+    let mut locked = beside;
+    locked.entries.clear();
+    locked.locked = true;
+    page.update(cx, |page, cx| page.set_state(locked, cx));
+    assert!(!page.read_with(cx, |page, _| page.offers_plain()));
+    assert!(!shown(cx, "record-plain"));
+    assert!(shown(cx, "record-locked"));
 }

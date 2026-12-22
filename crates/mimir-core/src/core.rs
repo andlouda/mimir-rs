@@ -553,18 +553,6 @@ impl Core {
                 store: store.clone(),
             })
         });
-        // The record of what the agents did, in its own place; tidied once
-        // at the start, away from the core. Its level for this machine is
-        // an entry of the store, "what was done" where there is none.
-        let record_store = options
-            .record
-            .as_deref()
-            .and_then(|directory| RecordStore::open(directory).ok())
-            .map(Arc::new);
-        if let Some(record_store) = &record_store {
-            let record_store = Arc::clone(record_store);
-            tokio::task::spawn_blocking(move || record_store.tidy(crate::hook_server::now_ms()));
-        }
         let record_local = store
             .as_deref()
             .map_or(RecordLevel::default(), record::local_level_in);
@@ -598,6 +586,25 @@ impl Core {
             .vault
             .as_deref()
             .map(|directory| Arc::new(Vault::open(directory)));
+        // The record of what the agents did, in its own place; tidied once
+        // at the start, away from the core. Sealed with the vault whenever
+        // one is set up, plain without one (`docs/SPEC.md`, "Verschlüsselt
+        // mit dem Vault"). Its level for this machine is an entry of the
+        // store, "what was done" where there is none.
+        let record_store = options
+            .record
+            .as_deref()
+            .and_then(|directory| {
+                let vault = vault
+                    .clone()
+                    .map(|vault| vault as Arc<dyn record::RecordVault>);
+                RecordStore::with_vault(directory, record::RecordLimits::default(), vault).ok()
+            })
+            .map(Arc::new);
+        if let Some(record_store) = &record_store {
+            let record_store = Arc::clone(record_store);
+            tokio::task::spawn_blocking(move || record_store.tidy(crate::hook_server::now_ms()));
+        }
         // Every wrong master password, by whatever way it was typed, is an
         // entry of the log of hooks (`docs/SPEC.md`, "Selbstsperre des
         // Tresors"). Written on the thread that tried it, never the core's.
@@ -767,11 +774,11 @@ async fn record_status(
     let place = store
         .as_ref()
         .map(|store| store.directory().to_string_lossy().into_owned());
-    let bytes = match store {
-        Some(store) => tokio::task::spawn_blocking(move || store.bytes())
+    let (bytes, seal) = match store {
+        Some(store) => tokio::task::spawn_blocking(move || (store.bytes(), store.seal_state()))
             .await
-            .unwrap_or(0),
-        None => 0,
+            .unwrap_or_default(),
+        None => (0, record::SealState::default()),
     };
     RecordStatus {
         place,
@@ -780,8 +787,44 @@ async fn record_status(
         max_bytes: limits.store_bytes,
         max_pane_bytes: limits.file_bytes.saturating_mul(2),
         max_age_days: u32::try_from(limits.age_ms / (24 * 60 * 60 * 1000)).unwrap_or(u32::MAX),
-        encrypted: false,
+        encrypted: seal.vault,
         dropped,
+        sealing: seal.sealing,
+        key_check: seal.check.map(|check| match check {
+            record::KeyCheck::Fine => mimir_proto::RecordKeyCheck::Fine,
+            record::KeyCheck::Made => mimir_proto::RecordKeyCheck::Made,
+            record::KeyCheck::Swapped => mimir_proto::RecordKeyCheck::Swapped,
+            record::KeyCheck::Orphaned => mimir_proto::RecordKeyCheck::Orphaned,
+        }),
+        waiting: seal.waiting,
+        lost: seal.lost,
+        plain_files: seal.plain_files,
+        plain_bytes: seal.plain_bytes,
+        plain_oldest_ms: seal.plain_oldest,
+        plain_newest_ms: seal.plain_newest,
+    }
+}
+
+/// The code of a failure of the record: a vault that is not open is told
+/// as such.
+fn record_code(failure: &record::RecordError) -> ErrorCode {
+    if record::needs_the_vault(failure) {
+        ErrorCode::Locked
+    } else {
+        ErrorCode::Unavailable
+    }
+}
+
+/// After the vault was opened (or set up): the record checks its key
+/// against the vault's (or makes one) and seals what waited in memory.
+/// Nothing of this keeps the vault from being open; what the check found
+/// is for the page to show.
+fn record_after_opening(store: Option<&RecordStore>, vault: Option<&Vault>) {
+    let (Some(store), Some(vault)) = (store, vault) else {
+        return;
+    };
+    if vault.state() == VaultState::Unlocked {
+        let _ = store.unlocked();
     }
 }
 
@@ -1639,22 +1682,28 @@ impl State {
                 return;
             }
             Request::SetUpVault { master } => {
-                let vault = self.vault.clone();
+                let (vault, record) = (self.vault.clone(), self.record_store.clone());
                 answer_later(reply, move || {
-                    with_vault(
-                        vault.as_deref(),
-                        |vault| Ok(vault.set_up(&secret(&master))?),
-                    )
+                    let answer =
+                        with_vault(
+                            vault.as_deref(),
+                            |vault| Ok(vault.set_up(&secret(&master))?),
+                        );
+                    record_after_opening(record.as_deref(), vault.as_deref());
+                    answer
                 });
                 return;
             }
             Request::UnlockVault { master } => {
-                let vault = self.vault.clone();
+                let (vault, record) = (self.vault.clone(), self.record_store.clone());
                 answer_later(reply, move || {
-                    with_vault(
-                        vault.as_deref(),
-                        |vault| Ok(vault.unlock(&secret(&master))?),
-                    )
+                    let answer =
+                        with_vault(
+                            vault.as_deref(),
+                            |vault| Ok(vault.unlock(&secret(&master))?),
+                        );
+                    record_after_opening(record.as_deref(), vault.as_deref());
+                    answer
                 });
                 return;
             }
@@ -1773,9 +1822,12 @@ impl State {
                 confirmed,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let record = self.record_store.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(unlock_with_key(vault, key, &way, &pin, confirmed))
+                    let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
+                    record_after_opening(record.as_deref(), vault);
+                    answer
                 });
                 return;
             }
@@ -2274,6 +2326,8 @@ impl State {
             | Request::DeleteRecord { .. }
             | Request::SealRecord { .. }
             | Request::RecordStatus {}
+            | Request::SealPlainRecord {}
+            | Request::RemovePlainRecord {}
             | Request::SetLocalRecordLevel { .. }) => {
                 self.record_request(request, reply);
                 return;
@@ -2774,6 +2828,89 @@ impl State {
         });
     }
 
+    /// Seals (`seal`) or removes the record of before the seal: only on
+    /// the owner's word, and only once the log knows of it.
+    fn plain_record_request(
+        &mut self,
+        seal: bool,
+        store: Option<Arc<RecordStore>>,
+        reply: oneshot::Sender<Response>,
+    ) {
+        let (Some(store), Some(log)) = (store, self.hook_log.clone()) else {
+            let _ = reply.send(error(
+                ErrorCode::Unavailable,
+                "there is no record, or the log cannot be written: nothing was changed",
+            ));
+            return;
+        };
+        let entry = AuditEntry {
+            time: crate::hook_server::now_ms(),
+            role: USER,
+            client: crate::access::WINDOW.to_owned(),
+            tool: if seal {
+                record::PLAIN_SEALED_WORD
+            } else {
+                record::PLAIN_REMOVED_WORD
+            },
+            level: None,
+            pane: None,
+            profile: None,
+            key: None,
+            size: None,
+            address: None,
+            allowed_by: None,
+            named: false,
+            outcome: AuditOutcome::Done,
+            local_port: None,
+            remote_port: None,
+            ssh_key: None,
+        };
+        let vault = self.vault.clone();
+        let (local, dropped) = (self.record_local, self.record_dropped);
+        tokio::spawn(async move {
+            let blocking_store = store.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                // Asked before the log, so that the log does not say that
+                // something was done that cannot be: sealing needs the
+                // open vault, both need a vault at all.
+                let open = vault
+                    .as_deref()
+                    .is_some_and(|vault| vault.state() == VaultState::Unlocked);
+                if !blocking_store.is_sealed() {
+                    return Err((
+                        ErrorCode::Unavailable,
+                        record::RecordError::NoVault.to_string(),
+                    ));
+                }
+                if seal && !open {
+                    return Err((ErrorCode::Locked, record::RecordError::Locked.to_string()));
+                }
+                log.record(&entry).map_err(|_| {
+                    (
+                        ErrorCode::Unavailable,
+                        "the log cannot be written: nothing was changed".to_owned(),
+                    )
+                })?;
+                let now = crate::hook_server::now_ms();
+                let done = if seal {
+                    blocking_store.seal_plain(now)
+                } else {
+                    blocking_store.remove_plain()
+                };
+                done.map_err(|failure| (record_code(&failure), failure.to_string()))
+            })
+            .await;
+            let response = match done {
+                Ok(Ok(_)) => Response::RecordStatus {
+                    status: record_status(Some(store), local, dropped).await,
+                },
+                Ok(Err((code, failure))) => error(code, failure),
+                Err(_) => error(ErrorCode::Unavailable, "the record could not be changed"),
+            };
+            let _ = reply.send(response);
+        });
+    }
+
     /// The answers about the record of the agents.
     fn record_request(&mut self, request: Request, reply: oneshot::Sender<Response>) {
         let store = self.record_store.clone();
@@ -2796,6 +2933,9 @@ impl State {
                     let _ = reply.send(error(ErrorCode::Invalid, "a client reads one pane"));
                     return;
                 }
+                // While there is a vault the record opens only with it: a
+                // locked one is said as such (`ErrorCode::Locked`), to the
+                // window and to a client, never as an empty record.
                 tokio::spawn(async move {
                     let now = crate::hook_server::now_ms();
                     let read = tokio::task::spawn_blocking(move || match (&scope, for_client) {
@@ -2809,9 +2949,14 @@ impl State {
                         Ok(Ok(read)) => Response::Record {
                             entries: read.entries,
                             complete: read.complete,
-                            damaged: read.damaged,
+                            // A file that does not open is counted with
+                            // the lines that do not.
+                            damaged: read.damaged.saturating_add(read.unopened),
                             other: read.other,
                         },
+                        Ok(Err(failure)) if record::needs_the_vault(&failure) => {
+                            error(ErrorCode::Locked, failure.to_string())
+                        }
                         Ok(Err(failure)) => error(ErrorCode::Unavailable, failure.to_string()),
                         Err(_) => error(ErrorCode::Unavailable, "the record could not be read"),
                     };
@@ -2856,18 +3001,37 @@ impl State {
                     remote_port: None,
                     ssh_key: None,
                 };
+                let vault = self.vault.clone();
                 tokio::spawn(async move {
                     let deleted = tokio::task::spawn_blocking(move || {
+                        // Which sealed files are a pane's or a host's only
+                        // the open vault can tell (all of them need no
+                        // key): asked before the log, so that the log does
+                        // not say what could not be done.
+                        let locked = vault
+                            .as_deref()
+                            .is_some_and(|vault| vault.state() == VaultState::Locked);
+                        if locked && store.is_sealed() && !matches!(scope, RecordScope::All {}) {
+                            return Err((
+                                ErrorCode::Locked,
+                                record::RecordError::Locked.to_string(),
+                            ));
+                        }
                         // Nothing goes that the log does not know of.
                         log.record(&entry).map_err(|_| {
-                            "the log cannot be written: nothing was deleted".to_owned()
+                            (
+                                ErrorCode::Unavailable,
+                                "the log cannot be written: nothing was deleted".to_owned(),
+                            )
                         })?;
-                        store.delete(&scope).map_err(|failure| failure.to_string())
+                        store
+                            .delete(&scope)
+                            .map_err(|failure| (record_code(&failure), failure.to_string()))
                     })
                     .await;
                     let response = match deleted {
                         Ok(Ok(files)) => Response::RecordDeleted { files },
-                        Ok(Err(failure)) => error(ErrorCode::Unavailable, failure),
+                        Ok(Err((code, failure))) => error(code, failure),
                         Err(_) => error(ErrorCode::Unavailable, "the record could not be deleted"),
                     };
                     let _ = reply.send(response);
@@ -2898,6 +3062,8 @@ impl State {
                     let _ = reply.send(Response::RecordStatus { status });
                 });
             }
+            Request::SealPlainRecord {} => self.plain_record_request(true, store, reply),
+            Request::RemovePlainRecord {} => self.plain_record_request(false, store, reply),
             Request::SetLocalRecordLevel { level } => {
                 // A rare action of the user's: two small writes, the log
                 // first, then the entry; the level counts only once both

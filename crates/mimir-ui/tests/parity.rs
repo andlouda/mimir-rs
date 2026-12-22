@@ -661,6 +661,9 @@ fn a_client_reads_the_record_of_a_pane_and_does_nothing_else_with_it() {
             profile: Some("p".into()),
         }),
         "click:record-page.delete",
+        triggers::record_page_event(&RecordPageEvent::SealPlainRequested),
+        triggers::record_page_event(&RecordPageEvent::RemovePlainRequested),
+        "click:record-page.plain",
     ];
     for id in record_only {
         assert!(

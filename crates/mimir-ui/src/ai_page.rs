@@ -472,6 +472,7 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         "rate_limited" => t!("ai.refused_rate_limited").into_owned(),
         "protocol" => t!("ai.refused_protocol").into_owned(),
         "barred" => t!("ai.refused_barred").into_owned(),
+        "locked" => t!("ai.refused_locked").into_owned(),
         other => {
             let code = as_data(other);
             t!("ai.refused_other", code = code).into_owned()

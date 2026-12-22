@@ -90,6 +90,8 @@ impl Request {
             Request::ReadRecord { .. }
             | Request::DeleteRecord { .. }
             | Request::RecordStatus {}
+            | Request::SealPlainRecord {}
+            | Request::RemovePlainRecord {}
             | Request::SetLocalRecordLevel { .. } => None,
             Request::OpenPane { .. }
             | Request::ReopenPane { .. }
@@ -1402,11 +1404,64 @@ pub struct RecordStatus {
     pub max_bytes: u64,
     pub max_pane_bytes: u64,
     pub max_age_days: u32,
-    /// Always false in this build: the record lies unencrypted.
+    /// The record is sealed with the vault ("Mit dem Vault verschlüsseln"):
+    /// true while a vault is set up (open or locked). Without one the
+    /// record lies unencrypted, and the window says so.
     pub encrypted: bool,
     /// Entries dropped since the start: beyond a limit, or of a level that
     /// was not switched on.
     pub dropped: u64,
+    /// There is a public key to seal to. Without one while there is a
+    /// vault (not opened since the update) entries wait in memory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealing: bool,
+    /// What the check of the public key found at the last opening of the
+    /// vault in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_check: Option<RecordKeyCheck>,
+    /// Entries waiting in memory for a key, and those that did not fit.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub waiting: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub lost: u64,
+    /// The plain record: files of entries and their bytes, and the times
+    /// (milliseconds since the Unix epoch) of the oldest and the newest
+    /// change of one of them. While there is a vault the owner chooses to
+    /// seal or to remove it; without one it is the record.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub plain_files: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub plain_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_oldest_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_newest_ms: Option<u64>,
+}
+
+fn is_zero_u32(number: &u32) -> bool {
+    *number == 0
+}
+
+fn is_zero_u64(number: &u64) -> bool {
+    *number == 0
+}
+
+/// What the check of the public key beside the record found when the vault
+/// was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordKeyCheck {
+    /// It is the vault's.
+    Fine,
+    /// The vault had no key for the record: one was made.
+    Made,
+    /// Another public key lay there: what was sealed to it does not open,
+    /// and whoever put it there may read it. It was set right.
+    Swapped,
+    /// A public key lay there and the vault has no key for the record (a
+    /// vault set up anew): a new one was made, the older record does not
+    /// open.
+    Orphaned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1844,6 +1899,16 @@ pub enum Request {
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
     RecordStatus {},
+    /// Seals the plain record (files of before the update, or of before the
+    /// vault), on the owner's word; only once all of it is sealed do the
+    /// plain files go. Needs the open vault; the entry in the audit log
+    /// comes first. No tool of the control interface does this (docs/SPEC.md,
+    /// "Ausnahmen von der Werkzeugregel"). Answer: `Response::RecordStatus`.
+    SealPlainRecord {},
+    /// Removes the plain record while there is a vault, on the owner's word
+    /// and after a question on the page; the entry in the audit log comes
+    /// first. No tool does this. Answer: `Response::RecordStatus`.
+    RemovePlainRecord {},
     /// The level for the panes on this machine, as the user set it. Kept as
     /// an entry; the entry in the audit log comes first. Answer:
     /// `Response::RecordStatus`.

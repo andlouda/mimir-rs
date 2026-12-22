@@ -48,7 +48,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Subscription, Window,
 };
-use mimir_proto::{PaneId, RecordEntry, RecordLevel};
+use mimir_proto::{PaneId, RecordEntry, RecordKeyCheck, RecordLevel};
 use rust_i18n::t;
 
 use crate::ai_page::{as_data, span_text, utc_day, utc_time};
@@ -172,6 +172,51 @@ pub struct RecordState {
     pub unavailable: Option<String>,
     /// How many files the last deletion removed, once it did.
     pub deleted: Option<u32>,
+    /// The record is sealed with the vault and the vault is not open: the
+    /// page says so in the place of the entries.
+    pub locked: bool,
+    /// How the seal stands, as the core said it.
+    pub seal: RecordSeal,
+}
+
+/// How the seal of the record stands ("Mit dem Vault verschlüsseln").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordSeal {
+    /// There is a vault (open or locked): the record is sealed with it.
+    /// Without one it lies unencrypted, and the page says so and offers
+    /// the way to the vault. `true` until the core said otherwise, so that
+    /// the page never claims more than it knows in the other direction
+    /// either: it says "unencrypted" only when the core said so.
+    pub vault: bool,
+    /// There is a key to seal to; without one entries wait in memory.
+    pub sealing: bool,
+    /// What the check of the public key found when the vault was opened.
+    pub key_check: Option<RecordKeyCheck>,
+    /// Entries waiting in memory, and those that did not fit.
+    pub waiting: u32,
+    pub lost: u64,
+    /// The plain record: files of entries and their bytes, and the times
+    /// of the oldest and the newest change of one of them.
+    pub plain_files: u32,
+    pub plain_bytes: u64,
+    pub plain_oldest: Option<u64>,
+    pub plain_newest: Option<u64>,
+}
+
+impl Default for RecordSeal {
+    fn default() -> Self {
+        Self {
+            vault: true,
+            sealing: false,
+            key_check: None,
+            waiting: 0,
+            lost: 0,
+            plain_files: 0,
+            plain_bytes: 0,
+            plain_oldest: None,
+            plain_newest: None,
+        }
+    }
 }
 
 impl RecordState {
@@ -186,6 +231,8 @@ impl RecordState {
             level: None,
             unavailable: None,
             deleted: None,
+            locked: false,
+            seal: RecordSeal::default(),
         }
     }
 }
@@ -199,6 +246,13 @@ pub enum RecordPageEvent {
     RefreshRequested,
     /// The user said yes to deleting what the page shows, for good.
     DeleteRequested(RecordFor),
+    /// The owner chose to seal the plain record of before the seal.
+    SealPlainRequested,
+    /// The owner said yes to removing the plain record of before the seal.
+    RemovePlainRequested,
+    /// There is no vault, and the user wants to set one up: the window
+    /// shows the page "Tresor".
+    VaultRequested,
 }
 
 /// Which entries the list shows.
@@ -439,6 +493,13 @@ enum Stop {
     CancelDelete,
     Clear,
     More,
+    /// The owner's choice about the plain record of before the seal.
+    SealPlain,
+    RemovePlain,
+    ConfirmRemovePlain,
+    CancelRemovePlain,
+    /// The way to the vault, while there is none.
+    Vault,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,6 +513,11 @@ enum Act {
     Pick(RecordFilter),
     Clear,
     ShowOlder,
+    SealPlain,
+    AskRemovePlain,
+    ConfirmRemovePlain,
+    CancelRemovePlain,
+    OpenVault,
 }
 
 /// The page "Verlauf". See the module documentation.
@@ -463,6 +529,8 @@ pub struct RecordPage {
     limit: usize,
     /// The question whether to delete stands.
     delete_asked: bool,
+    /// The question whether to remove the plain record stands.
+    remove_plain_asked: bool,
     field: Entity<TextField>,
     handles: HashMap<Stop, FocusHandle>,
     order: Vec<Stop>,
@@ -498,6 +566,7 @@ impl RecordPage {
             text: String::new(),
             limit: SHOWN_AT_ONCE,
             delete_asked: false,
+            remove_plain_asked: false,
             field,
             handles: HashMap::new(),
             order: Vec::new(),
@@ -527,6 +596,10 @@ impl RecordPage {
             self.text.clear();
             self.field.update(cx, |field, cx| field.set_text("", cx));
             self.delete_asked = false;
+            self.remove_plain_asked = false;
+        }
+        if state.seal.plain_files == 0 || state.locked {
+            self.remove_plain_asked = false;
         }
         self.state = state;
         self.limit = SHOWN_AT_ONCE;
@@ -599,10 +672,38 @@ impl RecordPage {
             "delete" => (Stop::Delete, Act::AskDelete),
             "confirm_delete" if self.delete_asked => (Stop::ConfirmDelete, Act::ConfirmDelete),
             "cancel_delete" if self.delete_asked => (Stop::CancelDelete, Act::CancelDelete),
+            "seal_plain" if self.offers_plain() => (Stop::SealPlain, Act::SealPlain),
+            "remove_plain" if self.offers_plain() => (Stop::RemovePlain, Act::AskRemovePlain),
+            "confirm_remove_plain" if self.remove_plain_asked => {
+                (Stop::ConfirmRemovePlain, Act::ConfirmRemovePlain)
+            }
+            "cancel_remove_plain" if self.remove_plain_asked => {
+                (Stop::CancelRemovePlain, Act::CancelRemovePlain)
+            }
+            "vault" if !self.state.seal.vault => (Stop::Vault, Act::OpenVault),
             _ => return false,
         };
         self.pressed(stop, act, window, cx);
         true
+    }
+
+    /// Whether the page offers to seal or remove the plain record: only
+    /// while there is one beside a vault, and the vault is open, so that the
+    /// owner's choice can be carried out. Without a vault the plain record
+    /// is the record, and "Delete" is the way to remove it.
+    pub fn offers_plain(&self) -> bool {
+        self.state.seal.vault && self.state.seal.plain_files > 0 && !self.state.locked
+    }
+
+    /// Whether the page says that the record lies unencrypted, for want of
+    /// a vault, and offers the way to set one up.
+    pub fn says_unencrypted(&self) -> bool {
+        !self.state.seal.vault
+    }
+
+    /// Whether the question to remove the plain record stands.
+    pub fn remove_plain_asked(&self) -> bool {
+        self.remove_plain_asked
     }
 
     fn view(&self) -> View {
@@ -795,6 +896,26 @@ impl RecordPage {
                 handle.focus(window, cx);
                 self.limit = self.limit.saturating_add(SHOWN_AT_ONCE);
             }
+            Act::SealPlain => {
+                self.remove_plain_asked = false;
+                self.focus_stop(Stop::Back, window, cx);
+                cx.emit(RecordPageEvent::SealPlainRequested);
+            }
+            Act::AskRemovePlain => {
+                self.remove_plain_asked = true;
+                // The keyboard goes to the no, as for a deletion.
+                self.focus_stop(Stop::CancelRemovePlain, window, cx);
+            }
+            Act::ConfirmRemovePlain => {
+                self.remove_plain_asked = false;
+                self.focus_stop(Stop::Back, window, cx);
+                cx.emit(RecordPageEvent::RemovePlainRequested);
+            }
+            Act::CancelRemovePlain => {
+                self.remove_plain_asked = false;
+                self.focus_stop(Stop::RemovePlain, window, cx);
+            }
+            Act::OpenVault => cx.emit(RecordPageEvent::VaultRequested),
         }
         cx.notify();
     }
@@ -1023,6 +1144,131 @@ impl RecordPage {
         self.push(blocks, block);
     }
 
+    /// What the page says about the seal before the entries: a public key
+    /// that was not the vault's, entries that waited or were lost, and the
+    /// offer to seal or remove the plain record of before the seal.
+    fn seal_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let seal = self.state.seal.clone();
+        let warning = match seal.key_check {
+            Some(RecordKeyCheck::Swapped) => Some(t!("record.key_swapped").into_owned()),
+            Some(RecordKeyCheck::Orphaned) => Some(t!("record.key_orphaned").into_owned()),
+            _ => None,
+        };
+        if let Some(warning) = warning {
+            let warning = said(warning)
+                .text_color(rgb(TEXT))
+                .font_weight(FontWeight::BOLD)
+                .debug_selector(|| "record-key-warning".into());
+            self.push(blocks, block().mb(m(PAD)).child(warning));
+        }
+        if seal.waiting > 0 || seal.lost > 0 {
+            let mut waiting = t!("record.waiting", count = seal.waiting).into_owned();
+            if seal.lost > 0 {
+                waiting.push(' ');
+                waiting.push_str(&t!("record.lost", count = seal.lost));
+            }
+            let waiting = said(waiting)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "record-waiting".into());
+            self.push(blocks, block().mb(m(PAD)).child(waiting));
+        }
+        if !seal.vault {
+            let notice = said(t!("record.no_vault").into_owned())
+                .text_color(rgb(TEXT))
+                .font_weight(FontWeight::BOLD);
+            let way = self.button(
+                (Stop::Vault, Act::OpenVault),
+                "record-vault",
+                t!("record.no_vault_action").into_owned(),
+                Tone::Primary,
+                window,
+                cx,
+            );
+            let block = block()
+                .debug_selector(|| "record-no-vault".into())
+                .mb(m(PAD))
+                .flex()
+                .flex_col()
+                .gap(m(PAD_SMALL))
+                .child(notice)
+                .child(div().flex().child(way));
+            self.push(blocks, block);
+            return;
+        }
+        if !self.offers_plain() {
+            return;
+        }
+        let kib = seal.plain_bytes.div_ceil(1024);
+        let oldest = seal.plain_oldest.map(utc_day).unwrap_or_default();
+        let newest = seal.plain_newest.map(utc_day).unwrap_or_default();
+        let offer = said(
+            t!(
+                "record.plain_offer",
+                files = seal.plain_files,
+                kib = kib,
+                oldest = oldest,
+                newest = newest
+            )
+            .into_owned(),
+        )
+        .text_color(rgb(TEXT));
+        let mut actions = div().flex().flex_wrap().gap(m(PAD));
+        if self.remove_plain_asked {
+            let no = self.button(
+                (Stop::CancelRemovePlain, Act::CancelRemovePlain),
+                "record-plain-remove-no",
+                t!("record.plain_remove_no").into_owned(),
+                Tone::Plain,
+                window,
+                cx,
+            );
+            let yes = self.button(
+                (Stop::ConfirmRemovePlain, Act::ConfirmRemovePlain),
+                "record-plain-remove-yes",
+                t!("record.plain_remove_yes").into_owned(),
+                Tone::Plain,
+                window,
+                cx,
+            );
+            actions = actions
+                .child(said(t!("record.plain_remove_question").into_owned()).text_color(rgb(TEXT)))
+                .child(no)
+                .child(yes);
+        } else {
+            let seal_button = self.button(
+                (Stop::SealPlain, Act::SealPlain),
+                "record-plain-seal",
+                t!("record.plain_seal").into_owned(),
+                Tone::Primary,
+                window,
+                cx,
+            );
+            let remove_button = self.button(
+                (Stop::RemovePlain, Act::AskRemovePlain),
+                "record-plain-remove",
+                t!("record.plain_remove").into_owned(),
+                Tone::Plain,
+                window,
+                cx,
+            );
+            actions = actions.child(seal_button).child(remove_button);
+        }
+        let block = block()
+            .debug_selector(|| "record-plain".into())
+            .mb(m(PAD))
+            .flex()
+            .flex_col()
+            .gap(m(PAD_SMALL))
+            .child(offer)
+            .child(actions);
+        self.push(blocks, block);
+    }
+
     fn filter_choice(&mut self, view: &View, window: &Window, cx: &mut Context<Self>) -> Div {
         let handle = self.stop_handle(Stop::Filter, cx);
         let focused = handle.is_focused(window);
@@ -1205,7 +1451,11 @@ impl RecordPage {
             .debug_selector(|| "record-place".into())
             .child(page::note_title(t!("record.place_title").into_owned()))
             .child(div().flex_none().text_color(rgb(colour)).child(path))
-            .child(page::note(t!("record.place").into_owned()));
+            .child(page::note(if self.state.seal.vault {
+                t!("record.place").into_owned()
+            } else {
+                t!("record.place_plain").into_owned()
+            }));
         let trust = note_block()
             .debug_selector(|| "record-trust".into())
             .child(page::note_title(t!("record.trust_title").into_owned()))
@@ -1394,7 +1644,14 @@ impl Render for RecordPage {
         if self.delete_asked && !self.state.entries.is_empty() {
             self.delete_block(&mut blocks, window, cx);
         }
+        self.seal_blocks(&mut blocks, window, cx);
         match self.state.unavailable.clone() {
+            _ if self.state.locked => {
+                let locked = said(t!("record.locked").into_owned())
+                    .text_color(rgb(TEXT))
+                    .debug_selector(|| "record-locked".into());
+                self.push(&mut blocks, block().child(locked));
+            }
             Some(reason) => {
                 let reason = said(reason)
                     .text_color(rgb(TEXT))

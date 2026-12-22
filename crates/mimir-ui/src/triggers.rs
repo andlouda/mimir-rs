@@ -169,7 +169,9 @@ impl Reason {
                 "A client reads the record of the agents only with read_record, for a \
                  pane it may see. No tool switches the record or its level, reads its \
                  settings or deletes it, and none reads the record of a whole host: it \
-                 holds the panes the user isolated."
+                 holds the panes the user isolated. Nor does a tool seal or remove the \
+                 plain record beside the vault: removing would take away what an AI \
+                 did, and sealing needs the open vault."
             }
             Reason::Isolation => {
                 "Only the user isolates a pane or ends its isolation, in the window; no \
@@ -927,11 +929,20 @@ const ALL: &[Trigger] = &[
     entry("click:record-page.copy", CLIPBOARD),
     // "Delete …", "No, keep" and "Yes, delete for good".
     entry("click:record-page.delete", RECORD),
+    // "Seal it with the vault", "Remove it", "No, keep it" and "Yes,
+    // remove it" for the plain record beside the vault: they change how
+    // the record of what the AI did is kept, or remove it.
+    entry("click:record-page.plain", RECORD),
+    // "Set up a vault", while there is none: the page of the vault.
+    entry("click:record-page.vault", VAULT),
     entry("event:RecordPageEvent.Closed", LEAVE_PAGE),
     // Reading again; for a whole host or this machine the page is only
     // reached by event:HooksPageEvent.RecordRequested, an exception.
     entry("event:RecordPageEvent.RefreshRequested", READ_RECORD),
     entry("event:RecordPageEvent.DeleteRequested", RECORD),
+    entry("event:RecordPageEvent.SealPlainRequested", RECORD),
+    entry("event:RecordPageEvent.RemovePlainRequested", RECORD),
+    entry("event:RecordPageEvent.VaultRequested", VAULT),
     // The page Log.
     entry("audit_page::Close", LEAVE_PAGE),
     entry("audit_page::FocusNext", HAND),
@@ -1319,6 +1330,13 @@ pub fn record_page_event(event: &RecordPageEvent) -> &'static str {
         RecordPageEvent::Closed => on_list!("event:RecordPageEvent.Closed"),
         RecordPageEvent::RefreshRequested => on_list!("event:RecordPageEvent.RefreshRequested"),
         RecordPageEvent::DeleteRequested(_) => on_list!("event:RecordPageEvent.DeleteRequested"),
+        RecordPageEvent::SealPlainRequested => {
+            on_list!("event:RecordPageEvent.SealPlainRequested")
+        }
+        RecordPageEvent::RemovePlainRequested => {
+            on_list!("event:RecordPageEvent.RemovePlainRequested")
+        }
+        RecordPageEvent::VaultRequested => on_list!("event:RecordPageEvent.VaultRequested"),
     }
 }
 

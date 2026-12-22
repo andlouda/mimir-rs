@@ -11,11 +11,13 @@
 
 use gpui::{prelude::*, Context, Focusable, Window};
 use mimir_proto::{
-    PaneId, RecordLevel, RecordScope, RecordShownInfo, Request, Response, UiResponse,
+    ErrorCode, PaneId, RecordLevel, RecordScope, RecordShownInfo, Request, Response, UiResponse,
 };
 
 use super::{ShowRecord, Workspace};
-use crate::record_page::{RecordFor, RecordPage, RecordPageEvent, RecordState, MOST_ENTRIES};
+use crate::record_page::{
+    RecordFor, RecordPage, RecordPageEvent, RecordSeal, RecordState, MOST_ENTRIES,
+};
 
 /// What the core is asked for, for what the page shows.
 fn scope_of(of: &RecordFor) -> RecordScope {
@@ -67,6 +69,13 @@ impl Workspace {
                         RecordPageEvent::Closed => this.close_settings(window, cx),
                         RecordPageEvent::RefreshRequested => this.read_record(cx),
                         RecordPageEvent::DeleteRequested(of) => this.delete_record(of.clone(), cx),
+                        RecordPageEvent::SealPlainRequested => {
+                            this.plain_record(Request::SealPlainRecord {}, cx)
+                        }
+                        RecordPageEvent::RemovePlainRequested => {
+                            this.plain_record(Request::RemovePlainRecord {}, cx)
+                        }
+                        RecordPageEvent::VaultRequested => this.show_vault(window, cx),
                     },
                 );
                 self.record = Some((page, events));
@@ -184,6 +193,17 @@ impl Workspace {
                 state.deleted = deleted;
                 if let Response::RecordStatus { status } = &status {
                     state.place = status.place.clone().map(Into::into);
+                    state.seal = RecordSeal {
+                        vault: status.encrypted,
+                        sealing: status.sealing,
+                        key_check: status.key_check,
+                        waiting: status.waiting,
+                        lost: status.lost,
+                        plain_files: status.plain_files,
+                        plain_bytes: status.plain_bytes,
+                        plain_oldest: status.plain_oldest_ms,
+                        plain_newest: status.plain_newest_ms,
+                    };
                     this.set_record_local(status.local, cx);
                     if matches!(of, RecordFor::Host { profile: None, .. }) {
                         state.level = Some(status.local);
@@ -200,6 +220,12 @@ impl Workspace {
                         state.complete = complete;
                         state.damaged = damaged;
                     }
+                    // Sealed with the vault, and the vault is not open: the
+                    // page says so in its own words.
+                    Response::Error {
+                        code: ErrorCode::Locked,
+                        ..
+                    } => state.locked = true,
                     Response::Error { message, .. } => state.unavailable = Some(message),
                     _ => state.unavailable = Some(String::new()),
                 }
@@ -241,6 +267,27 @@ impl Workspace {
                         _ => {}
                     }
                     page.update(cx, |page, cx| page.set_state(state, cx));
+                }
+                this.read_record(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The owner's choice about the plain record of before the seal: the
+    /// core seals or removes it (the log first), and the page reads again.
+    fn plain_record(&mut self, request: Request, cx: &mut Context<Self>) {
+        let done = self.client.send(request);
+        cx.spawn(async move |this, cx| {
+            let answer = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let (Response::Error { message, .. }, Some((page, _))) = (&answer, &this.record)
+                {
+                    let mut state = page.read(cx).state().clone();
+                    state.unavailable = Some(message.clone());
+                    page.update(cx, |page, cx| page.set_state(state, cx));
+                    cx.notify();
+                    return;
                 }
                 this.read_record(cx);
             });

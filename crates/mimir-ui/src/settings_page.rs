@@ -242,7 +242,8 @@ pub enum PlaceKind {
     /// set up on the page "Hooks", and its backup.
     ClaudeSettings,
     /// The record of what the agents did ("Aufzeichnung der Agenten"):
-    /// unencrypted, for the user alone, on this device only.
+    /// sealed with the vault where there is one, unencrypted without one;
+    /// for the user alone, on this device only.
     Record,
     /// The list of open sessions, one entry each.
     OpenSessions,

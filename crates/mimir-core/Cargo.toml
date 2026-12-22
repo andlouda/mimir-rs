@@ -10,6 +10,7 @@ argon2.workspace = true
 base64.workspace = true
 chacha20poly1305.workspace = true
 ctap-hid-fido2.workspace = true
+curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 mimir-agents.workspace = true
 mimir-proto.workspace = true

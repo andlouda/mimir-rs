@@ -16,13 +16,48 @@
 //!
 //! The level of the record decides what is kept, here and not in the
 //! sender ([`AgentRecord::entry`]): nothing at [`RecordLevel::Off`], no
-//! prompt and no answer below [`RecordLevel::Prompts`].
+//! prompt and no answer below [`RecordLevel::Prompts`]. Every text goes
+//! through [`crate::command::hide_private_keys`] before it is kept, and
+//! through [`cleaned`] whenever it is shown ([`shown`]).
 //!
 //! # Where it is kept
 //!
 //! A directory of its own ([`RecordStore`]), beside the data of the entries
 //! and the vault and never in either, for its owner alone (0700, files
-//! 0600), never followed through a link:
+//! 0600), never followed through a link.
+//!
+//! **With a vault** (set up, open or locked; the owner's choice of 22
+//! December 2026, "Mit dem Vault verschlüsseln"), sealed per line to a
+//! public key ([`crate::record_seal`]):
+//!
+//! ```text
+//! <record>/record.pub                 the public key every line is sealed to
+//! <record>/sealed/<32 hex>.rec        the entries of one pane, one file of many
+//! <record>/isolation/<32 hex>.rec     when panes were isolated and lifted
+//! ```
+//!
+//! Every line of a file is sealed on its own and bound to the id of its
+//! file (its name) and its number in it; the first line says whose the
+//! file is (a pane, by its number and its host). The names are random, so
+//! that whoever has the files and not the vault learns how many there are,
+//! how large, and when they changed, and nothing of panes, hosts or what
+//! was done. The private key is a secret of the vault ([`RECORD_KEY`]),
+//! read without counting as a use of it ([`RecordVault::record_key`]).
+//!
+//! Writing needs no open vault: the store keeps the public key. Before
+//! there is one (the vault not opened since the update, or the file of the
+//! key gone) lines wait in memory, at most [`MAX_WAITING_BYTES`], and are
+//! sealed when the vault is opened ([`RecordStore::unlocked`]).
+//!
+//! At every opening the public key beside the record is checked against
+//! the one of the private key in the vault ([`KeyCheck`]). Another one is
+//! named, set right, and not used any further.
+//!
+//! Reading needs the open vault: [`RecordError::Locked`] while it is
+//! locked, to the window and to a client alike, never an empty answer.
+//!
+//! **Without a vault** (none in this run, or none set up) the record is
+//! plain, as it was before the seal, and the window says so:
 //!
 //! ```text
 //! <record>/local/pane-<n>.jsonl          a pane on this machine
@@ -31,17 +66,22 @@
 //! <record>/seals/pane-<n>                up to when clients may not read
 //! ```
 //!
-//! One entry is one line of JSON with `"v":1` and `"kind":"agent"` before
-//! the fields of [`RecordEntry`]. A line of another kind (a later
-//! recording of the terminal) is passed over and counted, never called
-//! damaged, so that another kind can come without breaking this one.
+//! Plain files that are there while there is a vault (written before the
+//! update, or before the vault was set up) are left as they are until the
+//! owner chooses to seal them ([`RecordStore::seal_plain`]) or to remove
+//! them ([`RecordStore::remove_plain`]); they are not read while there is
+//! a vault, neither for the window nor for a client. Their seals still
+//! count for clients.
 //!
-//! The record is not encrypted (`docs/BLOCKED.md`, "Aufzeichnung der
-//! Agenten: Entscheidungen beim Bau", point 4); the window says so. Every
-//! text goes through [`crate::command::hide_private_keys`] before it is
-//! written. Limits: [`MAX_FILE_BYTES`] per file (two per pane),
-//! [`MAX_STORE_BYTES`] for all, [`MAX_AGE_MS`]. Deleting removes the
-//! files.
+//! One entry is one line of JSON with `"v":1` and `"kind":"agent"` before
+//! the fields of [`RecordEntry`], plain or before it is sealed. A line of
+//! another kind (a later recording of the terminal) is passed over and
+//! counted, never called damaged.
+//!
+//! Limits: [`MAX_FILE_BYTES`] per file, two files per pane (in one run,
+//! for the sealed record), a sealed file takes lines for at most
+//! [`FILE_SPAN_MS`], [`MAX_STORE_BYTES`] for all, [`MAX_AGE_MS`]. Deleting
+//! removes the files.
 //!
 //! # What a client gets
 //!
@@ -51,19 +91,24 @@
 //! recording, so isolated panes are recorded and their record is kept from
 //! every client, also once the isolation is lifted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_proto::{RecordEntry, RecordLevel, RecordScope};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
 
 use crate::guard::{Call, Decision, Verdict};
 use crate::pane_mark::PaneMark;
+use crate::record_seal::{self, LinePlace, PrivateKey, PublicKey, SealError, FILE_ID_LENGTH};
+use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
+
+pub use crate::record_seal::RECORD_KEY;
 
 /// The version of a line, on the socket and on disk.
 pub const RECORD_VERSION: u64 = 1;
@@ -79,12 +124,15 @@ pub const MAX_TEXT: usize = 16 * 1024;
 /// most four bytes each, so the bytes above are never passed.
 pub const SENT_SUBJECT_CHARS: usize = MAX_SUBJECT / 4;
 pub const SENT_TEXT_CHARS: usize = MAX_TEXT / 4;
-/// The most bytes of one file of a pane before it becomes the older half.
+/// The most bytes of one file before a new one is begun.
 pub const MAX_FILE_BYTES: u64 = 2 << 20;
 /// The most bytes of all records together; beyond, the oldest files go.
 pub const MAX_STORE_BYTES: u64 = 256 << 20;
 /// How long an entry is kept: 30 days.
 pub const MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// How long one file takes lines: a day. Files go whole when they are too
+/// old, so an entry is kept at most this much longer than [`MAX_AGE_MS`].
+pub const FILE_SPAN_MS: u64 = 24 * 60 * 60 * 1000;
 /// How often the store is tidied while it is written, at most.
 pub const TIDY_EVERY_MS: u64 = 10 * 60 * 1000;
 /// The most entries of one pane taken in a second; more are dropped.
@@ -95,14 +143,28 @@ pub const MAX_READ: usize = 5000;
 pub const MAX_CLIENT_ENTRIES: u32 = 200;
 pub const DEFAULT_CLIENT_ENTRIES: u32 = 50;
 pub const MAX_CLIENT_BYTES: usize = 64 * 1024;
+/// The most bytes of lines that wait in memory for a key to be sealed to.
+pub const MAX_WAITING_BYTES: usize = 4 << 20;
+/// The file of the public key, beside the record.
+pub const PUBLIC_FILE: &str = "record.pub";
 /// The largest file that is read at all; a larger one is no record.
 const MAX_READ_FILE: u64 = 4 * MAX_FILE_BYTES;
-/// The directory of the panes of this machine, and the start of that of a
-/// host.
+/// The directories of the sealed record: the entries, and the seals of
+/// isolated panes.
+const SEALED: &str = "sealed";
+const ISOLATION: &str = "isolation";
+const SEALED_ENDING: &str = ".rec";
+/// The kinds of the sealed lines that are no entries.
+const FILE_KIND: &str = "file";
+const SEALS_KIND: &str = "seals";
+const SEAL_KIND: &str = "seal";
+/// The directories of the plain record (a run without a vault, and the
+/// record of before the seal): of the panes of this machine, the start of
+/// that of a host, and the seals.
 const LOCAL_DIRECTORY: &str = "local";
 const HOST_PREFIX: &str = "host-";
 const SEALS: &str = "seals";
-/// What a seal says while the pane is isolated.
+/// What a plain seal says while the pane is isolated.
 const SEALED_NOW: &str = "isolated";
 /// The event of an entry for a verdict of the checking hook.
 pub const CHECK_EVENT: &str = "Check";
@@ -110,6 +172,10 @@ pub const CHECK_EVENT: &str = "Check";
 /// (`crate::audit::HOOK_EVENTS`): which pane, which profile, taken or not;
 /// nothing of what it said.
 pub const AUDIT_WORD: &str = "hook_record";
+/// The words in the audit log for the owner's choice about the plain record
+/// while there is a vault: sealed, or removed.
+pub const PLAIN_SEALED_WORD: &str = "record_plain_sealed";
+pub const PLAIN_REMOVED_WORD: &str = "record_plain_removed";
 
 /// The events the record takes from a hook.
 pub const RECORD_EVENTS: [&str; 9] = [
@@ -317,6 +383,64 @@ fn redact(entry: &mut RecordEntry) {
     }
 }
 
+/// A text of the record as it is shown, to the window and to a client
+/// alike (finding V7: text from a host may carry escape sequences, marks
+/// of direction or characters without width): every character that
+/// [`crate::pane_name::is_refused`] refuses (control characters of C0 and
+/// C1 and DEL, and with them the escape of every escape sequence, the
+/// marks and isolates of direction, characters without width and other
+/// invisible formatting) is written as its code, `\u{1b}`, as
+/// [`char::escape_unicode`] writes it and the page "Protokoll" shows it.
+/// Nothing is dropped, so what was sent can still be told; nothing hidden
+/// is shown.
+pub fn cleaned(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for character in text.chars() {
+        if crate::pane_name::is_refused(character) {
+            kept.extend(character.escape_unicode());
+        } else {
+            kept.push(character);
+        }
+    }
+    kept
+}
+
+/// An entry as it leaves the store: every text in it [`cleaned`]. The one
+/// place for it: [`RecordStore::read`] and [`RecordStore::read_for_client`]
+/// both end here, whatever file, plain or sealed, old or new, the entry
+/// came from. What is kept on disk is what arrived (with private keys
+/// taken out), so that nothing of it is lost.
+pub fn shown(entry: &mut RecordEntry) {
+    if let Some(text) = entry.profile.as_mut() {
+        clean_in_place(text);
+    }
+    clean_in_place(&mut entry.event);
+    for text in [
+        &mut entry.tool,
+        &mut entry.subject,
+        &mut entry.tool_use_id,
+        &mut entry.agent_id,
+        &mut entry.agent_type,
+        &mut entry.session_id,
+        &mut entry.source,
+        &mut entry.reason,
+        &mut entry.verdict,
+        &mut entry.rule,
+        &mut entry.text,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        clean_in_place(text);
+    }
+}
+
+fn clean_in_place(text: &mut String) {
+    if text.chars().any(crate::pane_name::is_refused) {
+        *text = cleaned(text);
+    }
+}
+
 /// At most `most` bytes of a text, cut at a character.
 fn cut(mut text: String, most: usize) -> String {
     if text.len() > most {
@@ -415,6 +539,9 @@ fn is_word(text: &str) -> bool {
 }
 
 /// The record in the object of a line, by the rules of [`AgentRecord`].
+/// What the call was about and the text are free text from the sender:
+/// they are kept as they are and [`cleaned`] whenever they are shown
+/// ([`shown`]).
 fn record_from(mut fields: Map<String, Value>) -> Option<AgentRecord> {
     let mut take = |key: &str, fits: &dyn Fn(&str) -> bool| -> Result<Option<String>, ()> {
         match fields.remove(key) {
@@ -513,6 +640,63 @@ pub enum RecordError {
         #[source]
         source: io::Error,
     },
+    /// The record is sealed with the vault, and the vault is locked.
+    #[error("the record is sealed with the vault, and the vault is locked")]
+    Locked,
+    /// What was asked needs a vault, and there is none.
+    #[error("this needs the vault, and there is none")]
+    NoVault,
+    #[error("the vault did not give the key of the record: {0}")]
+    Vault(SecretError),
+    #[error("a line of the record could not be sealed: {0}")]
+    Seal(SealError),
+}
+
+fn vault_error(error: SecretError) -> RecordError {
+    match error {
+        SecretError::Locked => RecordError::Locked,
+        SecretError::NotSetUp => RecordError::NoVault,
+        other => RecordError::Vault(other),
+    }
+}
+
+/// Whether a failure of the store is that the vault is not open (locked,
+/// or not there): what the window and the gate tell as such.
+pub fn needs_the_vault(failure: &RecordError) -> bool {
+    matches!(failure, RecordError::Locked | RecordError::NoVault)
+}
+
+/// The vault as the record uses it. [`Vault`] is the one of a run; tests
+/// have their own.
+pub trait RecordVault: Send + Sync {
+    /// Whether a vault is set up, open or locked. Only looks; never a use
+    /// of the vault.
+    fn is_set_up(&self) -> bool;
+    /// The private key of the record, `None` if the vault has none yet.
+    /// Never counts as a use of the vault: a client that reads the record
+    /// now and then must not keep it from locking itself.
+    fn record_key(&self) -> Result<Option<Secret>, SecretError>;
+    /// Keeps a new private key of the record in the vault.
+    fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError>;
+}
+
+/// The name of the key of the record in the vault.
+fn record_key_id() -> Result<SecretId, SecretError> {
+    SecretId::new(RECORD_KEY).ok_or(SecretError::Damaged)
+}
+
+impl RecordVault for Vault {
+    fn is_set_up(&self) -> bool {
+        self.state() != VaultState::NotSetUp
+    }
+
+    fn record_key(&self) -> Result<Option<Secret>, SecretError> {
+        self.get_quietly(&record_key_id()?)
+    }
+
+    fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError> {
+        SecretSource::put(self, &record_key_id()?, key)
+    }
 }
 
 /// What a read gave.
@@ -522,20 +706,290 @@ pub struct RecordRead {
     pub entries: Vec<RecordEntry>,
     /// False if older entries were left out.
     pub complete: bool,
-    /// Lines that are no entries.
+    /// Lines that are no entries: changed, cut, moved, or sealed to
+    /// another key.
     pub damaged: u32,
     /// Lines of another kind, passed over.
     pub other: u32,
+    /// Sealed files whose first line does not open: of nobody that can be
+    /// told (changed, or sealed to a key that is not the vault's).
+    pub unopened: u32,
+}
+
+/// What the check of the public key beside the record found when the vault
+/// was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheck {
+    /// It is the one of the key in the vault.
+    Fine,
+    /// The vault had no key for the record yet: one was made, and its
+    /// public half put beside the record.
+    Made,
+    /// The public key there was another one than the vault's: lines sealed
+    /// to it before do not open, and whoever put it there may read them.
+    /// It was set right.
+    Swapped,
+    /// A public key was there, and the vault has no key for the record (a
+    /// vault set up anew): one was made. What was sealed before does not
+    /// open any more.
+    Orphaned,
+}
+
+/// How the seal of the record stands, for the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SealState {
+    /// There is a vault (open or locked): what comes is sealed, or waits
+    /// for a key. Without one the record is plain.
+    pub vault: bool,
+    /// There is a public key to seal to now.
+    pub sealing: bool,
+    /// What the check at the last opening of the vault in this run found.
+    pub check: Option<KeyCheck>,
+    /// Entries waiting in memory for a key.
+    pub waiting: u32,
+    /// Entries that did not fit into memory while waiting.
+    pub lost: u64,
+    /// The plain files of entries there are: how many, how many bytes,
+    /// and the times of the oldest and the newest change (milliseconds
+    /// since the Unix epoch).
+    pub plain_files: u32,
+    pub plain_bytes: u64,
+    pub plain_oldest: Option<u64>,
+    pub plain_newest: Option<u64>,
+}
+
+/// A stream of lines that has sealed files of its own: the entries of one
+/// pane, or the seals of isolated panes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Stream {
+    Pane { profile: Option<String>, pane: u64 },
+    Isolation,
+}
+
+impl Stream {
+    /// The first line of a file of this stream, before it is sealed.
+    fn header(&self) -> Value {
+        match self {
+            Stream::Pane { profile, pane } => {
+                json!({"v": RECORD_VERSION, "kind": FILE_KIND, "pane": pane, "profile": profile})
+            }
+            Stream::Isolation => json!({"v": RECORD_VERSION, "kind": SEALS_KIND}),
+        }
+    }
+
+    fn directory(&self) -> &'static str {
+        match self {
+            Stream::Pane { .. } => SEALED,
+            Stream::Isolation => ISOLATION,
+        }
+    }
+}
+
+/// The stream the first line of a file names, opened. Blanks after it (the
+/// padding) are no part of it.
+fn header_from(bytes: &[u8]) -> Option<Stream> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(bytes) else {
+        return None;
+    };
+    if fields.remove("v")?.as_u64()? != RECORD_VERSION {
+        return None;
+    }
+    let kind = match fields.remove("kind")? {
+        Value::String(kind) => kind,
+        _ => return None,
+    };
+    let stream = match kind.as_str() {
+        FILE_KIND => {
+            let pane = fields.remove("pane")?.as_u64()?;
+            let profile = match fields.remove("profile")? {
+                Value::Null => None,
+                Value::String(profile) if is_profile_id(&profile) => Some(profile),
+                _ => return None,
+            };
+            Stream::Pane { profile, pane }
+        }
+        SEALS_KIND => Stream::Isolation,
+        _ => return None,
+    };
+    fields.is_empty().then_some(stream)
+}
+
+/// A seal of a pane, opened: the pane, whether it was isolated (or the
+/// isolation lifted), and when.
+fn seal_from(bytes: &[u8]) -> Option<(u64, bool, u64)> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(bytes) else {
+        return None;
+    };
+    if fields.remove("v")?.as_u64()? != RECORD_VERSION || fields.remove("kind")? != SEAL_KIND {
+        return None;
+    }
+    let pane = fields.remove("pane")?.as_u64()?;
+    let isolated = fields.remove("isolated")?.as_bool()?;
+    let time = fields.remove("time")?.as_u64()?;
+    fields.is_empty().then_some((pane, isolated, time))
+}
+
+/// The line of a seal, before it is sealed.
+fn seal_value(pane: u64, isolated: bool, time: u64) -> Value {
+    json!({
+        "v": RECORD_VERSION,
+        "kind": SEAL_KIND,
+        "pane": pane,
+        "isolated": isolated,
+        "time": time,
+    })
+}
+
+/// What a read or a deletion is for.
+enum Want {
+    Pane(u64),
+    Host(Option<String>),
+}
+
+impl Want {
+    fn of(scope: &RecordScope) -> Result<Self, RecordError> {
+        match scope {
+            RecordScope::Pane { pane } => Ok(Want::Pane(pane.0)),
+            RecordScope::Host { profile } => {
+                if profile.as_deref().is_some_and(|id| !is_profile_id(id)) {
+                    return Err(RecordError::Invalid("the profile is no id"));
+                }
+                Ok(Want::Host(profile.clone()))
+            }
+            RecordScope::All {} => Err(RecordError::Invalid("read one pane or one host")),
+        }
+    }
+
+    fn takes_stream(&self, stream: &Stream) -> bool {
+        match (self, stream) {
+            (Want::Pane(want), Stream::Pane { pane, .. }) => want == pane,
+            (Want::Host(want), Stream::Pane { profile, .. }) => want == profile,
+            _ => false,
+        }
+    }
+
+    /// An entry is judged by what it says itself, not only by the file it
+    /// stands in.
+    fn takes(&self, entry: &RecordEntry) -> bool {
+        match self {
+            Want::Pane(want) => entry.pane == *want,
+            Want::Host(want) => entry.profile == *want,
+        }
+    }
+}
+
+/// The sealed file a stream writes to in this run.
+struct Writing {
+    path: PathBuf,
+    /// The id of the file: its name, and what every line is bound to.
+    file: [u8; FILE_ID_LENGTH],
+    /// The number of the next line (the first, 0, says whose it is).
+    next: u64,
+    /// When its first line was written, by the clock of the entries.
+    started: u64,
+    bytes: u64,
+    /// The files of this stream that came before in this run, the oldest
+    /// first.
+    earlier: VecDeque<PathBuf>,
+}
+
+/// A line that waits in memory for a key: its stream, its plain text
+/// (wiped when it goes) and when it came.
+struct Waiting {
+    stream: Stream,
+    plain: Zeroizing<Vec<u8>>,
+    time: u64,
+}
+
+/// What the store holds in memory, behind one lock: writing, rotating,
+/// tidying, reading and deleting go one after the other.
+#[derive(Default)]
+struct Turn {
+    tidied: Option<u64>,
+    /// What every line is sealed to; `None` until there is a key.
+    public: Option<PublicKey>,
+    check: Option<KeyCheck>,
+    writing: HashMap<Stream, Writing>,
+    /// When the sealed files of this run were last written to, by the
+    /// clock of the entries: what tidying goes by for them.
+    last_written: HashMap<PathBuf, u64>,
+    waiting: VecDeque<Waiting>,
+    waiting_bytes: usize,
+    lost: u64,
+}
+
+impl Turn {
+    /// Keeps a line in memory until there is a key. Beyond
+    /// [`MAX_WAITING_BYTES`] the oldest entries go and are counted; a seal
+    /// never goes, so that an isolation is never lost.
+    fn wait(&mut self, line: Waiting) {
+        self.waiting_bytes += line.plain.len();
+        self.waiting.push_back(line);
+        while self.waiting_bytes > MAX_WAITING_BYTES {
+            let Some(at) = self
+                .waiting
+                .iter()
+                .position(|line| line.stream != Stream::Isolation)
+            else {
+                break;
+            };
+            if let Some(gone) = self.waiting.remove(at) {
+                self.waiting_bytes = self.waiting_bytes.saturating_sub(gone.plain.len());
+                self.lost += 1;
+            }
+        }
+    }
+
+    /// Lets go of the waiting lines `drop` takes.
+    fn drop_waiting(&mut self, drop: impl Fn(&Stream) -> bool) {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting_bytes = 0;
+        for line in waiting {
+            if !drop(&line.stream) {
+                self.waiting_bytes += line.plain.len();
+                self.waiting.push_back(line);
+            }
+        }
+    }
+}
+
+/// What is at the place of the public key.
+enum OnDisk {
+    Missing,
+    Key(PublicKey),
+    Other,
+}
+
+fn read_public(directory: &Path) -> OnDisk {
+    let path = directory.join(PUBLIC_FILE);
+    match regular_file(&path) {
+        Ok(None) => OnDisk::Missing,
+        Ok(Some(seen)) if seen.len() <= 256 => std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| PublicKey::from_text(&text))
+            .map_or(OnDisk::Other, OnDisk::Key),
+        _ => OnDisk::Other,
+    }
 }
 
 /// The record on disk. See the description of this module.
-#[derive(Debug)]
 pub struct RecordStore {
     directory: PathBuf,
     limits: RecordLimits,
-    /// Puts writing, rotating, tidying and deleting in a row, and when the
-    /// store was last tidied.
-    turn: Mutex<Option<u64>>,
+    /// The vault of the run; `None` for a run without one.
+    vault: Option<Arc<dyn RecordVault>>,
+    turn: Mutex<Turn>,
+}
+
+impl std::fmt::Debug for RecordStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecordStore")
+            .field("directory", &self.directory)
+            .field("limits", &self.limits)
+            .field("vault", &self.vault.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether a text is the id of a profile: 32 of `0-9 a-f`.
@@ -551,22 +1005,43 @@ fn me() -> u32 {
 }
 
 impl RecordStore {
-    /// Opens the store at `directory` with the limits of this module, and
-    /// makes it (0700) if it is not there.
+    /// Opens the store at `directory` with the limits of this module, for a
+    /// run without a vault (the record is plain), and makes it (0700) if it
+    /// is not there.
     pub fn open(directory: &Path) -> Result<Self, RecordError> {
-        Self::with_limits(directory, RecordLimits::default())
+        Self::with_vault(directory, RecordLimits::default(), None)
     }
 
     /// The same with other limits.
     pub fn with_limits(directory: &Path, limits: RecordLimits) -> Result<Self, RecordError> {
+        Self::with_vault(directory, limits, None)
+    }
+
+    /// The store of a run with the vault `vault`: sealed whenever a vault
+    /// is set up. The public key beside it, if there is one, is what lines
+    /// are sealed to until the vault is opened and says whether it is the
+    /// right one.
+    pub fn with_vault(
+        directory: &Path,
+        limits: RecordLimits,
+        vault: Option<Arc<dyn RecordVault>>,
+    ) -> Result<Self, RecordError> {
         if !directory.is_absolute() {
             return Err(RecordError::NotAbsolute);
         }
         private_directory(directory, true)?;
+        let public = match read_public(directory) {
+            OnDisk::Key(key) => Some(key),
+            OnDisk::Missing | OnDisk::Other => None,
+        };
         Ok(Self {
             directory: directory.to_owned(),
             limits,
-            turn: Mutex::new(None),
+            vault,
+            turn: Mutex::new(Turn {
+                public,
+                ..Turn::default()
+            }),
         })
     }
 
@@ -579,6 +1054,745 @@ impl RecordStore {
     pub fn limits(&self) -> RecordLimits {
         self.limits
     }
+
+    fn turn(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The vault, if one is set up: then the record is sealed.
+    fn sealed_vault(&self) -> Option<&dyn RecordVault> {
+        self.vault.as_deref().filter(|vault| vault.is_set_up())
+    }
+
+    /// Whether what comes now is sealed (or waits for a key): there is a
+    /// vault.
+    pub fn is_sealed(&self) -> bool {
+        self.sealed_vault().is_some()
+    }
+
+    /// How the seal stands now.
+    pub fn seal_state(&self) -> SealState {
+        let plain: Vec<std::fs::Metadata> = self
+            .plain_entry_files()
+            .iter()
+            .filter_map(|path| regular_file(path).ok().flatten())
+            .collect();
+        let times = || plain.iter().map(modified_ms);
+        let vault = self.is_sealed();
+        let turn = self.turn();
+        SealState {
+            vault,
+            sealing: vault && turn.public.is_some(),
+            check: turn.check,
+            waiting: u32::try_from(turn.waiting.len()).unwrap_or(u32::MAX),
+            lost: turn.lost,
+            plain_files: u32::try_from(plain.len()).unwrap_or(u32::MAX),
+            plain_bytes: plain.iter().map(std::fs::Metadata::len).sum(),
+            plain_oldest: times().min(),
+            plain_newest: times().max(),
+        }
+    }
+
+    /// Writes one entry into the record of its pane: sealed (or waiting for
+    /// a key) while there is a vault, plain without one. Private keys were
+    /// taken out of its texts by whoever made it ([`AgentRecord::entry`],
+    /// [`check_entry`]); they are taken out once more here.
+    pub fn append(&self, entry: &RecordEntry, now_ms: u64) -> Result<(), RecordError> {
+        let mut entry = entry.clone();
+        redact(&mut entry);
+        if entry
+            .profile
+            .as_deref()
+            .is_some_and(|id| !is_profile_id(id))
+        {
+            return Err(RecordError::Invalid("the profile is no id"));
+        }
+        let mut turn = self.turn();
+        if self.is_sealed() {
+            let plain = plain_line(&entry_value(&entry)?)?;
+            let stream = Stream::Pane {
+                profile: entry.profile.clone(),
+                pane: entry.pane,
+            };
+            self.put(&mut turn, stream, plain, now_ms)?;
+        } else {
+            self.append_plain(&entry)?;
+        }
+        let due = turn
+            .tidied
+            .is_none_or(|last| now_ms.saturating_sub(last) >= TIDY_EVERY_MS);
+        if due {
+            turn.tidied = Some(now_ms);
+            self.tidy_now(&mut turn, now_ms);
+        }
+        Ok(())
+    }
+
+    /// Notes that the window isolated a pane (`isolated`) or lifted its
+    /// isolation at `now_ms`. While it is isolated, and for everything up
+    /// to the moment it was lifted, no client gets the record of the pane.
+    /// Sealed like an entry while there is a vault, and never dropped
+    /// while it waits for a key; plain without one.
+    pub fn seal(&self, pane: u64, isolated: bool, now_ms: u64) -> Result<(), RecordError> {
+        let mut turn = self.turn();
+        if self.is_sealed() {
+            let plain = plain_line(&seal_value(pane, isolated, now_ms))?;
+            self.put(&mut turn, Stream::Isolation, plain, now_ms)
+        } else {
+            self.seal_plainly(pane, isolated, now_ms)
+        }
+    }
+
+    fn put(
+        &self,
+        turn: &mut Turn,
+        stream: Stream,
+        plain: Zeroizing<Vec<u8>>,
+        now_ms: u64,
+    ) -> Result<(), RecordError> {
+        let public = turn.public;
+        match public {
+            Some(public) => self.write_sealed(turn, &public, stream, &plain, now_ms, true),
+            None => {
+                turn.wait(Waiting {
+                    stream,
+                    plain,
+                    time: now_ms,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Seals a line and adds it to the file of its stream, beginning a new
+    /// file where there is none in this run, it is gone, full or a day old.
+    /// With `prune`, a stream of a pane keeps two files of this run.
+    fn write_sealed(
+        &self,
+        turn: &mut Turn,
+        public: &PublicKey,
+        stream: Stream,
+        plain: &[u8],
+        now_ms: u64,
+        prune: bool,
+    ) -> Result<(), RecordError> {
+        let length = record_seal::sealed_length(plain.len()) as u64 + 1;
+        let directory = self.directory.join(stream.directory());
+        private_directory(&directory, true)?;
+        let goes_on = match turn.writing.get(&stream) {
+            Some(writing) => {
+                regular_file(&writing.path)?.is_some()
+                    && writing.bytes + length <= self.limits.file_bytes
+                    && now_ms.saturating_sub(writing.started) < FILE_SPAN_MS
+                    && now_ms >= writing.started
+            }
+            None => false,
+        };
+        if !goes_on {
+            let file = record_seal::new_file_id().map_err(RecordError::Seal)?;
+            let path = directory.join(format!("{}{SEALED_ENDING}", record_seal::file_stem(&file)));
+            let header = plain_line(&stream.header())?;
+            let mut first = record_seal::seal(public, &LinePlace { file, number: 0 }, &header)
+                .map_err(RecordError::Seal)?
+                .into_bytes();
+            first.push(b'\n');
+            let mut handle = create_private(&path)?;
+            handle.write_all(&first).map_err(|source| RecordError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let mut earlier = VecDeque::new();
+            if let Some(before) = turn.writing.remove(&stream) {
+                earlier = before.earlier;
+                if regular_file(&before.path).ok().flatten().is_some() {
+                    earlier.push_back(before.path);
+                }
+            }
+            if prune && stream != Stream::Isolation {
+                while earlier.len() > 1 {
+                    if let Some(old) = earlier.pop_front() {
+                        let _ = remove(&old);
+                        turn.last_written.remove(&old);
+                    }
+                }
+            }
+            turn.writing.insert(
+                stream.clone(),
+                Writing {
+                    path,
+                    file,
+                    next: 1,
+                    started: now_ms,
+                    bytes: first.len() as u64,
+                    earlier,
+                },
+            );
+        }
+        let Some(writing) = turn.writing.get_mut(&stream) else {
+            return Err(RecordError::Invalid("no file to write to"));
+        };
+        let place = LinePlace {
+            file: writing.file,
+            number: writing.next,
+        };
+        let mut line = record_seal::seal(public, &place, plain)
+            .map_err(RecordError::Seal)?
+            .into_bytes();
+        line.push(b'\n');
+        let mut handle = open_append(&writing.path)?;
+        handle.write_all(&line).map_err(|source| RecordError::Io {
+            path: writing.path.clone(),
+            source,
+        })?;
+        writing.next += 1;
+        writing.bytes += line.len() as u64;
+        let path = writing.path.clone();
+        let last = turn.last_written.entry(path).or_insert(now_ms);
+        *last = (*last).max(now_ms);
+        Ok(())
+    }
+
+    /// The private key of the record from the vault, with the public key
+    /// beside the record checked against it, and what waited in memory
+    /// sealed. A vault without a key for the record gets one.
+    fn key(&self, turn: &mut Turn) -> Result<PrivateKey, RecordError> {
+        let vault = self.sealed_vault().ok_or(RecordError::NoVault)?;
+        let (private, check) = self.key_of(turn, vault)?;
+        let public = private.public();
+        if turn.public != Some(public) {
+            // The files begun under another key say whose they are only
+            // to that key: what comes goes into new ones.
+            turn.writing.clear();
+        }
+        turn.public = Some(public);
+        // What went wrong in this run stays said for the run.
+        turn.check = Some(match (turn.check, check) {
+            (Some(earlier @ (KeyCheck::Swapped | KeyCheck::Orphaned)), KeyCheck::Fine) => earlier,
+            _ => check,
+        });
+        while let Some(line) = turn.waiting.pop_front() {
+            turn.waiting_bytes = turn.waiting_bytes.saturating_sub(line.plain.len());
+            let written = self.write_sealed(
+                turn,
+                &public,
+                line.stream.clone(),
+                &line.plain,
+                line.time,
+                true,
+            );
+            if let Err(error) = written {
+                turn.waiting_bytes += line.plain.len();
+                turn.waiting.push_front(line);
+                return Err(error);
+            }
+        }
+        Ok(private)
+    }
+
+    fn key_of(
+        &self,
+        turn: &Turn,
+        vault: &dyn RecordVault,
+    ) -> Result<(PrivateKey, KeyCheck), RecordError> {
+        let on_disk = read_public(&self.directory);
+        let path = self.directory.join(PUBLIC_FILE);
+        match vault.record_key().map_err(vault_error)? {
+            Some(secret) => {
+                let private = PrivateKey::from_bytes(secret.expose())
+                    .ok_or(RecordError::Vault(SecretError::Damaged))?;
+                let public = private.public();
+                let on_disk_fits = match on_disk {
+                    OnDisk::Key(key) => key == public,
+                    OnDisk::Missing => true,
+                    OnDisk::Other => false,
+                };
+                let in_memory_fits = turn.public.is_none_or(|key| key == public);
+                if !matches!(on_disk, OnDisk::Key(key) if key == public) {
+                    write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
+                }
+                let check = if on_disk_fits && in_memory_fits {
+                    KeyCheck::Fine
+                } else {
+                    KeyCheck::Swapped
+                };
+                Ok((private, check))
+            }
+            None => {
+                let private = PrivateKey::generate().map_err(RecordError::Seal)?;
+                vault
+                    .keep_record_key(&Secret::new(private.expose().to_vec()))
+                    .map_err(vault_error)?;
+                let public = private.public();
+                write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
+                let check = if matches!(on_disk, OnDisk::Missing) && turn.public.is_none() {
+                    KeyCheck::Made
+                } else {
+                    KeyCheck::Orphaned
+                };
+                Ok((private, check))
+            }
+        }
+    }
+
+    /// The vault was opened (or set up): the key of the record is checked
+    /// (or made), and what waited in memory is sealed. The core calls this
+    /// after every opening; every read does the same first.
+    pub fn unlocked(&self) -> Result<KeyCheck, RecordError> {
+        let mut turn = self.turn();
+        self.key(&mut turn)?;
+        Ok(turn.check.unwrap_or(KeyCheck::Fine))
+    }
+
+    /// Tidies the store: files older than the age limit go, plain files
+    /// whose first entries are older are cut to the newer ones, and while
+    /// the store is larger than its limit the oldest files go. Needs no
+    /// key: a sealed file goes by its time, and by the time of its last
+    /// entry for the files of this run. The seals of isolated panes are
+    /// never tidied.
+    pub fn tidy(&self, now_ms: u64) {
+        let mut turn = self.turn();
+        turn.tidied = Some(now_ms);
+        self.tidy_now(&mut turn, now_ms);
+    }
+
+    fn tidy_now(&self, turn: &mut Turn, now_ms: u64) {
+        let cutoff = now_ms.saturating_sub(self.limits.age_ms);
+        let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
+        for path in self.plain_entry_files() {
+            let Ok(Some(seen)) = regular_file(&path) else {
+                continue;
+            };
+            let modified = modified_ms(&seen);
+            if modified < cutoff {
+                let _ = remove(&path);
+                continue;
+            }
+            if first_time(&path).is_some_and(|first| first < cutoff) {
+                let _ = keep_from(&path, cutoff);
+            }
+            let size = regular_file(&path)
+                .ok()
+                .flatten()
+                .map_or(0, |seen| seen.len());
+            files.push((modified, size, path));
+        }
+        for path in sealed_files(&self.directory.join(SEALED)) {
+            let Ok(Some(seen)) = regular_file(&path) else {
+                continue;
+            };
+            let modified = turn
+                .last_written
+                .get(&path)
+                .copied()
+                .unwrap_or_else(|| modified_ms(&seen));
+            if modified < cutoff {
+                if remove(&path).is_ok() {
+                    turn.last_written.remove(&path);
+                }
+                continue;
+            }
+            files.push((modified, seen.len(), path));
+        }
+        let mut total: u64 =
+            files.iter().map(|(_, size, _)| size).sum::<u64>() + self.isolation_bytes();
+        files.sort();
+        for (_, size, path) in files {
+            if total <= self.limits.store_bytes {
+                break;
+            }
+            if remove(&path).is_ok() {
+                turn.last_written.remove(&path);
+                total = total.saturating_sub(size);
+            }
+        }
+    }
+
+    fn isolation_bytes(&self) -> u64 {
+        sealed_files(&self.directory.join(ISOLATION))
+            .iter()
+            .filter_map(|path| regular_file(path).ok().flatten())
+            .map(|seen| seen.len())
+            .sum()
+    }
+
+    /// The bytes of all records now, plain and sealed.
+    pub fn bytes(&self) -> u64 {
+        self.plain_entry_files()
+            .into_iter()
+            .chain(sealed_files(&self.directory.join(SEALED)))
+            .filter_map(|path| regular_file(&path).ok().flatten())
+            .map(|seen| seen.len())
+            .sum::<u64>()
+            + self.isolation_bytes()
+    }
+
+    /// The newest `most` entries of a pane or a host, the newest last,
+    /// none older than the age limit, each one [`shown`]. While there is a
+    /// vault only with the open vault ([`RecordError::Locked`]), and only
+    /// the sealed record; without one, the plain record.
+    pub fn read(
+        &self,
+        scope: &RecordScope,
+        now_ms: u64,
+        most: usize,
+    ) -> Result<RecordRead, RecordError> {
+        let want = Want::of(scope)?;
+        let read = if self.is_sealed() {
+            let mut turn = self.turn();
+            let private = self.key(&mut turn)?;
+            self.gather_sealed(&private, &want, now_ms)
+        } else {
+            self.gather_plain(&want, now_ms)?
+        };
+        Ok(finish(read, most))
+    }
+
+    /// Every entry of a pane or host in the sealed record that is not
+    /// older than the age limit, in no order.
+    fn gather_sealed(&self, private: &PrivateKey, want: &Want, now_ms: u64) -> RecordRead {
+        let cutoff = now_ms.saturating_sub(self.limits.age_ms);
+        let mut read = RecordRead {
+            complete: true,
+            ..RecordRead::default()
+        };
+        for path in sealed_files(&self.directory.join(SEALED)) {
+            let Some(stream) = header_of(private, &path) else {
+                read.unopened += 1;
+                continue;
+            };
+            if !want.takes_stream(&stream) {
+                continue;
+            }
+            let (lines, damaged) = lines_of(private, &path);
+            read.damaged += damaged;
+            for plain in lines {
+                match decode(&plain) {
+                    Stored::Entry(entry) => {
+                        if entry.time >= cutoff && want.takes(&entry) {
+                            read.entries.push(*entry);
+                        }
+                    }
+                    Stored::Other => read.other += 1,
+                    Stored::Damaged => read.damaged += 1,
+                }
+            }
+        }
+        read
+    }
+
+    /// Every entry of a pane or host in the plain record that is not older
+    /// than the age limit, in no order.
+    fn gather_plain(&self, want: &Want, now_ms: u64) -> Result<RecordRead, RecordError> {
+        let files = match want {
+            Want::Pane(pane) => self.pane_files(*pane),
+            Want::Host(profile) => {
+                let directory = self.host_directory(profile.as_deref())?;
+                let mut files = record_files(&directory);
+                // The older half of a pane before the newer one.
+                files.sort_by_key(|path| !is_older_half(path));
+                files
+            }
+        };
+        let cutoff = now_ms.saturating_sub(self.limits.age_ms);
+        let mut read = RecordRead {
+            complete: true,
+            ..RecordRead::default()
+        };
+        for path in files {
+            read_file(&path, cutoff, &mut read);
+        }
+        Ok(read)
+    }
+
+    /// What a client may read of the record of a pane: only what came
+    /// after the last moment the pane was isolated, the newest `most` (at
+    /// most [`MAX_CLIENT_ENTRIES`]) and at most [`MAX_CLIENT_BYTES`], each
+    /// entry [`shown`]. A pane that is isolated now gives nothing. While
+    /// there is a vault only with the open vault: [`RecordError::Locked`]
+    /// otherwise, never an empty list.
+    pub fn read_for_client(
+        &self,
+        pane: u64,
+        now_ms: u64,
+        most: usize,
+    ) -> Result<RecordRead, RecordError> {
+        let want = Want::Pane(pane);
+        let (read, sealed) = if self.is_sealed() {
+            let mut turn = self.turn();
+            let private = self.key(&mut turn)?;
+            let sealed = self.sealed_through_with(Some(&private), pane);
+            (self.gather_sealed(&private, &want, now_ms), sealed)
+        } else {
+            (
+                self.gather_plain(&want, now_ms)?,
+                self.sealed_through_with(None, pane),
+            )
+        };
+        if sealed == u64::MAX {
+            return Ok(RecordRead {
+                complete: true,
+                ..RecordRead::default()
+            });
+        }
+        let mut read = finish(read, MAX_READ);
+        let before = read.entries.len();
+        read.entries.retain(|entry| entry.time > sealed);
+        if read.entries.len() != before {
+            read.complete = false;
+        }
+        let most = most.min(MAX_CLIENT_ENTRIES as usize);
+        if read.entries.len() > most {
+            read.entries.drain(..read.entries.len() - most);
+            read.complete = false;
+        }
+        // The newest first into the room there is.
+        let mut room = MAX_CLIENT_BYTES;
+        let mut kept = 0;
+        for entry in read.entries.iter().rev() {
+            let size = serde_json::to_vec(entry).map_or(usize::MAX, |bytes| bytes.len());
+            if size > room {
+                break;
+            }
+            room -= size;
+            kept += 1;
+        }
+        if kept < read.entries.len() {
+            let gone = read.entries.len() - kept;
+            read.entries.drain(..gone);
+            read.complete = false;
+        }
+        // A client is told nothing of the files of others.
+        read.unopened = 0;
+        Ok(read)
+    }
+
+    /// Up to when the record of a pane is kept from clients: `0` for a pane
+    /// that was never isolated, `u64::MAX` while it is. A seal that cannot
+    /// be read counts as isolated, and so does every pane while there are
+    /// sealed seals and the vault is locked or gone.
+    pub fn sealed_through(&self, pane: u64) -> u64 {
+        if self.is_sealed() {
+            let mut turn = self.turn();
+            match self.key(&mut turn) {
+                Ok(private) => self.sealed_through_with(Some(&private), pane),
+                Err(_) => u64::MAX,
+            }
+        } else {
+            self.sealed_through_with(None, pane)
+        }
+    }
+
+    /// The seals of a pane: the plain one (of a run without a vault, or of
+    /// before the seal) and the sealed ones, read with the key, the latest
+    /// deciding whether it is isolated now. A file or a line of sealed
+    /// seals that does not open, or sealed seals and no key, could be the
+    /// seal of any pane: then every pane counts as isolated.
+    fn sealed_through_with(&self, private: Option<&PrivateKey>, pane: u64) -> u64 {
+        let mut last: Option<(u64, bool)> = None;
+        let mut through = 0;
+        match self.read_seal(pane) {
+            None => {}
+            // Isolated since ever, so that any lifting after it wins.
+            Some(u64::MAX) => last = Some((0, true)),
+            Some(time) => {
+                through = time;
+                last = Some((time, false));
+            }
+        }
+        let files = sealed_files(&self.directory.join(ISOLATION));
+        if !files.is_empty() {
+            let Some(private) = private else {
+                return u64::MAX;
+            };
+            for path in files {
+                if header_of(private, &path) != Some(Stream::Isolation) {
+                    return u64::MAX;
+                }
+                let (lines, damaged) = lines_of(private, &path);
+                if damaged > 0 {
+                    return u64::MAX;
+                }
+                for plain in lines {
+                    let Some((of, isolated, time)) = seal_from(&plain) else {
+                        return u64::MAX;
+                    };
+                    if of != pane {
+                        continue;
+                    }
+                    if !isolated {
+                        through = through.max(time);
+                    }
+                    if last.is_none_or(|(at, _)| time >= at) {
+                        last = Some((time, isolated));
+                    }
+                }
+            }
+        }
+        match last {
+            Some((_, true)) => u64::MAX,
+            _ => through,
+        }
+    }
+
+    /// Removes the record of a pane, a host or all of it, plain and
+    /// sealed: the files go, cut to nothing first. While there is a vault
+    /// a pane or a host needs it open, to know which sealed files are
+    /// theirs; all of it needs no key. The seals stay: they keep what may
+    /// come from clients. Returns how many files went.
+    pub fn delete(&self, scope: &RecordScope) -> Result<u32, RecordError> {
+        let mut turn = self.turn();
+        let want = match scope {
+            RecordScope::All {} => None,
+            scope => Some(Want::of(scope)?),
+        };
+        // Asked first, so that nothing goes while the vault is locked.
+        let private = match &want {
+            Some(_) if self.is_sealed() => Some(self.key(&mut turn)?),
+            _ => None,
+        };
+        let mut gone = self.delete_plain(scope)?;
+        for path in sealed_files(&self.directory.join(SEALED)) {
+            let takes = match (&want, &private) {
+                (None, _) => true,
+                (Some(want), Some(private)) => {
+                    header_of(private, &path).is_some_and(|stream| want.takes_stream(&stream))
+                }
+                // No vault: whose a sealed file is cannot be told.
+                (Some(_), None) => false,
+            };
+            if takes {
+                remove(&path)?;
+                turn.last_written.remove(&path);
+                gone += 1;
+            }
+        }
+        match &want {
+            None => {
+                turn.writing
+                    .retain(|stream, _| *stream == Stream::Isolation);
+                turn.drop_waiting(|stream| *stream != Stream::Isolation);
+            }
+            Some(want) => {
+                turn.writing.retain(|stream, _| !want.takes_stream(stream));
+                turn.drop_waiting(|stream| want.takes_stream(stream));
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Seals the plain record, on the owner's word, while there is a vault:
+    /// every entry not older than the age limit and every plain seal is
+    /// written sealed, and only once all of it is written do the plain
+    /// files go. If anything fails, what was written of it goes again and
+    /// the plain files stay, so that a second try makes no doubles.
+    /// Returns how many entries were sealed. Needs the open vault.
+    pub fn seal_plain(&self, now_ms: u64) -> Result<u32, RecordError> {
+        let mut turn = self.turn();
+        let public = self.key(&mut turn)?.public();
+        let before: HashSet<PathBuf> = sealed_files(&self.directory.join(SEALED))
+            .into_iter()
+            .chain(sealed_files(&self.directory.join(ISOLATION)))
+            .collect();
+        // What is carried goes into files of its own.
+        turn.writing.clear();
+        let carried = self.carry_plain(&mut turn, &public, now_ms);
+        turn.writing.clear();
+        match carried {
+            Ok(sealed) => {
+                self.remove_plain_files()?;
+                Ok(sealed)
+            }
+            Err(error) => {
+                for path in sealed_files(&self.directory.join(SEALED))
+                    .into_iter()
+                    .chain(sealed_files(&self.directory.join(ISOLATION)))
+                {
+                    if !before.contains(&path) {
+                        let _ = remove(&path);
+                        turn.last_written.remove(&path);
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn carry_plain(
+        &self,
+        turn: &mut Turn,
+        public: &PublicKey,
+        now_ms: u64,
+    ) -> Result<u32, RecordError> {
+        let cutoff = now_ms.saturating_sub(self.limits.age_ms);
+        let mut sealed = 0;
+        for path in self.plain_entry_files() {
+            let mut read = RecordRead::default();
+            read_file(&path, cutoff, &mut read);
+            read.entries.sort_by_key(|entry| entry.time);
+            for mut entry in read.entries {
+                redact(&mut entry);
+                if entry
+                    .profile
+                    .as_deref()
+                    .is_some_and(|id| !is_profile_id(id))
+                {
+                    continue;
+                }
+                let plain = plain_line(&entry_value(&entry)?)?;
+                let stream = Stream::Pane {
+                    profile: entry.profile.clone(),
+                    pane: entry.pane,
+                };
+                self.write_sealed(turn, public, stream, &plain, now_ms, false)?;
+                sealed += 1;
+            }
+        }
+        for path in plain_seals(&self.directory.join(SEALS)) {
+            let Some(pane) = plain_seal_pane(&path) else {
+                continue;
+            };
+            // Isolated (or unreadable): isolated since ever, so that any
+            // lifting after it wins. Lifted at a time: up to that time.
+            let (isolated, time) = match read_plain_seal(&path) {
+                u64::MAX => (true, 0),
+                through => (false, through),
+            };
+            let plain = plain_line(&seal_value(pane, isolated, time))?;
+            self.write_sealed(turn, public, Stream::Isolation, &plain, now_ms, false)?;
+        }
+        Ok(sealed)
+    }
+
+    /// Removes the plain record, entries and seals, on the owner's word,
+    /// while there is a vault. Returns how many files of entries went.
+    pub fn remove_plain(&self) -> Result<u32, RecordError> {
+        let _turn = self.turn();
+        if !self.is_sealed() {
+            // Without a vault the plain record is the record: deleting it
+            // is "Alle Aufzeichnungen löschen", and its seals stay.
+            return Err(RecordError::NoVault);
+        }
+        self.remove_plain_files()
+    }
+
+    fn remove_plain_files(&self) -> Result<u32, RecordError> {
+        let mut gone = 0;
+        for path in self.plain_entry_files() {
+            remove(&path)?;
+            gone += 1;
+        }
+        for path in plain_seals(&self.directory.join(SEALS)) {
+            remove(&path)?;
+        }
+        for directory in self.host_directories() {
+            // Only if nothing is left in it: what is not Mimir's stays.
+            let _ = std::fs::remove_dir(&directory);
+        }
+        let _ = std::fs::remove_dir(self.directory.join(SEALS));
+        Ok(gone)
+    }
+
+    // The plain record.
 
     /// The directory of the panes of one host.
     fn host_directory(&self, profile: Option<&str>) -> Result<PathBuf, RecordError> {
@@ -613,14 +1827,17 @@ impl RecordStore {
         found
     }
 
-    /// Writes one entry into the file of its pane. The texts in it were
-    /// cleaned of private keys by whoever made it ([`AgentRecord::entry`],
-    /// [`check_entry`]); they are cleaned once more here.
-    pub fn append(&self, entry: &RecordEntry, now_ms: u64) -> Result<(), RecordError> {
-        let mut entry = entry.clone();
-        redact(&mut entry);
-        let line = encode(&entry)?;
-        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Every plain file of entries, of every host.
+    fn plain_entry_files(&self) -> Vec<PathBuf> {
+        self.host_directories()
+            .iter()
+            .flat_map(|directory| record_files(directory))
+            .collect()
+    }
+
+    /// Writes one entry into the plain file of its pane.
+    fn append_plain(&self, entry: &RecordEntry) -> Result<(), RecordError> {
+        let line = encode(entry)?;
         let directory = self.host_directory(entry.profile.as_deref())?;
         private_directory(&directory, true)?;
         let path = directory.join(format!("pane-{}.jsonl", entry.pane));
@@ -643,159 +1860,11 @@ impl RecordStore {
         file.write_all(&line).map_err(|source| RecordError::Io {
             path: path.clone(),
             source,
-        })?;
-        let due = turn.is_none_or(|last| now_ms.saturating_sub(last) >= TIDY_EVERY_MS);
-        if due {
-            *turn = Some(now_ms);
-            self.tidy_now(now_ms);
-        }
-        Ok(())
+        })
     }
 
-    /// Tidies the store: files older than the age limit go, files whose
-    /// first entries are older are cut to the newer ones, and while the
-    /// store is larger than its limit the oldest files go.
-    pub fn tidy(&self, now_ms: u64) {
-        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        *turn = Some(now_ms);
-        self.tidy_now(now_ms);
-    }
-
-    fn tidy_now(&self, now_ms: u64) {
-        let cutoff = now_ms.saturating_sub(self.limits.age_ms);
-        let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
-        for directory in self.host_directories() {
-            for path in record_files(&directory) {
-                let Ok(Some(seen)) = regular_file(&path) else {
-                    continue;
-                };
-                let modified = modified_ms(&seen);
-                if modified < cutoff {
-                    let _ = remove(&path);
-                    continue;
-                }
-                if first_time(&path).is_some_and(|first| first < cutoff) {
-                    let _ = keep_from(&path, cutoff);
-                }
-                let size = regular_file(&path)
-                    .ok()
-                    .flatten()
-                    .map_or(0, |seen| seen.len());
-                files.push((modified, size, path));
-            }
-        }
-        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
-        files.sort();
-        for (_, size, path) in files {
-            if total <= self.limits.store_bytes {
-                break;
-            }
-            if remove(&path).is_ok() {
-                total = total.saturating_sub(size);
-            }
-        }
-    }
-
-    /// The bytes of all records now.
-    pub fn bytes(&self) -> u64 {
-        self.host_directories()
-            .iter()
-            .flat_map(|directory| record_files(directory))
-            .filter_map(|path| regular_file(&path).ok().flatten())
-            .map(|seen| seen.len())
-            .sum()
-    }
-
-    /// The newest `most` entries of a pane or a host, the newest last,
-    /// none older than the age limit.
-    pub fn read(
-        &self,
-        scope: &RecordScope,
-        now_ms: u64,
-        most: usize,
-    ) -> Result<RecordRead, RecordError> {
-        let files = match scope {
-            RecordScope::Pane { pane } => self.pane_files(pane.0),
-            RecordScope::Host { profile } => {
-                let directory = self.host_directory(profile.as_deref())?;
-                let mut files = record_files(&directory);
-                // The older half of a pane before the newer one.
-                files.sort_by_key(|path| !is_older_half(path));
-                files
-            }
-            RecordScope::All {} => return Err(RecordError::Invalid("read one pane or one host")),
-        };
-        let cutoff = now_ms.saturating_sub(self.limits.age_ms);
-        let mut read = RecordRead {
-            complete: true,
-            ..RecordRead::default()
-        };
-        for path in files {
-            read_file(&path, cutoff, &mut read);
-        }
-        read.entries.sort_by_key(|entry| entry.time);
-        let most = most.min(MAX_READ);
-        if read.entries.len() > most {
-            read.entries.drain(..read.entries.len() - most);
-            read.complete = false;
-        }
-        Ok(read)
-    }
-
-    /// What a client may read of the record of a pane: only what came
-    /// after the last moment the pane was isolated, the newest `most` (at
-    /// most [`MAX_CLIENT_ENTRIES`]) and at most [`MAX_CLIENT_BYTES`]. A
-    /// pane that is isolated now gives nothing.
-    pub fn read_for_client(
-        &self,
-        pane: u64,
-        now_ms: u64,
-        most: usize,
-    ) -> Result<RecordRead, RecordError> {
-        let sealed = self.sealed_through(pane);
-        if sealed == u64::MAX {
-            return Ok(RecordRead {
-                complete: true,
-                ..RecordRead::default()
-            });
-        }
-        let mut read = self.read(
-            &RecordScope::Pane {
-                pane: mimir_proto::PaneId(pane),
-            },
-            now_ms,
-            MAX_READ,
-        )?;
-        let before = read.entries.len();
-        read.entries.retain(|entry| entry.time > sealed);
-        if read.entries.len() != before {
-            read.complete = false;
-        }
-        let most = most.min(MAX_CLIENT_ENTRIES as usize);
-        if read.entries.len() > most {
-            read.entries.drain(..read.entries.len() - most);
-            read.complete = false;
-        }
-        // The newest first into the room there is.
-        let mut room = MAX_CLIENT_BYTES;
-        let mut kept = 0;
-        for entry in read.entries.iter().rev() {
-            let size = serde_json::to_vec(entry).map_or(usize::MAX, |bytes| bytes.len());
-            if size > room {
-                break;
-            }
-            room -= size;
-            kept += 1;
-        }
-        if kept < read.entries.len() {
-            let gone = read.entries.len() - kept;
-            read.entries.drain(..gone);
-            read.complete = false;
-        }
-        Ok(read)
-    }
-
-    /// The files of a pane, wherever its host is, the older half first.
+    /// The plain files of a pane, wherever its host is, the older half
+    /// first.
     fn pane_files(&self, pane: u64) -> Vec<PathBuf> {
         let mut files = Vec::new();
         for directory in self.host_directories() {
@@ -809,11 +1878,9 @@ impl RecordStore {
         files
     }
 
-    /// Removes the record of a pane, a host or all of it: the files go,
-    /// cut to nothing first. The seals stay; they hold a time and nothing
-    /// else. Returns how many files went.
-    pub fn delete(&self, scope: &RecordScope) -> Result<u32, RecordError> {
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Removes the plain files of a pane, a host or all of them. Returns
+    /// how many went.
+    fn delete_plain(&self, scope: &RecordScope) -> Result<u32, RecordError> {
         let (files, directories) = match scope {
             RecordScope::Pane { pane } => (self.pane_files(pane.0), Vec::new()),
             RecordScope::Host { profile } => {
@@ -841,11 +1908,8 @@ impl RecordStore {
         Ok(gone)
     }
 
-    /// Notes that the window isolated a pane (`isolated`) or lifted its
-    /// isolation at `now_ms`. While it is isolated, and for everything up
-    /// to the moment it was lifted, no client gets the record of the pane.
-    pub fn seal(&self, pane: u64, isolated: bool, now_ms: u64) -> Result<(), RecordError> {
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+    /// The plain seal of a pane, in a run without a vault.
+    fn seal_plainly(&self, pane: u64, isolated: bool, now_ms: u64) -> Result<(), RecordError> {
         let directory = self.directory.join(SEALS);
         private_directory(&directory, true)?;
         let path = directory.join(format!("pane-{pane}"));
@@ -862,38 +1926,41 @@ impl RecordStore {
         write_whole(&path, text.as_bytes())
     }
 
-    /// Up to when the record of a pane is kept from clients: `0` for a pane
-    /// that was never isolated, `u64::MAX` while it is. A seal that cannot
-    /// be read counts as isolated.
-    pub fn sealed_through(&self, pane: u64) -> u64 {
-        self.read_seal(pane).unwrap_or(0)
-    }
-
-    /// The seal of a pane: `None` without one, `u64::MAX` for one that is
-    /// isolated now or that cannot be read.
+    /// The plain seal of a pane: `None` without one, `u64::MAX` for one
+    /// that is isolated now or that cannot be read.
     fn read_seal(&self, pane: u64) -> Option<u64> {
         let path = self.directory.join(SEALS).join(format!("pane-{pane}"));
         match regular_file(&path) {
             Ok(None) => None,
-            Ok(Some(seen)) if seen.len() <= 32 => {
-                let text = std::fs::read_to_string(&path).ok();
-                let through = text.as_deref().map(str::trim).and_then(|text| {
-                    if text == SEALED_NOW {
-                        Some(u64::MAX)
-                    } else {
-                        text.parse::<u64>().ok()
-                    }
-                });
-                Some(through.unwrap_or(u64::MAX))
-            }
+            Ok(Some(_)) => Some(read_plain_seal(&path)),
             // Something else at its place: fail closed.
-            _ => Some(u64::MAX),
+            Err(_) => Some(u64::MAX),
         }
     }
 }
 
-/// The line of an entry on disk, with its line break.
-fn encode(entry: &RecordEntry) -> Result<Vec<u8>, RecordError> {
+/// The newest `most` (at most [`MAX_READ`]) of what was gathered, the
+/// newest last, each one [`shown`].
+fn finish(mut read: RecordRead, most: usize) -> RecordRead {
+    read.entries.sort_by_key(|entry| entry.time);
+    let most = most.min(MAX_READ);
+    if read.entries.len() > most {
+        read.entries.drain(..read.entries.len() - most);
+        read.complete = false;
+    }
+    read.entries.iter_mut().for_each(shown);
+    read
+}
+
+/// The plain text of a line, wiped when it goes.
+fn plain_line(value: &Value) -> Result<Zeroizing<Vec<u8>>, RecordError> {
+    serde_json::to_vec(value)
+        .map(Zeroizing::new)
+        .map_err(|_| RecordError::Invalid("not JSON"))
+}
+
+/// An entry as a line: `"v":1` and `"kind":"agent"` before its fields.
+fn entry_value(entry: &RecordEntry) -> Result<Value, RecordError> {
     let value = serde_json::to_value(entry).map_err(|_| RecordError::Invalid("not JSON"))?;
     let Value::Object(fields) = value else {
         return Err(RecordError::Invalid("not an object"));
@@ -902,19 +1969,26 @@ fn encode(entry: &RecordEntry) -> Result<Vec<u8>, RecordError> {
     line.insert("v".to_owned(), Value::from(RECORD_VERSION));
     line.insert("kind".to_owned(), Value::from(AGENT_KIND));
     line.extend(fields);
+    Ok(Value::Object(line))
+}
+
+/// The plain line of an entry on disk, with its line break.
+fn encode(entry: &RecordEntry) -> Result<Vec<u8>, RecordError> {
     let mut bytes =
-        serde_json::to_vec(&Value::Object(line)).map_err(|_| RecordError::Invalid("not JSON"))?;
+        serde_json::to_vec(&entry_value(entry)?).map_err(|_| RecordError::Invalid("not JSON"))?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
-/// What one line on disk is.
+/// What one line is.
 enum Stored {
     Entry(Box<RecordEntry>),
     Other,
     Damaged,
 }
 
+/// Reads a line, opened or plain. Blanks after it (the padding of a sealed
+/// line) are no part of it.
 fn decode(line: &[u8]) -> Stored {
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(line) else {
         return Stored::Damaged;
@@ -933,7 +2007,84 @@ fn decode(line: &[u8]) -> Stored {
     }
 }
 
-/// Adds the entries of one file that are not older than `cutoff`.
+/// The id of a sealed file, from its name.
+fn file_of(path: &Path) -> Option<[u8; FILE_ID_LENGTH]> {
+    let name = path.file_name()?.to_str()?;
+    record_seal::file_id(name.strip_suffix(SEALED_ENDING)?)
+}
+
+/// The stream the first line of a sealed file names, if it opens there.
+fn header_of(private: &PrivateKey, path: &Path) -> Option<Stream> {
+    let file = file_of(path)?;
+    if regular_file(path).ok()??.len() > MAX_READ_FILE {
+        return None;
+    }
+    let handle = File::open(path).ok()?;
+    let mut first = Vec::new();
+    BufReader::new(handle.take(MAX_RECORD_LINE as u64 * 4))
+        .read_until(b'\n', &mut first)
+        .ok()?;
+    let line = first.strip_suffix(b"\n")?;
+    let plain = record_seal::open(private, &LinePlace { file, number: 0 }, line).ok()?;
+    header_from(&plain)
+}
+
+/// Every line of a sealed file after the first, opened, each at the place
+/// it stands; and how many did not open.
+fn lines_of(private: &PrivateKey, path: &Path) -> (Vec<Zeroizing<Vec<u8>>>, u32) {
+    let mut lines = Vec::new();
+    let mut damaged = 0;
+    let Some(file) = file_of(path) else {
+        return (lines, 1);
+    };
+    let Ok(Some(seen)) = regular_file(path) else {
+        return (lines, 1);
+    };
+    if seen.len() > MAX_READ_FILE {
+        return (lines, 1);
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    let read =
+        File::open(path).and_then(|handle| handle.take(MAX_READ_FILE).read_to_end(&mut bytes));
+    if read.is_err() {
+        return (lines, 1);
+    }
+    // The number of a line is where it stands, counted from 0 for the
+    // first: a line moved within its file, or into another, does not open.
+    for (number, line) in bytes.split(|byte| *byte == b'\n').enumerate().skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        let place = LinePlace {
+            file,
+            number: number as u64,
+        };
+        match record_seal::open(private, &place, line) {
+            Ok(plain) => lines.push(plain),
+            Err(_) => damaged += 1,
+        }
+    }
+    (lines, damaged)
+}
+
+/// The sealed files in a directory: names of 32 hex digits and `.rec`,
+/// regular files of this user. Nothing else is looked at.
+fn sealed_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(listing) = std::fs::read_dir(directory) else {
+        return files;
+    };
+    for item in listing.flatten() {
+        let path = item.path();
+        if file_of(&path).is_some() && regular_file(&path).ok().flatten().is_some() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Adds the entries of one plain file that are not older than `cutoff`.
 fn read_file(path: &Path, cutoff: u64, read: &mut RecordRead) {
     let Ok(Some(seen)) = regular_file(path) else {
         return;
@@ -963,7 +2114,7 @@ fn read_file(path: &Path, cutoff: u64, read: &mut RecordRead) {
     }
 }
 
-/// The time of the first entry of a file, if it has one.
+/// The time of the first entry of a plain file, if it has one.
 fn first_time(path: &Path) -> Option<u64> {
     let file = File::open(path).ok()?;
     let mut first = Vec::new();
@@ -976,8 +2127,8 @@ fn first_time(path: &Path) -> Option<u64> {
     }
 }
 
-/// Rewrites a file with only the entries from `cutoff` on (and every line
-/// of another kind), beside it first and then over it.
+/// Rewrites a plain file with only the entries from `cutoff` on (and every
+/// line of another kind), beside it first and then over it.
 fn keep_from(path: &Path, cutoff: u64) -> Result<(), RecordError> {
     let io = |source| RecordError::Io {
         path: path.to_owned(),
@@ -999,6 +2150,50 @@ fn keep_from(path: &Path, cutoff: u64) -> Result<(), RecordError> {
         }
     }
     write_whole(path, &kept)
+}
+
+/// The plain seals: `pane-<n>` in their directory, regular files only.
+fn plain_seals(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(listing) = std::fs::read_dir(directory) else {
+        return files;
+    };
+    for item in listing.flatten() {
+        let path = item.path();
+        if plain_seal_pane(&path).is_some() && regular_file(&path).ok().flatten().is_some() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn plain_seal_pane(path: &Path) -> Option<u64> {
+    let number = path.file_name()?.to_str()?.strip_prefix("pane-")?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// What a plain seal says: `u64::MAX` for isolated, and for one that
+/// cannot be read.
+fn read_plain_seal(path: &Path) -> u64 {
+    match regular_file(path) {
+        Ok(Some(seen)) if seen.len() <= 32 => std::fs::read_to_string(path)
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .and_then(|text| {
+                if text == SEALED_NOW {
+                    Some(u64::MAX)
+                } else {
+                    text.parse::<u64>().ok()
+                }
+            })
+            .unwrap_or(u64::MAX),
+        _ => u64::MAX,
+    }
 }
 
 /// Writes a whole file beside its place and then over it, for its owner
@@ -1025,7 +2220,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
     std::fs::rename(&beside, path).map_err(io)
 }
 
-/// The files of the record in one directory of a host.
+/// The plain files of entries in one directory of a host.
 fn record_files(directory: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let Ok(listing) = std::fs::read_dir(directory) else {
@@ -1078,23 +2273,33 @@ fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, RecordError> {
     }
 }
 
-/// Opens the file of a pane to add to it, making it for its owner alone
-/// if it is not there. Nothing that is not a regular file of this user is
-/// opened.
-fn open_append(path: &Path) -> Result<File, RecordError> {
-    let io = |source| RecordError::Io {
-        path: path.to_owned(),
-        source,
-    };
-    if regular_file(path)?.is_some() {
-        return OpenOptions::new().append(true).open(path).map_err(io);
-    }
+/// Makes a new file for its owner alone; never over anything there.
+fn create_private(path: &Path) -> Result<File, RecordError> {
     OpenOptions::new()
         .append(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .map_err(io)
+        .map_err(|source| RecordError::Io {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// Opens a file of the record to add to it, making it for its owner alone
+/// if it is not there. Nothing that is not a regular file of this user is
+/// opened.
+fn open_append(path: &Path) -> Result<File, RecordError> {
+    if regular_file(path)?.is_none() {
+        return create_private(path);
+    }
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .map_err(|source| RecordError::Io {
+            path: path.to_owned(),
+            source,
+        })
 }
 
 /// Removes a file for good: cut to nothing first, so that its bytes are
@@ -1229,5 +2434,41 @@ mod tests {
         assert!(!actions.contains(&"Stop"));
         assert!(actions.contains(&"PostToolUse"));
         assert_eq!(events_for(RecordLevel::Prompts), RECORD_EVENTS.to_vec());
+    }
+
+    #[test]
+    fn a_header_and_a_seal_are_read_strictly() {
+        let stream = Stream::Pane {
+            profile: Some("a".repeat(32)),
+            pane: 7,
+        };
+        let header = serde_json::to_vec(&stream.header()).unwrap();
+        assert_eq!(header_from(&header), Some(stream));
+        let isolation = serde_json::to_vec(&Stream::Isolation.header()).unwrap();
+        assert_eq!(header_from(&isolation), Some(Stream::Isolation));
+        for strange in [
+            json!({"v": 1, "kind": "file", "pane": 1, "profile": "../x"}),
+            json!({"v": 1, "kind": "file", "pane": 1, "profile": null, "more": 1}),
+            json!({"v": 2, "kind": "seals"}),
+            json!({"v": 1, "kind": "agent"}),
+        ] {
+            assert_eq!(header_from(&serde_json::to_vec(&strange).unwrap()), None);
+        }
+        let seal = br#"{"v":1,"kind":"seal","pane":3,"isolated":true,"time":5}   "#;
+        assert_eq!(seal_from(seal), Some((3, true, 5)));
+        assert_eq!(
+            seal_from(br#"{"v":1,"kind":"seal","pane":3,"isolated":true}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn what_a_host_sends_is_cleaned_of_what_does_not_show() {
+        assert_eq!(cleaned("ls -la"), "ls -la");
+        assert_eq!(cleaned("a\u{1b}[31mred"), "a\\u{1b}[31mred");
+        assert_eq!(cleaned("x\u{202e}y\u{2066}z"), "x\\u{202e}y\\u{2066}z");
+        assert_eq!(cleaned("\u{7f}\u{9b}\u{200b}"), "\\u{7f}\\u{9b}\\u{200b}");
+        assert_eq!(cleaned("a\nb\tc"), "a\\u{a}b\\u{9}c");
+        assert_eq!(cleaned("ü € 日本"), "ü € 日本");
     }
 }

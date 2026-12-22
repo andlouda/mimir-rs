@@ -117,12 +117,18 @@ async fn send(places: &Places, record: Value) {
 }
 
 async fn start(places: &Places) -> (Core, PaneId) {
+    start_with(places, None).await
+}
+
+/// The same, with a vault at `vault` (not set up yet).
+async fn start_with(places: &Places, vault: Option<PathBuf>) -> (Core, PaneId) {
     let hooks = HookListener::bind(&places.socket, &places.audit).expect("the socket is bound");
     let (core, mut events) = Core::start(CoreOptions {
         shell: "/bin/sh".into(),
         data: Some(places.data.clone()),
         hooks: Some(hooks),
         record: Some(places.record.clone()),
+        vault,
         ..CoreOptions::default()
     });
     tokio::spawn(async move { while events.recv().await.is_some() {} });
@@ -387,4 +393,45 @@ async fn off_records_nothing_and_deleting_removes_and_is_logged() {
     };
     assert_eq!(status.local, RecordLevel::Prompts);
     again.stop().await;
+}
+
+/// With a vault the core seals the record ("Verschlüsselt mit dem Vault"):
+/// nothing of it stands in a file, the window and a client read it while
+/// the vault is open, and while it is locked both are told so
+/// (`ErrorCode::Locked`), never an empty record. Recording goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_a_vault_the_core_seals_the_record_and_a_locked_vault_is_said() {
+    let places = places();
+    let vault = places.record.parent().unwrap().join("vault");
+    let (core, pane) = start_with(&places, Some(vault)).await;
+    let set_up = Request::SetUpVault {
+        master: mimir_proto::SecretText::new("a master password for the test".to_owned()),
+    };
+    assert_eq!(core.request(set_up).await, Response::Done);
+    let Response::RecordStatus { status } = core.request(Request::RecordStatus {}).await else {
+        panic!("no status");
+    };
+    assert!(status.encrypted);
+
+    send(&places, tool("sealed-command-1")).await;
+    let entries = record_has(&core, pane, 1).await;
+    assert_eq!(entries[0].subject.as_deref(), Some("sealed-command-1"));
+    assert_eq!(read(&core, pane, true).await.len(), 1);
+    assert!(!all_bytes(&places.record).contains("sealed-command"));
+    assert!(!places.record.join("local").exists());
+
+    assert_eq!(core.request(Request::LockVault {}).await, Response::Done);
+    send(&places, tool("sealed-command-2")).await;
+    for for_client in [false, true] {
+        let asked = Request::ReadRecord {
+            scope: RecordScope::Pane { pane },
+            most: 10,
+            for_client,
+        };
+        match core.request(asked).await {
+            Response::Error { code, .. } => assert_eq!(code, mimir_proto::ErrorCode::Locked),
+            other => panic!("not refused as locked: {other:?}"),
+        }
+    }
+    assert!(!all_bytes(&places.record).contains("sealed-command"));
 }

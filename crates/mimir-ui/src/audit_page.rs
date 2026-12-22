@@ -504,6 +504,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
         "record_deleted" => "audit.tool_record_deleted",
+        "record_plain_sealed" => "audit.tool_record_plain_sealed",
+        "record_plain_removed" => "audit.tool_record_plain_removed",
         "record_local_off" => "audit.tool_record_local_off",
         "record_local_actions" => "audit.tool_record_local_actions",
         "record_local_prompts" => "audit.tool_record_local_prompts",

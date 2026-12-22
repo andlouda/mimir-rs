@@ -177,13 +177,16 @@ pub const CHECK_ACTIONS: [&str; 4] = [
 ];
 /// The words of the entries for what the user did with the record of the
 /// agents (`crate::record`): deleted it (with the pane or the profile, or
-/// neither for all of it) or set the level for this machine. Like
-/// [`USER_ACTIONS`], they belong to the role [`USER`] alone.
-pub const RECORD_ACTIONS: [&str; 4] = [
+/// neither for all of it), set the level for this machine, or sealed or
+/// removed the plain record of before the seal. Like [`USER_ACTIONS`],
+/// they belong to the role [`USER`] alone.
+pub const RECORD_ACTIONS: [&str; 6] = [
     "record_deleted",
     "record_local_off",
     "record_local_actions",
     "record_local_prompts",
+    "record_plain_sealed",
+    "record_plain_removed",
 ];
 /// The words of the entries the core writes about the vault: before the
 /// user exports it into a file or imports such a file into it

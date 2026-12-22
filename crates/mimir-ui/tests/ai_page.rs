@@ -270,6 +270,7 @@ fn refusal_words(refusal: RefusalCode) -> &'static str {
         RefusalCode::Protocol => "refused: protocol not kept",
         RefusalCode::Barred => "refused: never allowed (SSH files)",
         RefusalCode::RateLimited => "refused: too many calls of this kind",
+        RefusalCode::Locked => "refused: the vault is locked",
     }
 }
 
@@ -533,6 +534,7 @@ fn every_refusal_has_its_words_and_an_unknown_code_is_shown_as_itself() {
         RefusalCode::Protocol,
         RefusalCode::Barred,
         RefusalCode::RateLimited,
+        RefusalCode::Locked,
     ];
     let mut said = BTreeSet::new();
     for refusal in refusals {

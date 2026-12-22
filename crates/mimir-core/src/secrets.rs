@@ -2067,24 +2067,27 @@ impl Vault {
     }
 }
 
-impl SecretSource for Vault {
-    fn name(&self) -> &'static str {
-        "vault"
+impl Vault {
+    /// A secret of the vault without counting as a use of it: for what
+    /// serves Mimir itself and must not keep the vault open, like
+    /// [`Vault::purpose_key`]. The key of the record of the agents is read
+    /// so (`crate::record`): a client that reads the record now and then
+    /// would otherwise keep the vault from locking itself.
+    pub fn get_quietly(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        let _turn = self.turn();
+        let key = self.opened_quietly()?;
+        self.get_with(&key, id)
     }
 
-    /// In format 3 a secret is handed out only if its file is the write the
-    /// index names; one that is older (copied back) or that the index does
-    /// not know is refused as damaged, and one that is gone is not there.
-    /// [`Vault::findings`] names each of them.
-    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        let _turn = self.turn();
-        let key = self.opened()?;
+    /// The secret of this name under the open key; the caller holds the
+    /// turn.
+    fn get_with(&self, key: &VaultKey, id: &SecretId) -> Result<Option<Secret>, SecretError> {
         let head = self.head()?;
         let entries = self.entries_of(head.as_ref())?;
         if let Some(HeadOnDisk::Now(head)) = &head {
             if head.format == FORMAT {
-                let index = open_index(&key, head)?;
-                return match judge(&key, &entries, &index, id)? {
+                let index = open_index(key, head)?;
+                return match judge(key, &entries, &index, id)? {
                     Judged::Fine { secret, .. } => Ok(Some(secret)),
                     Judged::Absent | Judged::Missing | Judged::DeletedWhileLocked => Ok(None),
                     Judged::RolledBack | Judged::Foreign => Err(SecretError::Damaged),
@@ -2102,9 +2105,25 @@ impl SecretSource for Vault {
             nonce: entry.nonce,
             sealed: entry.sealed,
         };
-        open(&key, &sealed, bound_to(id).as_bytes())
+        open(key, &sealed, bound_to(id).as_bytes())
             .map(Some)
             .ok_or(SecretError::Damaged)
+    }
+}
+
+impl SecretSource for Vault {
+    fn name(&self) -> &'static str {
+        "vault"
+    }
+
+    /// In format 3 a secret is handed out only if its file is the write the
+    /// index names; one that is older (copied back) or that the index does
+    /// not know is refused as damaged, and one that is gone is not there.
+    /// [`Vault::findings`] names each of them.
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        let _turn = self.turn();
+        let key = self.opened()?;
+        self.get_with(&key, id)
     }
 
     /// In format 3 in three steps, each written whole: the index says a
@@ -3012,7 +3031,9 @@ fn remove_notes(entries: &Path, notes: &[String]) {
 }
 
 /// HMAC-SHA-256 (RFC 2104) of `message` under `key`, which has at most
-/// the 64 bytes of a block of SHA-256.
+/// the 64 bytes of a block of SHA-256. Also the HKDF of the sealed record
+/// (`crate::record_seal`), so that there is one HMAC in Mimir, tested
+/// against RFC 4231.
 pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
     const BLOCK: usize = 64;
     let mut block = Zeroizing::new([0u8; BLOCK]);
@@ -3638,13 +3659,13 @@ fn open(key: &VaultKey, sealed: &Sealed, bound_to: &[u8]) -> Option<Secret> {
 }
 
 /// Random bytes from the system.
-fn random<const N: usize>() -> Result<[u8; N], SecretError> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], SecretError> {
     let mut bytes = [0u8; N];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -3654,7 +3675,7 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),

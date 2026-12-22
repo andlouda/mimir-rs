@@ -430,6 +430,9 @@ pub const SERVER_PROFILE: &str = "This profile is a server for maintenance: Mimi
      in Mimir's window.";
 const BAD_WAIT: &str = "A wait takes timeout_ms from 1 to 240000 (four minutes).";
 const BAD_RECORD_LIMIT: &str = "A read of the record takes limit from 1 to 200.";
+/// For a read of the record while the vault is locked: the record is sealed
+/// with it ("Mit dem Vault verschlüsseln").
+pub const VAULT_LOCKED: &str = "The record is sealed with the vault, and the vault is locked.";
 const TOO_MANY_WAITS: &str = "Too many waits run at once; let one end before the next.";
 const LINE_CHANGED: &str = "The line at the cursor changed while the user was asked, so what \
      the user confirmed is not what would run. Nothing was sent; ask again.";
@@ -4212,6 +4215,9 @@ fn from_executor(refusal: Refusal) -> Refusal {
         RefusalCode::UnknownPane | RefusalCode::Isolated => {
             fixed(RefusalCode::UnknownPane, UNKNOWN_PANE)
         }
+        // Always the same sentence: nothing of the core's words about the
+        // vault reaches a client.
+        RefusalCode::Locked => fixed(RefusalCode::Locked, VAULT_LOCKED),
         code => {
             let message = one_line(&refusal.message, MAX_MESSAGE);
             if message.is_empty() {
@@ -4314,4 +4320,20 @@ fn system_clock() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(test)]
+mod vault_locked {
+    use super::*;
+
+    /// A read of the record while the vault is locked reaches a client as
+    /// one fixed sentence, whatever the executor said.
+    #[test]
+    fn a_locked_vault_is_one_fixed_refusal() {
+        let told = from_executor(Refusal {
+            code: RefusalCode::Locked,
+            message: "/home/dev/.local/share/mimir-rs-record: locked".to_owned(),
+        });
+        assert_eq!(told, fixed(RefusalCode::Locked, VAULT_LOCKED));
+    }
 }
