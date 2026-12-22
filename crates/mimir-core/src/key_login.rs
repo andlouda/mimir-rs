@@ -180,7 +180,7 @@ impl KeyLogin {
             Material::Handle(handle) => HandleFile::write(&runtime, &handle).map(KeyHeld::Handle),
             Material::Signing(signing) => {
                 let ssh = SshProcess::new();
-                AgentForLogin::start(&runtime, signing, ssh.check())
+                AgentForLogin::start(&runtime, *signing, ssh.check())
                     .map(|agent| KeyHeld::Agent { agent, ssh })
             }
         }
@@ -259,7 +259,7 @@ enum Material {
     /// The handle of a key on a hardware key.
     Handle(Secret),
     /// A key of the vault, ready to sign.
-    Signing(VaultSigningKey),
+    Signing(Box<VaultSigningKey>),
 }
 
 /// Reads the key of this id, which must be of the kind the way names, and
@@ -277,9 +277,9 @@ fn read_material(
             let handle = vault.get(&id)?.ok_or(KeyError::NoSuchKey)?;
             Ok(Material::Handle(handle))
         }
-        (KeyKind::VaultKey, false) => Ok(Material::Signing(VaultSigningKey::load(
+        (KeyKind::VaultKey, false) => Ok(Material::Signing(Box::new(VaultSigningKey::load(
             key, &entry, vault,
-        )?)),
+        )?))),
         _ => Err(KeyError::NoSuchKey),
     }
 }

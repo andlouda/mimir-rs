@@ -247,7 +247,7 @@ async fn vault_key(core: &Core, name: &str) -> SshKeyInfo {
     )
     .await
     {
-        Response::SshKeyMade { key } => key,
+        Response::SshKeyMade { key } => *key,
         other => panic!("no key: {other:?}"),
     }
 }
@@ -302,7 +302,10 @@ async fn until_there(
                     others,
                 );
             }
-            Ok(Some(Event::PaneUnreached { pane: from, failure: said })) if from == pane => {
+            Ok(Some(Event::PaneUnreached {
+                pane: from,
+                failure: said,
+            })) if from == pane => {
                 failure = Some(said);
             }
             Ok(Some(Event::PaneExited { pane: from, exit })) if from == pane => {
@@ -426,7 +429,10 @@ async fn a_key_in_the_vault_logs_in_with_nothing_else_and_leaves_nothing_behind(
     assert_eq!((failure, exit), (None, None), "{said}");
     // The agent, its socket, the public key file and their directory are
     // gone once the connection stands.
-    assert!(is_empty(&server.runtime()), "nothing left in the runtime directory");
+    assert!(
+        is_empty(&server.runtime()),
+        "nothing left in the runtime directory"
+    );
     let typed = Request::Input {
         pane,
         bytes: b"echo on-the-$((40 + 2))-host [$SSH_AUTH_SOCK]\n".to_vec(),
@@ -604,7 +610,10 @@ async fn a_vault_opened_while_the_login_waits_lets_it_go_on() {
     let pane = open_on_host(&core, &profile.id).await;
     loop {
         match timeout(PATIENCE, events.recv()).await {
-            Ok(Some(Event::LoginWantsVault { pane: of, waits: true })) if of == pane => break,
+            Ok(Some(Event::LoginWantsVault {
+                pane: of,
+                waits: true,
+            })) if of == pane => break,
             Ok(Some(Event::PaneExited { pane: of, exit })) if of == pane => {
                 panic!("ended without asking for the vault: {exit:?}")
             }
@@ -797,7 +806,13 @@ async fn a_key_on_a_hardware_key_is_made_in_a_pane_and_a_refused_pin_is_said() {
     )
     .await;
     assert!(
-        matches!(locked, Response::Error { code: mimir_proto::ErrorCode::Locked, .. }),
+        matches!(
+            locked,
+            Response::Error {
+                code: mimir_proto::ErrorCode::Locked,
+                ..
+            }
+        ),
         "{locked:?}"
     );
     let master = SecretText::new(MASTER.to_owned());
@@ -870,7 +885,10 @@ async fn the_handle_goes_to_ssh_with_i_alone_and_is_gone_when_ssh_has_ended() {
     )
     .await;
     // The key comes from the way of the login: no key path of the profile.
-    assert_eq!((profile.auth, profile.key_path.as_str()), (SshAuth::Agent, ""));
+    assert_eq!(
+        (profile.auth, profile.key_path.as_str()),
+        (SshAuth::Agent, "")
+    );
 
     let pane = open_on_host(&core, &profile.id).await;
     let (_, _, exit, _) = until_there(&mut events, pane).await;

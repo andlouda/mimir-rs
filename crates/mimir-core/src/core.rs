@@ -17,8 +17,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
-use crate::key_login::{KeyLogin, KeyPlaces};
-use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
 use crate::guard::{Call, Decision, Verdict};
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
@@ -26,6 +24,7 @@ use crate::hook_server::HookListener;
 use crate::hooks::{self, HookEvent, HookEventName, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_sessions::{self, HostSessions};
+use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
 use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
@@ -39,6 +38,7 @@ use crate::secrets::{
 };
 use crate::sessions_on_host;
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
+use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
 use mimir_proto::ssh::{SshProfile, SshShell};
 use mimir_proto::{forward_problem, ForwardProblem};
@@ -46,7 +46,9 @@ use mimir_proto::{
     CheckState, HostChecking, HostFileAfter, HostHooks, HostHooksChange, HostHooksForward,
     PaneChecks, RecordEntry, RecordLevel, RecordScope, RecordStatus,
 };
-use mimir_proto::{KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus};
+use mimir_proto::{
+    KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus,
+};
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
 
 /// Requests waiting for the core.
@@ -1615,7 +1617,8 @@ impl State {
                 return;
             }
             Request::MakeVaultSshKey { name } => {
-                let (store, vault, log) = (self.data_store.clone(), self.vault.clone(), self.key_log());
+                let (store, vault, log) =
+                    (self.data_store.clone(), self.vault.clone(), self.key_log());
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
@@ -1637,8 +1640,11 @@ impl State {
                         return no_key_log();
                     }
                     match crate::key_login::info(&made) {
-                        Some(key) => Response::SshKeyMade { key },
-                        None => error(ErrorCode::Unavailable, "the key was made but cannot be read"),
+                        Some(key) => Response::SshKeyMade { key: Box::new(key) },
+                        None => error(
+                            ErrorCode::Unavailable,
+                            "the key was made but cannot be read",
+                        ),
                     }
                 });
                 return;
@@ -1653,7 +1659,8 @@ impl State {
                 return;
             }
             Request::DeleteSshKey { id } => {
-                let (store, vault, log) = (self.data_store.clone(), self.vault.clone(), self.key_log());
+                let (store, vault, log) =
+                    (self.data_store.clone(), self.vault.clone(), self.key_log());
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();

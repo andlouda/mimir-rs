@@ -146,7 +146,11 @@ fn nothing_that_could_end_a_quote_or_hide_a_command_gets_through() {
         format!("{} more", line("ssh-ed25519", &ed, "two")),
         format!("ssh-ed25519  {}", STANDARD.encode(&ed)),
         format!("ssh-ed25519\t{}", STANDARD.encode(&ed)),
-        format!("{}\nssh-ed25519 {}", line("ssh-ed25519", &ed, "a"), STANDARD.encode(&ed)),
+        format!(
+            "{}\nssh-ed25519 {}",
+            line("ssh-ed25519", &ed, "a"),
+            STANDARD.encode(&ed)
+        ),
         format!(" {}", line("ssh-ed25519", &ed, "a")),
         line("ssh-ed25519", &ed, &"a".repeat(65)),
         // Kinds that are not on the list.
@@ -232,7 +236,8 @@ fn entry(kind: KeyKind, public: &PublicKey) -> KeyEntry {
 
 #[test]
 fn the_command_is_exactly_the_documented_line() {
-    let public = PublicKey::parse(&line("ssh-ed25519", &ed25519_blob([5; 32]), "mimir-Pi")).unwrap();
+    let public =
+        PublicKey::parse(&line("ssh-ed25519", &ed25519_blob([5; 32]), "mimir-Pi")).unwrap();
     let key_line = public.line();
     let command = install_command(&entry(KeyKind::VaultKey, &public)).unwrap();
     assert_eq!(
@@ -248,7 +253,8 @@ fn the_command_is_exactly_the_documented_line() {
 
 #[test]
 fn a_hardware_key_with_pin_on_every_use_asks_sshd_for_it_too() {
-    let public = PublicKey::parse(&line(SK_ED25519, &sk_blob([6; 32], b"ssh:"), "mimir-Pi")).unwrap();
+    let public =
+        PublicKey::parse(&line(SK_ED25519, &sk_blob([6; 32], b"ssh:"), "mimir-Pi")).unwrap();
     let with = entry(
         KeyKind::HardwareKey {
             verify_required: true,
@@ -297,8 +303,14 @@ fn an_entry_that_does_not_hold_together_gives_no_command() {
 #[test]
 fn secrets_of_keys_have_their_documented_names() {
     let id = "0123456789abcdef0123456789abcdef";
-    assert_eq!(handle_secret_id(id).unwrap().as_str(), format!("ssh-key/{id}/handle"));
-    assert_eq!(seed_secret_id(id).unwrap().as_str(), format!("ssh-key/{id}/seed"));
+    assert_eq!(
+        handle_secret_id(id).unwrap().as_str(),
+        format!("ssh-key/{id}/handle")
+    );
+    assert_eq!(
+        seed_secret_id(id).unwrap().as_str(),
+        format!("ssh-key/{id}/seed")
+    );
     for bad in ["", "../x", "0123456789ABCDEF0123456789ABCDEF", "0123"] {
         assert!(handle_secret_id(bad).is_none());
         assert!(seed_secret_id(bad).is_none());
@@ -364,7 +376,9 @@ fn a_key_in_the_vault_is_made_kept_and_listed() {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[test]
@@ -535,7 +549,9 @@ fn a_key_on_a_hardware_key_keeps_its_handle_in_the_vault_and_its_public_key_in_a
         ]
     );
     assert!(!given.iter().any(|argument| argument.contains("resident")));
-    assert!(!given.iter().any(|argument| argument.starts_with("application")));
+    assert!(!given
+        .iter()
+        .any(|argument| argument.starts_with("application")));
     // What ssh-keygen wrote is gone at once.
     assert!(is_empty(runtime.path()));
     assert_eq!(keys.list().unwrap().len(), 1);
@@ -581,7 +597,10 @@ fn a_hardware_key_that_refuses_pin_on_every_use_is_said_and_nothing_is_kept() {
     assert_eq!(vault.count(), 0);
     assert!(keys.list().unwrap().is_empty());
     // Any other failure is just a failure.
-    let other = fake_keygen(place.path(), "echo 'Key enrollment failed: device not found' >&2\nexit 1");
+    let other = fake_keygen(
+        place.path(),
+        "echo 'Key enrollment failed: device not found' >&2\nexit 1",
+    );
     assert!(matches!(
         create_hardware(&keys, "Pi", true, &other, &runtime, &vault),
         Err(KeyError::KeygenFailed)
@@ -638,15 +657,15 @@ fn a_run_in_a_pane_is_prepared_and_finished_the_same_way() {
     let runtime = runtime(place.path());
     let keygen = HardwareKeygen::prepare(&runtime, "Pi", true).unwrap();
     let directory = keygen.key_file().parent().unwrap().to_owned();
-    assert_eq!(
-        std::fs::metadata(&directory).unwrap().mode() & 0o777,
-        0o700
-    );
+    assert_eq!(std::fs::metadata(&directory).unwrap().mode() & 0o777, 0o700);
     // What the run in the pane would have written.
     std::fs::write(keygen.key_file(), FAKE_HANDLE).unwrap();
     std::fs::write(
         directory.join("id_ed25519_sk.pub"),
-        format!("{}\n", line(SK_ED25519, &sk_blob([4; 32], b"ssh:"), "mimir-Pi")),
+        format!(
+            "{}\n",
+            line(SK_ED25519, &sk_blob([4; 32], b"ssh:"), "mimir-Pi")
+        ),
     )
     .unwrap();
     keygen.finish(&keys, &vault).unwrap();
@@ -695,7 +714,9 @@ fn a_path_ssh_would_change_is_refused() {
         assert!(matches!(RuntimeDir::open(&path), Err(KeyError::UnsafePath)));
     }
     assert!(!is_safe_for_ssh(Path::new("relative/path")));
-    assert!(is_safe_for_ssh(Path::new("/run/user/1000/mimir-rs/ssh-keys/ab_c-1.d")));
+    assert!(is_safe_for_ssh(Path::new(
+        "/run/user/1000/mimir-rs/ssh-keys/ab_c-1.d"
+    )));
     // A link in the place of the directory is not taken.
     let target = place.path().join("elsewhere");
     std::fs::create_dir(&target).unwrap();
@@ -706,8 +727,12 @@ fn a_path_ssh_would_change_is_refused() {
 
 #[test]
 fn the_runtime_directory_is_found_below_xdg_runtime_dir() {
-    let found = runtime_path(|name| (name == "XDG_RUNTIME_DIR").then(|| "/run/user/1000".to_owned()));
-    assert_eq!(found, Some(PathBuf::from("/run/user/1000/mimir-rs/ssh-keys")));
+    let found =
+        runtime_path(|name| (name == "XDG_RUNTIME_DIR").then(|| "/run/user/1000".to_owned()));
+    assert_eq!(
+        found,
+        Some(PathBuf::from("/run/user/1000/mimir-rs/ssh-keys"))
+    );
     assert_eq!(runtime_path(|_| Some("relative".to_owned())), None);
     assert_eq!(runtime_path(|_| None), None);
 }
@@ -716,7 +741,8 @@ fn the_runtime_directory_is_found_below_xdg_runtime_dir() {
 fn the_handle_of_a_login_is_a_private_file_that_goes() {
     let place = tempfile::tempdir().unwrap();
     let runtime = runtime(place.path());
-    let handle = HandleFile::write(&runtime, &Secret::new(FAKE_HANDLE.as_bytes().to_vec())).unwrap();
+    let handle =
+        HandleFile::write(&runtime, &Secret::new(FAKE_HANDLE.as_bytes().to_vec())).unwrap();
     let file = handle.path().to_owned();
     let directory = handle.directory().to_owned();
     assert_eq!(std::fs::read(&file).unwrap(), FAKE_HANDLE.as_bytes());
@@ -750,9 +776,13 @@ fn the_handle_of_a_login_is_a_private_file_that_goes() {
 
 #[test]
 fn only_forwardagent_no_counts_as_no_forwarding() {
-    assert!(!config_forwards_agent("user me\nforwardagent no\nport 22\n"));
+    assert!(!config_forwards_agent(
+        "user me\nforwardagent no\nport 22\n"
+    ));
     assert!(config_forwards_agent("user me\nforwardagent yes\n"));
-    assert!(config_forwards_agent("forwardagent /run/user/1000/other.sock\n"));
+    assert!(config_forwards_agent(
+        "forwardagent /run/user/1000/other.sock\n"
+    ));
     assert!(config_forwards_agent("forwardagent $SSH_AUTH_SOCK\n"));
     // Nothing said, or said twice: not known, so not taken as no.
     assert!(config_forwards_agent("user me\nport 22\n"));

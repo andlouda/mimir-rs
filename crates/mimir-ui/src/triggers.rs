@@ -78,6 +78,9 @@ pub enum Parity {
 pub enum Reason {
     /// Everything at the vault.
     Vault,
+    /// Mimir's SSH keys: making, listing, choosing, deleting them and
+    /// putting a public key on a host.
+    SshKeys,
     /// Hooks of Claude Code, here and on hosts.
     Hooks,
     /// Switching the record of the agents, its level, deleting it, and
@@ -121,8 +124,9 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 17] = [
+    pub const ALL: [Reason; 18] = [
         Reason::Vault,
+        Reason::SshKeys,
         Reason::Hooks,
         Reason::Record,
         Reason::Isolation,
@@ -144,6 +148,12 @@ impl Reason {
     /// Why there is no tool.
     pub const fn text(self) -> &'static str {
         match self {
+            Reason::SshKeys => {
+                "Mimir's SSH keys open hosts. No tool makes, lists, chooses or deletes \
+                 one, writes a public key into a pane or reads a private key or an SSH \
+                 file; the private part stays in the vault or on the hardware key, and \
+                 putting a key on a host is the user's alone."
+            }
             Reason::Vault => {
                 "Everything at the vault carries a secret or leads to one. No tool opens \
                  or locks the vault, reads, lists, changes, deletes or exports it or \
@@ -229,6 +239,11 @@ impl Reason {
     /// Where the decision stands.
     pub const fn source(self) -> &'static str {
         match self {
+            Reason::SshKeys => {
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (SSH-Schlüssel) and \
+                 \"SSH-Schlüssel: auf dem Hardware-Schlüssel und im Tresor\" (decision of \
+                 the owner of 21 December 2026)"
+            }
             Reason::Vault => {
                 "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (decision of the owner of \
                  21 December 2026: the whole vault); docs/BLOCKED.md, \"Entschieden am 20. \
@@ -351,6 +366,7 @@ const fn tools(names: &'static [&'static str]) -> Parity {
     Parity::Tools(names)
 }
 const VAULT: Parity = Parity::Exception(Reason::Vault);
+const SSH_KEYS: Parity = Parity::Exception(Reason::SshKeys);
 const HOOKS: Parity = Parity::Exception(Reason::Hooks);
 const RECORD: Parity = Parity::Exception(Reason::Record);
 const READ_RECORD: Parity = tools(&["read_record"]);
@@ -534,6 +550,13 @@ const ALL: &[Trigger] = &[
     entry("event:TerminalViewEvent.OutputIncomplete", NOT_USER),
     entry("event:TerminalViewEvent.LinkChosen", OPEN_ADDRESS),
     entry("event:TerminalViewEvent.RemoteWanted", NOT_USER),
+    // Mimir's SSH keys (docs/SPEC.md, "SSH-Schlüssel"): the pane menu, its
+    // picker and the keys on the page SSH are the user's alone.
+    entry("event:TerminalViewEvent.PublicKeyRequested", SSH_KEYS),
+    entry("event:SshPageEvent.MakeVaultKeyRequested", SSH_KEYS),
+    entry("event:SshPageEvent.MakeHardwareKeyRequested", SSH_KEYS),
+    entry("event:SshPageEvent.DeleteKeyRequested", SSH_KEYS),
+    entry("event:SshPageEvent.KeyIntoPaneRequested", SSH_KEYS),
     // Simple commands unasked in a pane: the owner's switch, never a
     // client's (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
     entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
@@ -1047,6 +1070,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::LinkChosen(_) => on_list!("event:TerminalViewEvent.LinkChosen"),
         TerminalViewEvent::RemoteWanted => on_list!("event:TerminalViewEvent.RemoteWanted"),
         TerminalViewEvent::RenameRequested => on_list!("event:TerminalViewEvent.RenameRequested"),
+        TerminalViewEvent::PublicKeyRequested => {
+            on_list!("event:TerminalViewEvent.PublicKeyRequested")
+        }
         TerminalViewEvent::SimpleCommandsRequested => {
             on_list!("event:TerminalViewEvent.SimpleCommandsRequested")
         }
@@ -1118,6 +1144,18 @@ pub fn ssh_page_event(event: &SshPageEvent) -> &'static str {
             on_list!("event:SshPageEvent.ForgetSecretRequested")
         }
         SshPageEvent::KeysRequested => on_list!("event:SshPageEvent.KeysRequested"),
+        SshPageEvent::MakeVaultKeyRequested { .. } => {
+            on_list!("event:SshPageEvent.MakeVaultKeyRequested")
+        }
+        SshPageEvent::MakeHardwareKeyRequested { .. } => {
+            on_list!("event:SshPageEvent.MakeHardwareKeyRequested")
+        }
+        SshPageEvent::DeleteKeyRequested { .. } => {
+            on_list!("event:SshPageEvent.DeleteKeyRequested")
+        }
+        SshPageEvent::KeyIntoPaneRequested { .. } => {
+            on_list!("event:SshPageEvent.KeyIntoPaneRequested")
+        }
         SshPageEvent::ImportRequested => on_list!("event:SshPageEvent.ImportRequested"),
         SshPageEvent::HooksSetUpRequested { .. } => {
             on_list!("event:SshPageEvent.HooksSetUpRequested")

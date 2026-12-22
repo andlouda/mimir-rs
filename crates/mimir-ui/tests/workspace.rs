@@ -16492,6 +16492,8 @@ fn a_session_of_this_machine_whose_pane_was_isolated_is_kept_from_clients(cx: &m
         request,
         Request::OpenPane { .. } | Request::EndSession { .. }
     )));
+}
+
 // The SSH keys of Mimir from the pane menu (`docs/SPEC.md`,
 // "SSH-Schlüssel", "Öffentlicher Schlüssel auf Knopfdruck").
 
@@ -16525,9 +16527,7 @@ fn insert_public_key(setup: &mut Setup, pane: u64) {
 }
 
 #[gpui::test]
-fn the_pane_menu_writes_the_command_of_a_key_into_the_pane_without_enter(
-    cx: &mut TestAppContext,
-) {
+fn the_pane_menu_writes_the_command_of_a_key_into_the_pane_without_enter(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.core.ssh_keys.borrow_mut().push(listed_key());
 
@@ -16613,11 +16613,9 @@ fn a_hardware_key_that_refuses_its_pin_is_said_and_made_without_it_only_when_ask
     });
     setup.cx.run_until_parked();
     assert_eq!(
-        setup
-            .workspace
-            .read_with(setup.cx, |workspace, _| workspace
-                .keygen_retry()
-                .map(str::to_owned)),
+        setup.workspace.read_with(setup.cx, |workspace, _| workspace
+            .keygen_retry()
+            .map(str::to_owned)),
         Some("Stick".to_owned())
     );
     assert!(painted_at(&mut setup, "keygen-retry").is_some());

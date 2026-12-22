@@ -63,8 +63,6 @@ const MAX_COMMENT: usize = 64;
 const NAME_IN_COMMENT: usize = 40;
 /// The most bytes of a public key line that is read.
 const MAX_LINE: usize = 4096;
-/// The longest application of a key on a FIDO authenticator.
-const MAX_APPLICATION: usize = 64;
 /// The first line of the file `ssh-keygen` writes for the handle.
 const HANDLE_HEAD: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----"; // gitleaks:allow (the first line of the format, not a key)
 /// What `ssh-keygen` says when the authenticator refuses an option, such
@@ -264,7 +262,10 @@ impl PublicKey {
     /// The fingerprint as `ssh-keygen -l` shows it: `SHA256:` and the
     /// Base64 of the SHA-256 of the blob, without `=`.
     pub fn fingerprint(&self) -> String {
-        format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&self.blob)))
+        format!(
+            "SHA256:{}",
+            STANDARD_NO_PAD.encode(Sha256::digest(&self.blob))
+        )
     }
 }
 
@@ -277,8 +278,8 @@ fn is_comment(comment: &str) -> bool {
 }
 
 /// Whether the blob is exactly one key of this kind: its word, the 32
-/// bytes of the point and, for a key on an authenticator, an application
-/// that begins with `ssh:`; nothing after.
+/// bytes of the point and, for a key on an authenticator, the application
+/// `ssh:`; nothing after.
 fn check_blob(key_type: KeyType, blob: &[u8]) -> Result<(), KeyError> {
     let bad = KeyError::InvalidLine("key does not fit its kind");
     let mut rest = blob;
@@ -290,10 +291,10 @@ fn check_blob(key_type: KeyType, blob: &[u8]) -> Result<(), KeyError> {
     }
     if key_type == KeyType::SkEd25519 {
         let application = read_string(&mut rest).ok_or(KeyError::InvalidLine("application"))?;
-        let usable = application.starts_with(b"ssh:")
-            && application.len() <= MAX_APPLICATION
-            && application.iter().all(|byte| byte.is_ascii_graphic());
-        if !usable {
+        // Mimir makes its keys with OpenSSH's own application and no
+        // other (docs/SPEC.md, "SSH-Schlüssel"); anything else is not one
+        // of its keys.
+        if application != b"ssh:" {
             return Err(KeyError::InvalidLine("application"));
         }
     }
@@ -484,7 +485,8 @@ impl<'s> KeyStore<'s> {
             })
             .collect();
         keys.sort_by(|one, other| {
-            let created = |entry: &Entry<KeyEntry>| entry.value.as_ref().map_or(0, |key| key.created);
+            let created =
+                |entry: &Entry<KeyEntry>| entry.value.as_ref().map_or(0, |key| key.created);
             created(one)
                 .cmp(&created(other))
                 .then_with(|| one.id.cmp(&other.id))
@@ -707,7 +709,8 @@ impl HardwareKeygen {
             .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
             .ok_or(KeyError::KeygenOutput)?;
         let public = PublicKey::parse(&line).map_err(|_| KeyError::KeygenOutput)?;
-        if public.key_type() != KeyType::SkEd25519 || public.comment() != Some(self.comment.as_str())
+        if public.key_type() != KeyType::SkEd25519
+            || public.comment() != Some(self.comment.as_str())
         {
             return Err(KeyError::KeygenOutput);
         }
@@ -776,8 +779,9 @@ pub fn runtime_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf
 pub fn is_safe_for_ssh(path: &Path) -> bool {
     path.is_absolute()
         && path.to_str().is_some_and(|text| {
-            text.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
+            text.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-')
+            })
         })
 }
 

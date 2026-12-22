@@ -32,13 +32,12 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 
 use crate::askpass::{Asks, Hop, Ticket};
-use crate::key_login::{KeyHeld, KeyLogin};
-use mimir_proto::ssh::{KeyLoginProblem, SshLogin};
 use crate::host::{
     directory_text, listing, plain_name, process_number, remote_text, Answer, Capabilities,
     FileInfo, HomePath, HooksState, Host, HostError, Session, SessionDetails, SessionSpec,
     MAX_DIRECTORY_BYTES, MAX_FILE_END_BYTES, MAX_LISTED_FILES, MAX_LISTING_BYTES,
 };
+use crate::key_login::{KeyHeld, KeyLogin};
 use crate::pane::Backend;
 use crate::pane_mark::{marked_root_in, PaneMark, MAX_MARKED_LISTING};
 use crate::pty::{Pty, PtyCommand, PtyEvent, PtySize};
@@ -49,6 +48,7 @@ use crate::remote_hooks::{
 };
 use crate::sessions_on_host::parse_session_details;
 use crate::tmux::{check_session, Tmux, TmuxCommand, TmuxError};
+use mimir_proto::ssh::{KeyLoginProblem, SshLogin};
 
 /// Seconds `ssh` waits for a host to answer.
 const CONNECT_TIMEOUT: &str = "10";
@@ -1800,7 +1800,10 @@ impl SshHost {
             .chain([OsString::from(&self.profile.host)])
             .collect();
         let environment = helper.map(Ticket::environment).unwrap_or_default();
-        let first = held.as_ref().map(KeyHeld::ssh_arguments).unwrap_or_default();
+        let first = held
+            .as_ref()
+            .map(KeyHeld::ssh_arguments)
+            .unwrap_or_default();
         let (pty, mut events, ssh) =
             self.spawn_in_terminal(carrier, &first, arguments, size, true, &environment)?;
         // Only what descends from this `ssh` gets an answer of the helper,

@@ -402,7 +402,12 @@ impl Workspace {
             return Some(self.keygen_retry_bar(name, cx));
         }
         let picker = self.key_picker.as_ref()?;
-        let mut rows = div().flex_1().min_w_0().flex().flex_col().gap(theme::m(theme::PAD_SMALL));
+        let mut rows = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(theme::m(theme::PAD_SMALL));
         if picker.keys.is_empty() {
             rows = rows.child(
                 div()
@@ -514,17 +519,14 @@ impl Workspace {
                 this.make_hardware_key(name.clone(), false, window, cx)
             }),
         );
-        let cancel = bar_button(
-            "keygen-cancel".into(),
-            t!("ssh_keys.cancel").into_owned(),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.keygen_retry = None;
-                cx.notify();
-            }),
-        );
+        let cancel = bar_button("keygen-cancel".into(), t!("ssh_keys.cancel").into_owned())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.keygen_retry = None;
+                    cx.notify();
+                }),
+            );
         bar()
             .debug_selector(|| "keygen-retry".into())
             .child(

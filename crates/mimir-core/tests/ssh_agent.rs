@@ -186,9 +186,21 @@ async fn everything_else_gets_failure() {
         // Data that is no login with this key.
         sign_request(public.blob(), b"anything at all", 0),
         sign_request(public.blob(), &trailing, 0),
-        sign_request(public.blob(), &login_data(public.blob(), "me", "password"), 0),
-        sign_request(public.blob(), &login_data(other.public().blob(), "me", "publickey"), 0),
-        sign_request(public.blob(), &login_data(public.blob(), "", "publickey"), 0),
+        sign_request(
+            public.blob(),
+            &login_data(public.blob(), "me", "password"),
+            0,
+        ),
+        sign_request(
+            public.blob(),
+            &login_data(other.public().blob(), "me", "publickey"),
+            0,
+        ),
+        sign_request(
+            public.blob(),
+            &login_data(public.blob(), "", "publickey"),
+            0,
+        ),
         // A sign request with a byte too many.
         [sign_request(public.blob(), &data, 0), vec![0]].concat(),
         // Requests the agent does not serve.
@@ -436,4 +448,35 @@ fn list_with_ssh_add(socket: &Path) -> String {
         .unwrap();
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// What OpenSSH 8.9 and later sign when the server offers
+/// `publickey-hostbound@openssh.com`: the method
+/// `publickey-hostbound-v00@openssh.com` and, after the key, the host key
+/// of the server (the login through the test sshd was refused without it).
+#[test]
+fn a_login_bound_to_the_host_key_is_login_data_and_nothing_after_it() {
+    let public = key().public().clone();
+    let host_key = {
+        let mut blob = Vec::new();
+        string(&mut blob, b"ssh-ed25519");
+        string(&mut blob, &[9; 32]);
+        blob
+    };
+    let mut bound = login_data(public.blob(), "dev", "publickey-hostbound-v00@openssh.com");
+    string(&mut bound, &host_key);
+    assert!(is_login_data(&bound, &public));
+    // Without the host key, with an empty one, or with more after it: no.
+    let unbound = login_data(public.blob(), "dev", "publickey-hostbound-v00@openssh.com");
+    assert!(!is_login_data(&unbound, &public));
+    let mut empty = unbound.clone();
+    string(&mut empty, b"");
+    assert!(!is_login_data(&empty, &public));
+    let mut more = bound.clone();
+    more.push(0);
+    assert!(!is_login_data(&more, &public));
+    // The plain method takes no host key after the key.
+    let mut plain = login_data(public.blob(), "dev", "publickey");
+    string(&mut plain, &host_key);
+    assert!(!is_login_data(&plain, &public));
 }

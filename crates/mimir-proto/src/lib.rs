@@ -1806,7 +1806,8 @@ pub enum Response {
     },
     /// The answer to `Request::MakeVaultSshKey`: the key as it was made.
     SshKeyMade {
-        key: ssh::SshKeyInfo,
+        // Boxed: the key's words would make every answer large.
+        key: Box<ssh::SshKeyInfo>,
     },
     Error {
         code: ErrorCode,

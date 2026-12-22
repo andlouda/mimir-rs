@@ -374,7 +374,7 @@ fn sign(request: &[u8], shared: &Shared) -> Option<Vec<u8>> {
     // A signature is counted before it is made; the ninth is never made.
     shared
         .signed
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |given| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |given| {
             (given < MAX_SIGNATURES).then_some(given + 1)
         })
         .ok()?;
@@ -390,7 +390,9 @@ fn sign(request: &[u8], shared: &Shared) -> Option<Vec<u8>> {
 /// Whether `data` is what a client signs to log in with this key (RFC
 /// 4252, section 7): the session identifier, `SSH_MSG_USERAUTH_REQUEST`,
 /// a user, the service `ssh-connection`, the method `publickey`, TRUE,
-/// the algorithm `ssh-ed25519` and exactly this key, nothing after.
+/// the algorithm `ssh-ed25519` and exactly this key, nothing after; or the
+/// same with the method `publickey-hostbound-v00@openssh.com` and the host
+/// key of the server after the key, nothing after that.
 pub fn is_login_data(data: &[u8], public: &PublicKey) -> bool {
     if public.key_type() != KeyType::Ed25519 {
         return false;
@@ -412,17 +414,39 @@ pub fn is_login_data(data: &[u8], public: &PublicKey) -> bool {
     if user.is_empty() {
         return false;
     }
-    let fixed: [&[u8]; 2] = [b"ssh-connection", b"publickey"];
-    for expected in fixed {
-        if read_string(&mut rest) != Some(expected) {
-            return false;
-        }
+    if read_string(&mut rest) != Some(b"ssh-connection".as_slice()) {
+        return false;
     }
+    // OpenSSH 8.9 and later bind the login to the host key of the server
+    // where the server offers it: another method name, and the host key
+    // after the user's key.
+    let bound = match read_string(&mut rest) {
+        Some(b"publickey") => false,
+        Some(HOSTBOUND) => true,
+        _ => return false,
+    };
     let Some((&1, after)) = rest.split_first() else {
         return false;
     };
     rest = after;
-    read_string(&mut rest) == Some(ED25519.as_bytes())
-        && read_string(&mut rest) == Some(public.blob())
-        && rest.is_empty()
+    if read_string(&mut rest) != Some(ED25519.as_bytes())
+        || read_string(&mut rest) != Some(public.blob())
+    {
+        return false;
+    }
+    if bound {
+        match read_string(&mut rest) {
+            Some(host_key) if !host_key.is_empty() && host_key.len() <= MAX_HOST_KEY => {}
+            _ => return false,
+        }
+    }
+    rest.is_empty()
 }
+
+/// The method of a login bound to the host key (OpenSSH, PROTOCOL,
+/// "publickey-hostbound@openssh.com").
+const HOSTBOUND: &[u8] = b"publickey-hostbound-v00@openssh.com";
+
+/// The longest host key a bound login may name; an RSA key of 16384 bits
+/// takes a little over 2 KiB.
+const MAX_HOST_KEY: usize = 4096;

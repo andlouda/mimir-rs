@@ -2593,7 +2593,11 @@ impl Workspace {
         // An offer for the host of a pane goes with the pane, and so do
         // the bar of its keys and its run of `ssh-keygen`.
         self.tmux_offers.retain(|shown| shown.pane != id);
-        if self.key_picker.as_ref().is_some_and(|picker| picker.pane == id) {
+        if self
+            .key_picker
+            .as_ref()
+            .is_some_and(|picker| picker.pane == id)
+        {
             self.key_picker = None;
         }
         self.keygens.remove(&id);

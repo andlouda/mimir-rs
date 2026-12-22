@@ -2191,9 +2191,7 @@ impl SshPage {
                 draft.hooks_record == RecordLevel::Prompts
                     && draft.purpose != Some(SshPurpose::Server)
             }
-            Switch::IgnoreForward => {
-                draft.way == LoginWay::VaultKey && draft.ignore_forward_agent
-            }
+            Switch::IgnoreForward => draft.way == LoginWay::VaultKey && draft.ignore_forward_agent,
         }
     }
 

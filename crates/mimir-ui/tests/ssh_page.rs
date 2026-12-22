@@ -2675,7 +2675,8 @@ const HARDWARE_KEY: &str = "fedcba9876543210fedcba9876543210"; // gitleaks:allow
 /// A key in the vault and one on a hardware key, as the core lists them.
 /// The lines are made up and no keys of anyone.
 fn ssh_keys() -> Vec<SshKeyInfo> {
-    let key = |id: &str, name: &str, kind, line: &str| SshKeyInfo {
+    let key = |id: &str, name: &str, kind, line: &str| {
+        SshKeyInfo {
         id: id.to_owned(),
         name: name.to_owned(),
         kind,
@@ -2684,6 +2685,7 @@ fn ssh_keys() -> Vec<SshKeyInfo> {
         install_command: format!(
             "umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '{line}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '{line}' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
         ),
+    }
     };
     vec![
         key(
