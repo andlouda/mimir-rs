@@ -218,7 +218,11 @@ pub const SEAL_ACTIONS: [&str; 2] = ["seal_confirmed", "seal_discarded"];
 /// secret, never the question of `ssh`.
 pub const LOGIN: &str = "login";
 pub const LOGIN_CLIENT: &str = "ssh";
-pub const LOGIN_EVENTS: [&str; 2] = ["login_secret_given", "login_secret_withheld"];
+pub const LOGIN_EVENTS: [&str; 3] = [
+    "login_secret_given",
+    "login_secret_withheld",
+    "login_secret_withheld_host_key",
+];
 /// The words of the entries about the SSH keys of Mimir (`crate::ssh_keys`),
 /// in the same log, with the same role and client as [`LOGIN_EVENTS`]: a
 /// login used a key (with the key and the profile), a key was made or

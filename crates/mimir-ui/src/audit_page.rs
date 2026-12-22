@@ -482,6 +482,9 @@ pub fn tool_text(entry: &LogRow) -> String {
         return match entry.tool.as_str() {
             "login_secret_given" => t!("audit.tool_login_secret_given").into_owned(),
             "login_secret_withheld" => t!("audit.tool_login_secret_withheld").into_owned(),
+            "login_secret_withheld_host_key" => {
+                t!("audit.tool_login_secret_withheld_host_key").into_owned()
+            }
             // The SSH keys of Mimir, in the same log.
             "login_key_used" => t!("audit.tool_login_key_used").into_owned(),
             "ssh_key_made" => t!("audit.tool_ssh_key_made").into_owned(),

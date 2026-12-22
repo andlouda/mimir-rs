@@ -510,6 +510,21 @@ impl Drop for AskpassServer {
 }
 
 impl AskpassServer {
+    /// Keeps in the log of the logins that a stored secret of `profile`
+    /// was not given to the login in `pane` because the host key of a hop
+    /// is not really checked there (`docs/SPEC.md`; finding M6). No ticket
+    /// is issued for such a hop, so the helper never hears of it; this is
+    /// its entry. False if it could not be written.
+    pub async fn withheld_for_host_key(&self, profile: &str, pane: PaneId) -> bool {
+        record_entry(
+            &self.log,
+            WITHHELD_FOR_HOST_KEY,
+            Some((profile.to_owned(), pane)),
+            Some(RefusalCode::Barred),
+        )
+        .await
+    }
+
     /// A token for one login of `profile` in `pane`, with the hops that may
     /// get a secret. `None` without the random source of the system.
     pub fn issue(&self, profile: &str, pane: PaneId, hops: Vec<Hop>) -> Option<Ticket> {
@@ -835,22 +850,38 @@ async fn read_secret(vault: &Arc<Vault>, id: &SecretId) -> Result<Zeroizing<Vec<
     read?.ok_or(SecretError::Damaged)
 }
 
+/// The word in the log of the logins for a stored secret withheld because
+/// the host key of a hop is not really checked.
+pub const WITHHELD_FOR_HOST_KEY: &str = "login_secret_withheld_host_key";
+
 /// Writes the entry of a secret given (`refusal` is `None`) or withheld into
 /// the log of the logins, away from the runtime. False if it could not be
 /// written.
 async fn record(log: &Arc<AuditLog>, login: Option<&Login>, refusal: Option<RefusalCode>) -> bool {
+    let tool = if refusal.is_none() {
+        "login_secret_given"
+    } else {
+        "login_secret_withheld"
+    };
+    let whose = login.map(|login| (login.profile.clone(), login.pane));
+    record_entry(log, tool, whose, refusal).await
+}
+
+/// Writes one entry of the log of the logins, away from the runtime.
+async fn record_entry(
+    log: &Arc<AuditLog>,
+    tool: &'static str,
+    whose: Option<(String, PaneId)>,
+    refusal: Option<RefusalCode>,
+) -> bool {
     let entry = AuditEntry {
         time: now_ms(),
         role: LOGIN,
         client: LOGIN_CLIENT.to_owned(),
-        tool: if refusal.is_none() {
-            "login_secret_given"
-        } else {
-            "login_secret_withheld"
-        },
+        tool,
         level: None,
-        pane: login.map(|login| login.pane.0),
-        profile: login.map(|login| login.profile.clone()),
+        pane: whose.as_ref().map(|(_, pane)| pane.0),
+        profile: whose.map(|(profile, _)| profile),
         key: None,
         size: None,
         address: None,

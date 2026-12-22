@@ -734,3 +734,23 @@ fn files_below(directory: &Path) -> Vec<PathBuf> {
     }
     files
 }
+
+/// A stored secret Mimir does not give because the host key of the hop is
+/// not really checked there (finding M6) is in the log of the logins as
+/// well, for the profile and the pane, with its own word: the pane says
+/// why, the log keeps that it happened (`docs/SPEC.md`, "Geheimnis nur bei
+/// geprüftem Host-Schlüssel").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_withheld_for_a_host_key_that_is_not_checked_is_logged() {
+    let setup = setup(true, PATIENCE);
+    assert!(setup.server.withheld_for_host_key(PROFILE, PANE).await);
+    assert_eq!(
+        summary(&setup.logged()),
+        [(
+            "login_secret_withheld_host_key".to_owned(),
+            Some(PROFILE.to_owned()),
+            Some(PANE.0),
+            ReadOutcome::Refused("barred".to_owned()),
+        )]
+    );
+}

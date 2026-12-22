@@ -5410,7 +5410,14 @@ async fn run_stages(
         // A secret the vault holds and Mimir did not give, because the
         // host key is not really checked there: the pane says why and how
         // to change it, and `ssh` asks in the pane as it would anyway.
+        // The log of the logins keeps that it happened (finding M6).
         if let Some(withheld) = withheld {
+            if let Some(login) = &login {
+                login
+                    .server
+                    .withheld_for_host_key(&login.profile, plan.pane)
+                    .await;
+            }
             let _ = pane.send(PtyEvent::Unreached(withheld)).await;
         }
         let connecting = match host

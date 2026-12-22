@@ -229,6 +229,11 @@ impl Mimir {
 }
 
 fn mimir_for(server: &Server) -> Mimir {
+    mimir_with(server, server.client())
+}
+
+/// The same with this SSH client.
+fn mimir_with(server: &Server, client: SshClient) -> Mimir {
     let data = tempfile::tempdir().unwrap();
     let listener = AskpassListener::bind(
         &server.path("run").join("askpass.sock"),
@@ -240,7 +245,7 @@ fn mimir_for(server: &Server) -> Mimir {
         shell: "/bin/sh".into(),
         data: Some(data.path().join("data")),
         vault: Some(data.path().join("vault")),
-        ssh: Some(server.client()),
+        ssh: Some(client),
         askpass: Some(listener),
         ..CoreOptions::default()
     });
@@ -553,6 +558,41 @@ async fn a_changed_host_key_stops_the_login_before_the_helper_is_asked() {
     assert_eq!(server.logins(), 0);
     // The helper was never asked: nothing given, nothing withheld.
     assert_eq!(mimir.logged(), []);
+}
+
+/// Where the client's own settings take an unknown or changed host key
+/// without asking (`StrictHostKeyChecking accept-new`), Mimir gives no
+/// stored secret (finding M6): the pane asks, and the log of the logins
+/// keeps that the secret was withheld for this reason, for the profile.
+#[tokio::test]
+async fn a_secret_withheld_because_the_host_key_is_not_checked_is_in_the_log() {
+    let Some(server) = Server::start("the passphrase of the key 7") else {
+        return;
+    };
+    let config = server.path("accept_new_config");
+    std::fs::write(&config, "StrictHostKeyChecking accept-new\n").unwrap();
+    let client = SshClient {
+        config: Some(config),
+        ..server.client()
+    };
+    let mut mimir = mimir_with(&server, client);
+    let profile = stored_with_secret(&mimir, server.profile(false), &server.passphrase).await;
+
+    let pane = open_on_host(&mimir.core, &profile.id).await;
+    printed(&mut mimir.events, pane, "passphrase").await;
+
+    assert_eq!(server.logins(), 0);
+    assert_eq!(
+        mimir.logged(),
+        [(
+            askpass::WITHHELD_FOR_HOST_KEY.to_owned(),
+            Some(profile.id.clone()),
+            ReadOutcome::Refused("barred".to_owned()),
+        )]
+    );
+    timeout(PATIENCE, mimir.core.stop())
+        .await
+        .expect("stops in time");
 }
 
 #[tokio::test]
