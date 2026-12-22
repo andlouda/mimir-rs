@@ -1205,3 +1205,7 @@ Nach "Sicherheit und Stabilität zuerst" selbst entschieden:
 3. **Test 3 ist SKIP:** Der Codeblock wird mit dem Knopf im Agent-Panel kopiert; die Testschnittstelle findet diesen Knopf nicht und sagt nicht, welcher Block kopiert wurde, und `e2e/run.sh` hat lokal auch keinen Schritt dafür (Meilenstein 3). Ein SKIP zählt nie als bestanden; das Skript zählt bestanden, gescheitert und ausgelassen getrennt.
 4. **Neustart:** Mit tmux prüft das Skript nur, dass die Sitzung auf dem Host das Programm überlebt. Ob ein Neustart das Pane auf dem Host wieder öffnet, gehört nicht zu den Abnahmetests 1 bis 5 und ist hier nicht geprüft.
 5. **Keine neue Anfrage der Testschnittstelle**, kein Rust-Code.
+
+## Schlüsselbund: Baustein offline geprüft (Lead, 22. Dezember 2026)
+
+`secret-service` 6.0.0 mit `rt-tokio` und `crypto-rust` löst sich offline auf (ein neues Paket im `Cargo.lock`, alles Übrige liegt schon im Baum). Eingeschaltet ist es nicht: Der echte Schlüsselbund ließe sich hier nur gegen den Schlüsselbund der Sitzung des Nutzers prüfen, und einen Wegwerf-Dienst (eigener D-Bus mit eigenem Secret-Service-Dienst) gibt es auf diesem Rechner nicht. Die Quelle ist hinter der Schnittstelle gebaut und mit einem Test-Doppel geprüft (`crates/mimir-core/tests/secret_sources.rs`); `crates/mimir-core/src/keyring_system.rs` ist ungebaut. Zum Einschalten braucht es das Ja des Eigentümers und einen Weg, gegen einen Wegwerf-Dienst zu testen.
