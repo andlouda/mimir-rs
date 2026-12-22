@@ -118,6 +118,8 @@ impl Request {
             | Request::SetUpVault { .. }
             | Request::UnlockVault { .. }
             | Request::LockVault {}
+            | Request::VaultLocking {}
+            | Request::SetVaultAutoLock { .. }
             | Request::StoreSecret { .. }
             | Request::ForgetSecret { .. }
             | Request::VaultWays {}
@@ -476,6 +478,109 @@ pub struct VaultHealth {
     pub keys_to_ask: Vec<VaultWay>,
     /// The ways whose hardware keys have answered for a new key.
     pub keys_answered: Vec<String>,
+}
+
+/// After how long without use the open vault locks itself (`docs/SPEC.md`,
+/// "Selbstsperre des Tresors"; decision D2 of the owner: "30m"). On screen
+/// lock and suspend it locks in every choice, as far as the run can tell
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum VaultAutoLock {
+    #[serde(rename = "after_5_minutes")]
+    After5Minutes,
+    #[serde(rename = "after_15_minutes")]
+    After15Minutes,
+    #[default]
+    #[serde(rename = "after_30_minutes")]
+    After30Minutes,
+    #[serde(rename = "after_60_minutes")]
+    After60Minutes,
+    /// Never by time: only on screen lock and suspend (and on request).
+    #[serde(rename = "only_screen_lock_and_suspend")]
+    OnlyScreenLockAndSuspend,
+}
+
+impl VaultAutoLock {
+    /// Every choice, the shortest first.
+    pub const ALL: [VaultAutoLock; 5] = [
+        VaultAutoLock::After5Minutes,
+        VaultAutoLock::After15Minutes,
+        VaultAutoLock::After30Minutes,
+        VaultAutoLock::After60Minutes,
+        VaultAutoLock::OnlyScreenLockAndSuspend,
+    ];
+
+    /// The minutes without use after which the vault locks; `None` for
+    /// never by time.
+    pub fn minutes(self) -> Option<u64> {
+        match self {
+            VaultAutoLock::After5Minutes => Some(5),
+            VaultAutoLock::After15Minutes => Some(15),
+            VaultAutoLock::After30Minutes => Some(30),
+            VaultAutoLock::After60Minutes => Some(60),
+            VaultAutoLock::OnlyScreenLockAndSuspend => None,
+        }
+    }
+
+    /// The choice as it stands on the wire and in the entry of the
+    /// setting.
+    pub fn word(self) -> &'static str {
+        match self {
+            VaultAutoLock::After5Minutes => "after_5_minutes",
+            VaultAutoLock::After15Minutes => "after_15_minutes",
+            VaultAutoLock::After30Minutes => "after_30_minutes",
+            VaultAutoLock::After60Minutes => "after_60_minutes",
+            VaultAutoLock::OnlyScreenLockAndSuspend => "only_screen_lock_and_suspend",
+        }
+    }
+
+    /// The choice of this word, written exactly so.
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.word() == word)
+    }
+}
+
+/// Why the vault was locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultLockReason {
+    /// The user asked for it (`LockVault`). Not named after the request:
+    /// an outgoing message never names a type that can hold a secret.
+    Asked,
+    /// It was not used for as long as [`VaultAutoLock`] says.
+    Idle,
+    /// The machine was suspended: the clock that counts a suspend ran
+    /// ahead of the one that does not, or logind said that it goes to
+    /// sleep.
+    Suspend,
+    /// The screen was locked, as logind said.
+    ScreenLock,
+}
+
+/// How the vault locks itself and how the master password may be tried,
+/// as the page shows it. Numbers and fixed words; nothing of a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultLocking {
+    pub auto_lock: VaultAutoLock,
+    /// Whole seconds until the open vault locks itself, if nothing uses it
+    /// before; `None` while it is locked or where it never locks by time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locks_in_seconds: Option<u64>,
+    /// Wrong master passwords in a row; it survives a restart.
+    pub failed_attempts: u32,
+    /// Whole seconds until the master password may be tried again; 0 for
+    /// now. The hardware keys of the vault are not held by this.
+    pub password_wait_seconds: u64,
+    /// The wrong master passwords have reached the limit: the way of the
+    /// master password is closed for a while, never for good.
+    pub password_closed: bool,
+    /// Whether this run notices a suspend: by the gap between its clocks,
+    /// or through logind while it hears logind.
+    pub suspend_watched: bool,
+    /// Whether this run hears when the screen is locked: true only while
+    /// its subscription to logind on the system bus stands.
+    pub screen_lock_watched: bool,
 }
 
 /// A way into the vault, given once more before the vault is changed: an
@@ -1520,8 +1625,18 @@ pub enum Request {
     SetUpVault { master: SecretText },
     /// Opens the vault with its master password.
     UnlockVault { master: SecretText },
-    /// Locks the vault: its key leaves the memory.
+    /// Locks the vault: its key leaves the memory, and with it every copy
+    /// of a secret a login holds (the password helper's tickets, the key in
+    /// Mimir's agent of a login) and every answer kept for a new key.
     LockVault {},
+    /// How the vault locks itself and how the master password may be tried
+    /// now. Answered `Response::VaultLocking`. Reading it is no use of the
+    /// vault: it does not put off the lock.
+    VaultLocking {},
+    /// The user's choice of after how long without use the vault locks
+    /// itself, kept as a setting. The entry in the log of hooks comes
+    /// first. Answered `Response::VaultLocking`.
+    SetVaultAutoLock { auto_lock: VaultAutoLock },
     /// Keeps a secret of a profile in the vault, in the place of what was
     /// there. The vault has to be open.
     StoreSecret {
@@ -1809,6 +1924,10 @@ pub enum ErrorCode {
     /// The index of the vault and its secrets do not agree; no new key is
     /// made over that (`VaultHealth` names them).
     Inconsistent,
+    /// Too many wrong master passwords in a row: the master password is
+    /// not tried before the wait is over (`Request::VaultLocking` says how
+    /// long). A hardware key that is a way in opens all the same.
+    TryLater,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1916,6 +2035,11 @@ pub enum Response {
     VaultHealth {
         /// Boxed: the lists would make every answer as large as they are.
         health: Box<VaultHealth>,
+    },
+    /// The answer to `Request::VaultLocking` and
+    /// `Request::SetVaultAutoLock`.
+    VaultLocking {
+        locking: VaultLocking,
     },
     /// The ways into the vault, the master password first, then the
     /// hardware keys in the order they were added.
@@ -2203,6 +2327,15 @@ pub enum Event {
     LoginWantsVault {
         pane: PaneId,
         waits: bool,
+    },
+    /// The vault was locked: on request, after the time without use,
+    /// because the machine was suspended, or because the screen was
+    /// locked. Its key, the copies logins held
+    /// and the answers kept for a new key are gone; the window empties
+    /// what it holds of the vault and reads its state again. Goes to the
+    /// window only.
+    VaultLocked {
+        why: VaultLockReason,
     },
     /// `ssh-keygen` for a key on the hardware key has ended in this pane
     /// (`Request::MakeHardwareSshKey`), and this came of it. Goes to the

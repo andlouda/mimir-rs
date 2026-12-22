@@ -509,6 +509,11 @@ pub fn tool_text(entry: &LogRow) -> String {
         "record_local_prompts" => "audit.tool_record_local_prompts",
         "vault_exported" => "audit.tool_vault_exported",
         "vault_imported" => "audit.tool_vault_imported",
+        "vault_master_wrong" => "audit.tool_vault_master_wrong",
+        "vault_locked_idle" => "audit.tool_vault_locked_idle",
+        "vault_locked_suspend" => "audit.tool_vault_locked_suspend",
+        "vault_auto_lock_changed" => "audit.tool_vault_auto_lock_changed",
+        "vault_locked_screen" => "audit.tool_vault_locked_screen",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

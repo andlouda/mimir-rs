@@ -62,6 +62,12 @@ rust-i18n = "=4.2.4"
 # the default feature (zbus in pure Rust). No tokio feature: see
 # "Schlüsselbund und GPUI" there.
 notify-rust = "=4.19.0"
+# The core hears logind on the system bus, to lock the vault on a screen
+# lock and a suspend (docs/SPEC.md, "Selbstsperre des Tresors"). The same
+# pinned version that notify-rust and ashpd bring along, with its default
+# features (its own executor, proxy, service): no crate that is not in
+# Cargo.lock already.
+zbus = "=6.7.0"
 
 # Debug builds are what the tests run, and there are many of them: every
 # file under a crate's `tests/` is a program of its own that is linked

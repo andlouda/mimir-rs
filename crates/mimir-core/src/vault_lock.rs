@@ -1,0 +1,412 @@
+//! When the vault locks itself (`docs/SPEC.md`, "Selbstsperre des
+//! Tresors"; owner's decision D2: "30m"): the setting of the time without
+//! use, the watch for a suspend, and the entries of the log about it.
+//!
+//! The vault itself knows when it was used and wipes what it holds when it
+//! is locked (`crate::secrets::Vault::lock`); the core looks every
+//! [`WATCH_EVERY`] whether the time is over or the machine was suspended,
+//! and locks it then. A screen lock, and a suspend as logind announces it,
+//! come from the watcher of logind on the system bus
+//! (`crate::screen_lock`), and the core locks the open vault at once.
+//!
+//! # A suspend, without D-Bus
+//!
+//! Linux has two clocks that count from the start of the machine and are
+//! never set: `CLOCK_MONOTONIC` (what `std::time::Instant` reads) stands
+//! still while the machine is suspended, `CLOCK_BOOTTIME` (what
+//! `/proc/uptime` says) runs on. Between two looks both move alike while the
+//! machine runs, also under load and while the clock of the day is set;
+//! after a suspend the second has run ahead of the first by as long as the
+//! machine slept. More than [`SUSPEND_GAP`] of that is a suspend
+//! ([`SleepWatch`]). This works also where logind cannot be reached. A
+//! screen lock without a suspend cannot be seen this way: that is heard
+//! from logind (`crate::screen_lock`).
+//!
+//! # The setting
+//!
+//! An entry of the kind of the settings of the window ([`SETTING_KIND`],
+//! the same form: a key and a value), with the key [`AUTO_LOCK_KEY`] and
+//! the word of a [`VaultAutoLock`] as its value. Of two entries the one
+//! changed last counts. No entry, `null`, or a value that is no such word
+//! is the default of 30 minutes: what cannot be read never keeps the vault
+//! open longer. The setting is no secret.
+
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+use mimir_proto::{VaultAutoLock, VaultLockReason};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::audit::{AuditEntry, AuditOutcome, USER};
+use crate::store::{Store, StoreError};
+
+/// The kind of the entries of the settings.
+pub const SETTING_KIND: &str = "setting";
+/// The key of the setting of the time without use.
+pub const AUTO_LOCK_KEY: &str = "vault_auto_lock";
+/// How often the core looks whether the vault is to be locked.
+pub const WATCH_EVERY: Duration = Duration::from_secs(5);
+/// How far the clock that counts a suspend may run ahead of the one that
+/// does not between two looks before that is a suspend. Well above what
+/// two readings of the clocks can differ by, well below any suspend worth
+/// the name.
+pub const SUSPEND_GAP: Duration = Duration::from_secs(10);
+/// The most bytes of `/proc/uptime` that are read.
+const MAX_UPTIME: u64 = 128;
+
+/// One entry of a setting, as the window writes them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingValue {
+    key: String,
+    /// `null` for the default.
+    value: Value,
+}
+
+/// The entry of the setting that counts, by its id, with its value.
+fn current(store: &Store) -> Result<Option<(String, Value)>, StoreError> {
+    let listing = store.list::<SettingValue>(SETTING_KIND)?;
+    let mut found: Option<(String, u64, Value)> = None;
+    for entry in listing.live() {
+        let Some(value) = &entry.value else {
+            continue;
+        };
+        if value.key != AUTO_LOCK_KEY {
+            continue;
+        }
+        let newer = found
+            .as_ref()
+            .is_none_or(|(id, modified, _)| (entry.modified, &entry.id) > (*modified, id));
+        if newer {
+            found = Some((entry.id.clone(), entry.modified, value.value.clone()));
+        }
+    }
+    Ok(found.map(|(id, _, value)| (id, value)))
+}
+
+/// The time without use after which the vault locks itself, as the store
+/// says; the default of 30 minutes where it says nothing that can be read.
+pub fn auto_lock_in(store: &Store) -> VaultAutoLock {
+    match current(store) {
+        Ok(Some((_, Value::String(word)))) => VaultAutoLock::from_word(&word).unwrap_or_default(),
+        _ => VaultAutoLock::default(),
+    }
+}
+
+/// Keeps the user's choice: in the entry of the setting, or in a new one.
+pub fn save_auto_lock(store: &Store, choice: VaultAutoLock) -> Result<(), StoreError> {
+    let id = match current(store)? {
+        Some((id, _)) => id,
+        None => Store::new_id()?,
+    };
+    store.put(
+        SETTING_KIND,
+        &id,
+        &SettingValue {
+            key: AUTO_LOCK_KEY.to_owned(),
+            value: Value::from(choice.word()),
+        },
+    )?;
+    Ok(())
+}
+
+/// Notices a suspend by the gap between the two clocks (see the head of
+/// this module).
+#[derive(Debug, Default)]
+pub struct SleepWatch {
+    /// The two clocks at the last look.
+    last: Option<(Instant, Duration)>,
+}
+
+impl SleepWatch {
+    /// One look at both clocks: `monotonic` stands still while the machine
+    /// sleeps, `boot` runs on (`None` where it cannot be read). True if the
+    /// machine slept for more than [`SUSPEND_GAP`] since the last look.
+    pub fn look(&mut self, monotonic: Instant, boot: Option<Duration>) -> bool {
+        let Some(boot) = boot else {
+            // Without the second clock nothing is compared, now or with
+            // what it said before.
+            self.last = None;
+            return false;
+        };
+        let slept = match self.last {
+            Some((then, boot_then)) => {
+                let awake = monotonic.saturating_duration_since(then);
+                let passed = boot.saturating_sub(boot_then);
+                passed.saturating_sub(awake) > SUSPEND_GAP
+            }
+            None => false,
+        };
+        self.last = Some((monotonic, boot));
+        slept
+    }
+}
+
+/// The clock that counts a suspend: how long the machine has been up,
+/// suspends included, as `/proc/uptime` says. `None` where it cannot be
+/// read.
+pub fn boot_time() -> Option<Duration> {
+    let file = std::fs::File::open("/proc/uptime").ok()?;
+    let mut text = String::new();
+    file.take(MAX_UPTIME).read_to_string(&mut text).ok()?;
+    parse_uptime(&text)
+}
+
+/// The first number of `/proc/uptime`: seconds, a point and a fraction
+/// (`12345.67 45678.90`). Anything else is `None`.
+pub fn parse_uptime(text: &str) -> Option<Duration> {
+    let first = text.split_ascii_whitespace().next()?;
+    let (whole, part) = first.split_once('.').unwrap_or((first, ""));
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 19 || !digits(whole) || part.len() > 9 || !digits(part) {
+        return None;
+    }
+    let seconds: u64 = whole.parse().ok()?;
+    let nanos = if part.is_empty() {
+        0
+    } else {
+        let scale = 10_u32.checked_pow(9 - u32::try_from(part.len()).ok()?)?;
+        part.parse::<u32>().ok()?.checked_mul(scale)?
+    };
+    Some(Duration::new(seconds, nanos))
+}
+
+/// The entry of the log of hooks about the vault: one of
+/// `crate::audit::VAULT_ACTIONS`, by the window's role, with nothing beside
+/// it.
+pub(crate) fn vault_entry(tool: &'static str) -> AuditEntry {
+    AuditEntry {
+        time: crate::hook_server::now_ms(),
+        role: USER,
+        client: crate::access::WINDOW.to_owned(),
+        tool,
+        level: None,
+        pane: None,
+        profile: None,
+        key: None,
+        ssh_key: None,
+        size: None,
+        address: None,
+        allowed_by: None,
+        named: false,
+        outcome: AuditOutcome::Done,
+        local_port: None,
+        remote_port: None,
+    }
+}
+
+/// Whether a time without use of these minutes has passed at `now` for a
+/// vault last used at `used`: the one rule, for the tests and the core.
+pub fn idle_over(used: Instant, now: Instant, choice: VaultAutoLock) -> bool {
+    match choice.minutes() {
+        Some(minutes) => now.saturating_duration_since(used) >= Duration::from_secs(minutes * 60),
+        None => false,
+    }
+}
+
+/// Whether a look of the core locks the vault, and why: an open vault is
+/// locked after a suspend, and after its time without use. A suspend is
+/// said first: it is the reason whatever the time.
+pub fn reason_to_lock(open: bool, slept: bool, idle: bool) -> Option<VaultLockReason> {
+    if !open {
+        None
+    } else if slept {
+        Some(VaultLockReason::Suspend)
+    } else if idle {
+        Some(VaultLockReason::Idle)
+    } else {
+        None
+    }
+}
+
+/// The time without use of a choice; `None` for never by time.
+pub fn limit_of(choice: VaultAutoLock) -> Option<Duration> {
+    choice
+        .minutes()
+        .map(|minutes| Duration::from_secs(minutes * 60))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::{AuditLog, AuditSink};
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_suspend_is_the_clock_of_the_boot_running_ahead() {
+        let start = Instant::now();
+        let mut watch = SleepWatch::default();
+        // The first look has nothing to compare with.
+        assert!(!watch.look(start, Some(100 * SECOND)));
+        // Five seconds on both clocks: the machine ran.
+        assert!(!watch.look(start + 5 * SECOND, Some(105 * SECOND)));
+        // Five seconds awake, an hour and five seconds since the boot:
+        // the machine slept for an hour.
+        assert!(watch.look(start + 10 * SECOND, Some(3710 * SECOND)));
+        // From there on as before.
+        assert!(!watch.look(start + 15 * SECOND, Some(3715 * SECOND)));
+        // A little drift between two readings is no suspend.
+        assert!(!watch.look(start + 20 * SECOND, Some(3722 * SECOND)));
+        // Just over the gap is one.
+        assert!(watch.look(
+            start + 25 * SECOND,
+            Some(3727 * SECOND + SUSPEND_GAP + SECOND)
+        ));
+    }
+
+    #[test]
+    fn a_clock_gap_locks_an_open_vault_and_the_time_without_use_does_too() {
+        let start = Instant::now();
+        let mut watch = SleepWatch::default();
+        watch.look(start, Some(100 * SECOND));
+        let slept = watch.look(start + 5 * SECOND, Some(7300 * SECOND));
+        assert!(slept);
+        assert_eq!(
+            reason_to_lock(true, slept, false),
+            Some(VaultLockReason::Suspend)
+        );
+        // A suspend is the reason, whatever the time says.
+        assert_eq!(
+            reason_to_lock(true, true, true),
+            Some(VaultLockReason::Suspend)
+        );
+        assert_eq!(
+            reason_to_lock(true, false, true),
+            Some(VaultLockReason::Idle)
+        );
+        assert_eq!(reason_to_lock(true, false, false), None);
+        // A locked vault has nothing to lock.
+        assert_eq!(reason_to_lock(false, true, true), None);
+    }
+
+    #[test]
+    fn without_the_clock_of_the_boot_nothing_is_taken_for_a_suspend() {
+        let start = Instant::now();
+        let mut watch = SleepWatch::default();
+        assert!(!watch.look(start, Some(100 * SECOND)));
+        assert!(!watch.look(start + SECOND, None));
+        // What it said before the gap in reading is not compared with.
+        assert!(!watch.look(start + 2 * SECOND, Some(9000 * SECOND)));
+        assert!(!watch.look(start + 3 * SECOND, Some(9001 * SECOND)));
+    }
+
+    #[test]
+    fn the_uptime_of_the_kernel_is_read_strictly() {
+        assert_eq!(
+            parse_uptime("12345.67 45678.90\n"),
+            Some(Duration::new(12345, 670_000_000))
+        );
+        assert_eq!(parse_uptime("7 1"), Some(Duration::from_secs(7)));
+        for wrong in [
+            "",
+            "\n",
+            "-1.00 2",
+            "1.2.3 4",
+            "abc 1",
+            ".5 1",
+            "1.1234567890 2",
+        ] {
+            assert_eq!(parse_uptime(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn this_machine_has_the_clock_of_the_boot() {
+        // The development machine and every target run Linux.
+        assert!(boot_time().is_some());
+    }
+
+    #[test]
+    fn the_time_without_use_is_kept_as_a_setting_and_read_back() {
+        let place = tempfile::tempdir().unwrap();
+        let store = Store::open(&place.path().join("data")).unwrap();
+        // Nothing kept: the default of the owner's decision, 30 minutes.
+        assert_eq!(auto_lock_in(&store), VaultAutoLock::After30Minutes);
+        for choice in VaultAutoLock::ALL {
+            save_auto_lock(&store, choice).unwrap();
+            assert_eq!(auto_lock_in(&store), choice);
+        }
+        // One entry for the setting, changed in its place.
+        let listing = store.list::<SettingValue>(SETTING_KIND).unwrap();
+        assert_eq!(listing.live().count(), 1);
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_read_is_the_default_and_never_longer() {
+        let place = tempfile::tempdir().unwrap();
+        let store = Store::open(&place.path().join("data")).unwrap();
+        for value in [
+            Value::Null,
+            Value::from("forever"),
+            Value::from(5),
+            Value::from("After60Minutes"),
+        ] {
+            let id = Store::new_id().unwrap();
+            store
+                .put(
+                    SETTING_KIND,
+                    &id,
+                    &SettingValue {
+                        key: AUTO_LOCK_KEY.to_owned(),
+                        value,
+                    },
+                )
+                .unwrap();
+            assert_eq!(auto_lock_in(&store), VaultAutoLock::After30Minutes);
+            store.delete(SETTING_KIND, &id).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_choices_with_minutes_lock_by_time() {
+        let used = Instant::now();
+        for (choice, minutes) in [
+            (VaultAutoLock::After5Minutes, 5),
+            (VaultAutoLock::After15Minutes, 15),
+            (VaultAutoLock::After30Minutes, 30),
+            (VaultAutoLock::After60Minutes, 60),
+        ] {
+            let limit = Duration::from_secs(minutes * 60);
+            assert_eq!(limit_of(choice), Some(limit));
+            assert!(!idle_over(used, used + limit - SECOND, choice));
+            assert!(idle_over(used, used + limit, choice));
+        }
+        let never = VaultAutoLock::OnlyScreenLockAndSuspend;
+        assert_eq!(limit_of(never), None);
+        assert!(!idle_over(
+            used,
+            used + Duration::from_secs(365 * 24 * 3600),
+            never
+        ));
+    }
+
+    #[test]
+    fn the_entries_about_the_vault_are_taken_by_the_log() {
+        let place = tempfile::tempdir().unwrap();
+        let log = AuditLog::open(&place.path().join("hooks")).unwrap();
+        let tools = [
+            "vault_master_wrong",
+            "vault_locked_idle",
+            "vault_locked_suspend",
+            "vault_locked_screen",
+            "vault_auto_lock_changed",
+        ];
+        for tool in tools {
+            log.record(&vault_entry(tool)).unwrap();
+        }
+        let read = log.recent(10).unwrap();
+        assert_eq!(read.damaged, 0);
+        let written: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|entry| entry.tool.as_str())
+            .collect();
+        assert_eq!(written, tools);
+        assert!(read
+            .entries
+            .iter()
+            .all(|entry| entry.role == USER && entry.client == crate::access::WINDOW));
+    }
+}

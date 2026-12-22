@@ -2489,6 +2489,27 @@ impl Workspace {
             }
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
+            // The vault was locked (`docs/SPEC.md`, "Selbstsperre des
+            // Tresors"): what the window shows of it is read again, and the
+            // page empties its fields as it does whenever the state of the
+            // vault changes. A lock the user did not ask for is said.
+            Event::VaultLocked { why } => {
+                let said = match why {
+                    mimir_proto::VaultLockReason::Asked => None,
+                    mimir_proto::VaultLockReason::Idle => Some(t!("notice.vault_locked_idle")),
+                    mimir_proto::VaultLockReason::Suspend => {
+                        Some(t!("notice.vault_locked_suspend"))
+                    }
+                    mimir_proto::VaultLockReason::ScreenLock => {
+                        Some(t!("notice.vault_locked_screen"))
+                    }
+                };
+                if let Some(said) = said {
+                    self.note = Some(said.into_owned());
+                }
+                self.load_profiles(window, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -3501,6 +3522,9 @@ impl Workspace {
             VaultPageEvent::TakeOverRequested { proof } => Request::TakeOverVault {
                 proof: proof.clone(),
             },
+            VaultPageEvent::AutoLockChosen(choice) => {
+                Request::SetVaultAutoLock { auto_lock: *choice }
+            }
         };
         let response = self.client.send(request);
         cx.spawn_in(window, async move |this, cx| {
@@ -3515,6 +3539,13 @@ impl Workspace {
                             page.update(cx, |page, cx| page.answered(*health, cx));
                         }
                         this.load_profiles(window, cx);
+                        None
+                    }
+                    // The time without use was kept: the page marks it.
+                    Response::VaultLocking { locking } => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.set_locking(locking, cx));
+                        }
                         None
                     }
                     // What the key says about itself: the page shows it.
@@ -3588,10 +3619,43 @@ impl Workspace {
                         None
                     }
                 };
+                // A wrong master password, or one not tried yet, changes
+                // how long the next one waits: the page reads it again.
+                // Every other answer that changes the vault reads the state
+                // anew (`load_profiles`), and the locking with it.
+                let master_counted = matches!(
+                    refusal,
+                    Some(VaultRefusal::Wrong | VaultRefusal::WrongProof | VaultRefusal::TryLater)
+                );
                 if let (Some(refusal), Some((page, _))) = (refusal, &this.vault) {
                     page.update(cx, |page, cx| page.refuse(refusal, cx));
                 }
+                if master_counted {
+                    this.ask_vault_locking(window, cx);
+                }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the core how the vault locks itself and how the master
+    /// password may be tried now, for the page "Vault" if it is shown.
+    /// There is no clock of the window for it: it is read when the page is
+    /// shown and after every answer about the vault.
+    fn ask_vault_locking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault.is_none() {
+            return;
+        }
+        let response = self.client.send(Request::VaultLocking {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                if let (Response::VaultLocking { locking }, Some((page, _))) =
+                    (response, &this.vault)
+                {
+                    page.update(cx, |page, cx| page.set_locking(locking, cx));
+                }
             });
         })
         .detach();
@@ -3712,6 +3776,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let response = self.client.send(Request::Vault {});
+        // How the vault locks itself, for the page that shows it: read
+        // with the state, as the page is shown and after every change.
+        self.ask_vault_locking(window, cx);
         // The ways into the vault come with its state, for the page that
         // shows them. Both are handed over together: the page offers
         // nothing for ways it has not been told of.

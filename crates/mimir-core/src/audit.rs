@@ -185,11 +185,22 @@ pub const RECORD_ACTIONS: [&str; 4] = [
     "record_local_actions",
     "record_local_prompts",
 ];
-/// The words of the entries the core writes before the user exports the
-/// vault into a file or imports such a file into it (`docs/SPEC.md`,
-/// "Export und Import"). They belong to the role [`USER`] alone and name
-/// nothing: no path, no secret, no name of one.
-pub const VAULT_ACTIONS: [&str; 2] = ["vault_exported", "vault_imported"];
+/// The words of the entries the core writes about the vault: before the
+/// user exports it into a file or imports such a file into it
+/// (`docs/SPEC.md`, "Export und Import"), and for its lock ("Selbstsperre
+/// des Tresors"): a wrong master password (each one), a lock after the
+/// time without use, after a suspend or on a screen lock, and the user's
+/// choice of that time. They belong to the role [`USER`] alone and name
+/// nothing: no path, no secret, no name of one, nothing that was typed.
+pub const VAULT_ACTIONS: [&str; 7] = [
+    "vault_exported",
+    "vault_imported",
+    "vault_master_wrong",
+    "vault_locked_idle",
+    "vault_locked_suspend",
+    "vault_locked_screen",
+    "vault_auto_lock_changed",
+];
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it
 /// (`crate::askpass`), the only client such an entry may name, and the only

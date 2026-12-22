@@ -6835,3 +6835,283 @@ fn the_question_before_deleting_the_vault_names_its_keys_and_who_logs_in_with_th
     assert!(shown(cx, "vault-delete-loses"));
     assert!(!shown(cx, "vault-delete-key-0") && !shown(cx, "vault-delete-keys-lost"));
 }
+
+// Locks itself (`docs/SPEC.md`, "Selbstsperre des Tresors").
+
+use mimir_proto::{VaultAutoLock, VaultLocking};
+use mimir_ui::vault_page::{auto_lock_text, wait_words};
+
+/// How the vault locks itself as the core says it: this choice, this time
+/// left, no wrong master password, a suspend noticed and a screen lock not.
+fn locking(auto_lock: VaultAutoLock, locks_in_seconds: Option<u64>) -> VaultLocking {
+    VaultLocking {
+        auto_lock,
+        locks_in_seconds,
+        failed_attempts: 0,
+        password_wait_seconds: 0,
+        password_closed: false,
+        suspend_watched: true,
+        screen_lock_watched: false,
+    }
+}
+
+/// Does what the owner does when the core said how the vault locks itself.
+fn tell_locking(page: &Entity<VaultPage>, cx: &mut VisualTestContext, locking: VaultLocking) {
+    page.update(cx, |page, cx| page.set_locking(locking, cx));
+}
+
+/// A text of the page with a wait in the place of `%{wait}`.
+fn with_wait(key: &str, wait: &str) -> String {
+    mimir_ui::text(key, "en").replace("%{wait}", wait)
+}
+
+#[test]
+fn the_waits_and_the_choices_of_the_lock_are_said_in_both_languages() {
+    assert_eq!(wait_words(4), "4 s");
+    assert_eq!(wait_words(119), "119 s");
+    // From two minutes on in whole minutes, never less than is left.
+    assert_eq!(wait_words(120), "2 min");
+    assert_eq!(wait_words(121), "3 min");
+    assert_eq!(wait_words(3600), "60 min");
+    assert_eq!(
+        auto_lock_text(VaultAutoLock::After30Minutes),
+        "After 30 minutes"
+    );
+    assert_eq!(
+        auto_lock_text(VaultAutoLock::OnlyScreenLockAndSuspend),
+        "Only on screen lock and suspend"
+    );
+    assert_eq!(
+        mimir_ui::text("vault.auto_lock_title", "de"),
+        "Selbstsperre"
+    );
+    // It is said plainly whether a screen lock is noticed, and why not
+    // where it is not.
+    assert!(mimir_ui::text("vault.auto_lock_screen_noticed", "en")
+        .contains("notices a screen lock and a suspend through logind"));
+    assert!(mimir_ui::text("vault.auto_lock_screen_not_noticed", "en")
+        .contains("does not notice a screen lock: logind cannot be reached"));
+    for key in [
+        "vault.auto_lock_about",
+        "vault.auto_lock_5",
+        "vault.auto_lock_screen",
+        "vault.auto_lock_screen_noticed",
+        "vault.auto_lock_screen_not_noticed",
+        "vault.auto_lock_nothing_noticed",
+        "vault.locks_in",
+        "vault.locks_never_by_time",
+        "vault.master_failed",
+        "vault.master_wait",
+        "vault.master_closed",
+        "vault.master_wait_key",
+        "vault.try_later",
+        "vault.try_later_soon",
+    ] {
+        let english = mimir_ui::text(key, "en");
+        let german = mimir_ui::text(key, "de");
+        assert!(german != key && !german.is_empty(), "{key} is missing");
+        assert_ne!(german, english, "{key}");
+    }
+}
+
+#[gpui::test]
+fn the_page_says_what_this_run_notices_as_the_core_says_it(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    assert_eq!(page.read_with(cx, |page, _| page.noticed_says()), None);
+    for (suspend_watched, screen_lock_watched, key) in [
+        // logind is heard: a screen lock and a suspend.
+        (true, true, "vault.auto_lock_screen_noticed"),
+        // logind is not heard, the clocks still tell a suspend.
+        (true, false, "vault.auto_lock_screen_not_noticed"),
+        // Neither.
+        (false, false, "vault.auto_lock_nothing_noticed"),
+    ] {
+        tell_locking(
+            &page,
+            cx,
+            VaultLocking {
+                suspend_watched,
+                screen_lock_watched,
+                ..locking(VaultAutoLock::After30Minutes, Some(60))
+            },
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.noticed_says()),
+            Some(mimir_ui::text(key, "en")),
+            "{key}"
+        );
+        assert!(shown(cx, "vault-auto-lock-noticed"), "{key}");
+    }
+}
+
+#[gpui::test]
+fn nothing_of_the_lock_is_shown_before_the_owner_says_how_it_stands(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    assert!(!shown(cx, "vault-auto-lock-section"));
+    assert_eq!(page.read_with(cx, |page, _| page.locks_in_says()), None);
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
+fn the_time_without_use_is_chosen_on_the_page_and_marked_once_it_is_kept(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    tell_locking(
+        &page,
+        cx,
+        locking(VaultAutoLock::After30Minutes, Some(29 * 60 + 5)),
+    );
+
+    assert!(shown(cx, "vault-auto-lock-section"));
+    for choice in VaultAutoLock::ALL {
+        assert!(
+            shown(cx, &format!("vault-auto-lock-{}", choice.word())),
+            "{choice:?}"
+        );
+    }
+    // The time left, rounded up, and what is not noticed, said plainly.
+    assert_eq!(
+        page.read_with(cx, |page, _| page.locks_in_says()),
+        Some(with_wait("vault.locks_in", "30 min"))
+    );
+    assert!(shown(cx, "vault-locks-in"));
+    assert!(shown(cx, "vault-auto-lock-noticed"));
+    // Under the kept secrets, before export and import.
+    assert_in_order(
+        cx,
+        &[
+            "vault-auto-lock-section",
+            "vault-locks-in",
+            "vault-auto-lock-choices",
+            "vault-auto-lock-noticed",
+            "vault-transfer-section",
+        ],
+    );
+
+    // A choice goes to the owner; the mark stays where it is until the
+    // owner says the choice is kept.
+    click(cx, "vault-auto-lock-after_5_minutes");
+    assert_eq!(
+        *events.borrow(),
+        vec![VaultPageEvent::AutoLockChosen(VaultAutoLock::After5Minutes)]
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.locking().map(|kept| kept.auto_lock)),
+        Some(VaultAutoLock::After30Minutes)
+    );
+    // The choice that stands is not asked for again.
+    click(cx, "vault-auto-lock-after_30_minutes");
+    assert_eq!(events.borrow().len(), 1);
+
+    // Only on screen lock and suspend: never by time, and the page says so.
+    tell_locking(
+        &page,
+        cx,
+        locking(VaultAutoLock::OnlyScreenLockAndSuspend, None),
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.locks_in_says()),
+        Some(mimir_ui::text("vault.locks_never_by_time", "en"))
+    );
+    // A locked vault has no time left, and the choice is there all the same.
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    assert_eq!(page.read_with(cx, |page, _| page.locks_in_says()), None);
+    assert!(shown(cx, "vault-auto-lock-section"));
+    assert!(!shown(cx, "vault-locks-in"));
+}
+
+#[gpui::test]
+fn after_wrong_master_passwords_the_page_says_how_long_and_that_a_key_still_opens(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    let mut wrong = locking(VaultAutoLock::After30Minutes, None);
+    wrong.failed_attempts = 7;
+    wrong.password_wait_seconds = 4;
+    tell_locking(&page, cx, wrong);
+
+    let says = page
+        .read_with(cx, |page, _| page.master_wait_says())
+        .expect("the page says how long");
+    assert!(says.contains(&counted("vault.master_failed", 7)), "{says}");
+    assert!(
+        says.contains(&with_wait("vault.master_wait", "4 s")),
+        "{says}"
+    );
+    assert!(
+        says.contains(&mimir_ui::text("vault.master_wait_key", "en")),
+        "{says}"
+    );
+    assert!(shown(cx, "vault-master-wait"));
+    assert!(above(
+        bounds(cx, "vault-master"),
+        bounds(cx, "vault-master-wait")
+    ));
+
+    // At the limit: closed for an hour, never for good.
+    wrong.failed_attempts = 20;
+    wrong.password_wait_seconds = 3600;
+    wrong.password_closed = true;
+    tell_locking(&page, cx, wrong);
+    let says = page
+        .read_with(cx, |page, _| page.master_wait_says())
+        .unwrap();
+    assert!(
+        says.contains(&with_wait("vault.master_closed", "60 min")),
+        "{says}"
+    );
+
+    // Without a hardware key there is no word about one.
+    set(&page, cx, locked_with(vec![master_way()], Some(READY)));
+    let says = page
+        .read_with(cx, |page, _| page.master_wait_says())
+        .unwrap();
+    assert!(!says.contains(&mimir_ui::text("vault.master_wait_key", "en")));
+
+    // The right one sets it back: nothing more is said.
+    tell_locking(&page, cx, locking(VaultAutoLock::After30Minutes, None));
+    assert_eq!(page.read_with(cx, |page, _| page.master_wait_says()), None);
+    assert!(!shown(cx, "vault-master-wait"));
+}
+
+#[gpui::test]
+fn a_master_password_that_was_not_tried_is_said_in_plain_words(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    type_into(cx, "vault-master", MASTER);
+    click(cx, "vault-unlock");
+    let refusals = match events.borrow().as_slice() {
+        [event @ VaultPageEvent::UnlockRequested(_)] => event.refusals(),
+        other => panic!("{other:?}"),
+    };
+    let refusal = refusals.of(ErrorCode::TryLater);
+    assert_eq!(refusal, VaultRefusal::TryLater);
+    refuse(&page, cx, refusal);
+
+    // Not "that did not work": what happened, and that a key still opens.
+    let key = mimir_ui::text("vault.master_wait_key", "en");
+    assert_eq!(
+        problem(&page, cx),
+        Some(format!(
+            "{} {key}",
+            mimir_ui::text("vault.try_later_soon", "en")
+        ))
+    );
+    assert_ne!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.failed", "en"))
+    );
+    assert!(above(
+        bounds(cx, "vault-master"),
+        bounds(cx, "vault-problem")
+    ));
+    // Once the owner says how long, the page says it.
+    let mut wrong = locking(VaultAutoLock::After30Minutes, None);
+    wrong.failed_attempts = 6;
+    wrong.password_wait_seconds = 8;
+    tell_locking(&page, cx, wrong);
+    assert_eq!(
+        problem(&page, cx),
+        Some(format!("{} {key}", with_wait("vault.try_later", "8 s")))
+    );
+    // Said once: not again under the field beside the refusal.
+    assert!(!shown(cx, "vault-master-wait"));
+}

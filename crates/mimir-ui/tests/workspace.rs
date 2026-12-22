@@ -4386,9 +4386,11 @@ fn the_vault_is_opened_with_its_master_password_and_locked_again(cx: &mut TestAp
     // stays locked, and the bar at the bottom has nothing to add.
     type_into_vault_field(&mut setup, "vault-master", "not-the-master-password");
     press(&mut setup, "vault-unlock");
+    // After a wrong master password the page reads how long the next
+    // one waits (`docs/SPEC.md`, "Selbstsperre des Tresors").
     assert!(matches!(
         setup.core.take()[..],
-        [Request::UnlockVault { .. }]
+        [Request::UnlockVault { .. }, Request::VaultLocking {}]
     ));
     assert!(setup.cx.debug_bounds("vault-problem").is_some());
     assert_eq!(
@@ -4711,8 +4713,13 @@ fn a_hardware_key_is_added_with_a_proof_and_the_new_way_is_listed(cx: &mut TestA
     type_into_vault_field(&mut setup, "vault-pin", PIN);
     press(&mut setup, "vault-add-this-key");
     let asked = setup.core.take();
+    // After a wrong master password the page reads how long the next
+    // one waits (`docs/SPEC.md`, "Selbstsperre des Tresors").
     assert!(
-        matches!(asked[..], [Request::AddVaultKey { .. }]),
+        matches!(
+            asked[..],
+            [Request::AddVaultKey { .. }, Request::VaultLocking {}]
+        ),
         "{asked:?}"
     );
     assert!(
@@ -4874,8 +4881,16 @@ fn the_master_password_is_changed_with_the_old_one_and_the_new_one(cx: &mut Test
     type_into_vault_field(&mut setup, "vault-new-again", new);
     press(&mut setup, "vault-change");
     let asked = setup.core.take();
+    // After a wrong master password the page reads how long the next
+    // one waits (`docs/SPEC.md`, "Selbstsperre des Tresors").
     assert!(
-        matches!(asked[..], [Request::ChangeMasterPassword { .. }]),
+        matches!(
+            asked[..],
+            [
+                Request::ChangeMasterPassword { .. },
+                Request::VaultLocking {}
+            ]
+        ),
         "{asked:?}"
     );
     assert!(!format!("{asked:?}").contains(new), "{asked:?}");
@@ -4931,7 +4946,12 @@ fn the_vault_is_deleted_only_with_a_proof_and_its_name(cx: &mut TestAppContext) 
 
     // A proof that is none: nothing is deleted, and the page says so.
     press(&mut setup, "vault-delete-vault-yes");
-    assert_eq!(setup.core.take(), [delete("not-the-master-password")]);
+    // After a wrong master password the page reads how long the next
+    // one waits (`docs/SPEC.md`, "Selbstsperre des Tresors").
+    assert_eq!(
+        setup.core.take(),
+        [delete("not-the-master-password"), Request::VaultLocking {}]
+    );
     assert_eq!(
         vault_problem(&mut setup).as_deref(),
         Some("This is not the master password of the vault. Nothing was changed.")

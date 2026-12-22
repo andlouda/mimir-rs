@@ -480,19 +480,27 @@ async fn the_core_exports_only_an_open_vault_with_a_proof_and_logs_it_first() {
     let short = ask(&core, export(by_master(MASTER), &file, "short")).await;
     assert!(is_error(&short, ErrorCode::Invalid), "{short:?}");
     assert!(!file.exists() && !nowhere.exists());
-    assert!(logged_by_user(&places).is_empty());
+    // Nothing was exported; the wrong master password alone is logged
+    // (`docs/SPEC.md`, "Selbstsperre des Tresors").
+    assert_eq!(logged_by_user(&places), ["vault_master_wrong"]);
 
     let done = ask(&core, export(by_master(MASTER), &file, PASSPHRASE)).await;
     assert_eq!(done, Response::VaultExported { secrets: 1 });
     assert_eq!(mode(&file), 0o600);
-    assert_eq!(logged_by_user(&places), ["vault_exported"]);
+    assert_eq!(
+        logged_by_user(&places),
+        ["vault_master_wrong", "vault_exported"]
+    );
 
     // Never over a file, its own export either.
     let before = std::fs::read(&file).unwrap();
     let again = ask(&core, export(by_master(MASTER), &file, PASSPHRASE)).await;
     assert!(is_error(&again, ErrorCode::Invalid), "{again:?}");
     assert_eq!(std::fs::read(&file).unwrap(), before);
-    assert_eq!(logged_by_user(&places), ["vault_exported"]);
+    assert_eq!(
+        logged_by_user(&places),
+        ["vault_master_wrong", "vault_exported"]
+    );
     core.stop().await;
 }
 

@@ -863,6 +863,8 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.ImportRequested", VAULT),
     entry("event:VaultPageEvent.NewKeyAnswerRequested", VAULT),
     entry("event:VaultPageEvent.TakeOverRequested", VAULT),
+    // The time without use after which the vault locks itself.
+    entry("event:VaultPageEvent.AutoLockChosen", VAULT),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),
@@ -1260,6 +1262,7 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
         VaultPageEvent::TakeOverRequested { .. } => {
             on_list!("event:VaultPageEvent.TakeOverRequested")
         }
+        VaultPageEvent::AutoLockChosen(_) => on_list!("event:VaultPageEvent.AutoLockChosen"),
     }
 }
 

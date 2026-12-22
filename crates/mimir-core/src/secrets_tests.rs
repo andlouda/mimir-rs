@@ -6,6 +6,9 @@
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::hardware_key::{Attempt, Authenticator, Guard, KeyError};
@@ -540,7 +543,9 @@ fn a_vault_of_format_2_is_taken_over_whole_and_only_when_asked() {
     };
     assert_eq!(vault.take_over(&proofs), Err(SecretError::Wrong));
     assert_eq!(head_text(&directory), old_head);
-    assert_eq!(beside_the_head(&directory), [ENTRIES]);
+    // The wrong master password is counted beside the head (no secret);
+    // nothing else was written.
+    assert_eq!(beside_the_head(&directory), [ATTEMPTS, ENTRIES]);
 
     let proofs = Proofs {
         master: Some(&master),
@@ -830,4 +835,378 @@ fn the_directory_of_the_vault_is_its_owners_alone_and_no_link() {
     symlink(real.join("moved"), &directory).unwrap();
     assert!(matches!(vault.ways(), Err(SecretError::Io(_))));
     assert!(matches!(vault.kept(), Err(SecretError::Io(_))));
+}
+
+// The lock (`docs/SPEC.md`, "Selbstsperre des Tresors").
+
+const HALF_AN_HOUR: Duration = Duration::from_secs(30 * 60);
+
+/// A copy of a secret held outside the vault, as the agent of a login or
+/// the password helper holds one: it says whether it was ended.
+#[derive(Default)]
+struct MadeUpCopy {
+    ended: AtomicBool,
+}
+
+impl HeldCopy for MadeUpCopy {
+    fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
+}
+
+impl MadeUpCopy {
+    fn was_ended(&self) -> bool {
+        self.ended.swap(false, Ordering::SeqCst)
+    }
+}
+
+fn weak_copy(copy: &Arc<MadeUpCopy>) -> Weak<dyn HeldCopy> {
+    let weak: Weak<MadeUpCopy> = Arc::downgrade(copy);
+    weak
+}
+
+#[test]
+fn the_open_vault_locks_after_its_time_without_use_and_a_locked_one_has_no_time() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Vault::open(place.path());
+    vault.set_up(&secret(MASTER)).unwrap();
+    let opened = Instant::now();
+
+    assert!(!vault.idle_for(opened, HALF_AN_HOUR));
+    let left = vault.locks_in(opened, HALF_AN_HOUR).unwrap();
+    assert!(left > HALF_AN_HOUR - Duration::from_secs(60), "{left:?}");
+    assert!(vault.idle_for(opened + HALF_AN_HOUR, HALF_AN_HOUR));
+    assert_eq!(
+        vault.locks_in(opened + 2 * HALF_AN_HOUR, HALF_AN_HOUR),
+        Some(Duration::ZERO)
+    );
+
+    vault.lock();
+    assert_eq!(vault.locks_in(opened, HALF_AN_HOUR), None);
+    assert!(!vault.idle_for(opened + 10 * HALF_AN_HOUR, HALF_AN_HOUR));
+}
+
+#[test]
+fn use_starts_the_time_anew_and_looking_does_not() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Vault::open(place.path());
+    vault.set_up(&secret(MASTER)).unwrap();
+    put_all(&vault);
+    let (login, _) = kept().remove(0);
+    // Every use so far was at or before this moment.
+    let before = Instant::now();
+    let over = |vault: &Vault| vault.locks_in(before + HALF_AN_HOUR, HALF_AN_HOUR);
+    assert_eq!(over(&vault), Some(Duration::ZERO));
+
+    // Looking at the vault is no use: its state, its ways, what it keeps,
+    // what its index found, the key Mimir checks its own data with.
+    std::thread::sleep(Duration::from_millis(20));
+    let _ = vault.state();
+    vault.ways().unwrap();
+    vault.kept().unwrap();
+    vault.findings().unwrap();
+    vault.purpose_key("approval rules").unwrap();
+    let _ = vault.master_wait();
+    assert_eq!(over(&vault), Some(Duration::ZERO));
+
+    // A secret read for a login is.
+    vault.get(&login).unwrap().unwrap();
+    assert!(over(&vault) > Some(Duration::ZERO));
+
+    // So are a write, a deletion and an unlock, each by itself.
+    let uses: [&dyn Fn(&Vault); 3] = [
+        &|vault: &Vault| vault.put(&login, &secret("made-up-login-2")).unwrap(),
+        &|vault: &Vault| assert_eq!(vault.delete(&login), Ok(true)),
+        &|vault: &Vault| {
+            vault.lock();
+            vault.unlock(&secret(MASTER)).unwrap();
+        },
+    ];
+    for use_it in uses {
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(20));
+        use_it(&vault);
+        assert!(
+            vault.locks_in(before + HALF_AN_HOUR, HALF_AN_HOUR) > Some(Duration::ZERO),
+            "a use starts the time anew"
+        );
+    }
+}
+
+#[test]
+fn a_lock_wipes_the_key_the_answers_and_every_copy_that_is_held() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Vault::open(&place.path().join("vault"));
+    vault.set_up(&secret(MASTER)).unwrap();
+    add_key(&vault, 1);
+    for answer in new_key_answers(&vault, None) {
+        vault.keep_answer(answer);
+    }
+    assert_eq!(vault.answered().len(), 1);
+    let copy = Arc::new(MadeUpCopy::default());
+    let helper = Arc::new(MadeUpCopy::default());
+    vault.hold(weak_copy(&copy));
+    vault.tell_on_lock(weak_copy(&helper));
+
+    vault.lock();
+    assert!(vault.key().is_none());
+    assert!(!vault.is_open());
+    assert!(vault.answered().is_empty());
+    assert!(vault.answers().is_empty());
+    assert_eq!(vault.locks_in(Instant::now(), HALF_AN_HOUR), None);
+    assert!(copy.was_ended(), "the copy a login held is wiped");
+    assert!(helper.was_ended(), "the helper is told");
+
+    // The next lock tells the helper again; the copy was ended once and is
+    // forgotten.
+    vault.unlock(&secret(MASTER)).unwrap();
+    vault.lock();
+    assert!(!copy.was_ended());
+    assert!(helper.was_ended());
+
+    // A copy handed to a vault that is locked already ends at once.
+    let late = Arc::new(MadeUpCopy::default());
+    vault.hold(weak_copy(&late));
+    assert!(late.was_ended());
+
+    // The end of the vault locks it as well.
+    vault.unlock(&secret(MASTER)).unwrap();
+    let last = Arc::new(MadeUpCopy::default());
+    vault.hold(weak_copy(&last));
+    vault.destroy().unwrap();
+    assert!(last.was_ended());
+    assert!(helper.was_ended());
+}
+
+/// A clock of the tests for the count of wrong master passwords, in
+/// seconds since the Unix epoch, and a way to move it.
+fn test_clock() -> (
+    Arc<AtomicU64>,
+    impl Fn() -> u64 + Clone + Send + Sync + 'static,
+) {
+    let now = Arc::new(AtomicU64::new(1_800_000_000));
+    let read = {
+        let now = Arc::clone(&now);
+        move || now.load(Ordering::SeqCst)
+    };
+    (now, read)
+}
+
+#[test]
+fn wrong_master_passwords_make_the_next_try_wait_and_the_wait_survives_a_restart() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (now, clock) = test_clock();
+    let vault = Vault::open_with_clock(&directory, clock.clone());
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.lock();
+    let wrong = secret(NOT_THE_MASTER);
+
+    // Room for typing errors: no wait.
+    for _ in 0..FREE_TRIES {
+        assert_eq!(vault.unlock(&wrong), Err(SecretError::Wrong));
+    }
+    assert_eq!(
+        vault.master_wait(),
+        MasterWait {
+            failed: FREE_TRIES,
+            seconds: 0,
+            closed: false
+        }
+    );
+    // One more: the next try waits.
+    assert_eq!(vault.unlock(&wrong), Err(SecretError::Wrong));
+    assert_eq!(vault.master_wait().seconds, FIRST_WAIT_SECONDS);
+    // Refused before any work is done with it, the right one too.
+    let try_later = Err(SecretError::TryLater {
+        seconds: FIRST_WAIT_SECONDS,
+    });
+    assert_eq!(vault.unlock(&secret(MASTER)), try_later);
+    assert_eq!(vault.proves_master(&secret(MASTER)), try_later);
+    assert_eq!(vault.state(), VaultState::Locked);
+
+    // Another run on the same directory knows the count and the wait.
+    drop(vault);
+    let next = Vault::open_with_clock(&directory, clock.clone());
+    assert_eq!(
+        next.master_wait(),
+        MasterWait {
+            failed: FREE_TRIES + 1,
+            seconds: FIRST_WAIT_SECONDS,
+            closed: false
+        }
+    );
+    assert_eq!(next.unlock(&secret(MASTER)), try_later);
+
+    // The wait doubles with every wrong one.
+    let mut waited = FIRST_WAIT_SECONDS;
+    for _ in 0..3 {
+        now.fetch_add(waited, Ordering::SeqCst);
+        assert_eq!(next.unlock(&wrong), Err(SecretError::Wrong));
+        assert_eq!(next.master_wait().seconds, 2 * waited);
+        waited *= 2;
+    }
+    // Once it is over, the right one opens and the count is gone.
+    now.fetch_add(waited, Ordering::SeqCst);
+    assert_eq!(next.unlock(&secret(MASTER)), Ok(()));
+    assert_eq!(next.master_wait(), MasterWait::default());
+    assert!(!directory.join(ATTEMPTS).exists());
+}
+
+#[test]
+fn the_waits_double_up_to_five_minutes_and_close_the_way_for_an_hour_at_the_limit() {
+    for failed in 0..=FREE_TRIES {
+        assert_eq!(wait_after(failed), 0, "{failed}");
+    }
+    let doubling: Vec<u64> = (FREE_TRIES + 1..FREE_TRIES + 10).map(wait_after).collect();
+    assert_eq!(doubling, [2, 4, 8, 16, 32, 64, 128, 256, 300]);
+    for failed in FREE_TRIES + 9..CLOSED_AT {
+        assert_eq!(wait_after(failed), LONGEST_WAIT_SECONDS, "{failed}");
+    }
+    for failed in [CLOSED_AT, CLOSED_AT + 1, u32::MAX] {
+        assert_eq!(wait_after(failed), CLOSED_SECONDS, "{failed}");
+    }
+}
+
+#[test]
+fn at_the_limit_the_master_password_waits_an_hour_and_a_hardware_key_still_opens() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (now, clock) = test_clock();
+    let vault = Vault::open_with_clock(&directory, clock);
+    vault.set_up(&secret(MASTER)).unwrap();
+    let key = add_key(&vault, 1);
+    vault.lock();
+    // As many wrong ones as the limit, as the file of an earlier run says.
+    let at = now.load(Ordering::SeqCst);
+    vault.keep_attempts(Attempts {
+        failed: CLOSED_AT,
+        last: at,
+    });
+    assert_eq!(
+        vault.master_wait(),
+        MasterWait {
+            failed: CLOSED_AT,
+            seconds: CLOSED_SECONDS,
+            closed: true
+        }
+    );
+    let closed = Err(SecretError::TryLater {
+        seconds: CLOSED_SECONDS,
+    });
+    assert_eq!(vault.unlock(&secret(MASTER)), closed);
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
+        closed
+    );
+
+    // Nobody locks the owner out by typing wrong passwords: the hardware
+    // key opens, and that is the end of the count.
+    let question = vault.key_question(&key.id).unwrap();
+    vault.unlock_with_key(&key.id, &ask(&question)).unwrap();
+    assert_eq!(vault.master_wait(), MasterWait::default());
+    vault.lock();
+
+    // Never for good: an hour later the master password is tried again.
+    vault.keep_attempts(Attempts {
+        failed: CLOSED_AT + 7,
+        last: at,
+    });
+    now.fetch_add(CLOSED_SECONDS - 1, Ordering::SeqCst);
+    assert_eq!(
+        vault.unlock(&secret(MASTER)),
+        Err(SecretError::TryLater { seconds: 1 })
+    );
+    now.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(vault.unlock(&secret(MASTER)), Ok(()));
+    vault.lock();
+
+    // A last wrong one in the future (a clock set back) waits no longer
+    // than the wait itself, and then it is over.
+    let at = now.load(Ordering::SeqCst);
+    vault.keep_attempts(Attempts {
+        failed: CLOSED_AT,
+        last: at + 10 * CLOSED_SECONDS,
+    });
+    assert_eq!(vault.master_wait().seconds, CLOSED_SECONDS);
+    now.fetch_add(CLOSED_SECONDS, Ordering::SeqCst);
+    assert_eq!(vault.unlock(&secret(MASTER)), Ok(()));
+}
+
+#[test]
+fn a_count_that_is_no_count_closes_the_way_for_a_while_and_not_for_good() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (now, clock) = test_clock();
+    let vault = Vault::open_with_clock(&directory, clock);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.lock();
+    std::fs::write(directory.join(ATTEMPTS), "not a count").unwrap();
+
+    assert_eq!(
+        vault.master_wait(),
+        MasterWait {
+            failed: CLOSED_AT,
+            seconds: CLOSED_SECONDS,
+            closed: true
+        }
+    );
+    now.fetch_add(CLOSED_SECONDS, Ordering::SeqCst);
+    assert_eq!(vault.unlock(&secret(MASTER)), Ok(()));
+    assert!(!directory.join(ATTEMPTS).exists());
+}
+
+#[test]
+fn every_wrong_master_password_is_counted_and_told_by_whatever_way_it_came() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (_now, clock) = test_clock();
+    let vault = Vault::open_with_clock(&directory, clock);
+    let told = Arc::new(AtomicUsize::new(0));
+    {
+        let told = Arc::clone(&told);
+        vault.when_master_is_wrong(Box::new(move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }));
+    }
+    vault.set_up(&secret(MASTER)).unwrap();
+    add_key(&vault, 1);
+    let wrong = secret(NOT_THE_MASTER);
+
+    // To open, as a proof, as the old one of a change, as the proof of a
+    // new key.
+    assert_eq!(vault.proves_master(&wrong), Err(SecretError::Wrong));
+    assert_eq!(
+        vault.change_master_password(&wrong, &secret(NEW_MASTER), &[]),
+        Err(SecretError::Wrong)
+    );
+    let answers = new_key_answers(&vault, None);
+    let proofs = Proofs {
+        master: Some(&wrong),
+        keys: &answers,
+    };
+    let way = vault.ways().unwrap()[1].id.clone();
+    let master_way = vault.ways().unwrap()[0].id.clone();
+    assert_ne!(way, master_way);
+    // A key is removed only with the master password: wrong here.
+    let removed = vault.remove_way(&way, &proofs);
+    assert_eq!(removed, Err(SecretError::Wrong));
+    vault.lock();
+    assert_eq!(vault.unlock(&wrong), Err(SecretError::Wrong));
+    assert_eq!(told.load(Ordering::SeqCst), 4);
+    assert_eq!(vault.master_wait().failed, 4);
+
+    // A right one is not told, and a refusal to try is no wrong one.
+    vault.keep_attempts(Attempts {
+        failed: CLOSED_AT,
+        last: (vault.wall)(),
+    });
+    assert!(matches!(
+        vault.unlock(&secret(MASTER)),
+        Err(SecretError::TryLater { .. })
+    ));
+    assert_eq!(told.load(Ordering::SeqCst), 4);
+    vault.keep_attempts(Attempts::default());
+    vault.unlock(&secret(MASTER)).unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 4);
 }

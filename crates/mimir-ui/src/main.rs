@@ -239,6 +239,13 @@ fn main() -> ExitCode {
     if options.reaches_hardware_key() {
         core_options.hardware_key = Some(Box::new(UsbKey::new()));
     }
+    // logind on the system bus says when the screen is locked or the
+    // machine goes to sleep, and the core locks the vault then. A run that
+    // a test drives does not listen: the user's own screen lock is not the
+    // test's.
+    if options.test_socket.is_none() {
+        core_options.screen_lock_bus = Some(mimir_core::screen_lock::ScreenLockBus::System);
+    }
     if let (Some(ssh), Some(config)) = (&mut core_options.ssh, &options.test_ssh_config) {
         ssh.config = Some(config.clone());
     }

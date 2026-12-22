@@ -491,6 +491,77 @@ async fn with_the_vault_locked_the_window_is_asked_and_nothing_is_given_until_it
     assert_eq!(summary(&setup.logged()), [given()]);
 }
 
+// A lock of the vault (`docs/SPEC.md`, "Selbstsperre des Tresors").
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_lock_the_token_of_a_login_under_way_gets_nothing() {
+    let setup = setup(true, PATIENCE);
+    let ticket = setup.ticket(vec![password_hop(), jump_hop()]);
+    // The jump host got its secret while the vault was open.
+    let jump = ask(&setup, ticket.token(), "gate@jump.example's password: ").await;
+    assert_eq!(secret_of(&jump).as_deref(), Some(JUMP_PASSWORD));
+
+    // The vault is locked and opened again before the host asks: the login
+    // was under way at the lock and ended with it, also with the vault
+    // open again.
+    setup.vault.lock();
+    setup.vault.unlock(&Secret::new(MASTER.to_vec())).unwrap();
+    let target = ask(&setup, ticket.token(), DEV_ASKED).await;
+    assert_eq!(secret_of(&target), None);
+    let entries = setup.logged();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(entries[0].tool, "login_secret_given");
+    // A token nobody knows any more: withheld, and named with no profile.
+    assert_eq!(entries[1].tool, "login_secret_withheld");
+    assert_eq!(
+        entries[1].outcome,
+        ReadOutcome::Refused("protocol".to_owned())
+    );
+    assert_eq!(entries[1].profile, None);
+    // A new login after the lock is a new token, and gets its secret.
+    let next = setup.ticket(vec![password_hop()]);
+    let answer = ask(&setup, next.token(), DEV_ASKED).await;
+    assert_eq!(secret_of(&answer).as_deref(), Some(PASSWORD));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_that_waits_for_the_vault_ends_when_it_is_locked() {
+    let mut setup = setup(false, PATIENCE);
+    let ticket = setup.ticket(vec![password_hop()]);
+    let (socket, token) = (setup.socket(), ticket.token().to_owned());
+    let asking = tokio::task::spawn_blocking(move || {
+        askpass::ask_core(&socket, &token, DEV_ASKED, PATIENCE)
+    });
+    let waits = |waits| Event::LoginWantsVault { pane: PANE, waits };
+    assert_eq!(
+        timeout(PATIENCE, setup.events.recv()).await.unwrap(),
+        Some(waits(true))
+    );
+    // Locked once more (by the user, the time without use, a suspend):
+    // the login gives up long before its patience, and the question goes
+    // to the pane.
+    setup.vault.lock();
+    let answer = timeout(Duration::from_secs(5), asking)
+        .await
+        .expect("the login ends with the lock")
+        .unwrap();
+    assert_eq!(secret_of(&answer), None);
+    assert_eq!(
+        timeout(PATIENCE, setup.events.recv()).await.unwrap(),
+        Some(waits(false))
+    );
+    // The vault opened afterwards gives that login nothing either.
+    setup.vault.unlock(&Secret::new(MASTER.to_vec())).unwrap();
+    assert_eq!(
+        secret_of(&ask(&setup, ticket.token(), DEV_ASKED).await),
+        None
+    );
+    assert!(setup
+        .logged()
+        .iter()
+        .all(|entry| entry.tool == "login_secret_withheld"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_ssh_would_cut_is_not_given() {
     for bad in [

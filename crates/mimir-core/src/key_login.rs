@@ -180,8 +180,12 @@ impl KeyLogin {
             Material::Handle(handle) => HandleFile::write(&runtime, &handle).map(KeyHeld::Handle),
             Material::Signing(signing) => {
                 let ssh = SshProcess::new();
-                AgentForLogin::start(&runtime, *signing, ssh.check())
-                    .map(|agent| KeyHeld::Agent { agent, ssh })
+                AgentForLogin::start(&runtime, *signing, ssh.check()).map(|agent| {
+                    // A lock of the vault, whoever locks it, wipes the key
+                    // of this login while it is still under way.
+                    agent.tie_to(&vault);
+                    KeyHeld::Agent { agent, ssh }
+                })
             }
         }
         .map_err(|error| {

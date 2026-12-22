@@ -772,6 +772,28 @@ fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
+/// Every file of the vault in `directory` but the count of wrong master
+/// passwords (`attempts.json`), which a wrong one changes by design
+/// (`docs/SPEC.md`, "Selbstsperre des Tresors").
+fn snapshot_of_the_vault(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    snapshot(directory)
+        .into_iter()
+        .filter(|(file, _)| file != &directory.join(mimir_core::secrets::ATTEMPTS))
+        .collect()
+}
+
+/// How many wrong master passwords in a row the file beside the head
+/// counts; 0 where there is no such file.
+fn wrong_in_a_row(directory: &Path) -> u64 {
+    match std::fs::read_to_string(directory.join(mimir_core::secrets::ATTEMPTS)) {
+        Ok(text) => {
+            let count: serde_json::Value = serde_json::from_str(&text).expect("a count");
+            count["failed"].as_u64().expect("a number")
+        }
+        Err(_) => 0,
+    }
+}
+
 /// The head of the vault in `directory`, as it is written.
 fn head_of(directory: &Path) -> serde_json::Value {
     let text = std::fs::read_to_string(directory.join("vault.json")).unwrap();
@@ -950,13 +972,15 @@ fn a_vault_of_the_first_format_takes_another_master_password_and_keeps_its_secre
     let before = snapshot(directory.path());
     let vault = Vault::open(directory.path());
 
-    // A proof changes nothing about it: only opening moves it over.
+    // A proof changes nothing about it: only opening moves it over. The
+    // wrong old master password is counted beside it, and that is all.
     assert_eq!(vault.proves_master(&secret(MASTER)), Ok(()));
     assert_eq!(
         vault.change_master_password(&secret(NOT_THE_MASTER), &secret(NEW_MASTER), &[]),
         Err(SecretError::Wrong)
     );
-    assert_eq!(snapshot(directory.path()), before);
+    assert_eq!(snapshot_of_the_vault(directory.path()), before);
+    assert_eq!(wrong_in_a_row(directory.path()), 1);
     assert_eq!(vault.state(), VaultState::Locked);
 
     // The change moves it over: the key its secrets are sealed under stays
@@ -1011,10 +1035,12 @@ fn a_proof_says_whether_something_is_a_way_in_and_neither_opens_nor_changes_the_
     }
 
     // A proof is no way in by itself: the vault is as locked as it was,
-    // and not a byte of it is another.
+    // and not a byte of it is another. Only the wrong master password is
+    // counted beside it (the right one before it counted nothing).
     assert_eq!(vault.state(), VaultState::Locked);
     assert_eq!(hands_out(&vault, &name), Err(SecretError::Locked));
-    assert_eq!(snapshot(directory.path()), before);
+    assert_eq!(snapshot_of_the_vault(directory.path()), before);
+    assert_eq!(wrong_in_a_row(directory.path()), 1);
 
     // An open vault stays open, whatever a proof comes to.
     vault.unlock_with_key(&key.id, &answer_of_key(7)).unwrap();
@@ -1029,7 +1055,10 @@ fn a_proof_says_whether_something_is_a_way_in_and_neither_opens_nor_changes_the_
     assert_eq!(vault.proves_key(&key.id, &answer_of_key(7)), Ok(()));
     assert_eq!(vault.state(), VaultState::Unlocked);
     assert_eq!(hands_out(&vault, &name), Ok(true));
-    assert_eq!(snapshot(directory.path()), before);
+    // Opening with the key set the count back; the wrong master password
+    // after it is counted anew.
+    assert_eq!(snapshot_of_the_vault(directory.path()), before);
+    assert_eq!(wrong_in_a_row(directory.path()), 1);
 }
 
 #[test]

@@ -22,7 +22,9 @@
 //!    token. A locked vault is said to the window (`Event::LoginWantsVault`)
 //!    and waited for; nothing else is tried. Every secret given or withheld
 //!    is in the audit log first ([`LOG_DIRECTORY`]), with the profile and the
-//!    pane, never with the secret or the question.
+//!    pane, never with the secret or the question. A lock of the vault,
+//!    whoever locks it, ends every login under way: its token is good for
+//!    nothing after it (`crate::secrets::Vault::tell_on_lock`).
 //! 4. Whatever the core does not answer, the helper asks in the pane, as
 //!    `ssh` would have: the question of a host key, a PIN, a question it
 //!    does not know, the second question after a wrong secret. It never
@@ -265,6 +267,26 @@ impl Logins {
 
     fn find(&self, token: &str) -> Option<Arc<Login>> {
         self.lock().get(token).cloned()
+    }
+
+    /// Ends every login under way: its token is good for nothing from now
+    /// on, and whoever waits in it for the vault gives up. What `ssh` asks
+    /// after this goes to the pane.
+    fn end_all(&self) {
+        let ended: Vec<Arc<Login>> = self.lock().drain().map(|(_, login)| login).collect();
+        for login in ended {
+            login.over.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A lock of the vault ends every login under way (`docs/SPEC.md`,
+/// "Selbstsperre des Tresors"): a login that was given a token while the
+/// vault was open gets no secret after it was locked, not even the second
+/// one of its jump host.
+impl crate::secrets::HeldCopy for Logins {
+    fn end(&self) {
+        self.end_all();
     }
 }
 
@@ -519,6 +541,12 @@ impl AskpassServer {
     pub(crate) fn patience(&self) -> Duration {
         self.patience
     }
+
+    /// Ends every login under way, as a lock of the vault does: their
+    /// tokens are good for nothing from now on.
+    pub fn end_logins(&self) {
+        self.logins.end_all();
+    }
 }
 
 /// What the connections share.
@@ -538,6 +566,12 @@ pub fn start(
     events: mpsc::Sender<Event>,
 ) -> AskpassServer {
     let logins = Arc::new(Logins::default());
+    // Every lock of the vault, whoever locks it, ends the logins under way.
+    if let Some(vault) = &vault {
+        let weak: std::sync::Weak<Logins> = Arc::downgrade(&logins);
+        let told: std::sync::Weak<dyn crate::secrets::HeldCopy> = weak;
+        vault.tell_on_lock(told);
+    }
     let shared = Arc::new(Shared {
         logins: Arc::clone(&logins),
         vault,

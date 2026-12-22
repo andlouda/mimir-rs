@@ -290,8 +290,8 @@ use gpui::{
 };
 use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
-    ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultHealth,
-    VaultLayout, VaultProof, VaultStatus, VaultWay, VaultWayKind,
+    ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultAutoLock,
+    VaultHealth, VaultLayout, VaultLocking, VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use rust_i18n::t;
 
@@ -532,6 +532,9 @@ pub enum VaultRefusal {
     /// The list of secrets and the secrets on disk do not agree: no new
     /// key is made over that, and nothing was changed.
     Inconsistent,
+    /// Too many wrong master passwords in a row: the master password was
+    /// not tried. How long until the next try is in [`VaultLocking`].
+    TryLater,
 }
 
 /// What an export file holds against the open vault, by the names of its
@@ -630,6 +633,10 @@ pub enum VaultPageEvent {
     /// with this way in once more. The user chose it; the page never asks
     /// for it by itself. The answer comes back in [`VaultPage::answered`].
     TakeOverRequested { proof: VaultProof },
+    /// Lock the vault after this time without use from now on. The page
+    /// marks the choice once the owner says it is kept
+    /// ([`VaultPage::set_locking`]).
+    AutoLockChosen(VaultAutoLock),
 }
 
 /// Stands for something typed where an event is printed.
@@ -735,6 +742,10 @@ impl fmt::Debug for VaultPageEvent {
                 .debug_struct("TakeOverRequested")
                 .field("proof", &ProofShown(proof))
                 .finish(),
+            Self::AutoLockChosen(choice) => formatter
+                .debug_tuple("AutoLockChosen")
+                .field(choice)
+                .finish(),
         }
     }
 }
@@ -763,6 +774,7 @@ impl Refusals {
             ErrorCode::KeysNeeded => VaultRefusal::KeysNeeded,
             ErrorCode::MasterNeeded => VaultRefusal::MasterNeeded,
             ErrorCode::Inconsistent => VaultRefusal::Inconsistent,
+            ErrorCode::TryLater => VaultRefusal::TryLater,
             // Whatever else the core says: it did not work, and the page
             // says no more than that.
             _ => VaultRefusal::Failed,
@@ -914,6 +926,29 @@ pub fn refused_text(why: KeyRefusal) -> String {
     }
 }
 
+/// A choice of the time without use after which the vault locks itself, in
+/// words.
+pub fn auto_lock_text(choice: VaultAutoLock) -> String {
+    match choice {
+        VaultAutoLock::After5Minutes => t!("vault.auto_lock_5").into_owned(),
+        VaultAutoLock::After15Minutes => t!("vault.auto_lock_15").into_owned(),
+        VaultAutoLock::After30Minutes => t!("vault.auto_lock_30").into_owned(),
+        VaultAutoLock::After60Minutes => t!("vault.auto_lock_60").into_owned(),
+        VaultAutoLock::OnlyScreenLockAndSuspend => t!("vault.auto_lock_screen").into_owned(),
+    }
+}
+
+/// A wait in words: whole seconds up to two minutes, then whole minutes,
+/// rounded up, so that the page never says less than is left.
+pub fn wait_words(seconds: u64) -> String {
+    if seconds < 120 {
+        t!("vault.wait_seconds", seconds = seconds).into_owned()
+    } else {
+        let minutes = seconds.div_ceil(60);
+        t!("vault.wait_minutes", minutes = minutes).into_owned()
+    }
+}
+
 /// What an export of a vault that keeps this many secrets of profiles
 /// takes along, in words: that it would hold nothing, the one secret, or
 /// all of them. Each says that the secret parts of SSH keys stay.
@@ -1051,6 +1086,8 @@ enum Stop {
     KeyAnswer(usize),
     /// The action that opens the form of the takeover.
     TakeOver,
+    /// A choice of the time without use, by its place among the choices.
+    AutoLock(usize),
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -1136,6 +1173,8 @@ enum Act {
     /// Chooses to replace the conflict of this name with what the file
     /// holds, or takes that back.
     Replace(String),
+    /// Chooses the time without use after which the vault locks itself.
+    AutoLock(VaultAutoLock),
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -1210,6 +1249,8 @@ enum Problem {
     MasterNeeded,
     /// The list of secrets and the secrets on disk do not agree.
     Inconsistent,
+    /// Too many wrong master passwords: the next try waits.
+    TryLater,
 }
 
 /// Where a problem is said. A problem whose place the frame does not show
@@ -1378,6 +1419,11 @@ pub struct VaultPage {
     /// format, what its index found, and which hardware keys have answered
     /// for a new key. `None` until the owner has said so.
     health: Option<VaultHealth>,
+    /// How the vault locks itself and how the master password may be
+    /// tried, as the owner last said. `None` until it has said so. The
+    /// page keeps no clock of its own: the owner reads it again when the
+    /// page is shown and after every answer of the core.
+    locking: Option<VaultLocking>,
     /// The focus handles of the stops that are no fields.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1441,6 +1487,7 @@ impl VaultPage {
             touches: 0,
             asked: None,
             health: None,
+            locking: None,
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -1620,6 +1667,102 @@ impl VaultPage {
     /// How the vault stands as a whole, as the owner last said.
     pub fn health(&self) -> Option<&VaultHealth> {
         self.health.as_ref()
+    }
+
+    /// The owner's word on how the vault locks itself and how the master
+    /// password may be tried now (`docs/SPEC.md`, "Selbstsperre des
+    /// Tresors"). This answers nothing the page asked for: an open form
+    /// and a request on its way stay as they are.
+    pub fn set_locking(&mut self, locking: VaultLocking, cx: &mut Context<Self>) {
+        if self.locking != Some(locking) {
+            self.locking = Some(locking);
+            cx.notify();
+        }
+    }
+
+    /// How the vault locks itself, as the owner last said.
+    pub fn locking(&self) -> Option<VaultLocking> {
+        self.locking
+    }
+
+    /// How long the open vault has until it locks itself, in a sentence;
+    /// `None` while it is not open or the owner has not said.
+    pub fn locks_in_says(&self) -> Option<String> {
+        if self.view.status != Some(VaultStatus::Unlocked) {
+            return None;
+        }
+        let locking = self.locking?;
+        Some(match locking.locks_in_seconds {
+            Some(seconds) => {
+                let wait = wait_words(seconds);
+                t!("vault.locks_in", wait = wait).into_owned()
+            }
+            None => t!("vault.locks_never_by_time").into_owned(),
+        })
+    }
+
+    /// What this run notices beside the time without use, in a sentence, as
+    /// the core says it: a screen lock and a suspend while it hears logind;
+    /// otherwise that no screen lock is noticed, and whether a suspend is.
+    /// `None` until the owner has said how the vault locks itself.
+    pub fn noticed_says(&self) -> Option<String> {
+        let locking = self.locking?;
+        Some(if locking.screen_lock_watched {
+            t!("vault.auto_lock_screen_noticed").into_owned()
+        } else if locking.suspend_watched {
+            t!("vault.auto_lock_screen_not_noticed").into_owned()
+        } else {
+            t!("vault.auto_lock_nothing_noticed").into_owned()
+        })
+    }
+
+    /// What the page says of the way of the master password after wrong
+    /// ones, under its field while the vault is locked: how long until the
+    /// next try, and that a hardware key still opens. `None` where no
+    /// wrong one stands.
+    pub fn master_wait_says(&self) -> Option<String> {
+        if self.view.status != Some(VaultStatus::Locked) {
+            return None;
+        }
+        let locking = self.locking.filter(|locking| locking.failed_attempts > 0)?;
+        let count = locking.failed_attempts;
+        let failed = if count == 1 {
+            t!("vault.master_failed_one").into_owned()
+        } else {
+            t!("vault.master_failed", count = count).into_owned()
+        };
+        let mut sentences = vec![failed];
+        if locking.password_wait_seconds > 0 {
+            let wait = wait_words(locking.password_wait_seconds);
+            if locking.password_closed {
+                sentences.push(t!("vault.master_closed", wait = wait).into_owned());
+            } else {
+                sentences.push(t!("vault.master_wait", wait = wait).into_owned());
+            }
+        }
+        if self.key_ways().next().is_some() {
+            sentences.push(t!("vault.master_wait_key").into_owned());
+        }
+        Some(sentences.join(" "))
+    }
+
+    /// What the page says to a master password that was not tried: how
+    /// long until the next try, as far as the owner has said, and that a
+    /// hardware key still opens.
+    fn try_later_text(&self) -> String {
+        let seconds = self
+            .locking
+            .map_or(0, |locking| locking.password_wait_seconds);
+        let mut sentences = vec![if seconds > 0 {
+            let wait = wait_words(seconds);
+            t!("vault.try_later", wait = wait).into_owned()
+        } else {
+            t!("vault.try_later_soon").into_owned()
+        }];
+        if self.key_ways().next().is_some() {
+            sentences.push(t!("vault.master_wait_key").into_owned());
+        }
+        sentences.join(" ")
     }
 
     /// The owner's answer to [`VaultPageEvent::NewKeyAnswerRequested`] or
@@ -2284,6 +2427,7 @@ impl VaultPage {
                 VaultRefusal::KeysNeeded => Problem::KeysNeeded,
                 VaultRefusal::MasterNeeded => Problem::MasterNeeded,
                 VaultRefusal::Inconsistent => Problem::Inconsistent,
+                VaultRefusal::TryLater => Problem::TryLater,
             }),
         }
     }
@@ -2358,6 +2502,7 @@ impl VaultPage {
             Problem::KeysNeeded => t!("vault.keys_needed").into_owned(),
             Problem::MasterNeeded => t!("vault.master_needed").into_owned(),
             Problem::Inconsistent => t!("vault.inconsistent").into_owned(),
+            Problem::TryLater => self.try_later_text(),
         }
     }
 
@@ -2400,7 +2545,14 @@ impl VaultPage {
             Problem::Short if changing => Place::Field(Stop::New),
             Problem::Differ if changing => Place::Field(Stop::NewAgain),
             Problem::Wrong if changing => Place::Field(Stop::Old),
-            Problem::Short | Problem::Empty | Problem::Wrong => Place::Field(Stop::Master),
+            // A master password that was not tried: at the field it was
+            // typed in, the old one where it is changed, the proof in a
+            // form that asks for one.
+            Problem::TryLater if changing => Place::Field(Stop::Old),
+            Problem::TryLater if self.form.is_some() => Place::Field(proof),
+            Problem::Short | Problem::Empty | Problem::Wrong | Problem::TryLater => {
+                Place::Field(Stop::Master)
+            }
             Problem::Differ => Place::Field(Stop::Again),
             Problem::OldEmpty => Place::Field(Stop::Old),
             Problem::ProofEmpty | Problem::WrongProof => Place::Field(proof),
@@ -3142,6 +3294,14 @@ impl VaultPage {
                     self.replace.insert(name);
                 }
             }
+            // The choice is marked once the owner says it is kept; one that
+            // stands already is not asked for again.
+            Act::AutoLock(choice) => {
+                let current = self.locking.map(|locking| locking.auto_lock);
+                if self.lists() && current != Some(choice) {
+                    cx.emit(VaultPageEvent::AutoLockChosen(choice));
+                }
+            }
         }
         cx.notify();
     }
@@ -3645,6 +3805,81 @@ impl VaultPage {
             marked,
         );
         self.push(blocks, row.mt(m(PAD)));
+        // After wrong master passwords: how long until the next try, and
+        // that a hardware key still opens. Not beside the refusal that says
+        // the same at the field.
+        let refused_now = problem == Some(Problem::TryLater);
+        if let Some(wait) = self.master_wait_says().filter(|_| !refused_now) {
+            let line = said(wait).debug_selector(|| "vault-master-wait".into());
+            self.push(
+                blocks,
+                form_row(None, value_column().child(line), false).mt(m(PAD_SMALL)),
+            );
+        }
+    }
+
+    /// When the vault locks itself (`docs/SPEC.md`, "Selbstsperre des
+    /// Tresors"): what it means, how long the open vault has left, the
+    /// choice of the time without use, and what Mimir notices of a screen
+    /// lock and a suspend. While the vault is locked the choice can be made
+    /// as well: it holds for the next time it is open.
+    fn auto_lock_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Like everything that depends on the core's word: nothing until
+        // the owner has said how the vault locks itself.
+        if !self.lists() || self.locking.is_none() {
+            return;
+        }
+        let title = page::section(t!("vault.auto_lock_title").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-auto-lock-section".into())
+            .child(title);
+        self.push(blocks, head);
+        let about = said(t!("vault.auto_lock_about").into_owned())
+            .debug_selector(|| "vault-auto-lock-about".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
+        if let Some(left) = self.locks_in_says() {
+            let line = div()
+                .debug_selector(|| "vault-locks-in".into())
+                .py(m(ROW_INSET))
+                .text_color(rgb(TEXT))
+                .child(left);
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+
+        let current = self.locking.map(|locking| locking.auto_lock);
+        let mut choices = Vec::new();
+        for (index, choice) in VaultAutoLock::ALL.into_iter().enumerate() {
+            choices.push(self.option(
+                Choice {
+                    stop: Stop::AutoLock(index),
+                    act: Act::AutoLock(choice),
+                    selector: format!("vault-auto-lock-{}", choice.word()),
+                    on: current == Some(choice),
+                    words: auto_lock_text(choice),
+                },
+                window,
+                cx,
+            ));
+        }
+        let row = block()
+            .debug_selector(|| "vault-auto-lock-choices".into())
+            .mt(m(PAD_SMALL))
+            .flex()
+            .flex_wrap()
+            .gap(m(PAD_SMALL))
+            .children(choices);
+        self.push(blocks, row);
+
+        // What is noticed in this run, plainly.
+        if let Some(noticed) = self.noticed_says() {
+            let line = said(noticed).debug_selector(|| "vault-auto-lock-noticed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
     }
 
     /// The form that is open in the slot, if one is.
@@ -6004,6 +6239,7 @@ impl Render for VaultPage {
                 // vault is locked.
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
+                self.auto_lock_blocks(&mut blocks, window, cx);
                 self.transfer_blocks(&mut blocks, window, cx);
                 self.delete_blocks(&mut blocks, window, cx);
             }
@@ -6017,6 +6253,7 @@ impl Render for VaultPage {
                 self.new_key_blocks(&mut blocks, window, cx);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
+                self.auto_lock_blocks(&mut blocks, window, cx);
                 // Export and import before what deletes: what is used more
                 // often stands further from the end.
                 self.transfer_blocks(&mut blocks, window, cx);

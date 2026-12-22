@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use mimir_core::secrets::{Secret, SecretError, SecretId, SecretSource};
+use mimir_core::secrets::{Secret, SecretError, SecretId, SecretSource, Vault};
 use mimir_core::ssh_agent::{
     is_login_data, AgentForLogin, PeerCheck, SshProcess, VaultSigningKey, MAX_MESSAGE,
     MAX_SIGNATURES,
@@ -128,6 +128,57 @@ fn verified(answer: &[u8], public: &PublicKey, data: &[u8]) -> bool {
     verifying
         .verify_strict(data, &Signature::from_bytes(&signature))
         .is_ok()
+}
+
+/// A master password made up for the tests of the lock.
+const LOCK_MASTER: &[u8] = b"not-a-real-master-password";
+
+/// A vault in a directory of its own, set up and open.
+fn open_vault_for_lock(place: &tempfile::TempDir) -> Vault {
+    let vault = Vault::open(&place.path().join("vault"));
+    vault.set_up(&Secret::new(LOCK_MASTER.to_vec())).unwrap();
+    vault
+}
+
+#[tokio::test]
+async fn a_lock_of_the_vault_wipes_the_key_of_a_login_under_way() {
+    let running = start(allow_all());
+    let place = tempfile::tempdir().unwrap();
+    let vault = open_vault_for_lock(&place);
+    running.agent.tie_to(&vault);
+    let public = key().public().clone();
+    let data = login_data(public.blob(), "me", "publickey");
+    let request = sign_request(public.blob(), &data, 0);
+    let mut stream = connect(&running.agent).await;
+    let answer = ask(&mut stream, &request).await.unwrap();
+    assert!(verified(&answer, &public, &data));
+    assert!(running.agent.holds_key());
+
+    vault.lock();
+    assert!(!running.agent.holds_key());
+    // On the connection that stands and on a new one: nothing is signed,
+    // and no key is named.
+    assert_eq!(ask(&mut stream, &request).await, Some(vec![FAILURE]));
+    assert_eq!(ask(&mut stream, &[11]).await, Some(vec![FAILURE]));
+    let mut fresh = connect(&running.agent).await;
+    assert_eq!(ask(&mut fresh, &request).await, Some(vec![FAILURE]));
+    // The vault opened again does not bring the key back.
+    vault.unlock(&Secret::new(LOCK_MASTER.to_vec())).unwrap();
+    assert!(!running.agent.holds_key());
+    assert_eq!(ask(&mut fresh, &request).await, Some(vec![FAILURE]));
+    assert_eq!(running.agent.signatures(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_tied_to_a_vault_that_is_locked_already_holds_no_key() {
+    let running = start(allow_all());
+    let place = tempfile::tempdir().unwrap();
+    let vault = open_vault_for_lock(&place);
+    vault.lock();
+    running.agent.tie_to(&vault);
+    assert!(!running.agent.holds_key());
+    let mut stream = connect(&running.agent).await;
+    assert_eq!(ask(&mut stream, &[11]).await, Some(vec![FAILURE]));
 }
 
 #[tokio::test]

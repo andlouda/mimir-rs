@@ -38,6 +38,7 @@ pub mod pty;
 pub mod reading;
 pub mod record;
 pub mod remote_hooks;
+pub mod screen_lock;
 pub mod secrets;
 mod sessions_on_host;
 pub mod ssh;
@@ -48,6 +49,7 @@ pub mod store;
 pub mod tmux;
 pub mod tmux_offer;
 pub mod usb_key;
+pub mod vault_lock;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 

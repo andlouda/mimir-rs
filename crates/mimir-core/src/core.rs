@@ -32,6 +32,7 @@ use crate::profiles::Profiles;
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
+use crate::screen_lock::{ScreenLockBus, Seen};
 use crate::secrets::{
     read_export, Exported, KeyAnswer, KeyQuestion, Layout, Proofs, Secret, SecretError, SecretId,
     SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
@@ -50,7 +51,7 @@ use mimir_proto::{
     KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
-use mimir_proto::{VaultHealth, VaultLayout};
+use mimir_proto::{VaultAutoLock, VaultHealth, VaultLayout, VaultLockReason, VaultLocking};
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -142,6 +143,12 @@ pub struct CoreOptions {
     /// (`crate::keyring`). Without it a profile that names the keyring
     /// gets a clear refusal, and no other source stands in.
     pub keyring: Option<Box<dyn KeyringBackend>>,
+    /// The bus on which logind says that the screen is locked or the
+    /// machine goes to sleep, to lock the vault then
+    /// ([`crate::screen_lock`]). The program gives the system bus; without
+    /// one nothing is listened to, and the core says that it does not
+    /// notice a screen lock.
+    pub screen_lock_bus: Option<ScreenLockBus>,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -170,6 +177,7 @@ impl fmt::Debug for CoreOptions {
             .field("ssh_keys", &self.ssh_keys)
             .field("ssh_keygen", &self.ssh_keygen)
             .field("keyring", &self.keyring.is_some())
+            .field("screen_lock_bus", &self.screen_lock_bus)
             .finish()
     }
 }
@@ -222,6 +230,7 @@ impl Default for CoreOptions {
             ssh_keys: None,
             ssh_keygen: PathBuf::from("ssh-keygen"),
             keyring: None,
+            screen_lock_bus: None,
         }
     }
 }
@@ -586,6 +595,29 @@ impl Core {
             .vault
             .as_deref()
             .map(|directory| Arc::new(Vault::open(directory)));
+        // Every wrong master password, by whatever way it was typed, is an
+        // entry of the log of hooks (`docs/SPEC.md`, "Selbstsperre des
+        // Tresors"). Written on the thread that tried it, never the core's.
+        if let Some(vault) = &vault {
+            let log = hook_log.clone();
+            vault.when_master_is_wrong(Box::new(move || {
+                if let Some(log) = &log {
+                    let _ = log.record(&crate::vault_lock::vault_entry("vault_master_wrong"));
+                }
+            }));
+        }
+        // After how long without use the vault locks itself: the user's
+        // setting, 30 minutes where there is none (decision D2).
+        let auto_lock = store
+            .as_deref()
+            .map_or(VaultAutoLock::default(), crate::vault_lock::auto_lock_in);
+        let suspend_watched = crate::vault_lock::boot_time().is_some();
+        // What logind says of a screen lock and a suspend, heard by a task
+        // of its own; the core decides what follows.
+        let screen_lock = options
+            .screen_lock_bus
+            .clone()
+            .map(crate::screen_lock::start);
         let keyring = options
             .keyring
             .take()
@@ -651,8 +683,12 @@ impl Core {
             record_dropped: 0,
             data_store: store,
             hook_log,
+            auto_lock: Arc::new(Mutex::new(auto_lock)),
+            sleep_watch: crate::vault_lock::SleepWatch::default(),
+            suspend_watched,
+            screen_lock_watched: false,
         };
-        tokio::spawn(run(state, receiver));
+        tokio::spawn(run(state, receiver, screen_lock));
         (Self { envelopes }, events_receiver)
     }
 
@@ -855,11 +891,55 @@ struct State {
     /// The log of hooks: what the user did with the record is written
     /// there first.
     hook_log: Option<Arc<AuditLog>>,
+    /// After how long without use the vault locks itself, as the user
+    /// chose. Set where the choice is written, away from the core.
+    auto_lock: Arc<Mutex<VaultAutoLock>>,
+    /// The two clocks at the last look, to notice a suspend.
+    sleep_watch: crate::vault_lock::SleepWatch,
+    /// Whether this run can read the clock that counts a suspend.
+    suspend_watched: bool,
+    /// Whether the subscription to logind stands now, as its watcher last
+    /// said.
+    screen_lock_watched: bool,
 }
 
-async fn run(mut state: State, mut envelopes: mpsc::Receiver<Envelope>) {
+/// The next thing the watcher of logind has seen. Without a watcher, or
+/// once it has ended, this never comes.
+async fn next_seen(screen_lock: &mut Option<mpsc::Receiver<Seen>>) -> Seen {
+    if let Some(receiver) = screen_lock {
+        if let Some(seen) = receiver.recv().await {
+            return seen;
+        }
+        *screen_lock = None;
+    }
+    std::future::pending().await
+}
+
+async fn run(
+    mut state: State,
+    mut envelopes: mpsc::Receiver<Envelope>,
+    mut screen_lock: Option<mpsc::Receiver<Seen>>,
+) {
+    // Whether the vault is to be locked: its time without use is over, or
+    // the machine was suspended. Looked at between the requests, on the
+    // core's own task, and never with a disk in the way.
+    let mut watch = tokio::time::interval(crate::vault_lock::WATCH_EVERY);
+    watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let done = loop {
-        match envelopes.recv().await {
+        let next = tokio::select! {
+            envelope = envelopes.recv() => Some(envelope),
+            _ = watch.tick() => None,
+            // What logind said: taken at once, between two requests.
+            seen = next_seen(&mut screen_lock) => {
+                state.screen_seen(seen);
+                continue;
+            }
+        };
+        let Some(next) = next else {
+            state.watch_vault();
+            continue;
+        };
+        match next {
             Some(Envelope::Request(request, reply)) => state.handle(request, reply),
             Some(Envelope::OpenOnHost {
                 profile,
@@ -1560,12 +1640,53 @@ impl State {
                 return;
             }
             Request::LockVault {} => {
+                // At once, on the core's own task: nothing is handed out of
+                // the vault after this request came, whatever waits behind
+                // it.
+                if let Some(vault) = self.vault.clone() {
+                    self.lock_vault(&vault, VaultLockReason::Asked);
+                }
                 let vault = self.vault.clone();
+                answer_later(reply, move || with_vault(vault.as_deref(), |_| Ok(())));
+                return;
+            }
+            Request::VaultLocking {} => {
+                let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
+                let watched = (self.suspend_watched, self.screen_lock_watched);
                 answer_later(reply, move || {
-                    with_vault(vault.as_deref(), |vault| {
-                        vault.lock();
-                        Ok(())
-                    })
+                    let choice = *auto_lock
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    locking_of(vault.as_deref(), choice, watched.0, watched.1)
+                });
+                return;
+            }
+            Request::SetVaultAutoLock { auto_lock: choice } => {
+                let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
+                let (store, log) = (self.data_store.clone(), self.hook_log.clone());
+                let watched = (self.suspend_watched, self.screen_lock_watched);
+                answer_later(reply, move || {
+                    let Some(store) = store else {
+                        return no_data();
+                    };
+                    // In the log first, as every change of how the vault
+                    // is guarded; without that entry nothing changes.
+                    vault_logged(log.as_deref(), "vault_auto_lock_changed")
+                        .and_then(|()| {
+                            crate::vault_lock::save_auto_lock(&store, choice).map_err(|_| {
+                                error(
+                                    ErrorCode::Unavailable,
+                                    "the setting could not be kept: nothing was changed",
+                                )
+                            })
+                        })
+                        .map(|()| {
+                            *auto_lock
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = choice;
+                            locking_of(vault.as_deref(), choice, watched.0, watched.1)
+                        })
+                        .unwrap_or_else(|refused| refused)
                 });
                 return;
             }
@@ -4100,6 +4221,7 @@ fn vault_refusal(failure: SecretError) -> Response {
         SecretError::KeysNeeded => ErrorCode::KeysNeeded,
         SecretError::MasterNeeded => ErrorCode::MasterNeeded,
         SecretError::Inconsistent => ErrorCode::Inconsistent,
+        SecretError::TryLater { .. } => ErrorCode::TryLater,
         SecretError::KeyringLocked => ErrorCode::Locked,
         SecretError::Damaged
         | SecretError::Io(_)
@@ -4139,6 +4261,99 @@ fn vault_state(vault: Option<&Vault>) -> Response {
         (&a.profile, a.slot != SecretSlot::Login).cmp(&(&b.profile, b.slot != SecretSlot::Login))
     });
     Response::Vault { status, kept }
+}
+
+/// How the vault locks itself and how the master password may be tried
+/// now (`docs/SPEC.md`, "Selbstsperre des Tresors"). Asking is no use of
+/// the vault. A suspend is noticed by the clocks or, while the
+/// subscription to logind stands, by logind.
+fn locking_of(
+    vault: Option<&Vault>,
+    auto_lock: VaultAutoLock,
+    suspend_watched: bool,
+    screen_lock_watched: bool,
+) -> Response {
+    let wait = vault.map(Vault::master_wait).unwrap_or_default();
+    let locks_in = vault
+        .zip(crate::vault_lock::limit_of(auto_lock))
+        .and_then(|(vault, limit)| vault.locks_in(std::time::Instant::now(), limit));
+    Response::VaultLocking {
+        locking: VaultLocking {
+            auto_lock,
+            // Whole seconds, rounded up: a vault that has half a second
+            // left is not said to have none.
+            locks_in_seconds: locks_in
+                .map(|left| left.as_secs() + u64::from(left.subsec_nanos() > 0)),
+            failed_attempts: wait.failed,
+            password_wait_seconds: wait.seconds,
+            password_closed: wait.closed,
+            suspend_watched: suspend_watched || screen_lock_watched,
+            screen_lock_watched,
+        },
+    }
+}
+
+impl State {
+    /// Locks the vault if its time without use is over or the machine was
+    /// suspended since the last look. On the core's own task: it reads no
+    /// disk (the clock of the boot is the kernel's).
+    fn watch_vault(&mut self) {
+        let now = std::time::Instant::now();
+        let slept = self.sleep_watch.look(now, crate::vault_lock::boot_time());
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let choice = *self
+            .auto_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let idle =
+            crate::vault_lock::limit_of(choice).is_some_and(|limit| vault.idle_for(now, limit));
+        if let Some(why) = crate::vault_lock::reason_to_lock(vault.is_open(), slept, idle) {
+            self.lock_vault(&vault, why);
+        }
+    }
+
+    /// Takes what the watcher of logind saw (`crate::screen_lock`): whether
+    /// it listens, and a screen lock or a suspend, which lock an open vault
+    /// whatever time without use is chosen. The watcher only says; the
+    /// decision is the core's.
+    fn screen_seen(&mut self, seen: Seen) {
+        let why = match seen {
+            Seen::Watching(watching) => {
+                self.screen_lock_watched = watching;
+                return;
+            }
+            Seen::ScreenLocked => VaultLockReason::ScreenLock,
+            Seen::Sleeping => VaultLockReason::Suspend,
+        };
+        if let Some(vault) = self.vault.clone().filter(|vault| vault.is_open()) {
+            self.lock_vault(&vault, why);
+        }
+    }
+
+    /// Locks the vault and says so: the vault wipes its key, the answers
+    /// kept for a new key and the copies logins hold, and the password
+    /// helper ends its logins (`Vault::lock`). The window is told, and a
+    /// lock the user did not ask for is in the log of hooks.
+    fn lock_vault(&self, vault: &Vault, why: VaultLockReason) {
+        vault.lock();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let _ = events.send(Event::VaultLocked { why }).await;
+        });
+        let tool = match why {
+            VaultLockReason::Asked => return,
+            VaultLockReason::Idle => "vault_locked_idle",
+            VaultLockReason::Suspend => "vault_locked_suspend",
+            VaultLockReason::ScreenLock => "vault_locked_screen",
+        };
+        if let Some(log) = self.hook_log.clone() {
+            tokio::task::spawn_blocking(move || {
+                let _ = log.record(&crate::vault_lock::vault_entry(tool));
+            });
+        }
+    }
 }
 
 // Managing the vault: who gets in, and the end of it. What holds for all
@@ -5576,6 +5791,73 @@ mod tests {
         set(&machine.slow, false);
         // The core is not stopped: the panes of this machine never end,
         // and a stop would wait for them. It goes with its last handle.
+        drop(core);
+    }
+
+    /// How the vault locks itself, as the core says it.
+    async fn locking(core: &Core) -> VaultLocking {
+        match core.request(Request::VaultLocking {}).await {
+            Response::VaultLocking { locking } => locking,
+            other => panic!("no answer about the lock: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lock_on_request_is_told_to_the_window_and_the_time_left_is_said() {
+        let place = tempfile::tempdir().unwrap();
+        let options = CoreOptions {
+            vault: Some(place.path().join("vault")),
+            data: Some(place.path().join("data")),
+            ..CoreOptions::default()
+        };
+        let machine = Arc::new(Machine::default());
+        let (core, mut events) = Core::start_on(options, machine as Arc<dyn Host>);
+        let master = SecretText::new("not-a-real-master-password".to_owned());
+        assert_eq!(
+            core.request(Request::SetUpVault { master }).await,
+            Response::Done
+        );
+
+        // Open: 30 minutes without use by default (decision D2), and no
+        // wait for the master password.
+        let open = locking(&core).await;
+        assert_eq!(open.auto_lock, VaultAutoLock::After30Minutes);
+        assert!(
+            open.locks_in_seconds
+                .is_some_and(|left| left > 29 * 60 && left <= 30 * 60),
+            "{open:?}"
+        );
+        assert_eq!(open.password_wait_seconds, 0);
+        assert!(!open.password_closed);
+        assert!(!open.screen_lock_watched);
+
+        assert_eq!(core.request(Request::LockVault {}).await, Response::Done);
+        let told = loop {
+            match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+                Ok(Some(Event::VaultLocked { why })) => break why,
+                Ok(Some(_)) => {}
+                other => panic!("the window is not told of the lock: {other:?}"),
+            }
+        };
+        assert_eq!(told, VaultLockReason::Asked);
+        assert_eq!(locking(&core).await.locks_in_seconds, None);
+
+        // Without the log of hooks the setting is not changed: every change
+        // of how the vault is guarded is in the log first.
+        assert!(matches!(
+            core.request(Request::SetVaultAutoLock {
+                auto_lock: VaultAutoLock::OnlyScreenLockAndSuspend,
+            })
+            .await,
+            Response::Error {
+                code: ErrorCode::Unavailable,
+                ..
+            }
+        ));
+        assert_eq!(
+            locking(&core).await.auto_lock,
+            VaultAutoLock::After30Minutes
+        );
         drop(core);
     }
 }

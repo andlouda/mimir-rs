@@ -19,13 +19,16 @@
 //! answer at all; any other connection is closed without one.
 //!
 //! The key is in memory only here, and wiped when the agent is dropped;
-//! the socket, the public key file and their directory go with it.
+//! the socket, the public key file and their directory go with it. A lock
+//! of the vault the key came from wipes it as well, while the login is
+//! still under way ([`AgentForLogin::tie_to`]); from then on every request
+//! gets `SSH_AGENT_FAILURE`.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
@@ -36,7 +39,7 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::hook_server::ACCEPT_PAUSE;
-use crate::secrets::SecretSource;
+use crate::secrets::{HeldCopy, SecretSource, Vault};
 use crate::ssh_keys::{
     put_string, read_string, seed_secret_id, KeyEntry, KeyError, KeyKind, KeyType, PrivateDir,
     PublicKey, RuntimeDir, ED25519, SEED_LENGTH,
@@ -159,9 +162,26 @@ impl VaultSigningKey {
 
 /// What the connections share.
 struct Shared {
-    key: VaultSigningKey,
+    /// The key, until the agent ends or the vault it came from is locked
+    /// ([`AgentForLogin::tie_to`]): then it is wiped, and every request
+    /// gets `SSH_AGENT_FAILURE`.
+    key: Mutex<Option<VaultSigningKey>>,
     check: PeerCheck,
     signed: Arc<AtomicUsize>,
+}
+
+impl Shared {
+    fn key(&self) -> MutexGuard<'_, Option<VaultSigningKey>> {
+        self.key.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A lock of the vault wipes the key of a login that is still under way.
+impl HeldCopy for Shared {
+    fn end(&self) {
+        // The key that was there is dropped here, and its secret wiped.
+        *self.key() = None;
+    }
 }
 
 /// The agent of one login: served on the current runtime from
@@ -172,6 +192,9 @@ pub struct AgentForLogin {
     socket: PathBuf,
     public_file: PathBuf,
     signed: Arc<AtomicUsize>,
+    /// The key and what the connections share, for a lock of the vault to
+    /// wipe ([`AgentForLogin::tie_to`]).
+    shared: Arc<Shared>,
     task: JoinHandle<()>,
     /// Last, so that it goes after the task is told to end.
     directory: PrivateDir,
@@ -206,18 +229,33 @@ impl AgentForLogin {
         )?;
         let signed = Arc::new(AtomicUsize::new(0));
         let shared = Arc::new(Shared {
-            key,
+            key: Mutex::new(Some(key)),
             check,
             signed: Arc::clone(&signed),
         });
-        let task = tokio::spawn(serve(listener, shared));
+        let task = tokio::spawn(serve(listener, Arc::clone(&shared)));
         Ok(Self {
             socket,
             public_file,
             signed,
+            shared,
             task,
             directory,
         })
+    }
+
+    /// Ties the key to the vault it came from: a lock of that vault wipes
+    /// it, and from then on the agent signs nothing and names no key. Is
+    /// the vault locked already, the key is wiped at once.
+    pub fn tie_to(&self, vault: &Vault) {
+        let shared: Weak<Shared> = Arc::downgrade(&self.shared);
+        let copy: Weak<dyn HeldCopy> = shared;
+        vault.hold(copy);
+    }
+
+    /// Whether the agent still holds its key.
+    pub fn holds_key(&self) -> bool {
+        self.shared.key().is_some()
     }
 
     pub fn socket(&self) -> &Path {
@@ -345,9 +383,13 @@ fn answer(message: &[u8], shared: &Shared) -> Vec<u8> {
     let Some((&kind, rest)) = message.split_first() else {
         return vec![AGENT_FAILURE];
     };
+    let held = shared.key();
+    let Some(key) = held.as_ref() else {
+        return vec![AGENT_FAILURE];
+    };
     let answered = match kind {
-        REQUEST_IDENTITIES if rest.is_empty() => Some(identities(&shared.key)),
-        SIGN_REQUEST => sign(rest, shared),
+        REQUEST_IDENTITIES if rest.is_empty() => Some(identities(key)),
+        SIGN_REQUEST => sign(rest, key, &shared.signed),
         _ => None,
     };
     answered.unwrap_or_else(|| vec![AGENT_FAILURE])
@@ -363,7 +405,7 @@ fn identities(key: &VaultSigningKey) -> Vec<u8> {
 
 /// A signature for a sign request of this key with flags 0 over the data
 /// of a public key login with it, while the login has signatures left.
-fn sign(request: &[u8], shared: &Shared) -> Option<Vec<u8>> {
+fn sign(request: &[u8], key: &VaultSigningKey, signed: &AtomicUsize) -> Option<Vec<u8>> {
     let mut rest = request;
     let blob = read_string(&mut rest)?;
     let data = read_string(&mut rest)?;
@@ -371,18 +413,17 @@ fn sign(request: &[u8], shared: &Shared) -> Option<Vec<u8>> {
     if !rest.is_empty() || u32::from_be_bytes(*flags) != 0 {
         return None;
     }
-    let public = shared.key.public();
+    let public = key.public();
     if blob != public.blob() || !is_login_data(data, public) {
         return None;
     }
     // A signature is counted before it is made; the ninth is never made.
-    shared
-        .signed
+    signed
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |given| {
             (given < MAX_SIGNATURES).then_some(given + 1)
         })
         .ok()?;
-    let signature = shared.key.signing.sign(data).to_bytes();
+    let signature = key.signing.sign(data).to_bytes();
     let mut blob = Vec::with_capacity(4 + ED25519.len() + 4 + signature.len());
     put_string(&mut blob, ED25519.as_bytes());
     put_string(&mut blob, &signature);
