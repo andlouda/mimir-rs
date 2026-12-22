@@ -600,6 +600,9 @@ pub struct OverviewPage {
     /// How the hooks of each SSH host of the panes stand, by the name of
     /// the host, in the order of the sidebar.
     host_hooks: Vec<(String, HooksTag)>,
+    /// What the agents of each SSH host whose hooks check are, by the
+    /// name of the host ("Wenn Mimir fehlt").
+    host_agents: std::collections::BTreeMap<String, mimir_proto::ssh::HostAgents>,
     /// What the checking hook decided for the agent of each pane: said in
     /// the column "waits for" beside what the agent waits for.
     checks: std::collections::HashMap<PaneId, PaneChecks>,
@@ -617,6 +620,7 @@ impl OverviewPage {
             cursor: None,
             switch_focus: cx.focus_handle(),
             host_hooks: Vec::new(),
+            host_agents: std::collections::BTreeMap::new(),
             checks: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -693,6 +697,24 @@ impl OverviewPage {
         &self.host_hooks
     }
 
+    /// Tells the page what the agents of each host whose hooks check are;
+    /// its tag says it beside how the hooks stand.
+    pub fn set_host_agents(
+        &mut self,
+        agents: std::collections::BTreeMap<String, mimir_proto::ssh::HostAgents>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.host_agents != agents {
+            self.host_agents = agents;
+            cx.notify();
+        }
+    }
+
+    /// What the page knows of the agents of the hosts.
+    pub fn host_agents(&self) -> &std::collections::BTreeMap<String, mimir_proto::ssh::HostAgents> {
+        &self.host_agents
+    }
+
     /// Tells the page what the checking hook decided for the agents of the
     /// panes ("Hooks prüfen (PreToolUse)").
     pub fn set_checks(
@@ -717,8 +739,17 @@ impl OverviewPage {
             .iter()
             .enumerate()
             .map(|(place, (host, hooks))| {
+                let agents = self.host_agents.get(host).copied();
                 let host = as_data(host);
-                let state = hooks.text();
+                let state = match agents {
+                    Some(agents) => t!(
+                        "overview.host_hooks_agents",
+                        state = hooks.text(),
+                        agents = crate::hooks_page::agents_word(agents)
+                    )
+                    .into_owned(),
+                    None => hooks.text(),
+                };
                 let tag = crate::tags::Tag {
                     text: t!("overview.host_hooks", host = host, state = state).into_owned(),
                     look: crate::tags::TagLook::Quiet,

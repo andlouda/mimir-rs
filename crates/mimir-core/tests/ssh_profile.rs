@@ -1011,6 +1011,7 @@ fn bare() -> SshProfile {
         // The Go version knew no kinds: never a guess.
         purpose: None,
         hooks_record: Default::default(),
+        agents: Default::default(),
         login: Default::default(),
         other_keys: None,
     }

@@ -25,6 +25,7 @@ use mimir_core::hook_server::HookListener;
 use mimir_core::remote_hooks::{self, HookSender};
 use mimir_core::store::Store;
 use mimir_core::{Core, CoreOptions};
+use mimir_proto::ssh::HostAgents;
 use mimir_proto::HookSenderKind;
 use serde_json::{json, Value};
 
@@ -92,10 +93,36 @@ fn event(tool: &str, input: &Value) -> Vec<u8> {
 /// with this socket and the mark in its environment, and says how it
 /// ended and how long it took.
 fn run_hook(checker: &HookSender, socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
-    let command = remote_hooks::check_command(checker).expect("a command for the checker");
-    let mut hook = Command::new("/bin/sh");
+    run_hook_for(checker, HostAgents::Personal, socket, input)
+}
+
+/// [`run_hook`] for agents of this kind.
+fn run_hook_for(
+    checker: &HookSender,
+    agents: HostAgents,
+    socket: Option<&Path>,
+    input: &[u8],
+) -> (Output, Duration) {
+    let command = remote_hooks::check_command(checker, agents).expect("a command for the checker");
+    run_command("/bin/sh", &command, &[], socket, input)
+}
+
+/// Runs a command of a hook with this shell as Claude Code does (`-c`),
+/// with these variables besides the socket and the mark, and says how it
+/// ended and how long it took.
+fn run_command(
+    shell: &str,
+    command: &str,
+    variables: &[(&str, &str)],
+    socket: Option<&Path>,
+    input: &[u8],
+) -> (Output, Duration) {
+    let mut hook = Command::new(shell);
+    for (name, value) in variables {
+        hook.env(name, value);
+    }
     hook.arg("-c")
-        .arg(&command)
+        .arg(command)
         .env_remove("MIMIR_HOOK_SOCKET")
         .env("MIMIR_PANE_MARK", MARK)
         .stdin(Stdio::piped())
@@ -536,4 +563,247 @@ async fn forged_oversized_and_flooding_lines_on_the_socket_never_get_none() {
     })
     .await
     .unwrap();
+}
+
+// When the checker cannot give a verdict ("Wenn der Prüfer scheitert") and
+// when Mimir is away ("Wenn Mimir fehlt").
+
+#[test]
+fn every_way_the_checker_can_end_without_a_verdict_makes_claude_code_ask() {
+    // Claude Code lets a call go on for any code but 0 and 2 and for no
+    // output (`docs/SPEC.md`, "Wenn der Prüfer scheitert"); the shell
+    // around the checker turns each of them into "ask", in the shells of
+    // this machine.
+    let prefix = remote_hooks::check_prefix();
+    let input = event("Bash", &json!({"command": "cat ~/.ssh/id_ed25519"}));
+    let endings = [
+        // An interpreter that is not there (127).
+        "/nonexistent/bin/python3 -I -c x personal",
+        // One that ends with 1, with 2, and one that is killed.
+        "/bin/false",
+        "/bin/sh -c \"exit 2\"",
+        "/bin/sh -c \"kill -KILL \\$\\$\"",
+        // One that ends with 0 and says nothing, or something else.
+        "/bin/true",
+        "/bin/echo allow",
+        "/bin/echo {}",
+    ];
+    for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
+        if !Path::new(shell).exists() {
+            eprintln!("skipped: {shell} is not installed");
+            continue;
+        }
+        for ending in endings {
+            let command = format!("{prefix}{ending}");
+            let (output, took) = run_command(shell, &command, &[], None, &input);
+            assert!(took < BOUND, "{shell} {ending}: {took:?}");
+            asks(&output, "checker_failed");
+        }
+        // `none` is no decision.
+        let (output, _) = run_command(shell, &format!("{prefix}/bin/echo none"), &[], None, &input);
+        assert_eq!(told(&output), None);
+    }
+}
+
+#[test]
+fn a_checker_missing_from_the_path_or_its_modules_makes_claude_code_ask() {
+    let input = event("Read", &json!({"file_path": "/home/dev/README.md"}));
+    // A checker that was removed (an update of the host), with a PATH that
+    // has no interpreter at all.
+    for kind in [HookSenderKind::Python3, HookSenderKind::Perl] {
+        let gone = HookSender {
+            kind,
+            path: "/nonexistent/bin/interpreter".to_owned(),
+        };
+        for agents in HostAgents::ALL {
+            let command = remote_hooks::check_command(&gone, agents).unwrap();
+            for shell in ["/bin/sh", "/bin/bash"] {
+                let (output, _) =
+                    run_command(shell, &command, &[("PATH", "/nonexistent")], None, &input);
+                asks(&output, "checker_failed");
+            }
+        }
+    }
+    // Perl without a module it needs ends with 2 before its first line.
+    for checker in checkers() {
+        if checker.kind != HookSenderKind::Perl {
+            continue;
+        }
+        let command = remote_hooks::check_command(&checker, HostAgents::Autonomous).unwrap();
+        let (output, _) = run_command(
+            "/bin/sh",
+            &command,
+            &[("PERL5OPT", "-MMimir::Missing::Module")],
+            None,
+            &input,
+        );
+        asks(&output, "checker_failed");
+    }
+}
+
+/// The processes of this process group whose name starts with one of
+/// these.
+fn members(group: u32, names: &[&str]) -> Vec<i32> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid pgrp …`; the name may hold blanks.
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let name = &stat[open + 1..close];
+        let rest: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+        if rest.get(2).and_then(|g| g.parse::<u32>().ok()) == Some(group)
+            && names.iter().any(|wanted| name.starts_with(wanted))
+        {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_checker_killed_while_it_waits_for_mimir_makes_claude_code_ask() {
+    use std::os::unix::process::CommandExt;
+    for checker in checkers() {
+        let place = tempfile::tempdir().unwrap();
+        let socket = place.path().join("hook.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let command = remote_hooks::check_command(&checker, HostAgents::Autonomous).unwrap();
+        let mut hook = Command::new("/bin/sh")
+            .process_group(0)
+            .arg("-c")
+            .arg(&command)
+            .env("MIMIR_HOOK_SOCKET", &socket)
+            .env("MIMIR_PANE_MARK", MARK)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let group = hook.id();
+        let mut stdin = hook.stdin.take().unwrap();
+        stdin
+            .write_all(&event("Bash", &json!({"command": "ls"})))
+            .unwrap();
+        drop(stdin);
+        // The checker connected and waits for the verdict: kill it, this
+        // test's own child, by its pid.
+        let (stream, _) = listener.accept().unwrap();
+        let _ = read_line(&stream);
+        let found = members(group, &["python3", "perl"]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        rustix::process::kill_process(
+            rustix::process::Pid::from_raw(found[0]).unwrap(),
+            rustix::process::Signal::KILL,
+        )
+        .unwrap();
+        let output = hook.wait_with_output().unwrap();
+        // Even on an autonomous host: no verdict is "ask", not "nothing".
+        asks(&output, "checker_failed");
+        drop(stream);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_claude_code_and_both_deny_ssh_files(
+) {
+    let table: Value = serde_json::from_str(CASES).unwrap();
+    for checker in checkers() {
+        for case in table["cases"].as_array().unwrap() {
+            let offline = case["offline"].as_str();
+            // The tiny rule only ever denies what the core denies.
+            if offline.is_some() {
+                assert_eq!(offline, Some("deny"), "{case}");
+                assert_eq!(case["decision"], "deny", "{case}");
+            }
+            let tool = case["tool"].as_str().unwrap();
+            let input = event(tool, &case["input"]);
+            let place = tempfile::tempdir().unwrap();
+            let gone = place.path().join("gone.sock");
+            for agents in HostAgents::ALL {
+                // Mimir away (no socket that answers), and a session
+                // outside a pane of Mimir (no socket in the environment).
+                for socket in [Some(gone.clone()), None] {
+                    let away = socket.is_some();
+                    let (running, input) = (checker.clone(), input.clone());
+                    let (output, took) = tokio::task::spawn_blocking(move || {
+                        run_hook_for(&running, agents, socket.as_deref(), &input)
+                    })
+                    .await
+                    .unwrap();
+                    assert!(took < BOUND, "{took:?}");
+                    let said = told(&output);
+                    let wanted = match (offline, agents, away) {
+                        (Some(_), _, _) => Some("deny"),
+                        (None, HostAgents::Personal, true) => Some("ask"),
+                        (None, _, _) => None,
+                    };
+                    assert_eq!(
+                        said.as_ref().map(|(decision, _)| decision.as_str()),
+                        wanted,
+                        "{:?} {agents:?} {tool} {} away={away}",
+                        checker.kind,
+                        case["input"],
+                    );
+                    if let Some((decision, reason)) = said {
+                        let rule = if decision == "deny" {
+                            "ssh_files"
+                        } else {
+                            "mimir_unreachable"
+                        };
+                        assert!(reason.contains(rule), "{reason}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_that_closes_or_hangs_counts_as_mimir_away() {
+    fn closed(stream: UnixStream) {
+        let _ = read_line(&stream);
+        drop(stream);
+    }
+    fn hangs(stream: UnixStream) {
+        let _ = read_line(&stream);
+        std::thread::sleep(Duration::from_secs(30));
+        drop(stream);
+    }
+    for checker in checkers() {
+        for serve in [closed as fn(UnixStream), hangs] {
+            for (command, wanted) in [("ls", None), ("cat ~/.ssh/id_ed25519", Some("deny"))] {
+                let (_place, socket) = fake_mimir(serve);
+                let input = event("Bash", &json!({ "command": command }));
+                let checker = checker.clone();
+                let (output, took) = tokio::task::spawn_blocking(move || {
+                    run_hook_for(&checker, HostAgents::Autonomous, Some(&socket), &input)
+                })
+                .await
+                .unwrap();
+                assert!(took < BOUND, "{took:?}");
+                assert_eq!(
+                    told(&output).map(|(decision, _)| decision),
+                    wanted.map(str::to_owned),
+                    "{command}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mimir_hook_that_is_gone_makes_claude_code_ask_on_this_machine_too() {
+    let command = mimir_core::claude_hooks::check_command(Path::new("/nonexistent/bin/mimir-hook"));
+    let input = event("Bash", &json!({"command": "ls"}));
+    for shell in ["/bin/sh", "/bin/bash"] {
+        let (output, _) = run_command(shell, &command, &[], None, &input);
+        asks(&output, "checker_failed");
+    }
 }

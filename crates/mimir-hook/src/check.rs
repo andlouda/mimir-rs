@@ -81,26 +81,32 @@ pub(crate) fn main() {
             .unwrap_or_else(|_| ask("mimir_late")),
         Err(_) => ask("check_failed"),
     };
-    if let Outcome::Say(decision, rule) = outcome {
-        let reason = match decision {
+    // Exactly one line, also for no decision: the shell around the hook
+    // (`mimir_core::guard::CHECK_SHELL`) takes no output for a failure.
+    let Outcome::Say(decision, rule) = outcome else {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(b"none\n");
+        let _ = stdout.flush();
+        return;
+    };
+    let reason = match decision {
             "deny" => format!(
                 "Mimir blocks this call: it names SSH keys or SSH directories (rule {rule}). Do not look for another way to reach them; tell the user."
             ),
             _ => format!("Mimir asks the user to confirm this call (rule {rule})."),
         };
-        let output = json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": decision,
-                "permissionDecisionReason": reason,
-            }
-        });
-        if let Ok(mut text) = serde_json::to_vec(&output) {
-            text.push(b'\n');
-            let mut stdout = std::io::stdout().lock();
-            let _ = stdout.write_all(&text);
-            let _ = stdout.flush();
+    let output = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
         }
+    });
+    if let Ok(mut text) = serde_json::to_vec(&output) {
+        text.push(b'\n');
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(&text);
+        let _ = stdout.flush();
     }
 }
 

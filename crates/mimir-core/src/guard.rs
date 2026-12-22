@@ -73,10 +73,36 @@ pub const ANSWER_PATIENCE_MS: u64 = 2500;
 /// How long the hook runs at most, in seconds.
 pub const HOOK_PATIENCE_SECONDS: u64 = 3;
 
+/// The shell around every checking hook, on a host and on this machine
+/// (`docs/SPEC.md`, "Hooks prüfen (PreToolUse)", "Wenn der Prüfer
+/// scheitert"): `/bin/sh -c` runs it with a name for `$0` and the checker
+/// with its words after it.
+///
+/// Claude Code lets a call go on when its hook ends with a code other than
+/// 0 or 2 (a missing interpreter is 127, a killed one 128 and more) and
+/// when it prints nothing; 2 blocks with the error output as reason. So the
+/// checker itself never ends the run: it prints exactly one line, `none`
+/// for no decision or the JSON of a decision, and the shell hands Claude
+/// Code that JSON, nothing for `none`, and for every other ending (a code
+/// other than 0, no output, any other output) the fixed "ask" with the rule
+/// `checker_failed`. The shell always ends with 0. No single quote and no
+/// exclamation mark: one word in single quotes for any shell.
+pub const CHECK_SHELL: &str = r#"o=$("$@" 2>/dev/null); c=$?; case "$c:$o" in "0:none") exit 0;; "0:{\"hookSpecificOutput\":"*) printf "%s\n" "$o"; exit 0;; esac; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Mimir asks the user to confirm this call (rule checker_failed).\"}}"; exit 0"#;
+
+/// What every checking hook starts with: the shell of [`CHECK_SHELL`] and
+/// the name it gets as `$0` (`mimir-check` on a host, `mimir-hook-check`
+/// on this machine). The checker and its words follow.
+pub fn check_prefix(name: &str) -> String {
+    format!(
+        "/bin/sh -c {} {name} ",
+        crate::claude_hooks::shell_word(CHECK_SHELL)
+    )
+}
+
 /// Every word a verdict may name as its rule. The first stand for the
 /// classes of [`command::judge`]; the others say why a call could not be
 /// judged.
-pub const RULES: [&str; 21] = [
+pub const RULES: [&str; 22] = [
     // Refused: SSH files.
     "ssh_files",
     // The dangers.
@@ -101,6 +127,10 @@ pub const RULES: [&str; 21] = [
     "mimir_late",
     "mimir_unreadable",
     "check_failed",
+    // The checker of the hook could not run or end as it must (missing,
+    // killed, ended with a code other than 0, said nothing or something
+    // else): the shell around it asks ([`CHECK_SHELL`]).
+    "checker_failed",
 ];
 
 /// The rules for `permissions.deny` that come with the setup of checking:

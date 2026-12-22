@@ -170,6 +170,24 @@ pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
     }
 }
 
+/// What the agents of a host are and what the checking hook does for them
+/// while Mimir cannot be reached ("Wenn Mimir fehlt").
+pub fn agents_text(agents: mimir_proto::ssh::HostAgents) -> String {
+    match agents {
+        mimir_proto::ssh::HostAgents::Personal => t!("hooks.agents_personal").into_owned(),
+        mimir_proto::ssh::HostAgents::Autonomous => t!("hooks.agents_autonomous").into_owned(),
+    }
+}
+
+/// The short word for what the agents of a host are, for the tag of the
+/// overview.
+pub fn agents_word(agents: mimir_proto::ssh::HostAgents) -> String {
+    match agents {
+        mimir_proto::ssh::HostAgents::Personal => t!("hooks.agents_personal_word").into_owned(),
+        mimir_proto::ssh::HostAgents::Autonomous => t!("hooks.agents_autonomous_word").into_owned(),
+    }
+}
+
 /// What the sidebar and the overview say about the hooks of a host, as a
 /// quiet tag at its heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,6 +550,18 @@ impl HooksPage {
                 value_row(
                     t!("hooks.checking").into_owned(),
                     marked(mark, state).debug_selector(move || selector),
+                ),
+            );
+            // What the hook does while Mimir cannot be reached.
+            let selector = name("agents");
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    t!("hooks.agents").into_owned(),
+                    div()
+                        .child(agents_text(checking.agents))
+                        .debug_selector(move || selector),
                 ),
             );
         }

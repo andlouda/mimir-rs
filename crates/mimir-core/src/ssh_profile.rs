@@ -259,6 +259,7 @@ pub fn check(profile: &SshProfile) -> Result<SshProfile, Vec<SshFieldProblem>> {
         hooks_check: profile.checks_tool_calls(),
         purpose: profile.purpose,
         hooks_record: profile.hooks_record,
+        agents: profile.agents,
         // The answer about other keys of the settings means something only
         // for a login with a chosen key; for any other it is not kept.
         other_keys: (login.key().is_some() || auth == SshAuth::Key)
@@ -493,6 +494,7 @@ fn from_go(entry: &Value) -> Result<ImportedProfile, SkipReason> {
         // server to AI clients or isolate the panes of an agent host.
         purpose: None,
         hooks_record: Default::default(),
+        agents: Default::default(),
         // The Go version had no keys of Mimir's.
         login: SshLogin::Configured,
         other_keys: None,

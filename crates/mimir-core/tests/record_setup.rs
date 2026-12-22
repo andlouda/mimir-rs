@@ -181,7 +181,7 @@ fn the_removal_takes_the_record_with_it_byte_for_byte() {
             HostHooksChange::SetUp,
             &host_file(start.as_deref()),
             Some(&python()),
-            Checking::With(&reader),
+            Checking::With(&reader, mimir_proto::ssh::HostAgents::Personal),
             Recording::With(&reader, RecordLevel::Prompts),
         )
         .unwrap();

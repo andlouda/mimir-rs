@@ -1143,9 +1143,25 @@ pub fn remove_recording(hooks: &Value, program: &Path) -> Value {
     remove_handlers(hooks, |handler| is_own_record(handler, program))
 }
 
+/// The name `$0` of the shell of the checking hook on this machine.
+const CHECK_NAME: &str = "mimir-hook-check";
+
 /// The command of Mimir's checking hook on this machine: `mimir-hook`
-/// with the word `check`, by its absolute path.
+/// with the word `check`, by its absolute path, behind the shell of
+/// [`crate::guard::CHECK_SHELL`], so that a `mimir-hook` that is gone or
+/// does not end as it must makes Claude Code ask.
 pub fn check_command(program: &Path) -> String {
+    format!(
+        "{}{}",
+        crate::guard::check_prefix(CHECK_NAME),
+        old_check_command(program)
+    )
+}
+
+/// The command of the checking hook on this machine until 22 December
+/// 2026, without the shell around it: a `mimir-hook` that was gone let the
+/// call go on. A removal still takes it; it never counts as checking.
+pub fn old_check_command(program: &Path) -> String {
     format!("{} check", hook_command(program))
 }
 
@@ -1198,9 +1214,13 @@ pub fn add_checking(hooks: &Value, command: &str) -> Result<Value, EditError> {
 }
 
 /// The hooks without Mimir's checking hook (every handler with exactly
-/// this command), by the rules of [`remove_recommended`].
+/// this command, and with the same command in its old form without the
+/// shell around it), by the rules of [`remove_recommended`].
 pub fn remove_checking(hooks: &Value, command: &str) -> Value {
-    remove_handlers(hooks, |handler| is_own(handler, command))
+    let old = command.strip_prefix(&crate::guard::check_prefix(CHECK_NAME));
+    remove_handlers(hooks, |handler| {
+        is_own(handler, command) || old.is_some_and(|old| is_own(handler, old))
+    })
 }
 
 /// Sets Mimir's checking hook up in the file at `path` (`on`), with the

@@ -91,7 +91,10 @@ fn check(socket: Option<&Path>, input: &[u8]) -> (Output, Duration) {
 fn told(output: &Output) -> Option<(String, String)> {
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty(), "{:?}", output.stderr);
-    if output.stdout.is_empty() {
+    // No decision is the one line `none`: the shell around the hook in the
+    // settings takes no output at all for a failure (`docs/SPEC.md`, "Wenn
+    // der Prüfer scheitert").
+    if output.stdout == b"none\n" {
         return None;
     }
     let said: Value = serde_json::from_slice(&output.stdout).unwrap();

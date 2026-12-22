@@ -1085,6 +1085,10 @@ pub struct HostChecking {
     /// The checker the host has, once Mimir asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checker: Option<HookSenderKind>,
+    /// What the agents of the host are, as its profile says: what the
+    /// hook answers while Mimir cannot be reached.
+    #[serde(default, skip_serializing_if = "crate::ssh::HostAgents::is_default")]
+    pub agents: crate::ssh::HostAgents,
 }
 
 /// What the checking hook decided for the agent of one pane in this run:

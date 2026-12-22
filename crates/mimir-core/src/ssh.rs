@@ -519,6 +519,10 @@ pub struct SshHost {
     hooks_on: AtomicBool,
     /// The switch of the profile: the hooks of this host also check.
     check_on: AtomicBool,
+    /// What the agents of this host are, as the profile says: autonomous
+    /// (`true`) or personal. It goes into the checking entry the next plan
+    /// writes ("Wenn Mimir fehlt").
+    agents_autonomous: AtomicBool,
     /// The level of the record of the agents of this host, as the profile
     /// says (`RecordLevel` as its index in `RecordLevel::ALL`).
     record_on: AtomicU8,
@@ -708,6 +712,8 @@ impl SshHost {
         }
         let hooks_on = AtomicBool::new(profile.hooks);
         let check_on = AtomicBool::new(profile.hooks_check);
+        let agents_autonomous =
+            AtomicBool::new(profile.agents == mimir_proto::ssh::HostAgents::Autonomous);
         let record_on = AtomicU8::new(level_index(profile.records()));
         Ok(Self {
             profile,
@@ -723,6 +729,7 @@ impl SshHost {
             turn: Arc::new(Mutex::new(())),
             hooks_on,
             check_on,
+            agents_autonomous,
             record_on,
             serving: None,
             hook_turn: Mutex::new(()),
@@ -758,6 +765,23 @@ impl SshHost {
     /// Whether the profile asks for the hooks of this host to check too.
     pub(crate) fn check_wanted(&self) -> bool {
         self.check_on.load(Ordering::SeqCst)
+    }
+
+    /// Sets what the agents of this host are, as the profile now says.
+    pub(crate) fn switch_agents(&self, agents: mimir_proto::ssh::HostAgents) {
+        self.agents_autonomous.store(
+            agents == mimir_proto::ssh::HostAgents::Autonomous,
+            Ordering::SeqCst,
+        );
+    }
+
+    /// What the agents of this host are, as the profile says.
+    pub(crate) fn agents(&self) -> mimir_proto::ssh::HostAgents {
+        if self.agents_autonomous.load(Ordering::SeqCst) {
+            mimir_proto::ssh::HostAgents::Autonomous
+        } else {
+            mimir_proto::ssh::HostAgents::Personal
+        }
     }
 
     /// Sets the level of the record of the agents of this host, as the

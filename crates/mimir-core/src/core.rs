@@ -1489,6 +1489,7 @@ impl State {
                         // Whether the hooks also check is what the next
                         // plan writes and what the window is told.
                         host.switch_check(profile.hooks_check);
+                        host.switch_agents(profile.agents);
                         host.switch_record(profile.records());
                         if profile.hooks && !host.hooks_wanted() {
                             host.switch_hooks(true);
@@ -2080,6 +2081,7 @@ impl State {
                             problem: problem.filter(|_| switched_on && !reaches),
                             connected,
                             checker: state.checker.map(|checker| checker.kind),
+                            agents: host.agents(),
                         });
                     }
                     let _ = reply.send(Response::Checks {
@@ -3486,6 +3488,7 @@ impl State {
                     stop_hooks(&host);
                 }
                 host.switch_check(profile.hooks_check);
+                host.switch_agents(profile.agents);
                 host.switch_record(profile.records());
                 if let Some((known, _)) = self.ssh_hosts.get_mut(&profile.id) {
                     *known = profile;
@@ -3661,7 +3664,7 @@ async fn make_plan(
     };
     let checking = match &checker {
         None => remote_hooks::Checking::Off,
-        Some(Some(checker)) => remote_hooks::Checking::With(checker),
+        Some(Some(checker)) => remote_hooks::Checking::With(checker, host.agents()),
         Some(None) => remote_hooks::Checking::NoChecker,
     };
     // The record of the agents comes with the setup at the level of the
@@ -3832,6 +3835,7 @@ fn same_way(known: &SshProfile, profile: &SshProfile) -> bool {
         hooks_declined: false,
         hooks_check: false,
         hooks_record: Default::default(),
+        agents: Default::default(),
         other_keys: None,
         ..profile.clone()
     };

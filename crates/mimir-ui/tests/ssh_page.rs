@@ -104,6 +104,7 @@ fn lab() -> SshProfile {
         // Left as an old profile has it: the kinds have tests of their own.
         purpose: None,
         hooks_record: Default::default(),
+        agents: Default::default(),
         login: Default::default(),
         other_keys: None,
     }

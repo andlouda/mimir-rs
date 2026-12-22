@@ -51,6 +51,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::RefusalCode;
+use mimir_proto::ssh::HostAgents;
 use mimir_proto::{
     HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
     HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, RecordLevel,
@@ -196,40 +197,60 @@ const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 
 /// variables (`-I`).
 const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
 
-/// What the checking hook on a host runs: `/bin/sh` hands its words to the
-/// checker, so that every command of it starts the same way
-/// ([`check_prefix`]), whatever the checker is.
-const CHECK_SHELL: &str = r#"exec "$@""#;
+/// What the recording hook on a host runs: `/bin/sh` hands its words to the
+/// reader. Recording only watches; a reader that does not start loses an
+/// entry and stops nothing. Until 22 December 2026 the checking hook
+/// started the same way ([`is_mimirs_check`] still knows it).
+const EXEC_SHELL: &str = r#"exec "$@""#;
 
 /// The checking hook in Python (`docs/SPEC.md`, "Hooks prüfen
-/// (PreToolUse)"), started isolated (`-I`). It reads the event of Claude
-/// Code (at most 8 MiB), takes the tool and only its judged fields
-/// (`crate::guard::judged_fields`), sends them with the mark of the pane to
-/// the socket in `MIMIR_HOOK_SOCKET`, waits at most 2.5 seconds for the
-/// answer and hands Claude Code exactly the verdict: `deny` or `ask` with
-/// the reason, nothing for `none`. Without the socket in its environment it
-/// decides nothing; every failure (no socket, no answer, a late or a wrong
-/// one, input it cannot read or that is too large) is `ask`; it never says
-/// `allow`, always ends with 0, and after three seconds at the latest. No
-/// single quote and no exclamation mark: one word in single quotes for any
-/// shell.
-const CHECK_PYTHON: &str = r#"import json, os, signal, socket, sys; R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}; say = lambda d, r: (sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}}) + "\n"), sys.stdout.flush(), os._exit(0)); sys.excepthook = lambda k, v, b: say("ask", "mimir_late" if issubclass(k, socket.timeout) else "check_failed"); signal.signal(signal.SIGALRM, lambda n, f: say("ask", "mimir_late")); signal.alarm(3); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); p or os._exit(0); F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or say("ask", "too_long"); e = json.loads(d); type(e) is dict or say("ask", "check_failed"); t = e.get("tool_name"); type(t) is str or say("ask", "check_failed"); t in F or os._exit(0); i = e.get("tool_input"); type(i) is dict or say("ask", "check_failed"); l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": {k: i[k] for k in F[t] if type(i.get(k)) is str}}}) + "\n").encode(); len(l) <= 65537 or say("ask", "too_long"); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2.5); s.connect_ex(p) == 0 or say("ask", "mimir_unreachable"); s.sendall(l); s.shutdown(socket.SHUT_WR); a = s.makefile("rb").readline(64); a == b"none\n" and os._exit(0); w = a.decode("ascii", "replace").rstrip("\n").split(" "); (a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz_" for c in w[1])) or say("ask", "mimir_unreadable"); say(w[0], w[1])"#;
+/// (PreToolUse)"), started isolated (`-I`) behind
+/// [`crate::guard::CHECK_SHELL`], with what the agents of the host are as
+/// its one argument (`personal` or `autonomous`, "Wenn Mimir fehlt"). It
+/// reads the event of Claude Code (at most 8 MiB), takes the tool and only
+/// its judged fields (`crate::guard::judged_fields`), sends them with the
+/// mark of the pane to the socket in `MIMIR_HOOK_SOCKET`, waits at most 2.5
+/// seconds for the answer and prints exactly one line: `deny` or `ask` with
+/// the reason as Claude Code reads it, or `none`. Input it cannot read or
+/// that is too large and an answer that is not one of the fixed lines are
+/// `ask`. Where Mimir is away (no socket that answers, no answer in time,
+/// the connection closed without one) its tiny rule denies SSH files and
+/// Mimir's directories (the column `offline` of the shared case table
+/// `tests/data/guard_cases.json` holds it to the core), and
+/// otherwise it asks on a personal host and says `none` on an autonomous
+/// one; without the socket in its environment (a session outside a pane of
+/// Mimir) the tiny rule alone decides. It never says `allow` and ends after
+/// three seconds at the latest. No single quote and no exclamation mark:
+/// one word in single quotes for any shell.
+const CHECK_PYTHON: &str = r#"import json, os, re, signal, socket, sys; R = {"deny": "Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.", "ask": "Mimir asks the user to confirm this call (rule %s)."}; A = sys.argv[1:2] == ["autonomous"]; c = None; T = re.compile("[\\s/\\x27\\x22=:,;|&<>(){}`$~@\\\\]+"); E = re.compile("etc/ssh(?=$|[/\\s;|&)\\x27\\x22])"); K = re.compile("id_(rsa|dsa|ecdsa|ed25519)($|[._-])"); out = lambda x: (sys.stdout.write(x + "\n"), sys.stdout.flush(), os._exit(0)); none = lambda: out("none"); say = lambda d, r: out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d, "permissionDecisionReason": R[d] % r}})); hit = lambda t: t in (".ssh", ".mimir-rs", "mimir-rs-record") or K.match(t) is not None or (t.startswith("ssh_host_") and (t.endswith("_key") or "_key." in t)) or t.lower().endswith((".pem", ".ppk")); off = lambda: any(E.search(v) or any(hit(t) for t in T.split(v)) for v in c.values()); away = lambda r: say("ask", r) if c is None else say("deny", "ssh_files") if off() else none() if A else say("ask", r); sys.excepthook = lambda k, v, b: away("mimir_late") if issubclass(k, socket.timeout) else away("mimir_unreachable") if issubclass(k, ConnectionError) else say("ask", "check_failed"); signal.signal(signal.SIGALRM, lambda n, f: away("mimir_late")); signal.alarm(3); p = os.environ.get("MIMIR_HOOK_SOCKET", ""); F = {"Bash": ["command"], "Read": ["file_path"], "Edit": ["file_path"], "Write": ["file_path"], "MultiEdit": ["file_path"], "NotebookEdit": ["notebook_path"], "Glob": ["pattern", "path"], "Grep": ["path", "glob"]}; d = sys.stdin.buffer.read(8388609); len(d) <= 8388608 or say("ask", "too_long"); e = json.loads(d); type(e) is dict or say("ask", "check_failed"); t = e.get("tool_name"); type(t) is str or say("ask", "check_failed"); t in F or none(); i = e.get("tool_input"); type(i) is dict or say("ask", "check_failed"); c = {k: i[k] for k in F[t] if type(i.get(k)) is str}; p or (say("deny", "ssh_files") if off() else none()); l = (json.dumps({"v": 1, "mark": os.environ.get("MIMIR_PANE_MARK", ""), "check": {"tool_name": t, "tool_input": c}}) + "\n").encode(); len(l) <= 65537 or say("ask", "too_long"); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2.5); s.connect_ex(p) == 0 or away("mimir_unreachable"); s.sendall(l); s.shutdown(socket.SHUT_WR); a = s.makefile("rb").readline(64); a or away("mimir_unreadable"); a == b"none\n" and none(); w = a.decode("ascii", "replace").rstrip("\n").split(" "); (a.endswith(b"\n") and len(w) == 2 and w[0] in R and 0 < len(w[1]) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz_" for c in w[1])) or say("ask", "mimir_unreadable"); say(w[0], w[1])"#;
 
 /// The same in perl, which needs its core modules `IO::Socket::UNIX` and
-/// `JSON::PP` (Debian keeps the latter out of `perl-base`).
-const CHECK_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}); sub say_ { my ($d, $r) = @_; my $o = JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}}); print STDOUT $o . qq{\n}; exit 0; } $SIG{ALRM} = sub { say_(q{ask}, q{mimir_late}) }; alarm 3; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; exit 0 unless length $p; my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $n = read(STDIN, $in, 65536, length $in); last unless $n; } say_(q{ask}, q{too_long}) if length($in) > 8388608; my $e = JSON::PP->new->utf8->allow_nonref->decode($in); say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH}; my $t = $e->{tool_name}; say_(q{ask}, q{check_failed}) unless defined $t and not ref $t; exit 0 unless exists $F{$t}; my $i = $e->{tool_input}; say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH}; my %c; for my $k (@{$F{$t}}) { my $v = $i->{$k}; $c{$k} = $v if defined $v and not ref $v; } my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n}; say_(q{ask}, q{too_long}) if length($l) > 65537; my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2) or say_(q{ask}, q{mimir_unreachable}); print {$s} $l; shutdown($s, 1); my $x = <$s>; $x = q{} unless defined $x; exit 0 if $x eq qq{none\n}; say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/; say_($1, $2); 1; } or say_(q{ask}, q{check_failed});"#;
+/// `JSON::PP` (Debian keeps the latter out of `perl-base`; without it perl
+/// ends with 2 before the first line, and the shell around it asks).
+const CHECK_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{IGNORE}; my %R = (deny => q{Mimir blocks this call: it names SSH keys or SSH directories (rule %s). Do not look for another way to reach them; tell the user.}, ask => q{Mimir asks the user to confirm this call (rule %s).}); my $A = (($ARGV[0] // q{}) eq q{autonomous}); my $c; sub out_ { print STDOUT $_[0] . qq{\n}; exit 0; } sub say_ { my ($d, $r) = @_; out_(JSON::PP->new->canonical->encode({hookSpecificOutput => {hookEventName => q{PreToolUse}, permissionDecision => $d, permissionDecisionReason => sprintf($R{$d}, $r)}})); } sub hit_ { my ($t) = @_; return ($t eq q{.ssh} or $t eq q{.mimir-rs} or $t eq q{mimir-rs-record} or $t =~ /\Aid_(?:rsa|dsa|ecdsa|ed25519)(?:\z|[._-])/ or ($t =~ /\Assh_host_/ and ($t =~ /_key\z/ or index($t, q{_key.}) >= 0)) or lc($t) =~ /\.(?:pem|ppk)\z/); } sub off_ { for my $v (values %$c) { return 1 if $v =~ m{etc/ssh(?=\z|[/\s;|&)\x27\x22])}; for my $t (split /[\s\/\x27\x22=:,;|&<>(){}`\$~\@\\]+/, $v) { return 1 if hit_($t); } } return 0; } sub away_ { my ($r) = @_; say_(q{ask}, $r) unless defined $c; say_(q{deny}, q{ssh_files}) if off_(); out_(q{none}) if $A; say_(q{ask}, $r); } $SIG{ALRM} = sub { away_(q{mimir_late}) }; alarm 3; my $p = $ENV{MIMIR_HOOK_SOCKET} // q{}; my %F = (Bash => [q{command}], Read => [q{file_path}], Edit => [q{file_path}], Write => [q{file_path}], MultiEdit => [q{file_path}], NotebookEdit => [q{notebook_path}], Glob => [q{pattern}, q{path}], Grep => [q{path}, q{glob}]); eval { binmode STDIN; my $in = q{}; while (length($in) <= 8388608) { my $n = read(STDIN, $in, 65536, length $in); last unless $n; } say_(q{ask}, q{too_long}) if length($in) > 8388608; my $e = JSON::PP->new->utf8->allow_nonref->decode($in); say_(q{ask}, q{check_failed}) unless ref($e) eq q{HASH}; my $t = $e->{tool_name}; say_(q{ask}, q{check_failed}) unless defined $t and not ref $t; out_(q{none}) unless exists $F{$t}; my $i = $e->{tool_input}; say_(q{ask}, q{check_failed}) unless ref($i) eq q{HASH}; my %c; for my $k (@{$F{$t}}) { my $v = $i->{$k}; $c{$k} = $v if defined $v and not ref $v; } $c = \%c; unless (length $p) { say_(q{deny}, q{ssh_files}) if off_(); out_(q{none}); } my $l = JSON::PP->new->ascii->canonical->encode({v => 1, mark => $ENV{MIMIR_PANE_MARK} // q{}, check => {tool_name => $t, tool_input => \%c}}) . qq{\n}; say_(q{ask}, q{too_long}) if length($l) > 65537; my $s = IO::Socket::UNIX->new(Peer => $p, Timeout => 2) or away_(q{mimir_unreachable}); print {$s} $l; shutdown($s, 1); my $x = <$s>; away_(q{mimir_unreadable}) unless defined $x and length $x; out_(q{none}) if $x eq qq{none\n}; say_(q{ask}, q{mimir_unreadable}) unless $x =~ /\A(deny|ask) ([a-z_]{1,32})\n\z/; say_($1, $2); 1; } or say_(q{ask}, q{check_failed});"#;
+
+/// The name `$0` of the shell of the checking hook on a host.
+const CHECK_NAME: &str = "mimir-check";
 
 /// What every command of Mimir's checking hook on a host starts with: by
 /// it the checking entry is told from everything else in the file, and
 /// from Mimir's reporting entries ([`command_prefix`]).
 pub fn check_prefix() -> String {
-    format!("/bin/sh -c {} mimir-check ", shell_word(CHECK_SHELL))
+    crate::guard::check_prefix(CHECK_NAME)
+}
+
+/// What the checking hook on a host started with until 22 December 2026:
+/// the checker straight behind `exec`, so that a checker that did not start
+/// let the call go on. Such an entry is still Mimir's (a removal takes it,
+/// the page says it is old), never "checking on".
+pub fn old_check_prefix() -> String {
+    format!("/bin/sh -c {} {CHECK_NAME} ", shell_word(EXEC_SHELL))
 }
 
 /// The command of the checking hook on a host with this checker (perl
-/// with `JSON::PP`, or python3). `None` for a checker whose path is not
-/// plain.
-pub fn check_command(checker: &HookSender) -> Option<String> {
+/// with `JSON::PP`, or python3) for agents of this kind. `None` for a
+/// checker whose path is not plain.
+pub fn check_command(checker: &HookSender, agents: HostAgents) -> Option<String> {
     if !plain_program_path(&checker.path) {
         return None;
     }
@@ -239,25 +260,28 @@ pub fn check_command(checker: &HookSender) -> Option<String> {
             format!("{} -I -c {}", checker.path, shell_word(CHECK_PYTHON))
         }
     };
-    Some(format!("{}{run}", check_prefix()))
+    Some(format!("{}{run} {}", check_prefix(), agents.word()))
 }
 
 /// Whether a handler is Mimir's checking hook on a host, whatever checker
-/// it names.
+/// and kind of agents it names, also in its form before the shell around
+/// it.
 pub fn is_mimirs_check(handler: &Value) -> bool {
-    let prefix = check_prefix();
+    let (prefix, old) = (check_prefix(), old_check_prefix());
     handler.get("type").and_then(Value::as_str) == Some("command")
         && handler
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(|command| command.starts_with(&prefix))
+            .is_some_and(|command| command.starts_with(&prefix) || command.starts_with(&old))
 }
 
 /// Whether Mimir's checking hook is in the hooks of a host, in a group of
 /// `PreToolUse` with the matcher of [`crate::guard::MATCHER`]: with this
-/// checker exactly, or with any without one.
-pub fn is_checking_on(hooks: &Value, checker: Option<&HookSender>) -> bool {
-    let expected = checker.and_then(check_command);
+/// checker and kind of agents exactly, or with any of today's form without
+/// one. An entry of the old form ([`old_check_prefix`]) is not.
+pub fn is_checking_on(hooks: &Value, checker: Option<(&HookSender, HostAgents)>) -> bool {
+    let expected = checker.and_then(|(checker, agents)| check_command(checker, agents));
+    let prefix = check_prefix();
     hooks
         .get("PreToolUse")
         .and_then(Value::as_array)
@@ -268,23 +292,30 @@ pub fn is_checking_on(hooks: &Value, checker: Option<&HookSender>) -> bool {
                         .get("hooks")
                         .and_then(Value::as_array)
                         .is_some_and(|handlers| {
-                            handlers.iter().any(|handler| match &expected {
-                                Some(expected) => {
-                                    handler.get("command").and_then(Value::as_str)
-                                        == Some(expected.as_str())
+                            handlers.iter().any(|handler| {
+                                let command = handler.get("command").and_then(Value::as_str);
+                                match &expected {
+                                    Some(expected) => command == Some(expected.as_str()),
+                                    None => {
+                                        is_mimirs_check(handler)
+                                            && command.is_some_and(|c| c.starts_with(&prefix))
+                                    }
                                 }
-                                None => is_mimirs_check(handler),
                             })
                         })
             })
         })
 }
 
-/// The hooks with Mimir's checking hook for this checker, once, in a group
-/// of its own at the end of `PreToolUse`; any other checking hook of
-/// Mimir's goes first. Nothing else changes.
-pub fn add_checking(hooks: &Value, checker: &HookSender) -> Result<Value, EditError> {
-    let command = check_command(checker).ok_or(EditError::TargetEmpty)?;
+/// The hooks with Mimir's checking hook for this checker and kind of
+/// agents, once, in a group of its own at the end of `PreToolUse`; any
+/// other checking hook of Mimir's goes first. Nothing else changes.
+pub fn add_checking(
+    hooks: &Value,
+    checker: &HookSender,
+    agents: HostAgents,
+) -> Result<Value, EditError> {
+    let command = check_command(checker, agents).ok_or(EditError::TargetEmpty)?;
     let mut new = remove_checking(hooks);
     if new.is_null() {
         new = Value::Object(Map::new());
@@ -330,7 +361,7 @@ const RECORD_PERL: &str = r#"use IO::Socket::UNIX; use JSON::PP; $SIG{PIPE} = q{
 /// What every command of Mimir's recording hook on a host starts with, as
 /// [`check_prefix`] for the checking one.
 pub fn record_prefix() -> String {
-    format!("/bin/sh -c {} mimir-record ", shell_word(CHECK_SHELL))
+    format!("/bin/sh -c {} mimir-record ", shell_word(EXEC_SHELL))
 }
 
 /// The command of the recording hook on a host with this reader (perl with
@@ -874,8 +905,9 @@ pub enum Checking<'a> {
     /// Only reporting: a checking entry of Mimir's and the rules for
     /// permissions that came with it go.
     Off,
-    /// Also checking, with this checker on the host.
-    With(&'a HookSender),
+    /// Also checking, with this checker on the host, for agents of this
+    /// kind.
+    With(&'a HookSender, HostAgents),
     /// Checking is wanted, but the host has no checker.
     NoChecker,
 }
@@ -965,8 +997,9 @@ pub fn plan_recorded(
                     remove_checking(&reporting),
                     without_rules(&before_permissions),
                 ),
-                Checking::With(checker) => (
-                    add_checking(&reporting, checker).map_err(|_| PlanError::NotEditable)?,
+                Checking::With(checker, agents) => (
+                    add_checking(&reporting, checker, agents)
+                        .map_err(|_| PlanError::NotEditable)?,
                     crate::guard::add_deny_rules(&before_permissions)
                         .map_err(|_| PlanError::NotEditable)?,
                 ),
@@ -1068,7 +1101,7 @@ pub fn plan_recorded(
             file_after,
             checking: matches!(
                 (change, checking),
-                (HostHooksChange::SetUp, Checking::With(_))
+                (HostHooksChange::SetUp, Checking::With(..))
             ),
             permissions_before: shown(&before_permissions),
             permissions_after: shown(&after_permissions),
@@ -1851,7 +1884,7 @@ mod tests {
     #[test]
     fn the_checking_command_is_fixed_words_with_the_bounds_and_never_allow() {
         for (checker, run) in [(python(), " -I -c '"), (perl(), " -e '")] {
-            let command = check_command(&checker).unwrap();
+            let command = check_command(&checker, HostAgents::Personal).unwrap();
             assert!(command.starts_with(&check_prefix()), "{command}");
             assert!(
                 command.starts_with(&format!("{}{}{run}", check_prefix(), checker.path)),
@@ -1863,7 +1896,15 @@ mod tests {
             assert!(is_mimirs_check(&handler));
             assert!(!is_mimirs(&handler));
         }
-        assert_eq!(check_prefix(), "/bin/sh -c 'exec \"$@\"' mimir-check ");
+        // The shell around the checker (`crate::guard::CHECK_SHELL`), and
+        // the old form without it is still known as Mimir's.
+        assert_eq!(
+            check_prefix(),
+            format!("/bin/sh -c '{}' mimir-check ", crate::guard::CHECK_SHELL)
+        );
+        assert_eq!(old_check_prefix(), "/bin/sh -c 'exec \"$@\"' mimir-check ");
+        let old = json!({"type": "command", "command": format!("{}/usr/bin/perl -e x", old_check_prefix())});
+        assert!(is_mimirs_check(&old));
         for script in [CHECK_PYTHON, CHECK_PERL] {
             // One word in single quotes for any shell.
             assert!(!script.contains('\''));
@@ -1914,7 +1955,7 @@ mod tests {
             kind: HookSenderKind::Python3,
             path: "/usr/bin/python3; rm -rf ~".to_owned(),
         };
-        assert_eq!(check_command(&odd), None);
+        assert_eq!(check_command(&odd, HostAgents::Personal), None);
     }
 
     fn checked_plan(change: HostHooksChange, at: &HostSettings) -> Planned {
@@ -1924,7 +1965,7 @@ mod tests {
             change,
             at,
             Some(&perl()),
-            Checking::With(&python()),
+            Checking::With(&python(), HostAgents::Personal),
         )
         .unwrap()
     }
@@ -1945,8 +1986,14 @@ mod tests {
             assert!(set_up.plan.checking);
             let hooks: Value =
                 serde_json::from_str(set_up.plan.hooks_after.as_deref().unwrap()).unwrap();
-            assert!(is_checking_on(&hooks, Some(&python())));
-            assert!(!is_checking_on(&hooks, Some(&perl())));
+            assert!(is_checking_on(
+                &hooks,
+                Some((&python(), HostAgents::Personal))
+            ));
+            assert!(!is_checking_on(
+                &hooks,
+                Some((&perl(), HostAgents::Personal))
+            ));
             assert!(is_checking_on(&hooks, None));
             let permissions: Value =
                 serde_json::from_str(set_up.plan.permissions_after.as_deref().unwrap()).unwrap();

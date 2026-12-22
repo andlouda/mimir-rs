@@ -564,6 +564,23 @@ impl Workspace {
         hosts
     }
 
+    /// What the agents of each SSH host of the panes are, by the name of
+    /// the host in the sidebar, for the hosts whose profile has the hooks
+    /// check ("Wenn Mimir fehlt").
+    fn agents_by_host(&self) -> BTreeMap<String, mimir_proto::ssh::HostAgents> {
+        let mut agents = BTreeMap::new();
+        for (host, panes) in self.panes_by_host().into_iter().skip(1) {
+            let profile = panes.iter().find_map(|pane| {
+                let id = self.pane_profiles.get(pane)?;
+                self.profiles.iter().find(|known| &known.id == id)
+            });
+            if let Some(profile) = profile.filter(|profile| profile.checks_tool_calls()) {
+                agents.insert(host, profile.agents);
+            }
+        }
+        agents
+    }
+
     /// How the hooks of this machine stand, once the core has said whether
     /// it serves their socket. This machine has no switch: serving the
     /// socket stands for it. Where Mimir's own settings file and the
@@ -588,8 +605,10 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.set_host_hooks(map, cx));
         if let Some((page, _)) = &self.overview {
             let checks = self.host_hooks.pane_checks.clone();
+            let agents = self.agents_by_host();
             page.update(cx, |page, cx| {
                 page.set_host_hooks(by_host, cx);
+                page.set_host_agents(agents, cx);
                 page.set_checks(checks, cx);
             });
         }

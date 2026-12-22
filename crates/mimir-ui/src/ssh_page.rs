@@ -143,8 +143,8 @@ use gpui::{
     MouseDownEvent, ScrollHandle, Stateful, Subscription, Window,
 };
 use mimir_proto::ssh::{
-    OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshKeyInfo, SshKeyKind,
-    SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
+    HostAgents, OtherKeysAnswer, SshAuth, SshField, SshFieldProblem, SshJump, SshKey, SshKeyInfo,
+    SshKeyKind, SshLogin, SshProblem, SshProfile, SshPurpose, SshShell, SSH_PORT,
 };
 use mimir_proto::{
     ForwardProblem, PortForward, RecordLevel, SecretText, FORWARD_BIND, FORWARD_DEFAULT_HOST,
@@ -675,6 +675,9 @@ enum Switch {
     Hooks,
     /// The hooks of this host also check ("Hooks prüfen (PreToolUse)").
     HooksCheck,
+    /// The agents on this host work on their own ("Wenn Mimir fehlt"):
+    /// off is personal agents, the default.
+    Autonomous,
     /// Record what the agents on this host do ("Aufzeichnung der Agenten"):
     /// on by default, at the level of what was done.
     Record,
@@ -702,6 +705,7 @@ impl Switch {
             Switch::ClipboardWrite => "ssh-switch-clipboard",
             Switch::Hooks => "ssh-switch-hooks",
             Switch::HooksCheck => "ssh-switch-hooks-check",
+            Switch::Autonomous => "ssh-switch-autonomous",
             Switch::Record => "ssh-switch-record",
             Switch::RecordPrompts => "ssh-switch-record-prompts",
             Switch::Keyring => "ssh-switch-keyring",
@@ -717,6 +721,7 @@ impl Switch {
             Switch::ClipboardWrite => t!("ssh.clipboard_write").into_owned(),
             Switch::Hooks => t!("ssh.hooks").into_owned(),
             Switch::HooksCheck => t!("ssh.hooks_check").into_owned(),
+            Switch::Autonomous => t!("ssh.autonomous").into_owned(),
             Switch::Record => t!("ssh.record").into_owned(),
             Switch::RecordPrompts => t!("ssh.record_prompts").into_owned(),
             Switch::IgnoreForward => t!("ssh_keys.ignore_forward").into_owned(),
@@ -1147,6 +1152,8 @@ struct Draft {
     purpose: Option<SshPurpose>,
     /// How much of what the agents on the host do is recorded.
     hooks_record: mimir_proto::RecordLevel,
+    /// What the agents on the host are, for the checking hook.
+    agents: HostAgents,
     /// The way of the login ("Anmeldung").
     way: LoginWay,
     /// The key of Mimir's of a way with a key, by its id.
@@ -1193,6 +1200,7 @@ impl Draft {
             hooks_check: profile.hooks_check,
             purpose: profile.purpose,
             hooks_record: profile.hooks_record,
+            agents: profile.agents,
         }
     }
 
@@ -2010,6 +2018,7 @@ impl SshPage {
             hooks_check: draft.hooks_check && draft.purpose != Some(SshPurpose::Server),
             purpose: draft.purpose,
             hooks_record: draft.hooks_record,
+            agents: draft.agents,
             login: draft.login(),
             // Kept only for a login with a chosen key; the core holds the
             // same rule.
@@ -2374,6 +2383,7 @@ impl SshPage {
             Switch::ClipboardWrite => draft.clipboard_write,
             Switch::Hooks => draft.reports_hooks(),
             Switch::HooksCheck => draft.reports_hooks() && draft.hooks_check,
+            Switch::Autonomous => draft.agents == HostAgents::Autonomous,
             // A server records nothing: it has no hooks.
             Switch::Record => {
                 draft.hooks_record != RecordLevel::Off && draft.purpose != Some(SshPurpose::Server)
@@ -2402,6 +2412,8 @@ impl SshPage {
             Switch::Record => purpose != Some(SshPurpose::Server),
             // Checking needs the hooks that report: it uses their way.
             Switch::HooksCheck => self.is_on(Switch::Hooks),
+            // What the agents are matters for the checking hook alone.
+            Switch::Autonomous => self.is_on(Switch::HooksCheck),
             // Prompts are recorded only where what was done is.
             Switch::RecordPrompts => self.is_on(Switch::Record),
             // Only a key in the vault has an agent that could be forwarded.
@@ -2456,6 +2468,12 @@ impl SshPage {
                 if draft.hooks {
                     draft.hooks_check = !draft.hooks_check;
                 }
+            }
+            Switch::Autonomous => {
+                draft.agents = match draft.agents {
+                    HostAgents::Personal => HostAgents::Autonomous,
+                    HostAgents::Autonomous => HostAgents::Personal,
+                };
             }
             // What is shown as off is off: without the record, no prompts.
             Switch::Record => {
@@ -4489,6 +4507,10 @@ impl SshPage {
             t!("ssh.hooks_check_needs_hooks").into_owned()
         };
         self.switch_block(blocks, Switch::HooksCheck, Some(help), window, cx);
+        // What the agents are decides what the hook answers while Mimir
+        // cannot be reached ("Wenn Mimir fehlt").
+        let help = t!("ssh.autonomous_help").into_owned();
+        self.switch_block(blocks, Switch::Autonomous, Some(help), window, cx);
         // The record of the agents ("Aufzeichnung der Agenten"): what was
         // done by default; prompts and answers only after the question
         // with the warning, as the page Hooks asks it.

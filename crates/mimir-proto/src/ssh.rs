@@ -53,6 +53,42 @@ pub enum SshPurpose {
     Server,
 }
 
+/// What the agents on an agent host are (`docs/SPEC.md`, "Hooks prüfen
+/// (PreToolUse)", "Wenn Mimir fehlt"): it decides what the checking hook
+/// answers while Mimir cannot be reached. The word travels in the hook
+/// entry Mimir writes into the settings file on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostAgents {
+    /// Agents the user works with: without Mimir, Claude Code asks the
+    /// user before every checked call. The default.
+    #[default]
+    Personal,
+    /// Agents that work on their own: without Mimir, Claude Code's own
+    /// rules decide; SSH files and Mimir's directories stay denied.
+    Autonomous,
+}
+
+impl HostAgents {
+    /// Both, the default first.
+    pub const ALL: [HostAgents; 2] = [HostAgents::Personal, HostAgents::Autonomous];
+
+    /// Whether this is the default, which a profile leaves out of its
+    /// message.
+    pub fn is_default(&self) -> bool {
+        *self == HostAgents::default()
+    }
+
+    /// The word as it stands on the wire, in files and in the hook entry
+    /// on the host.
+    pub fn word(self) -> &'static str {
+        match self {
+            HostAgents::Personal => "personal",
+            HostAgents::Autonomous => "autonomous",
+        }
+    }
+}
+
 /// The way the login to the host of a profile goes ("Anmeldung",
 /// `docs/SPEC.md`, "SSH-Schlüssel: auf dem Hardware-Schlüssel und im
 /// Tresor"). Of the four ways the window offers, two are this one value:
@@ -209,6 +245,11 @@ pub struct SshProfile {
     /// without it reads as before and records what was done.
     #[serde(default, skip_serializing_if = "RecordLevel::is_default")]
     pub hooks_record: RecordLevel,
+    /// What the agents on this host are, for the checking hook while Mimir
+    /// cannot be reached. Personal by default and left out of the message
+    /// then, so that a profile without it reads as before.
+    #[serde(default, skip_serializing_if = "HostAgents::is_default")]
+    pub agents: HostAgents,
     /// The way of the login ("Anmeldung"). Left out of the message for
     /// OpenSSH as configured, so that a profile without it reads as before.
     /// With a key of Mimir's, `auth` is the agent and there is no key path:
@@ -301,6 +342,7 @@ impl Default for SshProfile {
             hooks_check: false,
             purpose: None,
             hooks_record: RecordLevel::default(),
+            agents: Default::default(),
             login: SshLogin::Configured,
             other_keys: None,
         }
