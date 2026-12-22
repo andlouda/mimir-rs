@@ -713,7 +713,10 @@ impl LocalHost {
         let shell = self.shell.to_string_lossy().into_owned();
         let mut tmux = TmuxCommand::new(session)
             .tmux_program(&self.tmux.program)
-            .program(spec.command.unwrap_or_else(|| vec![shell]))
+            // The user's own limit for core files (`crate::harden`).
+            .program(crate::harden::program_with_core_limit(
+                spec.command.unwrap_or_else(|| vec![shell]),
+            ))
             .history_limit(spec.scrollback);
         tmux = match &self.tmux.socket {
             TmuxSocket::Name(name) => tmux.socket_name(name.clone()),

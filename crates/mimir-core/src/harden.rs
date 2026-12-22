@@ -68,6 +68,32 @@ pub fn give_back_core_limit(pid: u32) {
     let _ = rustix::process::prlimit(Some(pid), Resource::Core, *started);
 }
 
+/// The program of a pane in tmux on this machine, started so that it gets
+/// the user's limit for core files back: the tmux server was started by
+/// Mimir and holds 0, and a limit given to the client after its start would
+/// come too late for the server. A shell in front of the program raises its
+/// own soft limit (never above the hard one) and becomes the program. The
+/// program as it is where nothing is to be given back.
+pub fn program_with_core_limit(program: Vec<String>) -> Vec<String> {
+    let Some(started) = STARTED_WITH.get() else {
+        return program;
+    };
+    // `ulimit -c` counts blocks of 512 bytes in dash and bash.
+    let limit = match started.current {
+        None => "unlimited".to_owned(),
+        Some(0) => return program,
+        Some(bytes) => (bytes / 512).max(1).to_string(),
+    };
+    let mut wrapped = vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!("ulimit -S -c {limit} 2>/dev/null; exec \"$@\""),
+        "mimir-pane".to_owned(),
+    ];
+    wrapped.extend(program);
+    wrapped
+}
+
 /// Whether this process is not dumpable now.
 pub fn is_not_dumpable() -> bool {
     rustix::process::dumpable_behavior().is_ok_and(|now| now == DumpableBehavior::NotDumpable)

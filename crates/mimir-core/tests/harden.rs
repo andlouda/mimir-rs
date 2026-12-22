@@ -90,6 +90,24 @@ fn the_hardened_program_is_not_dumpable_and_writes_no_core_but_its_shells_do() {
     // This test's own child, ended by its handle.
     let _ = shell.kill();
     let _ = shell.wait();
+    // A pane in tmux: its program is started behind a shell that gives the
+    // limit back, whatever the tmux server holds.
+    let mut program = harden::program_with_core_limit(vec![
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        "ulimit -c".to_owned(),
+    ]);
+    let first = program.remove(0);
+    let in_tmux = Command::new(first).args(&program).output().unwrap();
+    let blocks = if wanted == 0 {
+        0
+    } else {
+        (wanted / 512).max(1)
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&in_tmux.stdout).trim(),
+        blocks.to_string()
+    );
     // Calling it again changes nothing.
     harden::harden();
     assert_eq!(
