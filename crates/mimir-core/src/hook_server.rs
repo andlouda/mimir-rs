@@ -14,7 +14,9 @@
 //!   that connects is asked who it is by its peer credentials. Another
 //!   user, or a process whose number the system does not tell, is closed
 //!   without a word.
-//! - At most [`MAX_CONNECTIONS`] at once; a further one is closed at once.
+//! - At most [`MAX_CONNECTIONS`] at once; a further one is answered
+//!   `ask rate` at once, unread, and closed ([`turn_away`]): a checking hook
+//!   must never read a full socket as "Mimir is away".
 //! - One line of at most [`hooks::MAX_LINE`] bytes, within [`READ_PATIENCE`].
 //!   Nothing else is read.
 //! - The line is read by [`hooks::parse_line`]: the core takes nothing of
@@ -60,8 +62,8 @@ use crate::pane_mark::PaneMark;
 use crate::record::{self, RecordLine, RecordSite};
 use crate::store::Store;
 
-/// Hooks served at once. A further one is closed at once: its agent goes
-/// on, and its line is lost.
+/// Hooks served at once. A further one is answered with [`turn_away`]: a
+/// check is asked, the line of an event is lost.
 pub const MAX_CONNECTIONS: usize = 8;
 /// How long a hook may take for its line.
 pub const READ_PATIENCE: Duration = Duration::from_secs(1);
@@ -374,13 +376,27 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, store: Option
                 else {
                     continue;
                 };
-                // Beyond the limit the connection is closed by dropping it.
-                if let Ok(slot) = Arc::clone(&free).try_acquire_owned() {
-                    connections.spawn(connection(stream, sender, Arc::clone(&shared), slot));
+                match Arc::clone(&free).try_acquire_owned() {
+                    Ok(slot) => {
+                        connections.spawn(connection(stream, sender, Arc::clone(&shared), slot));
+                    }
+                    Err(_) => turn_away(&stream),
                 }
             }
         }
     }
+}
+
+/// Answers a connection beyond a limit, unread: `ask rate`, the answer of
+/// a check over the bound of its pane, and closes it when it is dropped.
+///
+/// Never just closed (finding H1 of the review of 22 December 2026): an
+/// agent can fill the socket with connections of its own, and a checking
+/// hook on an autonomous host would read a closed connection as "Mimir is
+/// away" and give no decision. Never waits: a new connection has room for
+/// these few bytes, and what does not fit is dropped.
+pub(crate) fn turn_away(stream: &UnixStream) {
+    let _ = stream.try_write(Verdict::ask("rate").answer_line().as_bytes());
 }
 
 /// How reading the line of a hook ended.

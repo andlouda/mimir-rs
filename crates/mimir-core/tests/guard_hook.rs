@@ -765,10 +765,19 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
     }
 }
 
+// Finding H1 of the review of 22 December 2026: a connection that is taken
+// and then closed, or that never answers, is something an agent on the
+// host can cause (it holds every connection of the socket, or loads the
+// host); it must never read as "Mimir is away", which on an autonomous host
+// turns every `ask` off. Only a socket where nothing listens is away.
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_connection_that_closes_or_hangs_counts_as_mimir_away() {
+async fn a_connection_that_closes_or_hangs_is_never_mimir_away() {
     fn closed(stream: UnixStream) {
         let _ = read_line(&stream);
+        drop(stream);
+    }
+    fn closed_unread(stream: UnixStream) {
         drop(stream);
     }
     fn hangs(stream: UnixStream) {
@@ -777,25 +786,125 @@ async fn a_connection_that_closes_or_hangs_counts_as_mimir_away() {
         drop(stream);
     }
     for checker in checkers() {
-        for serve in [closed as fn(UnixStream), hangs] {
-            for (command, wanted) in [("ls", None), ("cat ~/.ssh/id_ed25519", Some("deny"))] {
-                let (_place, socket) = fake_mimir(serve);
-                let input = event("Bash", &json!({ "command": command }));
-                let checker = checker.clone();
+        for serve in [closed as fn(UnixStream), closed_unread, hangs] {
+            for agents in HostAgents::ALL {
+                for (command, wanted) in [("ls", "ask"), ("cat ~/.ssh/id_ed25519", "deny")] {
+                    let (_place, socket) = fake_mimir(serve);
+                    let input = event("Bash", &json!({ "command": command }));
+                    let running = checker.clone();
+                    let (output, took) = tokio::task::spawn_blocking(move || {
+                        run_hook_for(&running, agents, Some(&socket), &input)
+                    })
+                    .await
+                    .unwrap();
+                    assert!(took < BOUND, "{took:?}");
+                    assert_eq!(
+                        told(&output).map(|(decision, _)| decision).as_deref(),
+                        Some(wanted),
+                        "{:?} {agents:?} {command}",
+                        checker.kind
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_socket_where_nothing_listens_is_mimir_away() {
+    for checker in checkers() {
+        // A socket file left behind with nobody listening: the connect is
+        // refused, as where Mimir and its connection are gone.
+        let place = tempfile::tempdir().unwrap();
+        let stale = place.path().join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        assert!(stale.exists());
+        let input = event("Bash", &json!({"command": "rm -rf x"}));
+        let (running, socket) = (checker.clone(), stale.clone());
+        let (output, took) = tokio::task::spawn_blocking(move || {
+            run_hook_for(&running, HostAgents::Autonomous, Some(&socket), &input)
+        })
+        .await
+        .unwrap();
+        assert!(took < BOUND, "{took:?}");
+        assert_eq!(told(&output), None, "{:?}", checker.kind);
+    }
+}
+
+/// Holds every connection the socket serves at once, as an agent's script
+/// could: `MAX_CONNECTIONS` connections that send nothing, opened anew as
+/// soon as the socket lets one go. Stops when `stop` is set.
+fn hold_every_connection(
+    socket: PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut held: Vec<(Instant, UnixStream)> = Vec::new();
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            // The socket lets a silent connection go after a second.
+            held.retain(|(since, _)| since.elapsed() < Duration::from_millis(900));
+            while held.len() < remote_hooks::MAX_CONNECTIONS * 2 {
+                match UnixStream::connect(&socket) {
+                    Ok(stream) => held.push((Instant::now(), stream)),
+                    Err(_) => break,
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_holding_every_connection_of_the_real_socket_never_turns_the_questions_off() {
+    let checkers = checkers();
+    if checkers.is_empty() {
+        return;
+    }
+    let mimir = Mimir::start();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let holder = hold_every_connection(mimir.socket.clone(), std::sync::Arc::clone(&stop));
+    std::thread::sleep(Duration::from_millis(200));
+    // A connection beyond the limit is answered "ask rate" at once.
+    let socket = mimir.socket.clone();
+    let answers: Vec<Vec<u8>> = tokio::task::spawn_blocking(move || {
+        (0..4)
+            .map(|_| {
+                let line = br#"{"v":1,"check":{"tool_name":"Bash","tool_input":{"command":"ls"}}}"#;
+                exchange(&socket, &[&line[..], b"\n"].concat())
+            })
+            .collect()
+    })
+    .await
+    .unwrap();
+    for answer in &answers {
+        assert!(!answer.starts_with(b"none"), "{answer:?}");
+    }
+    for checker in &checkers {
+        for agents in HostAgents::ALL {
+            for _ in 0..3 {
+                let (running, socket) = (checker.clone(), mimir.socket.clone());
+                let input = event("Bash", &json!({"command": "rm -rf x"}));
                 let (output, took) = tokio::task::spawn_blocking(move || {
-                    run_hook_for(&checker, HostAgents::Autonomous, Some(&socket), &input)
+                    run_hook_for(&running, agents, Some(&socket), &input)
                 })
                 .await
                 .unwrap();
                 assert!(took < BOUND, "{took:?}");
                 assert_eq!(
-                    told(&output).map(|(decision, _)| decision),
-                    wanted.map(str::to_owned),
-                    "{command}"
+                    told(&output).map(|(decision, _)| decision).as_deref(),
+                    Some("ask"),
+                    "{:?} {agents:?}",
+                    checker.kind
                 );
             }
         }
     }
+    assert!(
+        answers.iter().any(|answer| answer == b"ask rate\n"),
+        "{answers:?}"
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    holder.join().unwrap();
 }
 
 #[test]
