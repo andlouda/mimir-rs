@@ -347,6 +347,11 @@ pub enum AiPageEvent {
     /// The user wants to open or set up the vault, from the part about
     /// seals: the page "Vault", in the place of this one.
     VaultRequested,
+    /// The user's word, from the part about seals, that the missing vault
+    /// is gone (`SealState::Gone`): the owner asks the core
+    /// (`Request::ConfirmVaultGone`), and from then on there is no vault.
+    /// No tool of the control interface does this.
+    VaultGoneConfirmed,
 }
 
 /// A tool as the page lists it under its level.
@@ -917,6 +922,9 @@ enum Stop {
     OpenHooks,
     /// The way to the page "Vault", from the part about seals.
     OpenVault,
+    /// The action, from the part about seals, that says the missing vault
+    /// is gone.
+    VaultGone,
     /// The action that removes the rule shown in this row.
     Rule(usize),
     /// A switch of the developer mode.
@@ -942,6 +950,7 @@ enum Act {
     OpenLog,
     OpenHooks,
     OpenVault,
+    VaultGone,
     RemoveRule(usize),
     ToggleDeveloper(DeveloperSwitch),
     /// Confirm (`true`) or take away the entry without its seal in this
@@ -1296,6 +1305,13 @@ impl AiPage {
             Act::OpenLog => cx.emit(AiPageEvent::LogRequested),
             Act::OpenHooks => cx.emit(AiPageEvent::HooksRequested),
             Act::OpenVault => cx.emit(AiPageEvent::VaultRequested),
+            // Only while the vault is missing: the action is not shown
+            // otherwise, and a click from an old frame changes nothing.
+            Act::VaultGone => {
+                if self.state.seals == Some(SealState::Gone) {
+                    cx.emit(AiPageEvent::VaultGoneConfirmed);
+                }
+            }
             Act::RemoveRule(row) => {
                 if let Some(id) = self.shown_rules.get(row).cloned() {
                     cx.emit(AiPageEvent::RuleRemoved(id));
@@ -1407,6 +1423,7 @@ impl AiPage {
                     | Stop::OpenLog
                     | Stop::OpenHooks
                     | Stop::OpenVault
+                    | Stop::VaultGone
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
@@ -2024,7 +2041,9 @@ impl AiPage {
         let (now, way) = match seals {
             SealState::NoVault => (t!("ai.seals_no_vault"), Some(t!("ai.seals_make_vault"))),
             SealState::Locked => (t!("ai.seals_locked"), Some(t!("ai.seals_open_vault"))),
-            SealState::Gone => (t!("ai.seals_gone"), None),
+            // A vault existed and is not found: the user is asked to put
+            // it back or say that it is gone (finding H5).
+            SealState::Gone => (t!("ai.seals_gone"), Some(t!("ai.seals_to_vault"))),
             SealState::Unreadable => (t!("ai.seals_unreadable"), None),
             SealState::Open {
                 rollback_checked: true,
@@ -2056,7 +2075,30 @@ impl AiPage {
                 window,
                 cx,
             );
-            self.push(blocks, bare_block().mt(m(PAD)).flex().child(open));
+            // The user's word that the missing vault is gone, beside the
+            // way to the page Vault, which asks the same.
+            let gone = (seals == SealState::Gone).then(|| {
+                self.button(
+                    Button {
+                        stop: Stop::VaultGone,
+                        act: Act::VaultGone,
+                        selector: "ai-seals-vault-gone",
+                        label: t!("ai.seals_vault_gone").into_owned(),
+                        tone: Tone::Framed,
+                    },
+                    window,
+                    cx,
+                )
+            });
+            self.push(
+                blocks,
+                bare_block()
+                    .mt(m(PAD))
+                    .flex()
+                    .gap(m(PAD))
+                    .child(open)
+                    .children(gone),
+            );
         }
         if !matches!(seals, SealState::Open { .. }) {
             return;

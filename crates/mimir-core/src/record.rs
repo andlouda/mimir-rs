@@ -1078,9 +1078,13 @@ impl RecordStore {
         private_directory(directory, true)?;
         if let Some(vault) = vault.as_deref() {
             // What only a vault leaves behind: whoever hid the vault
-            // before this start does not make the record plain by it.
+            // before this start does not make the record plain by it. The
+            // marker of a vault beside the record is the second witness
+            // (finding H5, `crate::vault_marker`): it stays when the key
+            // and the sealed files are gone too.
             let left_behind = !matches!(read_public(directory), OnDisk::Missing)
-                || !sealed_files(&directory.join(SEALED)).is_empty();
+                || !sealed_files(&directory.join(SEALED)).is_empty()
+                || crate::vault_marker::present_in(directory);
             if left_behind || vault.is_set_up() {
                 seen.saw();
             }

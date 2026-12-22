@@ -1292,6 +1292,7 @@ fn the_requests_about_the_vault_and_their_answers() {
         (VaultStatus::Locked, "locked"),
         (VaultStatus::Unlocked, "unlocked"),
         (VaultStatus::Unavailable, "unavailable"),
+        (VaultStatus::Missing, "missing"),
     ] {
         assert_eq!(as_json(&status), json!(name));
     }
@@ -1446,13 +1447,17 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
                 "name": "mimir-rs-vault",
             }),
         ),
+        (
+            Request::ConfirmVaultGone {},
+            json!({"type": "confirm_vault_gone"}),
+        ),
     ]
 }
 
 #[test]
 fn the_requests_that_manage_the_vault_survive_writing_and_reading() {
     let requests = requests_that_manage_the_vault();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 8);
     for (request, wire) in requests {
         assert_eq!(as_json(&request), wire, "{request:?}");
         // Read back from the value and from a line of text, as on a socket.
@@ -1735,6 +1740,7 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "remove_vault_way",
             "change_master_password",
             "delete_vault",
+            "confirm_vault_gone",
         ]
     );
     for (name, (_, wire)) in names.iter().zip(&requests) {

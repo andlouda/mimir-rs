@@ -3247,6 +3247,9 @@ impl Workspace {
                         // From the part about seals: the vault is to be
                         // opened or set up.
                         AiPageEvent::VaultRequested => this.show_vault(window, cx),
+                        // The user's word that the missing vault is gone:
+                        // the window's own request, as on the page Vault.
+                        AiPageEvent::VaultGoneConfirmed => this.confirm_vault_gone(window, cx),
                         AiPageEvent::CommandCopied => {
                             if let Some(command) = this.ai_state.command.clone() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
@@ -3543,6 +3546,7 @@ impl Workspace {
                 master: master.clone(),
             },
             VaultPageEvent::LockRequested => Request::LockVault {},
+            VaultPageEvent::GoneConfirmed => Request::ConfirmVaultGone {},
             VaultPageEvent::ForgetRequested { profile, slot } => Request::ForgetSecret {
                 profile: profile.clone(),
                 slot: *slot,
@@ -3729,6 +3733,25 @@ impl Workspace {
                 if master_counted {
                     this.ask_vault_locking(window, cx);
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The user's word, from the page about AI, that the missing vault is
+    /// gone (`Request::ConfirmVaultGone`): then the state of the vault is
+    /// read anew, and with it what the seals let through. A "no" of the
+    /// core is said in the notice.
+    fn confirm_vault_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::ConfirmVaultGone {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Response::Error { message, .. } = response {
+                    this.notice = Some(t!("notice.vault_failed", reason = message).into_owned());
+                }
+                this.load_profiles(window, cx);
                 cx.notify();
             });
         })

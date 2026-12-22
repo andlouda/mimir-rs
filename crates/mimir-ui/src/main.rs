@@ -1307,6 +1307,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::LogRequested
                                 | AiPageEvent::HooksRequested
                                 | AiPageEvent::VaultRequested
+                                | AiPageEvent::VaultGoneConfirmed
                                 | AiPageEvent::Closed
                                 | AiPageEvent::CommandCopied => {}
                             }

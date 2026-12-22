@@ -1171,3 +1171,31 @@ fn a_store_without_a_vault_seals_nothing_and_a_relative_place_is_refused() {
     assert!(matches!(store.unlocked(), Err(RecordError::NoVault)));
     assert!(matches!(store.seal_plain(NOW), Err(RecordError::NoVault)));
 }
+
+/// The second witness (finding H5): a vault was moved away before this
+/// start, and the record's key and sealed files were taken away with it.
+/// Only the marker beside the record is left. Entries wait in memory and
+/// nothing is written plain. On the old code nothing was left that a start took for a vault: the record
+/// was plain, and the entry stood in a file in clear.
+#[test]
+fn a_marker_beside_the_record_keeps_it_from_going_plain_after_the_vault_was_moved() {
+    let place = tempfile::tempdir().unwrap();
+    mimir_core::vault_marker::VaultMarkers::new([root(place.path())])
+        .write()
+        .unwrap();
+    let keys = Keys::open();
+    keys.set_up.store(false, Ordering::SeqCst);
+    let store = store_with(place.path(), &keys);
+    assert!(store.is_sealed(), "the vault counts as missing, not absent");
+    store
+        .append(&entry(4, NOW, "while-the-vault-is-away"), NOW)
+        .unwrap();
+    assert!(!contains(
+        &all_bytes(place.path()),
+        "while-the-vault-is-away"
+    ));
+    assert!(!root(place.path()).join("local").exists());
+    let state = store.seal_state();
+    assert!(state.vault);
+    assert_eq!(state.waiting, 1);
+}

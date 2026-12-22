@@ -591,6 +591,25 @@ impl Core {
         // before this start, with the record's key left beside it) is
         // taken as locked by both, never as absent (`crate::vault_seen`).
         let vault_seen = crate::vault_seen::VaultSeen::new();
+        // The second witness that a vault existed (finding H5,
+        // `crate::vault_marker`): a marker in the data directory and one
+        // beside the record. A vault that is set up gets them now (one made
+        // before them too); where none is set up, a marker says that one
+        // was, and the vault counts as missing, never as absent, until the
+        // user says in the window that it is gone.
+        let vault_markers = crate::vault_marker::VaultMarkers::new(
+            options.data.iter().chain(options.record.iter()).cloned(),
+        );
+        if let Some(vault) = &vault {
+            if vault.state() == VaultState::NotSetUp {
+                if vault_markers.any() {
+                    vault_seen.saw();
+                }
+            } else {
+                vault_seen.saw();
+                let _ = vault_markers.write();
+            }
+        }
         // The record of what the agents did, in its own place; tidied once
         // at the start, away from the core. Sealed with the vault whenever
         // one is set up or was seen, plain without one (`docs/SPEC.md`,
@@ -685,6 +704,8 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             vault,
+            vault_seen,
+            vault_markers,
             sources,
             askpass,
             ssh_key_runtime,
@@ -873,6 +894,72 @@ fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
 /// `crate::audit::VAULT_ACTIONS`.
 const SEALS_UNREADABLE: &str = "vault_seals_unreadable";
 
+/// The word of the entry [`confirm_vault_gone`] writes; one of
+/// `crate::audit::VAULT_ACTIONS`.
+const VAULT_GONE: &str = "vault_gone_confirmed";
+
+/// What the core answers to a set-up over a missing vault.
+const MISSING_NOT_SET_UP: &str =
+    "a vault existed here and is not found: put it back, or say on the page Vault that it is gone";
+
+/// Whether the vault is missing: none is set up now, and one was seen in
+/// this run, by being set up, by what it left beside the record, or by a
+/// marker at the start (`crate::vault_marker`, finding H5). Then "no vault"
+/// is not believed until the user says that it is gone.
+fn vault_missing(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> bool {
+    vault.is_some_and(|vault| vault.state() == VaultState::NotSetUp && seen.seen())
+}
+
+/// After the vault was set up or opened: the markers that witness it are
+/// written (kept as they are where they say so already), so that a vault
+/// made before them gets them too. Nothing of this keeps the vault from
+/// being open.
+fn markers_after_opening(markers: &crate::vault_marker::VaultMarkers, vault: Option<&Vault>) {
+    if vault.is_some_and(|vault| vault.state() != VaultState::NotSetUp) {
+        let _ = markers.write();
+    }
+}
+
+/// The user said in the window that the missing vault is gone (finding
+/// H5): only while it is missing. The markers go first; if one cannot be
+/// removed, nothing else changes and the core says so. Then the vault ends
+/// as when the user deletes it in the window: entries count as stored, the
+/// record is plain again and what was sealed with the vault goes (no key
+/// opens it now). Written into the log of hooks (`vault_gone_confirmed`,
+/// nothing beside it). No tool of the control interface asks for this.
+fn confirm_vault_gone(
+    vault: Option<&Vault>,
+    seen: &crate::vault_seen::VaultSeen,
+    markers: &crate::vault_marker::VaultMarkers,
+    seals: &crate::seal::Seals,
+    record: Option<&RecordStore>,
+    log: Option<&AuditLog>,
+) -> Response {
+    if !vault_missing(vault, seen) {
+        return error(ErrorCode::Invalid, "no vault is missing");
+    }
+    if let Err(failure) = markers.remove() {
+        return error(
+            ErrorCode::Unavailable,
+            format!(
+                "the marker of the vault cannot be removed: {}",
+                failure.kind()
+            ),
+        );
+    }
+    seals.vault_ended();
+    // The record lowers the same latch; without a record it is lowered
+    // here.
+    seen.ended();
+    if let Some(record) = record {
+        let _ = record.vault_ended();
+    }
+    if let Some(log) = log {
+        let _ = log.record(&crate::vault_lock::vault_entry(VAULT_GONE));
+    }
+    Response::Done
+}
+
 fn stopped() -> Response {
     error(ErrorCode::Stopped, "the core has stopped")
 }
@@ -906,6 +993,12 @@ struct State {
     go_profiles: Option<PathBuf>,
     /// The vault of secrets, if the core has a place for one.
     vault: Option<Arc<Vault>>,
+    /// Whether a vault was seen in this run: the one latch of the record
+    /// and the seals (`crate::vault_seen`). Seen and not set up now is a
+    /// missing vault (`VaultStatus::Missing`).
+    vault_seen: crate::vault_seen::VaultSeen,
+    /// The second witness that a vault existed (`crate::vault_marker`).
+    vault_markers: crate::vault_marker::VaultMarkers,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1722,19 +1815,27 @@ impl State {
                 return;
             }
             Request::Vault {} => {
-                let vault = self.vault.clone();
-                answer_later(reply, move || vault_state(vault.as_deref()));
+                let (vault, seen) = (self.vault.clone(), self.vault_seen.clone());
+                answer_later(reply, move || vault_state(vault.as_deref(), &seen));
                 return;
             }
             Request::SetUpVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
                 let log = self.hook_log.clone();
+                let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 answer_later(reply, move || {
+                    // Never a new vault silently over a missing one: only
+                    // after the user said in the window that it is gone
+                    // (finding H5).
+                    if vault_missing(vault.as_deref(), &seen) {
+                        return error(ErrorCode::Invalid, MISSING_NOT_SET_UP);
+                    }
                     let answer =
                         with_vault(
                             vault.as_deref(),
                             |vault| Ok(vault.set_up(&secret(&master))?),
                         );
+                    markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     answer
                 });
@@ -1743,12 +1844,14 @@ impl State {
             Request::UnlockVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let markers = self.vault_markers.clone();
                 answer_later(reply, move || {
                     let answer =
                         with_vault(
                             vault.as_deref(),
                             |vault| Ok(vault.unlock(&secret(&master))?),
                         );
+                    markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
                     answer
@@ -1872,9 +1975,11 @@ impl State {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let record = self.record_store.clone();
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let markers = self.vault_markers.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
+                    markers_after_opening(&markers, vault);
                     record_after_opening(record.as_deref(), vault, log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
                     answer
@@ -1951,6 +2056,7 @@ impl State {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let seals = self.profiles.seals().clone();
                 let record = self.record_store.clone();
+                let markers = self.vault_markers.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let done = delete_vault(vault, key, &proof, &name);
@@ -1961,12 +2067,34 @@ impl State {
                     // sealed entries go (nothing opens them now), so that
                     // the next start does not take them for a vault.
                     if done.is_ok() {
+                        // The markers go with the vault (finding H5): the
+                        // next start does not ask after it. One that
+                        // cannot be removed makes the next start ask; the
+                        // user answers it there.
+                        let _ = markers.remove();
                         seals.vault_ended();
                         if let Some(record) = record.as_deref() {
                             let _ = record.vault_ended();
                         }
                     }
                     either(done)
+                });
+                return;
+            }
+            Request::ConfirmVaultGone {} => {
+                let vault = self.vault.clone();
+                let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
+                let (seals, record) = (self.profiles.seals().clone(), self.record_store.clone());
+                let log = self.hook_log.clone();
+                answer_later(reply, move || {
+                    confirm_vault_gone(
+                        vault.as_deref(),
+                        &seen,
+                        &markers,
+                        &seals,
+                        record.as_deref(),
+                        log.as_deref(),
+                    )
                 });
                 return;
             }
@@ -4486,7 +4614,7 @@ fn vault_refusal(failure: SecretError) -> Response {
 }
 
 /// The state of the vault and the secrets of profiles in it.
-fn vault_state(vault: Option<&Vault>) -> Response {
+fn vault_state(vault: Option<&Vault>, seen: &crate::vault_seen::VaultSeen) -> Response {
     let Some(vault) = vault else {
         return Response::Vault {
             status: VaultStatus::Unavailable,
@@ -4494,6 +4622,10 @@ fn vault_state(vault: Option<&Vault>) -> Response {
         };
     };
     let status = match vault.state() {
+        // Not set up, and one was seen in this run or a marker says one
+        // existed: missing, never "not set up" (finding H5). The page then
+        // asks the user and offers no set-up.
+        VaultState::NotSetUp if seen.seen() => VaultStatus::Missing,
         VaultState::NotSetUp => VaultStatus::NotSetUp,
         VaultState::Locked => VaultStatus::Locked,
         VaultState::Unlocked => VaultStatus::Unlocked,
@@ -4856,7 +4988,10 @@ fn unlock_with_key(
     ))?;
     drop(turn);
     match vault.unlock_with_key(way, &answer) {
-        Ok(()) => Ok(vault_state(Some(vault))),
+        Ok(()) => Ok(vault_state(
+            Some(vault),
+            &crate::vault_seen::VaultSeen::new(),
+        )),
         // The key answered, and it is not the key of this way.
         Err(SecretError::Wrong) => Err(no_way_in()),
         Err(failure) => Err(vault_refusal(failure)),
@@ -5081,7 +5216,12 @@ fn delete_vault(
     // has no word for that: it says what the vault is now and what is
     // still kept, as it is found on disk.
     vault.destroy().map_err(vault_refusal)?;
-    Ok(vault_state(Some(vault)))
+    // Deleted by the user: the latch is lowered right after this, so the
+    // vault is "not set up" now, never "missing".
+    Ok(vault_state(
+        Some(vault),
+        &crate::vault_seen::VaultSeen::new(),
+    ))
 }
 
 // Export and import of the vault (`docs/SPEC.md`, "Export und Import").

@@ -853,6 +853,7 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.SetUpRequested", VAULT),
     entry("event:VaultPageEvent.UnlockRequested", VAULT),
     entry("event:VaultPageEvent.LockRequested", VAULT),
+    entry("event:VaultPageEvent.GoneConfirmed", VAULT),
     entry("event:VaultPageEvent.ForgetRequested", VAULT),
     entry("event:VaultPageEvent.KeyStatusRequested", VAULT),
     entry("event:VaultPageEvent.UnlockWithKeyRequested", VAULT),
@@ -894,6 +895,7 @@ const ALL: &[Trigger] = &[
     entry("event:AiPageEvent.SealConfirmed", RIGHTS),
     entry("event:AiPageEvent.SealDiscarded", RIGHTS),
     entry("event:AiPageEvent.VaultRequested", VAULT),
+    entry("event:AiPageEvent.VaultGoneConfirmed", VAULT),
     // The page Hooks.
     entry("hooks_page::Close", LEAVE_PAGE),
     entry("hooks_page::FocusNext", HAND),
@@ -1252,6 +1254,7 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
         VaultPageEvent::SetUpRequested(_) => on_list!("event:VaultPageEvent.SetUpRequested"),
         VaultPageEvent::UnlockRequested(_) => on_list!("event:VaultPageEvent.UnlockRequested"),
         VaultPageEvent::LockRequested => on_list!("event:VaultPageEvent.LockRequested"),
+        VaultPageEvent::GoneConfirmed => on_list!("event:VaultPageEvent.GoneConfirmed"),
         VaultPageEvent::ForgetRequested { .. } => on_list!("event:VaultPageEvent.ForgetRequested"),
         VaultPageEvent::KeyStatusRequested => on_list!("event:VaultPageEvent.KeyStatusRequested"),
         VaultPageEvent::UnlockWithKeyRequested { .. } => {
@@ -1298,6 +1301,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::SealConfirmed(..) => on_list!("event:AiPageEvent.SealConfirmed"),
         AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),
         AiPageEvent::VaultRequested => on_list!("event:AiPageEvent.VaultRequested"),
+        AiPageEvent::VaultGoneConfirmed => on_list!("event:AiPageEvent.VaultGoneConfirmed"),
     }
 }
 

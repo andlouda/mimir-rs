@@ -2248,6 +2248,49 @@ fn with_the_vault_locked_the_page_says_what_holds_and_offers_to_open_it(cx: &mut
     assert_eq!(*events.borrow(), [AiPageEvent::VaultRequested]);
 }
 
+/// A vault existed and is not found (finding H5): the page says so in the
+/// clear sentence, holds everything as while locked, and offers the way to
+/// the page Vault and the user's word that it is gone. On the old code the
+/// state had no action at all and said it would pass with a restart.
+#[gpui::test]
+fn with_the_vault_missing_the_page_asks_to_put_it_back_or_say_it_is_gone(cx: &mut TestAppContext) {
+    let (_page, cx, events) = open(cx, with_seals(mimir_core::seal::SealState::Gone));
+    assert!(shown(cx, "ai-seals-now"));
+    assert!(
+        !shown(cx, "ai-seal"),
+        "nothing to confirm while it is missing"
+    );
+    assert!(mimir_ui::text("ai.seals_gone", "en").starts_with(
+        "A vault existed here and is not found. Put it back, or confirm that it is gone."
+    ));
+    assert_eq!(
+        mimir_ui::text("ai.seals_vault_gone", "de"),
+        "Der Tresor ist weg"
+    );
+    assert_eq!(
+        mimir_ui::text("ai.seals_vault_gone", "en"),
+        "The vault is gone"
+    );
+    click(cx, "ai-seals-vault-gone");
+    click(cx, "ai-seals-vault");
+    assert_eq!(
+        *events.borrow(),
+        [AiPageEvent::VaultGoneConfirmed, AiPageEvent::VaultRequested]
+    );
+}
+
+/// Locked or without a vault there is no word that a vault is gone.
+#[gpui::test]
+fn only_a_missing_vault_can_be_said_to_be_gone(cx: &mut TestAppContext) {
+    for seals in [
+        mimir_core::seal::SealState::NoVault,
+        mimir_core::seal::SealState::Locked,
+    ] {
+        let (_page, cx, _events) = open(cx, with_seals(seals));
+        assert!(!shown(cx, "ai-seals-vault-gone"), "{seals:?}");
+    }
+}
+
 /// Open: an entry without its seal is listed in plain words with its two
 /// actions; a click says which entry the user meant, and nothing else.
 #[gpui::test]

@@ -833,6 +833,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::Settings,
         PlaceKind::TakenOver,
         PlaceKind::Device,
+        PlaceKind::VaultMarker,
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,

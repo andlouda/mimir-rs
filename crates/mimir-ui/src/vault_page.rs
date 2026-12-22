@@ -573,6 +573,11 @@ pub enum VaultPageEvent {
     UnlockRequested(SecretText),
     /// Lock the vault.
     LockRequested,
+    /// The user's word that the missing vault is gone
+    /// ([`VaultStatus::Missing`]): the markers that witness it go, and
+    /// from now on there is no vault. Only the page sends this, never a
+    /// tool of the control interface.
+    GoneConfirmed,
     /// Delete this secret. The user was asked and said yes.
     ForgetRequested { profile: String, slot: SecretSlot },
     /// Ask the hardware key that is plugged in how it stands. Asking costs
@@ -676,6 +681,7 @@ impl fmt::Debug for VaultPageEvent {
             Self::SetUpRequested(_) => formatter.write_str("SetUpRequested(\u{2026})"),
             Self::UnlockRequested(_) => formatter.write_str("UnlockRequested(\u{2026})"),
             Self::LockRequested => formatter.write_str("LockRequested"),
+            Self::GoneConfirmed => formatter.write_str("GoneConfirmed"),
             Self::ForgetRequested { profile, slot } => formatter
                 .debug_struct("ForgetRequested")
                 .field("profile", profile)
@@ -873,6 +879,7 @@ pub fn state_text(status: Option<VaultStatus>) -> String {
         Some(VaultStatus::Locked) => t!("vault.state_locked").into_owned(),
         Some(VaultStatus::Unlocked) => t!("vault.state_open").into_owned(),
         Some(VaultStatus::Unavailable) => t!("vault.state_unavailable").into_owned(),
+        Some(VaultStatus::Missing) => t!("vault.state_missing").into_owned(),
     }
 }
 
@@ -1013,6 +1020,8 @@ pub fn keys_lost_text(keys: &[KeptKey], users: &[String]) -> Option<String> {
 enum Stop {
     /// The action in the band that locks an open vault.
     Lock,
+    /// The action of a missing vault that says it is gone.
+    Gone,
     /// The way back to the panes, the last thing in the band.
     Back,
     /// The field of the master password.
@@ -1151,6 +1160,8 @@ enum ProofBy {
 enum Act {
     Close,
     Lock,
+    /// Says that the missing vault is gone.
+    Gone,
     SetUp,
     Unlock,
     AskDelete(Question),
@@ -2789,6 +2800,18 @@ impl VaultPage {
         self.focus_stop(Stop::Master, window, cx);
     }
 
+    /// The user's word that the missing vault is gone: only while it is
+    /// missing. The page shows how the vault stands once the owner read it
+    /// anew (then "not set up", with the set-up).
+    fn confirm_gone(&mut self, cx: &mut Context<Self>) {
+        if self.view.status != Some(VaultStatus::Missing) {
+            return;
+        }
+        self.asked = None;
+        self.said = None;
+        cx.emit(VaultPageEvent::GoneConfirmed);
+    }
+
     /// The action in the band of an open vault.
     fn lock(&mut self, cx: &mut Context<Self>) {
         if self.view.status != Some(VaultStatus::Unlocked) {
@@ -3268,6 +3291,7 @@ impl VaultPage {
         match act {
             Act::Close => self.leave(cx),
             Act::Lock => self.lock(cx),
+            Act::Gone => self.confirm_gone(cx),
             Act::SetUp => self.set_up(window, cx),
             Act::Unlock => self.unlock(window, cx),
             Act::AskDelete(question) => {
@@ -5628,6 +5652,45 @@ impl VaultPage {
         self.push(blocks, block().mt(m(PAD)).child(by_hand));
     }
 
+    /// A vault existed here and is not found (`docs/SPEC.md`, "Zweiter
+    /// Zeuge: die Tresor-Marke"): the state, the question in one clear
+    /// sentence, what the answer does, and the one action that gives it.
+    /// Nothing to type, no list, and no set-up: a new vault only after the
+    /// user said that this one is gone.
+    fn missing_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let question = said(t!("vault.missing").into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-missing".into());
+        let about = said(t!("vault.missing_about").into_owned())
+            .debug_selector(|| "vault-missing-about".into());
+        let head = block()
+            .flex()
+            .flex_col()
+            .gap(m(PAD_SMALL))
+            .child(self.state_line())
+            .children(self.done_line())
+            .child(question)
+            .child(about);
+        self.push(blocks, head);
+        let gone = self.button(
+            Button {
+                stop: Stop::Gone,
+                act: Act::Gone,
+                selector: "vault-gone".into(),
+                label: t!("vault.gone").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        self.push(blocks, block().mt(m(PAD)).flex().child(gone));
+    }
+
     /// Why there is no vault in this run. There is nothing to type and no
     /// list.
     fn unavailable_block(&mut self, blocks: &mut Vec<AnyElement>) {
@@ -6260,6 +6323,9 @@ impl Render for VaultPage {
                 self.delete_blocks(&mut blocks, window, cx);
             }
             Some(VaultStatus::Unavailable) => self.unavailable_block(&mut blocks),
+            // A vault existed and is not found: the user is asked, and no
+            // set-up is offered over it (finding H5).
+            Some(VaultStatus::Missing) => self.missing_blocks(&mut blocks, window, cx),
             // Asked, and no answer yet: nothing is offered that may not be
             // there.
             None => self.state_block(&mut blocks),

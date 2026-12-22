@@ -1131,6 +1131,7 @@ async fn every_file_and_socket_mimir_makes_is_on_the_settings_page() {
         wanted.extend([
             PlaceKind::Profiles,
             PlaceKind::Vault,
+            PlaceKind::VaultMarker,
             PlaceKind::LoginLog,
             PlaceKind::SshSockets,
         ]);
@@ -1240,8 +1241,9 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     assert!(logins.holds(Path::new("/r/mimir-rs/ssh-keys/0a1b/agent.sock")));
     assert!(!logins.holds(Path::new("/r/mimir-rs/ssh/agent.sock")));
     // The kinds say what they reach; every kind has a reach. Four came
-    // with the known hosts and the SSH keys of 22 December 2026.
-    assert_eq!(PlaceKind::ALL.len(), 33);
+    // with the known hosts and the SSH keys of 22 December 2026, one with
+    // the marker that a vault existed (finding H5 of the third review).
+    assert_eq!(PlaceKind::ALL.len(), 34);
 }
 
 #[test]

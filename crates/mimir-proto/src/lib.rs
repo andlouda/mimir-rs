@@ -134,6 +134,7 @@ impl Request {
             | Request::AnswerForNewVaultKey { .. }
             | Request::TakeOverVault { .. }
             | Request::DeleteVault { .. }
+            | Request::ConfirmVaultGone {}
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
@@ -275,6 +276,13 @@ pub enum VaultStatus {
     NotSetUp,
     Locked,
     Unlocked,
+    /// No vault is set up, but one existed here: it was there in this run,
+    /// or what it leaves behind (a marker in the data directory or beside
+    /// the record, the record's key, a sealed file of the record) was found
+    /// at the start. Read as while it is locked; a new one is not set up
+    /// until the user says in the window that it is gone
+    /// (`Request::ConfirmVaultGone`).
+    Missing,
     /// The core has no place for a vault in this run.
     Unavailable,
 }
@@ -1760,6 +1768,13 @@ pub enum Request {
     /// Deletes the vault with everything in it. `name` is the name of the
     /// vault as the user typed it out.
     DeleteVault { proof: VaultProof, name: String },
+    /// The user's word in the window that a missing vault
+    /// (`VaultStatus::Missing`) is gone: the markers that witness it are
+    /// removed, and from now on there is no vault, as after `DeleteVault`.
+    /// Refused (`ErrorCode::Invalid`) while no vault is missing. There is
+    /// no proof to give: the vault is not there. No tool of the control
+    /// interface sends this. Answered `Response::Done`.
+    ConfirmVaultGone {},
     /// Writes every secret of the open vault into a new file, sealed under
     /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a
     /// proof; `file` is an absolute path where nothing is yet. There is no

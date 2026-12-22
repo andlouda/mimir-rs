@@ -469,7 +469,7 @@ fn near(a: Pixels, b: Pixels) -> bool {
 /// Everything a state of the vault may show under the band, besides the
 /// sentence that says the state and the notes. The first row and its action
 /// stand for the list.
-const PARTS: [&str; 33] = [
+const PARTS: [&str; 36] = [
     "vault-intro",
     "vault-master",
     "vault-rule",
@@ -485,6 +485,10 @@ const PARTS: [&str; 33] = [
     "vault-delete-0",
     "vault-empty",
     "vault-unavailable",
+    // A vault that existed and is not found.
+    "vault-missing",
+    "vault-missing-about",
+    "vault-gone",
     "vault-delete-yes-0",
     // The ways into the vault and what can be done with them. A vault
     // whose ways the core has not named shows none of these.
@@ -650,6 +654,10 @@ fn the_state_of_the_vault_is_one_sentence() {
     assert_eq!(
         state_text(Some(VaultStatus::Unavailable)),
         "There is no vault in this run."
+    );
+    assert_eq!(
+        state_text(Some(VaultStatus::Missing)),
+        "The vault is missing."
     );
     // Asked and not answered is none of the four, and is not said to be.
     assert_eq!(state_text(None), "The state of the vault is not known yet.");
@@ -1144,6 +1152,52 @@ fn an_open_vault_shows_the_list_and_the_action_that_locks_it(cx: &mut TestAppCon
     assert!(inside(bounds(cx, "vault-lock"), bounds(cx, "vault-band")));
     assert_eq!(typed(&page, cx), [0, 0]);
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+/// A vault existed here and is not found (finding H5): the page says so
+/// in one clear sentence, offers the one action that says it is gone, and
+/// neither a set-up nor anything to type. On the old code there was no such
+/// state: the core said "not set up" for a vault moved away, and the page
+/// offered a fresh set-up over it.
+#[gpui::test]
+fn a_missing_vault_is_asked_after_and_no_set_up_is_offered(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, in_state(VaultStatus::Missing, Vec::new()));
+
+    assert_eq!(state(&page, cx), "The vault is missing.");
+    assert_shows(cx, &["vault-missing", "vault-missing-about", "vault-gone"]);
+    assert_eq!(
+        mimir_ui::text("vault.missing", "en"),
+        "A vault existed here and is not found. Put it back, or confirm that it is gone."
+    );
+    assert_eq!(
+        mimir_ui::text("vault.missing", "de"),
+        "Hier gab es einen Tresor, und er ist nicht zu finden. Lege ihn zurück, oder bestätige, \
+         dass er weg ist."
+    );
+    assert_eq!(mimir_ui::text("vault.gone", "de"), "Der Tresor ist weg");
+    assert_eq!(mimir_ui::text("vault.gone", "en"), "The vault is gone");
+    // The question stands right under the state.
+    assert!(above(
+        bounds(cx, "vault-state"),
+        bounds(cx, "vault-missing")
+    ));
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+
+    // The user's word, and nothing else.
+    click(cx, "vault-gone");
+    assert!(
+        matches!(events.borrow().as_slice(), [VaultPageEvent::GoneConfirmed]),
+        "{:?}",
+        events.borrow()
+    );
+
+    // In every other state there is no such word.
+    for view in [not_set_up(), locked(), unlocked(), unavailable()] {
+        let status = view.status;
+        set(&page, cx, view);
+        assert!(!shown(cx, "vault-gone"), "{status:?}");
+        assert!(!shown(cx, "vault-missing"), "{status:?}");
+    }
 }
 
 #[gpui::test]

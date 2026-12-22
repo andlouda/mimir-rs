@@ -235,6 +235,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     );
     place(PlaceKind::RecordLevel, kept(mimir_core::record::LEVEL_KIND));
     place(PlaceKind::Device, kept("device"));
+    place(
+        PlaceKind::VaultMarker,
+        kept(mimir_core::vault_marker::MARKER_FILE),
+    );
     place(PlaceKind::Vault, paths.vault.clone());
     place(PlaceKind::Record, paths.record.clone());
     place(
