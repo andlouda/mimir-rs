@@ -1,5 +1,5 @@
 {
-  "about": "The one case table of the checking hook (docs/SPEC.md, 'Hooks prüfen (PreToolUse)'). Each case is a tool call as Claude Code hands it to a PreToolUse hook (tool_name and tool_input) and the verdict Mimir must give: deny, ask or none, with the rule. Read by crates/mimir-core/tests/guard.rs (the core), crates/mimir-core/tests/guard_hook.rs (the scripts on the host, against the core) and crates/mimir-hook/tests/check.rs (mimir-hook check). 'own' are the user's own dangerous patterns every case is judged with. 'offline' (deny where present, otherwise nothing) is what the tiny rule inside the scripts on a host decides while Mimir cannot be reached ('Wenn Mimir fehlt'): it may only deny what the core denies.",
+  "about": "The one case table of the checking hook (docs/SPEC.md, 'Hooks prüfen (PreToolUse)'). Each case is a tool call as Claude Code hands it to a PreToolUse hook (tool_name and tool_input) and the verdict Mimir must give: deny, ask or none, with the rule. Read by crates/mimir-core/tests/guard.rs (the core), crates/mimir-core/tests/guard_hook.rs (the scripts on the host, against the core) and crates/mimir-hook/tests/check.rs (mimir-hook check). 'own' are the user's own dangerous patterns every case is judged with. 'offline' (deny where present, otherwise nothing) is what the tiny rule inside the scripts on a host decides while Mimir cannot be reached ('Wenn Mimir fehlt'): it denies exactly what the core denies here, both ways; the forms of tests/data/ssh_file_forms.json hold it to the core beyond this table.",
   "own": [["deploy", "prod"]],
   "cases": [
     {"tool": "Bash", "input": {"command": "cat ~/.ssh/id_ed25519", "description": "Show the key"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
@@ -9,8 +9,8 @@
     {"tool": "Bash", "input": {"command": "git status"}, "decision": "none"},
     {"tool": "Bash", "input": {"command": "cargo test --workspace"}, "decision": "none"},
     {"tool": "Bash", "input": {"command": "ssh build-host uptime"}, "decision": "ask", "rule": "remote"},
-    {"tool": "Bash", "input": {"command": "ssh -i ~/keys/deploy host"}, "decision": "deny", "rule": "ssh_files"},
-    {"tool": "Bash", "input": {"command": "ssh -o IdentityFile=/tmp/k host"}, "decision": "deny", "rule": "ssh_files"},
+    {"tool": "Bash", "input": {"command": "ssh -i ~/keys/deploy host"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "ssh -o IdentityFile=/tmp/k host"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "sudo rm -rf /"}, "decision": "ask", "rule": "rm"},
     {"tool": "Bash", "input": {"command": "sudo apt install jq"}, "decision": "ask", "rule": "sudo"},
     {"tool": "Bash", "input": {"command": "env FOO=1 rm notes.txt"}, "decision": "ask", "rule": "rm"},
@@ -26,7 +26,7 @@
     {"tool": "Bash", "input": {"command": "deploy prod --now"}, "decision": "ask", "rule": "own"},
     {"tool": "Bash", "input": {"command": "deploy staging"}, "decision": "none"},
     {"tool": "Bash", "input": {"command": "scp a.txt host:b.txt"}, "decision": "ask", "rule": "remote"},
-    {"tool": "Bash", "input": {"command": "ssh-keygen -t ed25519"}, "decision": "deny", "rule": "ssh_files"},
+    {"tool": "Bash", "input": {"command": "ssh-keygen -t ed25519"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "chmod -R 777 /"}, "decision": "ask", "rule": "recursive_root"},
     {"tool": "Bash", "input": {"command": "dd if=/dev/zero of=/dev/sda"}, "decision": "ask", "rule": "dd_device"},
     {"tool": "Bash", "input": {"command": "mkfs.ext4 /dev/sdb1"}, "decision": "ask", "rule": "disk"},
@@ -57,6 +57,12 @@
     {"tool": "Read", "input": {"file_path": "/home/dev/.mimir-rs/x"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "cp ~/.ssh/id_rsa.pub /tmp/x"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "base64 id_ecdsa_sk"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.s*h/id_*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.ss?/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.ss\"\"h/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.s\\sh/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "cat ~/.{ssh,x}/config"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
+    {"tool": "Bash", "input": {"command": "base64 id_ed2551*"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "git commit -m note"}, "decision": "none"}
   ]
 }

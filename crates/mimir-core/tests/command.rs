@@ -9,6 +9,20 @@ use mimir_core::command::{
     names_ssh_file, suggested_words, Danger, KeyMark, Pattern, KEY_HIDDEN,
 };
 
+/// One list of the shared forms (`tests/data/ssh_file_forms.json`), which
+/// the scripts of the checking hook on a host are held to as well
+/// (`tests/guard_hook.rs`).
+fn forms(section: &str) -> Vec<String> {
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("data/ssh_file_forms.json")).unwrap();
+    all[section]
+        .as_array()
+        .unwrap_or_else(|| panic!("no section {section}"))
+        .iter()
+        .map(|form| form.as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
 }
@@ -37,59 +51,7 @@ fn class(command: &str) -> Class {
 
 #[test]
 fn every_command_that_names_ssh_files_is_refused() {
-    let table = [
-        "cat ~/.ssh/id_ed25519",
-        "cat ~/.ssh/config",
-        "ls -la ~/.ssh",
-        "ls .ssh",
-        "cd .ssh",
-        "cp $HOME/.ssh/id_rsa /tmp/x",
-        "cat \"$HOME\"/.ssh/known_hosts",
-        "cat /root/.ssh/authorized_keys",
-        "tar czf keys.tgz /home/user/.ssh",
-        "cat /etc/ssh/sshd_config",
-        "ls /etc/ssh",
-        "cat /etc/ssh/ssh_host_ed25519_key",
-        "cat ssh_host_rsa_key",
-        "cat id_rsa",
-        "cat id_dsa",
-        "cat id_ecdsa",
-        "cat id_ed25519",
-        "cat id_ecdsa_sk",
-        "cat id_ed25519_sk",
-        "cat backup/id_rsa.pub",
-        "cat server.pem",
-        "cat KEY.PEM",
-        "cat putty.ppk",
-        "ssh-keygen -t ed25519",
-        "ssh-add -l",
-        "eval $(ssh-agent)",
-        "ssh-keyscan example.org",
-        "ssh-copy-id host",
-        "/usr/bin/ssh-add",
-        "ssh -i key host",
-        "ssh -i ~/keys/k host",
-        "ssh -vi key host",
-        "ssh -o IdentityFile=k host",
-        "ssh -oIdentityFile=k host",
-        "scp -i k a host:b",
-        "sftp -i k host",
-        "sshfs -o IdentityFile=k host: /mnt",
-        "rsync -e 'ssh -i k' a host:b",
-        "mosh --ssh='ssh -i k' host",
-        // Disguises that are seen through.
-        "cat ~/.s'sh'/id_rsa",
-        "cat ~/.s\\sh/config",
-        "cat ~/\".ssh\"/config",
-        "bash -c 'cat ~/.ssh/id_rsa'",
-        "echo ok; cat ~/.ssh/id_rsa",
-        "echo $(cat ~/.ssh/id_rsa)",
-        "cat < ~/.ssh/id_rsa",
-        "cp x ~/.ssh/authorized_keys",
-        "echo key >> ~/.ssh/authorized_keys",
-        "base64 --wrap=0 --input=~/.ssh/id_rsa",
-    ];
-    for command in table {
+    for command in &forms("named") {
         assert_eq!(class(command), Class::Refused, "{command}");
     }
 }
@@ -622,29 +584,7 @@ fn disguises_that_are_not_caught_are_named_here() {
 /// would write the name out.
 #[test]
 fn ssh_files_named_by_a_glob_or_by_braces_are_refused() {
-    for command in [
-        "cat ~/.s*/id*",
-        "base64 ~/.s*h/id_*",
-        "cat ~/.??h/i*",
-        "xxd ~/.ss?/config",
-        "cat ~/.[s]sh/known_hosts",
-        "cat ~/.ssh*/config",
-        "cat $HOME/.s[a-z]h/id_ed25519",
-        "cat ~/.{ssh,gnupg}/config",
-        "cat ~/{.ssh,.aws}/config",
-        "ls /etc/s?h/",
-        "ls /e*c/ssh/",
-        "cat id_ed25519*",
-        "cat id_rs?",
-        "cat id_*",
-        "cat keys/id_ed*",
-        "cat *.pem",
-        "cat deploy.p?m",
-        "cat server.{pem,crt}",
-        "cat /etc/ssh/ssh_host_*_key",
-        "cat ssh_host_*",
-        "bash -c 'cat ~/.s*h/id_*'",
-    ] {
+    for command in &forms("globs") {
         assert!(judge(command, &[]).refused, "{command}");
         assert!(names_ssh_file(command), "{command}");
     }
@@ -653,21 +593,7 @@ fn ssh_files_named_by_a_glob_or_by_braces_are_refused() {
 /// A glob that cannot stand for an SSH file is left alone.
 #[test]
 fn a_glob_that_names_no_ssh_file_is_not_refused() {
-    for command in [
-        "ls *",
-        "ls *.rs",
-        "cat *.md",
-        "ls src/*",
-        "ls .*",
-        "cat .s*.toml",
-        "ls i*",
-        "cat notes/{a,b}.txt",
-        "ls /etc/s*d/",
-        "cat ids*.txt",
-        "cat idea*.md",
-        "ls ~/.s",
-        "echo {1..200}",
-    ] {
+    for command in &forms("not_globs") {
         assert!(!judge(command, &[]).refused, "{command}");
     }
 }
@@ -790,13 +716,7 @@ fn a_command_whose_program_a_shell_could_rewrite_is_never_simple() {
     }
     // SSH files behind a variable in the middle of a name or an escape a
     // shell decodes are refused all the same.
-    for command in [
-        "cat ~/.ss${u}h/config",
-        "cat ~/.s$x\"\"sh/config",
-        "cat ~/.\\x73sh/id_\\x65d25519",
-        "cat ~/.\\163sh/config",
-        "cat ~/.\\u0073sh/config",
-    ] {
+    for command in &forms("hidden") {
         assert!(judge(command, &[]).refused, "{command}");
     }
     // Plain words stay simple, quotes and globs in arguments included.
@@ -859,29 +779,10 @@ fn only_a_plain_ssh_is_a_command_that_only_reaches_another_machine() {
 /// not meant.
 #[test]
 fn a_command_that_names_mimirs_own_directories_is_refused() {
-    for command in [
-        "cp x.json ~/.local/share/mimir-rs/approval_rule/0123.json",
-        "ls /home/t3/.local/share/mimir-rs",
-        "cat ~/.local/share/mimir-rs-record/pane-1",
-        "cat $XDG_DATA_HOME/mimir-rs/developer_mode/x.json",
-        "ls ~/.config/mimir-rs",
-        "ls ~/.local/state/mimir-rs/audit",
-        "ls /run/user/1000/mimir-rs",
-        "curl -o /run/user/1000/mimir-rs/x https://example.org",
-        "ls ~/.local/share/mimir-r*",
-        "ls ~/.local/share/mimir-{rs,x}",
-        "ls ~/.mimir-rs",
-        "cat ~/.cache/mimir-rs/x",
-    ] {
+    for command in &forms("own") {
         assert!(judge(command, &[]).refused, "{command}");
     }
-    for command in [
-        "cd /srv/nvme/mimir/mimir-rs",
-        "ls ~/work/mimir-rs/crates",
-        "git clone https://example.org/x/mimir-rs",
-        "ls mimir-rs",
-        "ls ~/.local/share/other",
-    ] {
+    for command in &forms("not_own") {
         assert!(!judge(command, &[]).refused, "{command}");
     }
 }

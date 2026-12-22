@@ -30,6 +30,7 @@ use mimir_proto::HookSenderKind;
 use serde_json::{json, Value};
 
 const CASES: &str = include_str!("data/guard_cases.json");
+const FORMS: &str = include_str!("data/ssh_file_forms.json");
 const MARK: &str = "0123456789abcdef0123456789abcdef";
 /// The most a hook may take, whatever happens: its own bound of three
 /// seconds and room for starting the interpreter on a busy machine.
@@ -717,10 +718,14 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
     for checker in checkers() {
         for case in table["cases"].as_array().unwrap() {
             let offline = case["offline"].as_str();
-            // The tiny rule only ever denies what the core denies.
+            // The tiny rule denies exactly what the core denies, both ways
+            // (finding H2 of the review of 22 December 2026).
             if offline.is_some() {
                 assert_eq!(offline, Some("deny"), "{case}");
                 assert_eq!(case["decision"], "deny", "{case}");
+            }
+            if case["decision"] == "deny" {
+                assert_eq!(offline, Some("deny"), "the tiny rule misses {case}");
             }
             let tool = case["tool"].as_str().unwrap();
             let input = event(tool, &case["input"]);
@@ -914,5 +919,122 @@ fn a_mimir_hook_that_is_gone_makes_claude_code_ask_on_this_machine_too() {
     for shell in ["/bin/sh", "/bin/bash"] {
         let (output, _) = run_command(shell, &command, &[], None, &input);
         asks(&output, "checker_failed");
+    }
+}
+
+/// Every form in which the core refuses a command for naming SSH files or
+/// Mimir's own directories (`tests/data/ssh_file_forms.json`, which
+/// `tests/command.rs` holds the core to) is denied by the tiny rule of
+/// both scripts while Mimir is away and outside a pane of Mimir, and none
+/// of the forms that only look alike is (finding H2 of the review of 22
+/// December 2026: globs, braces, quotes, backslashes and escapes went
+/// through offline).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_form_the_core_refuses_is_denied_offline_and_no_other() {
+    let forms: Value = serde_json::from_str(FORMS).unwrap();
+    let section = |name: &str| -> Vec<String> {
+        forms[name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|form| form.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut cases = Vec::new();
+    for name in ["named", "globs", "hidden", "own"] {
+        cases.extend(section(name).into_iter().map(|form| (form, true)));
+    }
+    for name in ["not_globs", "not_own"] {
+        cases.extend(section(name).into_iter().map(|form| (form, false)));
+    }
+    // The core judges them so: deny, and not deny.
+    for (form, refused) in &cases {
+        let call = mimir_core::guard::Call {
+            tool: "Bash",
+            fields: vec![("command", form.clone())],
+        };
+        let verdict = mimir_core::guard::verdict(&call, &[]);
+        assert_eq!(verdict.decision == Decision::Deny, *refused, "core: {form}");
+    }
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    for checker in checkers() {
+        // A few at a time: each run starts an interpreter.
+        for chunk in cases.chunks(4) {
+            let mut runs = Vec::new();
+            for (form, refused) in chunk.iter().cloned() {
+                for socket in [Some(gone.clone()), None] {
+                    let running = checker.clone();
+                    let input = event("Bash", &json!({ "command": form }));
+                    runs.push((
+                        form.clone(),
+                        refused,
+                        socket.is_some(),
+                        tokio::task::spawn_blocking(move || {
+                            run_hook_for(
+                                &running,
+                                HostAgents::Autonomous,
+                                socket.as_deref(),
+                                &input,
+                            )
+                        }),
+                    ));
+                }
+            }
+            for (form, refused, away, run) in runs {
+                let (output, took) = run.await.unwrap();
+                assert!(took < BOUND, "{form}: {took:?}");
+                let said = told(&output).map(|(decision, _)| decision);
+                if refused {
+                    assert_eq!(
+                        said.as_deref(),
+                        Some("deny"),
+                        "{:?} away={away}: {form}",
+                        checker.kind
+                    );
+                } else {
+                    assert_ne!(
+                        said.as_deref(),
+                        Some("deny"),
+                        "{:?} away={away}: {form}",
+                        checker.kind
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What the tiny rule cannot decide it does not pass while Mimir is away:
+/// a variable or a command substitution in a command, or braces with too
+/// many words, are asked on an autonomous host too; outside a pane of
+/// Mimir only what it denies counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_tiny_rule_cannot_decide_is_asked_while_mimir_is_away() {
+    let place = tempfile::tempdir().unwrap();
+    let gone = place.path().join("gone.sock");
+    for checker in checkers() {
+        for command in [
+            "cat ~/$D/config",
+            "cat \"$(printf x)\"/id",
+            "cat `cat where`",
+            "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+        ] {
+            for (socket, wanted) in [(Some(gone.clone()), Some("ask")), (None, None)] {
+                let running = checker.clone();
+                let input = event("Bash", &json!({ "command": command }));
+                let (output, _) = tokio::task::spawn_blocking(move || {
+                    run_hook_for(&running, HostAgents::Autonomous, socket.as_deref(), &input)
+                })
+                .await
+                .unwrap();
+                assert_eq!(
+                    told(&output).map(|(decision, _)| decision).as_deref(),
+                    wanted,
+                    "{:?} {command}",
+                    checker.kind
+                );
+            }
+        }
     }
 }
