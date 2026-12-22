@@ -1087,10 +1087,20 @@ async fn the_last_way_is_not_removed_and_a_key_beside_a_master_password_is() {
     let again = ask(&core, unlock_with(&way, PIN, false)).await;
     assert!(opened(&again), "{again:?}");
 
-    // The key goes, proved with the key itself: the master password stays
-    // as the way back. The answer is the list that is left.
+    // (Since 22 December 2026, format 3:) the vault gets a new key when a
+    // way goes, and the master password that stays wraps it. So a proof by
+    // the key alone is not enough while a master password stays: the
+    // master password is asked for, and nothing goes.
+    let by_the_key = ask(&core, remove(by_key(&way, PIN), &way)).await;
+    assert!(
+        is_error(&by_the_key, ErrorCode::MasterNeeded),
+        "{by_the_key:?}"
+    );
+    assert_eq!(ways(&core).await, both);
+    // The key goes, proved with the master password, which stays as the
+    // way back. The answer is the list that is left.
     assert_eq!(
-        ask(&core, remove(by_key(&way, PIN), &way)).await,
+        ask(&core, remove(by_master(), &way)).await,
         Response::VaultWays {
             name: "vault".to_owned(),
             ways: vec![both[0].clone()],
@@ -1625,7 +1635,28 @@ async fn a_vault_takes_no_more_ways_than_it_has_room_for_and_gets_no_master_pass
     assert_eq!(key.pins().len(), sent + 1);
     assert_eq!(ways(&core).await, all);
 
-    // With two keys and more the master password may go.
+    // With two keys and more the master password may go. (Since 22
+    // December 2026, format 3:) the vault gets a new key with it, wrapped
+    // for every key that stays, so each answers for it first; until then
+    // nothing goes.
+    let early = ask(&core, remove(by_key(&first, PIN), &password)).await;
+    assert!(is_error(&early, ErrorCode::KeysNeeded), "{early:?}");
+    assert_eq!(ways(&core).await, all);
+    for way in &all[1..] {
+        let answered = ask(
+            &core,
+            Request::AnswerForNewVaultKey {
+                way: way.id.clone(),
+                pin: text(PIN),
+                confirmed: false,
+            },
+        )
+        .await;
+        assert!(
+            matches!(answered, Response::VaultHealth { .. }),
+            "{answered:?}"
+        );
+    }
     let removed = ask(&core, remove(by_key(&first, PIN), &password)).await;
     assert_eq!(
         removed,
@@ -1641,6 +1672,52 @@ async fn a_vault_takes_no_more_ways_than_it_has_room_for_and_gets_no_master_pass
     let no_proof = ask(&core, remove(by_master(), &first)).await;
     assert!(is_error(&no_proof, ErrorCode::WrongSecret), "{no_proof:?}");
     assert_eq!(ways(&core).await.len(), 15);
+    timeout(PATIENCE, core.stop()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_master_password_waits_for_the_key_to_answer_and_the_key_opens_the_new_vault() {
+    use mimir_proto::VaultLayout;
+    let directory = tempfile::tempdir().unwrap();
+    let key = StandIn::new(7);
+    let core = start_with_key(directory.path(), &key);
+    let (_password, way) = set_up_with_key(&core).await;
+
+    // The vault gets a new key, wrapped for the key as well: without its
+    // answer nothing changes.
+    let early = ask(&core, change(MASTER, NEW_MASTER)).await;
+    assert!(is_error(&early, ErrorCode::KeysNeeded), "{early:?}");
+    match ask(&core, Request::VaultHealth {}).await {
+        Response::VaultHealth { health } => {
+            assert_eq!(health.layout, VaultLayout::Current);
+            assert_eq!(health.keys_to_ask.len(), 1, "{health:?}");
+            assert_eq!(health.keys_to_ask[0].id, way);
+            assert!(health.keys_answered.is_empty(), "{health:?}");
+        }
+        other => panic!("no health: {other:?}"),
+    }
+    match ask(
+        &core,
+        Request::AnswerForNewVaultKey {
+            way: way.clone(),
+            pin: text(PIN),
+            confirmed: false,
+        },
+    )
+    .await
+    {
+        Response::VaultHealth { health } => {
+            assert!(health.keys_to_ask.is_empty(), "{health:?}");
+            assert_eq!(health.keys_answered, vec![way.clone()]);
+        }
+        other => panic!("the key did not answer: {other:?}"),
+    }
+    assert_eq!(ask(&core, change(MASTER, NEW_MASTER)).await, Response::Done);
+
+    // The key opens the vault with its new salt.
+    lock(&core).await;
+    let again = ask(&core, unlock_with(&way, PIN, false)).await;
+    assert!(opened(&again), "{again:?}");
     timeout(PATIENCE, core.stop()).await.unwrap();
 }
 

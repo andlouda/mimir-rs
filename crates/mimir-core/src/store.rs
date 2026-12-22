@@ -53,9 +53,9 @@
 //! so it is made before any path is built.
 
 use std::fmt;
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -192,27 +192,10 @@ impl Store {
             path: directory.to_owned(),
             source,
         })?;
-        let failed = |source| StoreError::Io {
+        own_directory(&directory, false).map_err(|source| StoreError::Io {
             path: directory.clone(),
             source,
-        };
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)
-            .map_err(failed)?;
-        let metadata = std::fs::metadata(&directory).map_err(failed)?;
-        if metadata.uid() != rustix::process::getuid().as_raw() {
-            return Err(failed(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the directory belongs to another user",
-            )));
-        }
-        // Nobody else gets in, so nobody else reads or plants an entry,
-        // whatever the modes further down are.
-        if metadata.mode() & 0o077 != 0 {
-            std::fs::set_permissions(&directory, Permissions::from_mode(0o700)).map_err(failed)?;
-        }
+        })?;
         let device = device_id(&directory)?;
         Ok(Self {
             directory,
@@ -450,6 +433,37 @@ impl Store {
         let file = directory.join(format!("{id}{ENTRY_ENDING}"));
         Ok((directory, file))
     }
+}
+
+/// Makes `directory` if it is not there (mode 0700, with what is missing
+/// above it) and checks it: it belongs to the user who runs this program,
+/// or it is refused; one that is open to others is closed to them (0700),
+/// so that nobody else reads or plants a file in it, whatever the modes
+/// further down are. With `refuse_link` a link in the place of the
+/// directory itself is refused instead of followed.
+///
+/// The one check for the directories Mimir keeps its own data in: the
+/// store's and the vault's.
+pub(crate) fn own_directory(directory: &Path, refuse_link: bool) -> io::Result<()> {
+    // The one check of a private directory is `ssh_keys::own_directory`,
+    // which never follows a link; the store's directory may be reached
+    // through one the user made, so it is checked where the link leads.
+    let checked = if refuse_link {
+        directory.to_owned()
+    } else {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)?;
+        std::fs::canonicalize(directory)?
+    };
+    crate::ssh_keys::own_directory(&checked).map_err(|refused| match refused {
+        crate::ssh_keys::DirectoryRefused::Io(error) => error,
+        crate::ssh_keys::DirectoryRefused::NotPrivate => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the directory is a link, not a directory, or another user's",
+        ),
+    })
 }
 
 /// `[a-z][a-z0-9_]{0,31}`, and not the name of the device file.

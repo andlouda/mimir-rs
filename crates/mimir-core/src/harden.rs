@@ -1,0 +1,74 @@
+//! What the program `mimir` does to itself before anything else
+//! (`docs/SPEC.md`, "Mimirs eigener Speicher"): no other process of the user
+//! may read its memory, and it never leaves a core dump behind.
+//!
+//! Mimir holds the key of the open vault, secrets taken from it for a
+//! login, and what the panes show. Two things keep them in the process:
+//!
+//! - **Not dumpable** (`prctl(PR_SET_DUMPABLE, 0)`): another process of the
+//!   same user can neither attach a debugger (`ptrace`) nor read
+//!   `/proc/<pid>/mem` or `/proc/<pid>/environ`, and the kernel writes no
+//!   core dump of it. The mark ends with every `execve`, so the programs
+//!   Mimir starts are as dumpable as anywhere else.
+//! - **No core file** (`RLIMIT_CORE` 0, the soft limit only): also where a
+//!   system writes the dumps of programs that are not dumpable. Unlike the
+//!   mark, a limit is handed on to every child. The shells of the panes on
+//!   this machine get the limit the user had back ([`give_back_core_limit`])
+//!   right after they start, so that the user's own programs dump as they
+//!   always did; `ssh` and Mimir's helpers keep 0, since they hold the
+//!   secrets of a login.
+
+use std::sync::OnceLock;
+
+use rustix::process::{DumpableBehavior, Pid, Resource, Rlimit};
+
+/// The limit for core files this process had when it started.
+static STARTED_WITH: OnceLock<Rlimit> = OnceLock::new();
+
+/// What [`harden`] did, for the start of the program to say if it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hardened {
+    pub not_dumpable: bool,
+    pub no_core_file: bool,
+}
+
+/// Makes this process not dumpable and sets its soft limit for core files
+/// to 0; the hard limit stays, so that the limit of a child can be given
+/// back. Called on the first line of `main` in every mode of the program.
+/// Calling it again changes nothing.
+pub fn harden() -> Hardened {
+    let started = *STARTED_WITH.get_or_init(|| rustix::process::getrlimit(Resource::Core));
+    let not_dumpable =
+        rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable).is_ok();
+    let no_core_file = rustix::process::setrlimit(
+        Resource::Core,
+        Rlimit {
+            current: Some(0),
+            maximum: started.maximum,
+        },
+    )
+    .is_ok();
+    Hardened {
+        not_dumpable,
+        no_core_file,
+    }
+}
+
+/// Gives the program with this number (a shell of a pane on this machine,
+/// just started) the limit for core files the user had before Mimir set
+/// its own to 0. Nothing if [`harden`] was not called. A failure is not
+/// worth more than that: the program then keeps 0.
+pub fn give_back_core_limit(pid: u32) {
+    let Some(started) = STARTED_WITH.get() else {
+        return;
+    };
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    let _ = rustix::process::prlimit(Some(pid), Resource::Core, *started);
+}
+
+/// Whether this process is not dumpable now.
+pub fn is_not_dumpable() -> bool {
+    rustix::process::dumpable_behavior().is_ok_and(|now| now == DumpableBehavior::NotDumpable)
+}

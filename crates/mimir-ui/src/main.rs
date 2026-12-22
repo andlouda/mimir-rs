@@ -75,6 +75,10 @@ const VULKAN_DRIVERS: &str = "VK_ICD_FILENAMES";
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // Before anything else, in every mode of the program (`docs/SPEC.md`,
+    // "Mimirs eigener Speicher"): no other process of the user reads this
+    // one's memory, and it leaves no core file.
+    let hardened = mimir_core::harden::harden();
     // Started by `ssh` as its password helper (the token of a login is in
     // the environment): that and nothing else, before anything is read or
     // opened.
@@ -104,6 +108,9 @@ fn main() -> ExitCode {
 
     // What the user has to be told once the window is there.
     let mut notices: Vec<String> = Vec::new();
+    if !hardened.not_dumpable || !hardened.no_core_file {
+        notices.push(t!("notice.not_hardened").into_owned());
+    }
     // Every place this run keeps something, worked out once: the settings,
     // the window, the core, the logs and the sockets get theirs from here,
     // and the settings page lists what the same paths make.

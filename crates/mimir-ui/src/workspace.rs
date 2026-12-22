@@ -3489,12 +3489,34 @@ impl Workspace {
                 passphrase: passphrase.clone(),
                 replace: replace.clone(),
             },
+            VaultPageEvent::NewKeyAnswerRequested {
+                way,
+                pin,
+                confirmed,
+            } => Request::AnswerForNewVaultKey {
+                way: way.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+            },
+            VaultPageEvent::TakeOverRequested { proof } => Request::TakeOverVault {
+                proof: proof.clone(),
+            },
         };
         let response = self.client.send(request);
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let refusal = match response {
+                    // A key answered for a new key, or the vault was
+                    // taken over: the page shows how the vault stands
+                    // now, and the lists are read anew.
+                    Response::VaultHealth { health } => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.answered(*health, cx));
+                        }
+                        this.load_profiles(window, cx);
+                        None
+                    }
                     // What the key says about itself: the page shows it.
                     Response::HardwareKey { status } => {
                         this.vault_key = Some(status);
@@ -3697,12 +3719,25 @@ impl Workspace {
             .vault
             .is_some()
             .then(|| self.client.send(Request::VaultWays {}));
+        // How the vault stands as a whole (its format, what its index
+        // found, which keys answered for a new key), for the same page.
+        let health = self
+            .vault
+            .is_some()
+            .then(|| self.client.send(Request::VaultHealth {}));
         // Whether a profile may keep its secrets in the system's keyring.
         let sources = self.client.send(Request::SecretSources {});
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let ways = match ways {
                 Some(ways) => Some(ways.await),
+                None => None,
+            };
+            let health = match health {
+                Some(health) => match health.await {
+                    Response::VaultHealth { health } => Some(*health),
+                    _ => None,
+                },
                 None => None,
             };
             let keyring = matches!(
@@ -3726,7 +3761,12 @@ impl Workspace {
                 };
                 if let Some((page, _)) = &this.vault {
                     let view = this.vault_view();
-                    page.update(cx, |page, cx| page.set_view(view, cx));
+                    page.update(cx, |page, cx| {
+                        page.set_view(view, cx);
+                        if let Some(health) = health {
+                            page.set_health(health, cx);
+                        }
+                    });
                 }
                 let kept = kept
                     .into_iter()

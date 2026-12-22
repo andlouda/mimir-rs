@@ -33,8 +33,8 @@ use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::secrets::{
-    read_export, Exported, KeyQuestion, Secret, SecretError, SecretId, SecretSource, Sources,
-    Vault, VaultState, WayKind, RELYING_PARTY,
+    read_export, Exported, KeyAnswer, KeyQuestion, Layout, Proofs, Secret, SecretError, SecretId,
+    SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
 };
 use crate::sessions_on_host;
 use crate::ssh::{quoted, SshClient, SshHost, MAX_UPLOAD, UPLOAD_DIRECTORY};
@@ -50,6 +50,7 @@ use mimir_proto::{
     KeptSecret, SecretSlot, SecretText, SshKeygenOutcome, UploadSource, VaultStatus,
 };
 use mimir_proto::{KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind};
+use mimir_proto::{VaultHealth, VaultLayout};
 
 /// Requests waiting for the core.
 const REQUEST_QUEUE: usize = 256;
@@ -1665,8 +1666,42 @@ impl State {
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
                     with_vault(vault.as_deref(), |vault| {
-                        Ok(vault.change_master_password(&secret(&old), &secret(&new))?)
+                        // What the hardware keys answered for the new key
+                        // of a vault of format 3; given back if no new key
+                        // is made.
+                        let answers = vault.take_answers();
+                        let changed =
+                            vault.change_master_password(&secret(&old), &secret(&new), &answers);
+                        if changed.is_err() {
+                            vault.give_back_answers(answers);
+                        }
+                        Ok(changed?)
                     })
+                });
+                return;
+            }
+            Request::VaultHealth {} => {
+                let vault = self.vault.clone();
+                answer_later(reply, move || vault_health(vault.as_deref()));
+                return;
+            }
+            Request::AnswerForNewVaultKey {
+                way,
+                pin,
+                confirmed,
+            } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(answer_for_new_key(vault, key, &way, &pin, confirmed))
+                });
+                return;
+            }
+            Request::TakeOverVault { proof } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    either(take_over_vault(vault, key, &proof))
                 });
                 return;
             }
@@ -4060,7 +4095,11 @@ fn vault_refusal(failure: SecretError) -> Response {
         | SecretError::NoName
         | SecretError::WeakPassphrase
         | SecretError::FileThere
-        | SecretError::NoPlace => ErrorCode::Invalid,
+        | SecretError::NoPlace
+        | SecretError::NothingToTakeOver => ErrorCode::Invalid,
+        SecretError::KeysNeeded => ErrorCode::KeysNeeded,
+        SecretError::MasterNeeded => ErrorCode::MasterNeeded,
+        SecretError::Inconsistent => ErrorCode::Inconsistent,
         SecretError::KeyringLocked => ErrorCode::Locked,
         SecretError::Damaged
         | SecretError::Io(_)
@@ -4414,8 +4453,142 @@ fn remove_way(
     way: &str,
 ) -> Result<Response, Response> {
     let vault = proved(vault, key, proof)?;
-    vault.remove_way(way).map_err(vault_refusal)?;
+    // In format 3 the vault gets a new key: the master password of the
+    // proof wraps it for its way, the answers kept for it for the keys.
+    let answers = vault.take_answers();
+    let master = proof_master(proof);
+    let proofs = Proofs {
+        master: master.as_ref(),
+        keys: &answers,
+    };
+    let removed = vault.remove_way(way, &proofs);
+    if removed.is_err() {
+        vault.give_back_answers(answers);
+    }
+    removed.map_err(vault_refusal)?;
     Ok(vault_ways(vault))
+}
+
+/// The master password of a proof, if the proof is one.
+fn proof_master(proof: &VaultProof) -> Option<Secret> {
+    match proof {
+        VaultProof::Master { master } => Some(secret(master)),
+        VaultProof::Key { .. } => None,
+    }
+}
+
+/// How the vault stands as a whole: its format, what its index and its
+/// files say together (only while it is open: the index opens with its
+/// key alone), and which hardware keys have answered for a new key.
+fn vault_health(vault: Option<&Vault>) -> Response {
+    let names = |ids: Vec<crate::secrets::SecretId>| {
+        ids.iter()
+            .map(|id| id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut health = VaultHealth {
+        layout: VaultLayout::Unavailable,
+        missing: Vec::new(),
+        rolled_back: Vec::new(),
+        foreign: Vec::new(),
+        deleted_while_locked: Vec::new(),
+        keys_to_ask: Vec::new(),
+        keys_answered: Vec::new(),
+    };
+    let Some(vault) = vault else {
+        return Response::VaultHealth {
+            health: Box::new(health),
+        };
+    };
+    health.layout = match vault.layout() {
+        Ok(Layout::NotSetUp) => VaultLayout::NotSetUp,
+        Ok(Layout::Old) => VaultLayout::Old,
+        Ok(Layout::Current) => VaultLayout::Current,
+        Err(_) => VaultLayout::Unavailable,
+    };
+    if vault.state() == VaultState::Unlocked {
+        if let Ok(found) = vault.findings() {
+            health.missing = names(found.missing);
+            health.rolled_back = names(found.rolled_back);
+            health.foreign = names(found.foreign);
+            health.deleted_while_locked = names(found.deleted_while_locked);
+        }
+    }
+    let answered = vault.answered();
+    if let Ok(ways) = vault.ways() {
+        health.keys_to_ask = ways
+            .into_iter()
+            .filter(|way| way.kind == WayKind::HardwareKey && !answered.contains(&way.id))
+            .map(|way| VaultWay {
+                id: way.id,
+                kind: VaultWayKind::HardwareKey,
+                name: way.name,
+            })
+            .collect();
+    }
+    health.keys_answered = answered;
+    Response::VaultHealth {
+        health: Box::new(health),
+    }
+}
+
+/// Asks the hardware key of a way for its answer to a new salt, for a new
+/// key of the vault, and keeps the answer in the vault until then. Through
+/// the guard, with the PIN typed for this request, as every PIN.
+fn answer_for_new_key(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    way: &str,
+    pin: &SecretText,
+    confirmed: bool,
+) -> Result<Response, Response> {
+    let vault = vault_there(vault)?;
+    // A way that is not there, or no hardware key, costs no touch.
+    let question = vault
+        .questions_for_new_key(None)
+        .map_err(vault_refusal)?
+        .into_iter()
+        .find(|(known, _)| known.id == way)
+        .map(|(_, question)| question)
+        .ok_or_else(no_way_in)?;
+    let mut turn = at_key(key)?;
+    let answer = key_said(turn.answer(
+        &secret(pin),
+        confirmed,
+        &question.relying_party,
+        &question.credential,
+        &question.salt,
+    ))?;
+    drop(turn);
+    vault.keep_answer(KeyAnswer {
+        way: way.to_owned(),
+        salt: question.salt,
+        answer,
+    });
+    Ok(vault_health(Some(vault)))
+}
+
+/// Takes the vault of format 2 over into format 3, on the user's word and
+/// with a proof (`docs/SPEC.md`, "Übernahme eines Tresors im Format 2").
+fn take_over_vault(
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+) -> Result<Response, Response> {
+    let vault = proved(vault, key, proof)?;
+    vault_open(vault)?;
+    let answers = vault.take_answers();
+    let master = proof_master(proof);
+    let proofs = Proofs {
+        master: master.as_ref(),
+        keys: &answers,
+    };
+    let taken = vault.take_over(&proofs);
+    if taken.is_err() {
+        vault.give_back_answers(answers);
+    }
+    taken.map_err(vault_refusal)?;
+    Ok(vault_health(Some(vault)))
 }
 
 /// Deletes the vault with everything in it: only with a proof, and only

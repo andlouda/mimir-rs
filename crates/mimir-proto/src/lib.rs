@@ -126,6 +126,9 @@ impl Request {
             | Request::AddVaultKey { .. }
             | Request::RemoveVaultWay { .. }
             | Request::ChangeMasterPassword { .. }
+            | Request::VaultHealth {}
+            | Request::AnswerForNewVaultKey { .. }
+            | Request::TakeOverVault { .. }
             | Request::DeleteVault { .. }
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
@@ -435,6 +438,44 @@ pub struct VaultWay {
 pub enum VaultWayKind {
     MasterPassword,
     HardwareKey,
+}
+
+/// Which format the vault on disk has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultLayout {
+    NotSetUp,
+    /// Format 1 or 2: it works, without the sealed index and without a
+    /// new key when a way changes. The page offers the takeover.
+    Old,
+    Current,
+    /// The core has no place for a vault in this run, or the vault cannot
+    /// be read.
+    Unavailable,
+}
+
+/// How the vault stands as a whole. The lists name secrets by their names
+/// in the vault (`ssh/<profile>/login` …), sorted; they are empty while the
+/// vault is locked, since only its key opens the index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultHealth {
+    pub layout: VaultLayout,
+    /// The index names them, and their files are gone.
+    pub missing: Vec<String>,
+    /// Their files are older than the index says: an old copy was put
+    /// back. They are refused.
+    pub rolled_back: Vec<String>,
+    /// Files the index does not know, or that do not open as what they
+    /// say they are. They are refused.
+    pub foreign: Vec<String>,
+    /// Deleted while the vault was locked: told, no fault.
+    pub deleted_while_locked: Vec<String>,
+    /// The hardware keys that are ways in and have not answered for a new
+    /// key yet.
+    pub keys_to_ask: Vec<VaultWay>,
+    /// The ways whose hardware keys have answered for a new key.
+    pub keys_answered: Vec<String>,
 }
 
 /// A way into the vault, given once more before the vault is changed: an
@@ -1515,10 +1556,37 @@ pub enum Request {
         confirmed: bool,
     },
     /// Removes a way into the vault. Refused if too few would be left.
+    ///
+    /// A vault of format 3 gets a new key with this (`docs/SPEC.md`, "Ein
+    /// neuer Schlüssel des Tresors"): if a master password stays, the
+    /// proof has to be the master password, and every hardware key that
+    /// stays has to have answered first (`AnswerForNewVaultKey`).
     RemoveVaultWay { proof: VaultProof, way: String },
     /// Gives the vault another master password. The vault does not have
-    /// to be open; what is kept in it stays as it is.
+    /// to be open. A vault of format 3 gets a new key with it, and every
+    /// hardware key has to have answered first (`AnswerForNewVaultKey`).
     ChangeMasterPassword { old: SecretText, new: SecretText },
+    /// How the vault stands as a whole: its format, what its index and
+    /// its files say together, and which hardware keys have answered for
+    /// a new key. Answered `Response::VaultHealth`.
+    VaultHealth {},
+    /// Asks the hardware key of this way, with its PIN, for its answer to
+    /// a salt it was never asked before, for a new key of the vault. The
+    /// answer stays in the core until the new key is made or the vault is
+    /// locked. Answered `Response::VaultHealth`.
+    AnswerForNewVaultKey {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Takes a vault of format 2 over into format 3, once, on the user's
+    /// word: never by itself. The vault has to be open; it gets a new key
+    /// on the way, so the proof has to be the master password if the vault
+    /// has one, and every hardware key has to have answered first
+    /// (`AnswerForNewVaultKey`). The old files stay until the new vault
+    /// opens and every secret reads back from it. Answered
+    /// `Response::VaultHealth`.
+    TakeOverVault { proof: VaultProof },
     /// Deletes the vault with everything in it. `name` is the name of the
     /// vault as the user typed it out.
     DeleteVault { proof: VaultProof, name: String },
@@ -1732,6 +1800,15 @@ pub enum ErrorCode {
     /// The way cannot be removed: too few ways into the vault would be
     /// left.
     TooFewWays,
+    /// The vault gets a new key with this, and a hardware key that stays
+    /// has not answered for it yet (`AnswerForNewVaultKey`).
+    KeysNeeded,
+    /// The vault keeps its master password, so the master password has to
+    /// be the way in given for this.
+    MasterNeeded,
+    /// The index of the vault and its secrets do not agree; no new key is
+    /// made over that (`VaultHealth` names them).
+    Inconsistent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1834,6 +1911,11 @@ pub enum Response {
     Vault {
         status: VaultStatus,
         kept: Vec<KeptSecret>,
+    },
+    /// How the vault stands as a whole.
+    VaultHealth {
+        /// Boxed: the lists would make every answer as large as they are.
+        health: Box<VaultHealth>,
     },
     /// The ways into the vault, the master password first, then the
     /// hardware keys in the order they were added.

@@ -28,7 +28,10 @@
 //! - **Nothing is guessed.** A file that does not open is damaged, and the
 //!   answer says so. Why is not passed on: a reason could quote the file.
 //! - Files are for their owner alone (0600 in a directory with 0700) and
-//!   written whole or not at all.
+//!   written whole or not at all. The directory of the vault belongs to
+//!   the user who runs Mimir and is no link, or nothing is read from it or
+//!   written to it; after every change of a name in it the directory is
+//!   told to keep that change.
 //! - **One at a time.** Whoever makes a key from a master password,
 //!   changes the head or puts the key into memory waits for the one before:
 //!   two changes of the head at the same moment would lose one of them (a
@@ -42,8 +45,25 @@
 //!   by unwrapping its key and throwing it away. They change nothing and
 //!   leave a locked vault locked. Who may ask for one, and when, is for the
 //!   core to say.
-//! - **Another master password** wraps the same key anew. Nothing that is
-//!   sealed under the key of the vault is touched, and no other way in.
+//! - **Another master password, or a way less, is a new key** (format 3).
+//!   Whoever kept a copy of the old head with the old master password, or
+//!   the answer of a key that was removed, opens nothing of what the vault
+//!   keeps from then on: every secret is sealed again under a new key of
+//!   the vault, and every way that stays wraps the new key. That needs
+//!   every way that stays to prove itself once more: the master password,
+//!   and each hardware key's answer to a salt it was never asked before.
+//!   See [`Vault::change_master_password`] and [`Vault::remove_way`]; how
+//!   it is written so that a crash at any point leaves one whole vault,
+//!   the old or the new, is said at `Vault::rewrite`.
+//! - **A sealed index** (format 3) in the head names every secret with a
+//!   number that grows with each write of it, sealed under the key of the
+//!   vault and bound to the head. A secret whose file is older than the
+//!   index says (copied back), one that is gone, and one the index does
+//!   not know are found and named ([`Vault::findings`]); the first and the
+//!   last are refused.
+//! - **A vault of format 2 is taken over once, on the owner's word**
+//!   ([`Vault::take_over`]), never by itself. Until then it works as it
+//!   did, without the two safeguards above.
 //! - **The end of a vault** takes its head first: see [`Vault::destroy`].
 //!
 //! # Export and import
@@ -81,6 +101,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 /// The largest secret the vault takes, in bytes.
@@ -109,8 +130,32 @@ const KEY_LENGTH: usize = 32;
 /// The format of a vault whose key comes straight from the master
 /// password. It is read and moved over, never written.
 const FIRST_FORMAT: u32 = 1;
-/// The format with a key of the vault's own and ways in that wrap it.
-const FORMAT: u32 = 2;
+/// The format with a key of the vault's own and ways in that wrap it, and
+/// no index. A vault in it works as it did until its owner has it taken
+/// over ([`Vault::take_over`]); nothing new is made in it.
+const SECOND_FORMAT: u32 = 2;
+/// The format of a new vault: a sealed index in the head, and a new key
+/// of the vault whenever a way in changes.
+const FORMAT: u32 = 3;
+/// What the proof in a head of format 3, the wrapped key of a way, a
+/// sealed secret and the index are bound to.
+const CHECK_BOUND_TO_3: &str = "mimir vault head 3";
+const WAY_BOUND_TO_3: &str = "mimir vault way 3";
+const ENTRY_BOUND_TO_3: &str = "mimir vault secret 3";
+const INDEX_BOUND_TO: &str = "mimir vault index 3";
+/// What a key made from the key of the vault for one purpose is bound to.
+const SUB_KEY_BOUND_TO: &str = "mimir vault sub-key 1";
+/// How many secrets the index of one vault names at most.
+pub const MAX_LISTED: usize = 4096;
+/// The largest head that is read: the index makes it grow with the
+/// secrets.
+const MAX_HEAD: u64 = 4 << 20;
+/// The ending of the note a secret that was deleted while the vault was
+/// locked leaves behind: without the key the index cannot say so.
+const GONE_ENDING: &str = ".gone";
+/// The directory of entries of a vault that got a new key: this, and 16
+/// hex digits. A vault that was set up has [`ENTRIES`].
+const ENTRIES_PREFIX: &str = "secrets-";
 /// How many ways into one vault there may be.
 const MAX_WAYS: usize = 16;
 /// How long the name of a hardware key may be, in characters.
@@ -295,6 +340,24 @@ pub enum SecretError {
     /// The keyring answered, and not with what was asked.
     #[error("the system keyring refused")]
     KeyringRefused,
+    /// A new key of the vault is wrapped for every way that stays, and a
+    /// hardware key among them has not answered a fresh question yet
+    /// ([`Vault::questions_for_new_key`]). Nothing was written.
+    #[error("every hardware key that stays has to answer first")]
+    KeysNeeded,
+    /// The same for the way of the master password: a new key is wrapped
+    /// for it only with the master password itself.
+    #[error("the master password is needed for this")]
+    MasterNeeded,
+    /// The index of the vault and its files do not agree
+    /// ([`Vault::findings`] names which secrets). A new key is not made
+    /// over that: it would carry some secrets and lose others.
+    #[error("the index of the vault and its secrets do not agree")]
+    Inconsistent,
+    /// The vault is in the format of today already, or in none that can
+    /// be taken over.
+    #[error("there is nothing to take over")]
+    NothingToTakeOver,
 }
 
 impl From<io::Error> for SecretError {
@@ -431,6 +494,69 @@ impl KeyQuestion {
     }
 }
 
+/// What a hardware key that stays answered to a question asked for a new
+/// key of the vault ([`Vault::questions_for_new_key`]): the way, the salt
+/// it was asked with, and its answer.
+pub struct KeyAnswer {
+    pub way: String,
+    pub salt: [u8; KEY_LENGTH],
+    pub answer: Secret,
+}
+
+impl fmt::Debug for KeyAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("KeyAnswer")
+            .field("way", &self.way)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What every way that stays brings, so that a new key of the vault can be
+/// wrapped for it: the master password (for its way), and the answers of
+/// the hardware keys.
+#[derive(Debug, Default)]
+pub struct Proofs<'a> {
+    pub master: Option<&'a Secret>,
+    pub keys: &'a [KeyAnswer],
+}
+
+/// What the index of a vault of format 3 and its files say together, by
+/// the names of the secrets. Every list is sorted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Findings {
+    /// The index names it, and its file is gone. Nothing is handed out.
+    pub missing: Vec<SecretId>,
+    /// Its file is older than the index says: an old copy was put back.
+    /// Refused.
+    pub rolled_back: Vec<SecretId>,
+    /// A file the index does not know, or one that does not open as what
+    /// it says it is. Refused.
+    pub foreign: Vec<SecretId>,
+    /// Deleted while the vault was locked: told, and no fault. (Without
+    /// the key the index could not say so; whoever can write the files can
+    /// delete one this way as well, which is why it is named.)
+    pub deleted_while_locked: Vec<SecretId>,
+}
+
+impl Findings {
+    /// Whether nothing is wrong. What was deleted while the vault was
+    /// locked is told, and is no fault.
+    pub fn is_clean(&self) -> bool {
+        self.missing.is_empty() && self.rolled_back.is_empty() && self.foreign.is_empty()
+    }
+}
+
+/// Which format the vault on disk has, as the page tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    NotSetUp,
+    /// Format 1 or 2: works, without the sealed index and without a new
+    /// key when a way changes, until the owner has it taken over.
+    Old,
+    Current,
+}
+
 /// What is left where a vault was once it is destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destroyed {
@@ -457,17 +583,160 @@ struct FirstHead {
 
 /// The head of the vault as it is written: a proof that a key is the
 /// vault's, and the ways in.
-#[derive(Serialize, Deserialize)]
+///
+/// Format 2 has neither `entries` nor `index`; format 3 has both.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Head {
     format: u32,
+    /// Format 3: the directory of the entries, a name in the directory of
+    /// the vault ([`ENTRIES`], or [`ENTRIES_PREFIX`] and 16 hex digits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entries: Option<String>,
     check: Sealed,
     ways: Vec<WayOnDisk>,
+    /// Format 3: the index, sealed under the key of the vault and bound to
+    /// this head ([`index_bound_to`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<Sealed>,
+}
+
+impl Head {
+    /// Whether the head is one this program wrote, as far as can be seen
+    /// without the key.
+    fn is_whole(&self) -> bool {
+        let shape = match self.format {
+            SECOND_FORMAT => self.entries.is_none() && self.index.is_none(),
+            FORMAT => self.index.is_some() && self.entries.as_deref().is_some_and(is_entries_name),
+            _ => false,
+        };
+        shape && !self.ways.is_empty() && self.ways.len() <= MAX_WAYS
+    }
+
+    /// The name of the directory of the entries.
+    fn entries_name(&self) -> &str {
+        self.entries.as_deref().unwrap_or(ENTRIES)
+    }
+
+    /// What the proof in this head is bound to.
+    fn check_bound_to(&self) -> Vec<u8> {
+        check_bound_to(self.format, self.entries_name())
+    }
+}
+
+/// What the proof of a head is bound to: in format 3 with the directory of
+/// its entries, so that a head cannot be pointed at another one.
+fn check_bound_to(format: u32, entries: &str) -> Vec<u8> {
+    if format == FORMAT {
+        format!("{CHECK_BOUND_TO_3}\0{entries}").into_bytes()
+    } else {
+        CHECK_BOUND_TO.to_vec()
+    }
+}
+
+/// What the index is bound to: the head it stands in, by the directory of
+/// the entries and the nonce of the proof, which is new with every key.
+fn index_bound_to(entries: &str, check: &Sealed) -> Vec<u8> {
+    format!("{INDEX_BOUND_TO}\0{entries}\0{}", check.nonce).into_bytes()
+}
+
+/// A name the directory of entries may have.
+fn is_entries_name(name: &str) -> bool {
+    name == ENTRIES
+        || name.strip_prefix(ENTRIES_PREFIX).is_some_and(|rest| {
+            rest.len() == 16
+                && rest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+/// The index of a vault of format 3, open: every secret by its name, with
+/// the number of its last write. Sorted by name, each name once.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    /// The number of the last write of any secret of this vault. Numbers
+    /// are never given twice under one key, so an old copy of a file can
+    /// never carry the number the index names, not even after its secret
+    /// was deleted and put anew.
+    next: u64,
+    listed: Vec<Listed>,
+}
+
+/// One secret in the index.
+///
+/// A write of a secret is written in three steps, so that a crash between
+/// two of them leaves nothing that looks like an attack: the index says a
+/// write is begun (`pending`), the file is written with that number, the
+/// index takes the number. A deletion the same way (`gone`).
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Listed {
+    id: String,
+    /// The number of the last write; 0 for a secret whose first write is
+    /// begun and not yet done.
+    version: u64,
+    /// A write with this number is begun: the file may have `version` or
+    /// this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<u64>,
+    /// A deletion is begun: the file may be there or not, and is not
+    /// handed out.
+    #[serde(default)]
+    gone: bool,
+}
+
+impl Index {
+    /// The number for the next write.
+    fn take(&mut self) -> Result<u64, SecretError> {
+        self.next = self.next.checked_add(1).ok_or(SecretError::Damaged)?;
+        Ok(self.next)
+    }
+
+    fn find(&self, id: &SecretId) -> Option<&Listed> {
+        self.listed.iter().find(|listed| listed.id == id.as_str())
+    }
+
+    fn set(&mut self, listed: Listed) {
+        self.listed.retain(|known| known.id != listed.id);
+        self.listed.push(listed);
+        self.listed.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+
+    fn drop_id(&mut self, id: &SecretId) {
+        self.listed.retain(|known| known.id != id.as_str());
+    }
+
+    /// Whether the index is one this program wrote.
+    fn is_whole(&self) -> bool {
+        self.listed.len() <= MAX_LISTED
+            && self.listed.iter().all(|listed| {
+                SecretId::new(&listed.id).is_some()
+                    && listed.version <= self.next
+                    && listed.pending.is_none_or(|pending| pending <= self.next)
+            })
+            && self.listed.windows(2).all(|pair| pair[0].id < pair[1].id)
+    }
+}
+
+/// What came of looking at one secret of a vault of format 3.
+enum Judged {
+    Fine {
+        secret: Secret,
+        version: u64,
+    },
+    /// Nothing is there, and nothing is wrong with that.
+    Absent,
+    Missing,
+    RolledBack,
+    Foreign,
+    DeletedWhileLocked,
 }
 
 /// A way in as it is written: how its key is made, and the key of the
 /// vault wrapped under that key.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum WayOnDisk {
     MasterPassword {
@@ -525,13 +794,18 @@ impl WayOnDisk {
     }
 }
 
-/// What the wrapped key of a way is bound to.
-fn way_bound_to(id: &str, kind: WayKind) -> String {
+/// What the wrapped key of a way is bound to, in a head of this format.
+fn way_bound_to(id: &str, kind: WayKind, format: u32) -> String {
     let kind = match kind {
         WayKind::MasterPassword => "master_password",
         WayKind::HardwareKey => "hardware_key",
     };
-    format!("{WAY_BOUND_TO}\0{id}\0{kind}")
+    let bound = if format == FORMAT {
+        WAY_BOUND_TO_3
+    } else {
+        WAY_BOUND_TO
+    };
+    format!("{bound}\0{id}\0{kind}")
 }
 
 /// Whether a vault may hang on these ways: a master password, or at least
@@ -569,7 +843,7 @@ enum HeadOnDisk {
 }
 
 /// Something sealed, with the nonce it was sealed under, both as hex.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Sealed {
     nonce: String,
     sealed: String,
@@ -581,8 +855,18 @@ struct Entry {
     /// The name of the secret. It is also what the secret is bound to, so
     /// a changed name makes the entry useless, not another one's.
     id: String,
+    /// Format 3: the number of this write of the secret, bound to it as
+    /// well. An entry of format 2 has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u64>,
     nonce: String,
     sealed: String,
+}
+
+/// What a sealed secret of format 3 is bound to: its name and the number
+/// of its write.
+fn entry_bound_to(id: &SecretId, version: u64) -> String {
+    format!("{ENTRY_BOUND_TO_3}\0{version}\0{}", id.as_str())
 }
 
 type VaultKey = Zeroizing<[u8; KEY_LENGTH]>;
@@ -597,6 +881,14 @@ pub struct Vault {
     /// at a time. It guards no value; whoever holds it never asks for it
     /// a second time, and it is always taken before the lock of the key.
     turn: Mutex<()>,
+    /// What hardware keys answered for a new key of the vault, until it is
+    /// made or the vault is locked ([`Vault::keep_answer`]). Its lock is
+    /// never held while another lock of the vault is taken.
+    answers: Mutex<Vec<KeyAnswer>>,
+    /// Tests only: the step of [`Vault::rewrite`] at which the run stops
+    /// as if the machine had gone off, without cleaning anything up.
+    #[cfg(test)]
+    fault: faults::Fault,
 }
 
 impl Vault {
@@ -607,7 +899,113 @@ impl Vault {
             directory: directory.to_owned(),
             key: Mutex::new(None),
             turn: Mutex::new(()),
+            answers: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            fault: faults::Fault::default(),
         }
+    }
+
+    fn answers(&self) -> MutexGuard<'_, Vec<KeyAnswer>> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps what a hardware key answered to a question of
+    /// [`Vault::questions_for_new_key`], until the new key it is for is
+    /// made or the vault is locked. One answer for each way: a later one
+    /// takes the place of an earlier one.
+    pub fn keep_answer(&self, answer: KeyAnswer) {
+        let mut kept = self.answers();
+        kept.retain(|known| known.way != answer.way);
+        kept.push(answer);
+    }
+
+    /// The ways whose keys have answered for a new key.
+    pub fn answered(&self) -> Vec<String> {
+        self.answers()
+            .iter()
+            .map(|answer| answer.way.clone())
+            .collect()
+    }
+
+    /// Takes the answers that are kept, for the new key they are for.
+    /// Whoever takes them and does not make the new key gives them back
+    /// ([`Vault::give_back_answers`]).
+    pub fn take_answers(&self) -> Vec<KeyAnswer> {
+        std::mem::take(&mut *self.answers())
+    }
+
+    /// Gives answers back that were taken and not used, unless the vault
+    /// was locked in the meantime or another answer of the same way came.
+    pub fn give_back_answers(&self, answers: Vec<KeyAnswer>) {
+        if self.key().is_none() {
+            return;
+        }
+        let mut kept = self.answers();
+        for answer in answers {
+            if !kept.iter().any(|known| known.way == answer.way) {
+                kept.push(answer);
+            }
+        }
+    }
+
+    /// One step of a write that has to survive a crash at any point. In a
+    /// test the run may stop here as if the machine had gone off.
+    fn step(&self) -> Result<(), SecretError> {
+        #[cfg(test)]
+        if self.fault.stops_here() {
+            return Err(SecretError::Io("Interrupted".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Whether the run "went off" at a step: then nothing is cleaned up,
+    /// as nothing would be after a real crash.
+    fn crashed(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.fault.crashed()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// The directory of the vault, checked: it belongs to the user who
+    /// runs Mimir, is no link, and is for its owner alone (a mode that
+    /// lets others in is closed). The same check as the store's
+    /// ([`crate::store::own_directory`]). A directory that is not there is
+    /// made only if `make`; otherwise there is nothing to check.
+    fn check_directory(&self, make: bool) -> Result<(), SecretError> {
+        if !make && fs::symlink_metadata(&self.directory).is_err() {
+            return Ok(());
+        }
+        crate::store::own_directory(&self.directory, true)?;
+        Ok(())
+    }
+
+    /// Which format the vault on disk has.
+    pub fn layout(&self) -> Result<Layout, SecretError> {
+        Ok(match self.head()? {
+            None => Layout::NotSetUp,
+            Some(HeadOnDisk::Now(head)) if head.format == FORMAT => Layout::Current,
+            Some(_) => Layout::Old,
+        })
+    }
+
+    /// A key for one purpose, made from the key of the open vault with
+    /// HMAC-SHA-256 (as the expansion of HKDF does, with the key of the
+    /// vault as its pseudo-random key) and bound to `purpose`. Two
+    /// purposes get keys that tell nothing of each other or of the key of
+    /// the vault.
+    ///
+    /// It is a new key whenever the vault gets one (another master
+    /// password, a way less, the takeover): whoever keeps something sealed
+    /// or signed with it makes it anew then.
+    pub fn purpose_key(&self, purpose: &str) -> Result<VaultKey, SecretError> {
+        let key = self.opened()?;
+        let info = format!("{SUB_KEY_BOUND_TO}\0{purpose}\u{1}");
+        Ok(hmac_sha256(key.as_slice(), info.as_bytes()))
     }
 
     fn key(&self) -> MutexGuard<'_, Option<VaultKey>> {
@@ -635,12 +1033,31 @@ impl Vault {
         self.directory.join(HEAD)
     }
 
+    /// The directory of the entries of a vault of format 1 or 2, and of a
+    /// new one.
+    #[cfg(test)]
     fn entries(&self) -> PathBuf {
         self.directory.join(ENTRIES)
     }
 
-    fn entry_file(&self, id: &SecretId) -> PathBuf {
-        self.entries().join(id.file_name())
+    /// The directory of the entries under this name, if it is no link. A
+    /// directory that is not there yet is no fault.
+    fn entries_named(&self, name: &str) -> Result<PathBuf, SecretError> {
+        let entries = self.directory.join(name);
+        match fs::symlink_metadata(&entries) {
+            Ok(found) if !found.is_dir() => Err(SecretError::Io("PermissionDenied".to_owned())),
+            Ok(_) => Ok(entries),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(entries),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The directory of the entries of the vault as its head names it.
+    fn entries_of(&self, head: Option<&HeadOnDisk>) -> Result<PathBuf, SecretError> {
+        match head {
+            Some(HeadOnDisk::Now(head)) => self.entries_named(head.entries_name()),
+            _ => self.entries_named(ENTRIES),
+        }
     }
 
     pub fn state(&self) -> VaultState {
@@ -655,7 +1072,8 @@ impl Vault {
 
     /// The head as it is on disk; `None` if there is no vault.
     fn head(&self) -> Result<Option<HeadOnDisk>, SecretError> {
-        let Some(text) = read_small(&self.head_file())? else {
+        self.check_directory(false)?;
+        let Some(text) = read_small(&self.head_file(), MAX_HEAD)? else {
             return Ok(None);
         };
         #[derive(Deserialize)]
@@ -667,9 +1085,9 @@ impl Vault {
             FIRST_FORMAT => {
                 HeadOnDisk::First(serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?)
             }
-            FORMAT => {
+            SECOND_FORMAT | FORMAT => {
                 let head: Head = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
-                if head.ways.is_empty() || head.ways.len() > MAX_WAYS {
+                if head.format != format.format || !head.is_whole() {
                     return Err(SecretError::Damaged);
                 }
                 HeadOnDisk::Now(head)
@@ -677,6 +1095,14 @@ impl Vault {
             _ => return Err(SecretError::Damaged),
         };
         Ok(Some(head))
+    }
+
+    /// The head of format 3, or `None` for a vault of an older format.
+    fn current_head(&self) -> Result<Option<Head>, SecretError> {
+        match self.head()?.ok_or(SecretError::NotSetUp)? {
+            HeadOnDisk::Now(head) if head.format == FORMAT => Ok(Some(head)),
+            _ => Ok(None),
+        }
     }
 
     /// The head of an open vault in the form that has ways.
@@ -713,14 +1139,33 @@ impl Vault {
             return Err(SecretError::AlreadySetUp);
         }
         let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let (way, _) = password_way(master, &key, FORMAT)?;
+        let head = new_head(&key, ENTRIES, vec![way], &Index::default())?;
+        self.check_directory(true)?;
+        private_directory(&self.entries_named(ENTRIES)?)?;
+        // Made anew and never over a head that appeared in the meantime.
+        write_new(&self.head_file(), &as_text(&head)?)?;
+        let _ = sync_directory(&self.directory);
+        *self.key() = Some(key);
+        Ok(())
+    }
+
+    /// Tests only: a vault as this program set one up before format 3,
+    /// with today's code of format 2 for everything after.
+    #[cfg(test)]
+    pub(crate) fn set_up_second_format(&self, master: &Secret) -> Result<(), SecretError> {
+        let _turn = self.turn();
+        let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let (way, _) = password_way(master, &key, SECOND_FORMAT)?;
         let head = Head {
-            format: FORMAT,
+            format: SECOND_FORMAT,
+            entries: None,
             check: seal(&key, CHECK, CHECK_BOUND_TO)?,
-            ways: vec![password_way(master, &key)?],
+            ways: vec![way],
+            index: None,
         };
         private_directory(&self.directory)?;
         private_directory(&self.entries())?;
-        // Made anew and never over a head that appeared in the meantime.
         write_new(&self.head_file(), &as_text(&head)?)?;
         *self.key() = Some(key);
         Ok(())
@@ -736,11 +1181,9 @@ impl Vault {
                 let key = first_key(&first, master)?;
                 // The key the secrets are sealed under stays the key of
                 // the vault; the master password becomes one way to it.
-                let head = Head {
-                    format: FORMAT,
-                    check: seal(&key, CHECK, CHECK_BOUND_TO)?,
-                    ways: vec![password_way(master, &key)?],
-                };
+                // That is format 2: format 3 is the owner's choice
+                // ([`Vault::take_over`]).
+                let head = second_head(&key, master)?;
                 // A vault that cannot be written is opened all the same,
                 // as it is: it is moved over the next time.
                 let _ = write_whole(&self.head_file(), &as_text(&head)?);
@@ -749,6 +1192,7 @@ impl Vault {
             }
             HeadOnDisk::Now(head) => {
                 let (key, _) = key_by_master(&head, master)?;
+                self.tidy_after_opening(&key, &head);
                 *self.key() = Some(key);
                 Ok(())
             }
@@ -775,10 +1219,19 @@ impl Vault {
     /// Gives the vault another master password. The old one is checked by
     /// doing what opening does, and before the new one is looked at.
     ///
-    /// The key of the vault and everything sealed under it stay as they
-    /// are, and so does every other way in. Only the way of the master
-    /// password is wrapped anew, under a new salt and a new nonce; it
-    /// keeps its id. The vault is left as it was, open or locked.
+    /// In format 3 the vault gets a new key: every secret is sealed again
+    /// under it, the new master password wraps it under a new salt, and
+    /// every hardware key that stays wraps it under its answer to a new
+    /// salt (`keys`, one for each, asked with
+    /// [`Vault::questions_for_new_key`]; [`SecretError::KeysNeeded`] if one
+    /// is missing). The old head with the old master password opens
+    /// nothing of the new vault. Every way keeps its id. The vault is left
+    /// as it was, open (with the new key) or locked.
+    ///
+    /// In format 2 (and 1) it is as it was before format 3: the key of
+    /// the vault and everything sealed under it stay, and only the way of
+    /// the master password is wrapped anew; `keys` is not looked at. The
+    /// page says that the takeover is what makes this a new key.
     ///
     /// A new master password that would not be taken at set-up is not
     /// taken here ([`SecretError::WeakMasterPassword`]). A vault that has
@@ -786,18 +1239,42 @@ impl Vault {
     /// that it has none can be seen without its key, so saying so tells
     /// nobody anything.
     ///
-    /// A vault in the first format is moved over by this: its key stays,
-    /// and the new master password is the one way to it.
-    pub fn change_master_password(&self, old: &Secret, new: &Secret) -> Result<(), SecretError> {
+    /// A vault in the first format is moved over to format 2 by this: its
+    /// key stays, and the new master password is the one way to it.
+    pub fn change_master_password(
+        &self,
+        old: &Secret,
+        new: &Secret,
+        keys: &[KeyAnswer],
+    ) -> Result<(), SecretError> {
         let _turn = self.turn();
         let head = match self.head()?.ok_or(SecretError::NotSetUp)? {
             HeadOnDisk::First(first) => {
                 let key = first_key(&first, old)?;
-                Head {
-                    format: FORMAT,
-                    check: seal(&key, CHECK, CHECK_BOUND_TO)?,
-                    ways: vec![password_way(new, &key)?],
+                second_head(&key, new)?
+            }
+            HeadOnDisk::Now(head) if head.format == FORMAT => {
+                let has_one = head
+                    .ways
+                    .iter()
+                    .any(|way| way.kind() == WayKind::MasterPassword);
+                if !has_one {
+                    return Err(SecretError::NoSuchWay);
                 }
+                let (key, _) = key_by_master(&head, old)?;
+                if characters(new) < MIN_MASTER {
+                    return Err(SecretError::WeakMasterPassword);
+                }
+                let proofs = Proofs {
+                    master: Some(new),
+                    keys,
+                };
+                let new_key = self.rekey(&key, &head, None, &proofs, NewMaster::Yes)?;
+                let mut open = self.key();
+                if open.is_some() {
+                    *open = Some(new_key);
+                }
+                return Ok(());
             }
             HeadOnDisk::Now(mut head) => {
                 let has_one = head
@@ -809,7 +1286,7 @@ impl Vault {
                 }
                 let (key, at) = key_by_master(&head, old)?;
                 let id = head.ways[at].id().to_owned();
-                head.ways[at] = password_way_as(id, new, &key)?;
+                head.ways[at] = password_way_as(id, new, &key, head.format)?.0;
                 head
             }
         };
@@ -834,6 +1311,13 @@ impl Vault {
             } = known
             {
                 if id == way {
+                    // The head is read without its key, so anybody who
+                    // can write it could name another relying party, and
+                    // the user's touch would answer for a credential of
+                    // another site. Only Mimir's own goes to a key.
+                    if relying_party != RELYING_PARTY {
+                        return Err(SecretError::Damaged);
+                    }
                     let credential = unhex(credential).ok_or(SecretError::Damaged)?;
                     let salt: [u8; KEY_LENGTH] = unhex(salt)
                         .and_then(|salt| salt.try_into().ok())
@@ -842,7 +1326,7 @@ impl Vault {
                         return Err(SecretError::Damaged);
                     }
                     return Ok(KeyQuestion {
-                        relying_party: relying_party.clone(),
+                        relying_party: RELYING_PARTY.to_owned(),
                         credential,
                         salt,
                     });
@@ -859,6 +1343,7 @@ impl Vault {
             return Err(SecretError::NoSuchWay);
         };
         let key = key_by_answer(&head, way, answer)?;
+        self.tidy_after_opening(&key, &head);
         *self.key() = Some(key);
         Ok(())
     }
@@ -918,7 +1403,7 @@ impl Vault {
             wrapped: seal(
                 &own,
                 key.as_slice(),
-                way_bound_to(&id, WayKind::HardwareKey).as_bytes(),
+                way_bound_to(&id, WayKind::HardwareKey, head.format).as_bytes(),
             )?,
             id,
             name,
@@ -934,17 +1419,102 @@ impl Vault {
 
     /// Removes a way into the open vault, unless the vault would hang on
     /// too little afterwards.
-    pub fn remove_way(&self, way: &str) -> Result<(), SecretError> {
+    ///
+    /// In format 3 the vault gets a new key, so that the way that goes
+    /// opens nothing any more even with a copy of the old head: every way
+    /// that stays proves itself (`proofs`: the master password for its
+    /// way, and each hardware key's answer to a new salt, asked with
+    /// [`Vault::questions_for_new_key`]) and wraps the new key. Without
+    /// one of them nothing is written ([`SecretError::MasterNeeded`],
+    /// [`SecretError::KeysNeeded`]). Whether the vault would hang on too
+    /// little is said first.
+    ///
+    /// In format 2 the way is struck from the head, as it was before
+    /// format 3, and `proofs` is not looked at.
+    pub fn remove_way(&self, way: &str, proofs: &Proofs) -> Result<(), SecretError> {
         let _turn = self.turn();
-        let (_key, mut head) = self.ways_to_change()?;
+        let (key, mut head) = self.ways_to_change()?;
         let Some(at) = head.ways.iter().position(|known| known.id() == way) else {
             return Err(SecretError::NoSuchWay);
         };
-        head.ways.remove(at);
+        let gone = head.ways.remove(at);
         if !enough(&head.ways) {
             return Err(SecretError::TooFewWays);
         }
-        write_whole(&self.head_file(), &as_text(&head)?)
+        if head.format == FORMAT {
+            head.ways.insert(at, gone);
+            let new_key = self.rekey(&key, &head, Some(way), proofs, NewMaster::No)?;
+            *self.key() = Some(new_key);
+            return Ok(());
+        }
+        write_whole(&self.head_file(), &as_text(&head)?)?;
+        let _ = sync_directory(&self.directory);
+        Ok(())
+    }
+
+    /// What each hardware key that stays has to be asked before the vault
+    /// can get a new key: its credential with a salt nobody asked it
+    /// before. `leaving` is the way that is about to be removed, if any;
+    /// it is asked nothing. The answers go to
+    /// [`Vault::change_master_password`], [`Vault::remove_way`] or
+    /// [`Vault::take_over`] as [`KeyAnswer`]s, each with its salt. A real
+    /// key wants a touch (and its PIN) for this: the page asks for one
+    /// key after the other.
+    ///
+    /// No key of the vault is needed to know.
+    pub fn questions_for_new_key(
+        &self,
+        leaving: Option<&str>,
+    ) -> Result<Vec<(Way, KeyQuestion)>, SecretError> {
+        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+            return Ok(Vec::new());
+        };
+        let mut questions = Vec::new();
+        for way in &head.ways {
+            if way.kind() != WayKind::HardwareKey || Some(way.id()) == leaving {
+                continue;
+            }
+            let asked = self.key_question(way.id())?;
+            let fresh = KeyQuestion::for_new_key(asked.credential)?;
+            questions.push((way.told(), fresh));
+        }
+        Ok(questions)
+    }
+
+    /// Takes a vault of format 2 over into format 3, once and only on the
+    /// owner's word: never by itself. The vault is open, and every way
+    /// proves itself as for a new key (`proofs`): the vault gets a new key
+    /// on the way, so that a copy of the old head opens nothing of the new
+    /// vault either.
+    ///
+    /// Every secret of the old vault has to open under its key first; one
+    /// that does not ([`SecretError::Damaged`]) stops the takeover before
+    /// anything is written, so that none is lost. The old head and the old
+    /// entries stay where they are until the new vault opens and every
+    /// secret reads back from it; only then do they go. A crash at any
+    /// point leaves the old vault or the new one, whole.
+    pub fn take_over(&self, proofs: &Proofs) -> Result<(), SecretError> {
+        let _turn = self.turn();
+        let key = self.opened()?;
+        let head = match self.head()?.ok_or(SecretError::NotSetUp)? {
+            HeadOnDisk::Now(head) if head.format == SECOND_FORMAT => head,
+            _ => return Err(SecretError::NothingToTakeOver),
+        };
+        let new_key = self.rekey(&key, &head, None, proofs, NewMaster::No)?;
+        *self.key() = Some(new_key);
+        Ok(())
+    }
+
+    /// What the index of the open vault and its files say together
+    /// ([`Findings`]). A vault of format 2 has no index, and nothing is
+    /// found in it.
+    pub fn findings(&self) -> Result<Findings, SecretError> {
+        let _turn = self.turn();
+        let key = self.opened()?;
+        match self.current_head()? {
+            Some(head) => self.findings_with(&key, &head),
+            None => Ok(Findings::default()),
+        }
     }
 
     /// Destroys the vault: its head, every secret, what writes of its own
@@ -1013,17 +1583,14 @@ impl Vault {
         // gone from it all the same.
         let _ = sync_directory(&self.directory);
 
-        let entries = self.entries();
-        // The kind of what stands there itself, not of what it leads to.
-        let is_directory =
-            fs::symlink_metadata(&entries).is_ok_and(|found| found.file_type().is_dir());
-        if is_directory {
+        // Every directory of entries: the one the head named, and what a
+        // new key that broke off left beside it.
+        for entries in self.entries_directories() {
             sweep(&entries, names_an_entry);
             // Only if it is empty: what the vault did not write keeps it.
             let _ = fs::remove_dir(&entries);
         }
-        let head = HEAD.trim_end_matches(".json");
-        sweep(&self.directory, |name| beside(name) == Some(head));
+        sweep(&self.directory, names_beside_the_head);
         match fs::remove_dir(&self.directory) {
             Ok(()) => Ok(Destroyed::Whole),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Destroyed::Whole),
@@ -1035,6 +1602,7 @@ impl Vault {
     /// opened again.
     pub fn lock(&self) {
         *self.key() = None;
+        self.answers().clear();
     }
 
     /// The key, or why there is none.
@@ -1052,9 +1620,26 @@ impl SecretSource for Vault {
         "vault"
     }
 
+    /// In format 3 a secret is handed out only if its file is the write the
+    /// index names; one that is older (copied back) or that the index does
+    /// not know is refused as damaged, and one that is gone is not there.
+    /// [`Vault::findings`] names each of them.
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        let _turn = self.turn();
         let key = self.opened()?;
-        let Some(text) = read_small(&self.entry_file(id))? else {
+        let head = self.head()?;
+        let entries = self.entries_of(head.as_ref())?;
+        if let Some(HeadOnDisk::Now(head)) = &head {
+            if head.format == FORMAT {
+                let index = open_index(&key, head)?;
+                return match judge(&key, &entries, &index, id)? {
+                    Judged::Fine { secret, .. } => Ok(Some(secret)),
+                    Judged::Absent | Judged::Missing | Judged::DeletedWhileLocked => Ok(None),
+                    Judged::RolledBack | Judged::Foreign => Err(SecretError::Damaged),
+                };
+            }
+        }
+        let Some(text) = read_small(&entries.join(id.file_name()), MAX_FILE)? else {
             return Ok(None);
         };
         let entry: Entry = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
@@ -1070,31 +1655,82 @@ impl SecretSource for Vault {
             .ok_or(SecretError::Damaged)
     }
 
+    /// In format 3 in three steps, each written whole: the index says a
+    /// write is begun, the file is written with the next number, the
+    /// index takes that number. A crash between two of them leaves the
+    /// old secret or the new one, and nothing that is taken for an attack.
     fn put(&self, id: &SecretId, secret: &Secret) -> Result<(), SecretError> {
+        let _turn = self.turn();
         let key = self.opened()?;
         if secret.expose().len() > MAX_SECRET {
             return Err(SecretError::TooLarge);
         }
+        let head = self.head()?;
+        let entries = self.entries_of(head.as_ref())?;
+        if let Some(HeadOnDisk::Now(head)) = head {
+            if head.format == FORMAT {
+                return self.put_listed(&key, head, &entries, id, secret);
+            }
+        }
         let Sealed { nonce, sealed } = seal(&key, secret.expose(), bound_to(id).as_bytes())?;
         let entry = Entry {
             id: id.as_str().to_owned(),
+            version: None,
             nonce,
             sealed,
         };
-        private_directory(&self.entries())?;
-        write_whole(&self.entry_file(id), &as_text(&entry)?)
+        private_directory(&entries)?;
+        write_whole(&entries.join(id.file_name()), &as_text(&entry)?)
     }
 
+    /// Needs no key, as before: whoever wants a secret gone does not have
+    /// to prove that they could read it. In format 3 an open vault strikes
+    /// it from the index as well (in steps, as a write); a locked one
+    /// cannot, and leaves a note beside it instead, which the next write
+    /// of the index takes in and [`Vault::findings`] names until then.
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
-        match fs::remove_file(self.entry_file(id)) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
-        }
+        let _turn = self.turn();
+        let head = self.head()?;
+        let entries = self.entries_of(head.as_ref())?;
+        let file = entries.join(id.file_name());
+        let current = match head {
+            Some(HeadOnDisk::Now(head)) if head.format == FORMAT => Some(head),
+            _ => None,
+        };
+        let Some(head) = current else {
+            return remove_entry_file(&file, &entries);
+        };
+        let key = self.key().clone();
+        let Some(key) = key else {
+            // Locked: a note first, then the file, so that a crash between
+            // the two leaves a file that the note says is gone.
+            if fs::symlink_metadata(&file).is_err() {
+                return Ok(false);
+            }
+            write_note(&entries.join(gone_note(id)))?;
+            let _ = sync_directory(&entries);
+            return remove_entry_file(&file, &entries);
+        };
+        let mut index = self.settled(&key, &head, &entries)?;
+        let Some(listed) = index.find(id).cloned() else {
+            // The index does not know it: a foreign file, which goes.
+            return remove_entry_file(&file, &entries);
+        };
+        index.set(Listed {
+            gone: true,
+            pending: None,
+            ..listed
+        });
+        self.write_index(&key, &head, &index)?;
+        let removed = remove_entry_file(&file, &entries)?;
+        index.drop_id(id);
+        self.write_index(&key, &head, &index)?;
+        Ok(removed)
     }
 
     fn kept(&self) -> Result<Vec<SecretId>, SecretError> {
-        let listing = match fs::read_dir(self.entries()) {
+        let head = self.head()?;
+        let listing = match fs::read_dir(self.entries_of(head.as_ref())?) {
             Ok(listing) => listing,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
@@ -1108,7 +1744,7 @@ impl SecretSource for Vault {
             };
             // Only what could be an entry counts as kept: a file that says
             // which secret it is, under the name of that secret.
-            let is_entry = read_small(&file.path())
+            let is_entry = read_small(&file.path(), MAX_FILE)
                 .ok()
                 .flatten()
                 .and_then(|text| serde_json::from_str::<Entry>(&text).ok())
@@ -1120,6 +1756,829 @@ impl SecretSource for Vault {
         kept.sort();
         Ok(kept)
     }
+}
+
+/// How [`Vault::rekey`] takes the master password of [`Proofs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewMaster {
+    /// It is the new master password; the old one has proved itself.
+    Yes,
+    /// It is the master password of the vault, and proves itself first.
+    No,
+}
+
+/// What [`Vault::rewrite`] has made so far: what an error undoes.
+#[derive(Default)]
+struct Made {
+    entries: Option<PathBuf>,
+    head: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    committed: bool,
+}
+
+/// A secret that is carried into a vault with a new key: its name, the
+/// secret, and the number of its last write.
+type Carried = (SecretId, Secret, u64);
+
+// The parts of a vault of format 3 that write, judge and make a new key.
+impl Vault {
+    /// A write of a secret into a vault of format 3, in the three steps
+    /// that [`SecretSource::put`] describes.
+    fn put_listed(
+        &self,
+        key: &VaultKey,
+        head: Head,
+        entries: &Path,
+        id: &SecretId,
+        secret: &Secret,
+    ) -> Result<(), SecretError> {
+        let mut index = self.settled(key, &head, entries)?;
+        let version = match index.find(id) {
+            Some(listed) => listed.version,
+            None if index.listed.len() >= MAX_LISTED => return Err(SecretError::TooLarge),
+            None => 0,
+        };
+        let next = index.take()?;
+        index.set(Listed {
+            id: id.as_str().to_owned(),
+            version,
+            pending: Some(next),
+            gone: false,
+        });
+        self.write_index(key, &head, &index)?;
+        let Sealed { nonce, sealed } =
+            seal(key, secret.expose(), entry_bound_to(id, next).as_bytes())?;
+        let entry = Entry {
+            id: id.as_str().to_owned(),
+            version: Some(next),
+            nonce,
+            sealed,
+        };
+        private_directory(entries)?;
+        write_whole(&entries.join(id.file_name()), &as_text(&entry)?)?;
+        let _ = sync_directory(entries);
+        index.set(Listed {
+            id: id.as_str().to_owned(),
+            version: next,
+            pending: None,
+            gone: false,
+        });
+        self.write_index(key, &head, &index)
+    }
+
+    /// The index of the open vault with what crashes and deletions while
+    /// locked left behind taken in, written if anything changed. The notes
+    /// of deletions go only after the index without those secrets stands:
+    /// a note never outlives that write, so it can never hide a secret
+    /// that was put anew afterwards.
+    fn settled(&self, key: &VaultKey, head: &Head, entries: &Path) -> Result<Index, SecretError> {
+        let mut index = open_index(key, head)?;
+        let (changed, notes) = settle(key, entries, &mut index)?;
+        if changed {
+            self.write_index(key, head, &index)?;
+            remove_notes(entries, &notes);
+        }
+        Ok(index)
+    }
+
+    /// Writes the head with this index, whole, and has the directory keep
+    /// it.
+    fn write_index(&self, key: &VaultKey, head: &Head, index: &Index) -> Result<(), SecretError> {
+        let mut written = head.clone();
+        written.index = Some(seal_index(key, &written, index)?);
+        write_whole(&self.head_file(), &as_text(&written)?)?;
+        let _ = sync_directory(&self.directory);
+        Ok(())
+    }
+
+    /// What the index and the files of this head say together.
+    fn findings_with(&self, key: &VaultKey, head: &Head) -> Result<Findings, SecretError> {
+        let entries = self.entries_named(head.entries_name())?;
+        let index = open_index(key, head)?;
+        let mut ids: Vec<SecretId> = index
+            .listed
+            .iter()
+            .filter_map(|listed| SecretId::new(&listed.id))
+            .collect();
+        if let Ok(listing) = fs::read_dir(&entries) {
+            for found in listing.flatten() {
+                let name = found.file_name();
+                let id = name
+                    .to_str()
+                    .and_then(|name| SecretId::of_file(name).or_else(|| of_gone_note(name)));
+                ids.extend(id);
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        let mut findings = Findings::default();
+        for id in ids {
+            match judge(key, &entries, &index, &id)? {
+                Judged::Missing => findings.missing.push(id),
+                Judged::RolledBack => findings.rolled_back.push(id),
+                Judged::Foreign => findings.foreign.push(id),
+                Judged::DeletedWhileLocked => findings.deleted_while_locked.push(id),
+                Judged::Fine { .. } | Judged::Absent => {}
+            }
+        }
+        Ok(findings)
+    }
+
+    /// Removes what new keys (or a takeover) that broke off left behind,
+    /// once the vault has opened. In format 3 only if the vault of this
+    /// head is whole: only then is nothing of the rest needed any more. A
+    /// vault of format 2 never uses another directory of entries than
+    /// [`ENTRIES`], so another one is what a takeover that did not get to
+    /// its end left.
+    fn tidy_after_opening(&self, key: &VaultKey, head: &Head) {
+        let whole = head.format != FORMAT
+            || self
+                .findings_with(key, head)
+                .is_ok_and(|findings| findings.is_clean());
+        if whole {
+            self.tidy(head.entries_name());
+        }
+    }
+
+    /// Removes every directory of entries but `keep`, and what stands
+    /// beside the head. Only what the vault itself could have written.
+    fn tidy(&self, keep: &str) {
+        for entries in self.entries_directories() {
+            if entries.file_name().is_some_and(|name| name != keep) {
+                remove_entries_directory(&entries);
+            }
+        }
+        sweep(&self.directory, names_beside_the_head);
+        let _ = sync_directory(&self.directory);
+    }
+
+    /// The directories of entries in the directory of the vault: real
+    /// directories (no link) under a name the vault gives them.
+    fn entries_directories(&self) -> Vec<PathBuf> {
+        let Ok(listing) = fs::read_dir(&self.directory) else {
+            return Vec::new();
+        };
+        listing
+            .flatten()
+            .filter(|found| found.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|found| found.file_name().to_str().is_some_and(is_entries_name))
+            .map(|found| found.path())
+            .collect()
+    }
+
+    /// A new key for the vault: every secret read under the old key, the
+    /// ways that stay proved and wrapped anew, all of it written by
+    /// [`Vault::rewrite`]. Returns the new key; nothing is in memory yet.
+    ///
+    /// `head` is the head as it is, `leaving` a way that is to go. In
+    /// format 3 the index and the files have to agree first
+    /// ([`SecretError::Inconsistent`]); in format 2 every file under the
+    /// name of a secret has to open ([`SecretError::Damaged`]). Either
+    /// way no secret is left behind.
+    fn rekey(
+        &self,
+        key: &VaultKey,
+        head: &Head,
+        leaving: Option<&str>,
+        proofs: &Proofs,
+        master: NewMaster,
+    ) -> Result<VaultKey, SecretError> {
+        // What is needed is there, before anything costs work.
+        let staying: Vec<&WayOnDisk> = head
+            .ways
+            .iter()
+            .filter(|way| Some(way.id()) != leaving)
+            .collect();
+        needs_are_met(&staying, leaving, proofs)?;
+        if master == NewMaster::No
+            && staying
+                .iter()
+                .any(|way| way.kind() == WayKind::MasterPassword)
+        {
+            let given = proofs.master.ok_or(SecretError::MasterNeeded)?;
+            key_by_master(head, given)?;
+        }
+        let entries = self.entries_named(head.entries_name())?;
+        let (carried, next) = if head.format == FORMAT {
+            if !self.findings_with(key, head)?.is_clean() {
+                return Err(SecretError::Inconsistent);
+            }
+            let index = open_index(key, head)?;
+            let mut carried = Vec::new();
+            for listed in &index.listed {
+                let id = SecretId::new(&listed.id).ok_or(SecretError::Damaged)?;
+                if let Judged::Fine { secret, version } = judge(key, &entries, &index, &id)? {
+                    carried.push((id, secret, version));
+                }
+            }
+            (carried, index.next)
+        } else {
+            second_format_secrets(key, &entries)?
+        };
+        if carried.len() > MAX_LISTED {
+            return Err(SecretError::TooLarge);
+        }
+        let new_key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let ways = wrapped_anew(&staying, proofs, &new_key)?;
+        self.rewrite(head, &carried, next, &ways, new_key)
+    }
+
+    /// Writes a vault with a new key beside the old one and makes it the
+    /// vault in one step. In this order:
+    ///
+    /// 1. a new directory of entries under a random name;
+    /// 2. every secret into it, sealed under the new key, each file
+    ///    written whole and kept by the disk;
+    /// 3. the new head beside the old one, under a random name;
+    /// 4. the old head gets a second name (a link), the backup;
+    /// 5. the new head takes the place of the old one: one rename, the one
+    ///    step that makes the new vault the vault;
+    /// 6. the new vault is read back from the disk: every way opens it
+    ///    with what it was wrapped under, and every secret reads back as
+    ///    it was;
+    /// 7. only then the old entries go, and then the backup.
+    ///
+    /// The directory is told to keep each change of a name. A crash before
+    /// 5 leaves the old vault whole (the new files are left over and go
+    /// with the next tidy); a crash after it the new vault, whole (the old
+    /// files are left over). An error before 6 removes what was made; an
+    /// error at 6 puts the backup back in the place of the head first.
+    fn rewrite(
+        &self,
+        old: &Head,
+        carried: &[Carried],
+        next: u64,
+        ways: &[(WayOnDisk, VaultKey)],
+        new_key: VaultKey,
+    ) -> Result<VaultKey, SecretError> {
+        let name = format!("{ENTRIES_PREFIX}{}", hex(&random::<8>()?));
+        let mut made = Made::default();
+        let written = self.rewrite_steps(old, carried, next, ways, &new_key, &name, &mut made);
+        match written {
+            Ok(()) => {
+                // What earlier new keys that broke off left behind.
+                self.tidy(&name);
+                Ok(new_key)
+            }
+            Err(error) => {
+                if !self.crashed() {
+                    self.undo(&made);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_steps(
+        &self,
+        old: &Head,
+        carried: &[Carried],
+        next: u64,
+        ways: &[(WayOnDisk, VaultKey)],
+        new_key: &VaultKey,
+        name: &str,
+        made: &mut Made,
+    ) -> Result<(), SecretError> {
+        // 1.
+        let entries = self.directory.join(name);
+        DirBuilder::new().mode(0o700).create(&entries)?;
+        made.entries = Some(entries.clone());
+        sync_directory(&self.directory)?;
+        self.step()?;
+        // 2.
+        let mut index = Index {
+            next,
+            listed: Vec::new(),
+        };
+        for (id, secret, version) in carried {
+            let Sealed { nonce, sealed } = seal(
+                new_key,
+                secret.expose(),
+                entry_bound_to(id, *version).as_bytes(),
+            )?;
+            let entry = Entry {
+                id: id.as_str().to_owned(),
+                version: Some(*version),
+                nonce,
+                sealed,
+            };
+            write_new(&entries.join(id.file_name()), &as_text(&entry)?)?;
+            index.set(Listed {
+                id: id.as_str().to_owned(),
+                version: *version,
+                pending: None,
+                gone: false,
+            });
+            self.step()?;
+        }
+        sync_directory(&entries)?;
+        // 3.
+        let all = ways.iter().map(|(way, _)| way.clone()).collect();
+        let head = new_head(new_key, name, all, &index)?;
+        let beside = self
+            .head_file()
+            .with_extension(format!("{}.new", hex(&random::<8>()?)));
+        made.head = Some(beside.clone());
+        write_new(&beside, &as_text(&head)?)?;
+        self.step()?;
+        // 4.
+        let backup = self
+            .head_file()
+            .with_extension(format!("{}.old", hex(&random::<8>()?)));
+        fs::hard_link(self.head_file(), &backup)?;
+        made.backup = Some(backup.clone());
+        sync_directory(&self.directory)?;
+        self.step()?;
+        // 5.
+        fs::rename(&beside, self.head_file())?;
+        made.head = None;
+        made.committed = true;
+        sync_directory(&self.directory)?;
+        self.step()?;
+        // 6.
+        self.verify(new_key, ways, carried)?;
+        self.step()?;
+        // 7. Nothing here is an error any more: the new vault stands and
+        // is proved, and what is not removed now goes with the next tidy.
+        if old.entries_name() != name {
+            remove_entries_directory(&self.directory.join(old.entries_name()));
+        }
+        self.step()?;
+        let _ = fs::remove_file(&backup);
+        made.backup = None;
+        let _ = sync_directory(&self.directory);
+        Ok(())
+    }
+
+    /// Step 6 of [`Vault::rewrite`]: the vault on disk is the new one.
+    fn verify(
+        &self,
+        new_key: &VaultKey,
+        ways: &[(WayOnDisk, VaultKey)],
+        carried: &[Carried],
+    ) -> Result<(), SecretError> {
+        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+            return Err(SecretError::Damaged);
+        };
+        if head.format != FORMAT || head.ways.len() != ways.len() {
+            return Err(SecretError::Damaged);
+        }
+        for (way, own) in ways {
+            let on_disk = head
+                .ways
+                .iter()
+                .find(|known| known.id() == way.id() && known.kind() == way.kind())
+                .ok_or(SecretError::Damaged)?;
+            let bound_to = way_bound_to(on_disk.id(), on_disk.kind(), FORMAT);
+            let key =
+                unwrapped(own, on_disk.wrapped(), &bound_to, &head).ok_or(SecretError::Damaged)?;
+            if key.as_slice() != new_key.as_slice() {
+                return Err(SecretError::Damaged);
+            }
+        }
+        let entries = self.entries_named(head.entries_name())?;
+        let index = open_index(new_key, &head)?;
+        if index.listed.len() != carried.len() {
+            return Err(SecretError::Damaged);
+        }
+        for (id, secret, _) in carried {
+            match judge(new_key, &entries, &index, id)? {
+                Judged::Fine { secret: back, .. } if back.expose() == secret.expose() => {}
+                _ => return Err(SecretError::Damaged),
+            }
+        }
+        Ok(())
+    }
+
+    /// Undoes what [`Vault::rewrite`] made before an error. The new
+    /// entries go only once the old head stands again.
+    fn undo(&self, made: &Made) {
+        if made.committed {
+            let restored = made
+                .backup
+                .as_ref()
+                .is_some_and(|backup| fs::rename(backup, self.head_file()).is_ok());
+            let _ = sync_directory(&self.directory);
+            if !restored {
+                // The new head stays, and with it its entries.
+                return;
+            }
+        } else if let Some(backup) = &made.backup {
+            let _ = fs::remove_file(backup);
+        }
+        if let Some(head) = &made.head {
+            let _ = fs::remove_file(head);
+        }
+        if let Some(entries) = &made.entries {
+            remove_entries_directory(entries);
+        }
+        let _ = sync_directory(&self.directory);
+    }
+}
+
+/// Whether every way that stays brings what wrapping a new key for it
+/// needs: the master password for its way, an answer to a new salt for
+/// each hardware key. No answer for a way that is not among them.
+fn needs_are_met(
+    staying: &[&WayOnDisk],
+    leaving: Option<&str>,
+    proofs: &Proofs,
+) -> Result<(), SecretError> {
+    for way in staying {
+        match way {
+            WayOnDisk::MasterPassword { .. } => {
+                if proofs.master.is_none() {
+                    return Err(SecretError::MasterNeeded);
+                }
+            }
+            WayOnDisk::HardwareKey {
+                id,
+                salt,
+                relying_party,
+                ..
+            } => {
+                if relying_party != RELYING_PARTY {
+                    return Err(SecretError::Damaged);
+                }
+                let Some(answer) = proofs.keys.iter().find(|answer| answer.way == *id) else {
+                    return Err(SecretError::KeysNeeded);
+                };
+                // The salt it was asked before: its old answer would wrap
+                // the new key, and whoever kept that answer would open it.
+                if hex(&answer.salt) == *salt {
+                    return Err(SecretError::KeysNeeded);
+                }
+                if key_of_answer(&answer.answer).is_none() {
+                    return Err(SecretError::Wrong);
+                }
+            }
+        }
+    }
+    // The answer of the way that leaves may come along (whoever asked
+    // asked every key); it is used for nothing.
+    let unknown = proofs.keys.iter().any(|answer| {
+        Some(answer.way.as_str()) != leaving
+            && !staying
+                .iter()
+                .any(|way| way.kind() == WayKind::HardwareKey && way.id() == answer.way)
+    });
+    if unknown {
+        return Err(SecretError::NoSuchWay);
+    }
+    Ok(())
+}
+
+/// Every way that stays, wrapping the new key: the master password under
+/// a new salt, each hardware key under its answer to its new salt. Each
+/// with the key it wraps under, for the proof from the disk.
+fn wrapped_anew(
+    staying: &[&WayOnDisk],
+    proofs: &Proofs,
+    new_key: &VaultKey,
+) -> Result<Vec<(WayOnDisk, VaultKey)>, SecretError> {
+    let mut ways = Vec::with_capacity(staying.len());
+    for way in staying {
+        match way {
+            WayOnDisk::MasterPassword { id, .. } => {
+                let master = proofs.master.ok_or(SecretError::MasterNeeded)?;
+                ways.push(password_way_as(id.clone(), master, new_key, FORMAT)?);
+            }
+            WayOnDisk::HardwareKey {
+                id,
+                name,
+                credential,
+                ..
+            } => {
+                let answer = proofs
+                    .keys
+                    .iter()
+                    .find(|answer| answer.way == *id)
+                    .ok_or(SecretError::KeysNeeded)?;
+                let own = key_of_answer(&answer.answer).ok_or(SecretError::Wrong)?;
+                let wrapped = seal(
+                    &own,
+                    new_key.as_slice(),
+                    way_bound_to(id, WayKind::HardwareKey, FORMAT).as_bytes(),
+                )?;
+                ways.push((
+                    WayOnDisk::HardwareKey {
+                        id: id.clone(),
+                        name: name.clone(),
+                        relying_party: RELYING_PARTY.to_owned(),
+                        credential: credential.clone(),
+                        salt: hex(&answer.salt),
+                        wrapped,
+                    },
+                    own,
+                ));
+            }
+        }
+    }
+    Ok(ways)
+}
+
+/// Every secret of a vault of format 2, opened under its key, numbered
+/// for the index; and the last number. Every file under the name of a
+/// secret has to open: one that does not stops the takeover before
+/// anything is written, so that none is lost.
+fn second_format_secrets(
+    key: &VaultKey,
+    entries: &Path,
+) -> Result<(Vec<Carried>, u64), SecretError> {
+    let listing = match fs::read_dir(entries) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+        Err(error) => return Err(error.into()),
+    };
+    let mut ids = Vec::new();
+    for found in listing {
+        let found = found?;
+        if let Some(id) = found.file_name().to_str().and_then(SecretId::of_file) {
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    let mut carried = Vec::with_capacity(ids.len());
+    let mut next = 0;
+    for id in ids {
+        let text =
+            read_small(&entries.join(id.file_name()), MAX_FILE)?.ok_or(SecretError::Damaged)?;
+        let entry: Entry = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
+        if entry.id != id.as_str() {
+            return Err(SecretError::Damaged);
+        }
+        let sealed = Sealed {
+            nonce: entry.nonce,
+            sealed: entry.sealed,
+        };
+        let secret = open(key, &sealed, bound_to(&id).as_bytes()).ok_or(SecretError::Damaged)?;
+        next += 1;
+        carried.push((id, secret, next));
+    }
+    Ok((carried, next))
+}
+
+/// A head of format 3 for this key, directory of entries, ways and index.
+fn new_head(
+    key: &VaultKey,
+    entries: &str,
+    ways: Vec<WayOnDisk>,
+    index: &Index,
+) -> Result<Head, SecretError> {
+    let mut head = Head {
+        format: FORMAT,
+        entries: Some(entries.to_owned()),
+        check: seal(key, CHECK, &check_bound_to(FORMAT, entries))?,
+        ways,
+        index: None,
+    };
+    head.index = Some(seal_index(key, &head, index)?);
+    Ok(head)
+}
+
+/// A head of format 2 with one way, of this master password: what a vault
+/// of the first format is moved over to.
+fn second_head(key: &VaultKey, master: &Secret) -> Result<Head, SecretError> {
+    Ok(Head {
+        format: SECOND_FORMAT,
+        entries: None,
+        check: seal(key, CHECK, CHECK_BOUND_TO)?,
+        ways: vec![password_way(master, key, SECOND_FORMAT)?.0],
+        index: None,
+    })
+}
+
+/// The index, sealed for this head.
+fn seal_index(key: &VaultKey, head: &Head, index: &Index) -> Result<Sealed, SecretError> {
+    let plain = serde_json::to_vec(index).map_err(|_| SecretError::Damaged)?;
+    seal(
+        key,
+        &plain,
+        &index_bound_to(head.entries_name(), &head.check),
+    )
+}
+
+/// The index of a head of format 3, opened and checked.
+fn open_index(key: &VaultKey, head: &Head) -> Result<Index, SecretError> {
+    let sealed = head.index.as_ref().ok_or(SecretError::Damaged)?;
+    let bound = index_bound_to(head.entries_name(), &head.check);
+    let plain = open(key, sealed, &bound).ok_or(SecretError::Damaged)?;
+    let index: Index = serde_json::from_slice(plain.expose()).map_err(|_| SecretError::Damaged)?;
+    if !index.is_whole() {
+        return Err(SecretError::Damaged);
+    }
+    Ok(index)
+}
+
+/// What one secret of a vault of format 3 is, by its index and its file.
+fn judge(
+    key: &VaultKey,
+    entries: &Path,
+    index: &Index,
+    id: &SecretId,
+) -> Result<Judged, SecretError> {
+    let noted = fs::symlink_metadata(entries.join(gone_note(id))).is_ok();
+    // `None`: no file; `Some(None)`: a file that does not open as this
+    // secret; else the secret with the number of its write.
+    let found = match read_small(&entries.join(id.file_name()), MAX_FILE) {
+        Ok(None) => None,
+        Ok(Some(text)) => Some(opened_entry(key, id, &text)),
+        Err(SecretError::Damaged) => Some(None),
+        Err(error) => return Err(error),
+    };
+    let Some(listed) = index.find(id) else {
+        return Ok(match found {
+            None => Judged::Absent,
+            // A deletion while locked that broke off between its note and
+            // the file, after the index let the secret go.
+            Some(_) if noted => Judged::Absent,
+            Some(_) => Judged::Foreign,
+        });
+    };
+    if listed.gone {
+        return Ok(Judged::Absent);
+    }
+    if noted {
+        return Ok(Judged::DeletedWhileLocked);
+    }
+    Ok(match found {
+        None if listed.version == 0 => Judged::Absent,
+        None => Judged::Missing,
+        Some(None) => Judged::Foreign,
+        Some(Some((secret, version))) => {
+            let named = version == listed.version && version > 0;
+            if named || listed.pending == Some(version) {
+                Judged::Fine { secret, version }
+            } else if version < listed.version.max(listed.pending.unwrap_or(0)) {
+                Judged::RolledBack
+            } else {
+                Judged::Foreign
+            }
+        }
+    })
+}
+
+/// The secret in the text of an entry of format 3, and the number of its
+/// write; `None` if it does not open as this secret under this key.
+fn opened_entry(key: &VaultKey, id: &SecretId, text: &str) -> Option<(Secret, u64)> {
+    let entry: Entry = serde_json::from_str(text).ok()?;
+    if entry.id != id.as_str() {
+        return None;
+    }
+    let version = entry.version?;
+    let sealed = Sealed {
+        nonce: entry.nonce,
+        sealed: entry.sealed,
+    };
+    let secret = open(key, &sealed, entry_bound_to(id, version).as_bytes())?;
+    Some((secret, version))
+}
+
+/// Takes into the index what crashes and deletions while locked left
+/// behind: a write that was begun takes the number its file has, one that
+/// never got to its file goes; a deletion that was begun is finished; a
+/// secret with a note of a deletion while locked goes. Says whether the
+/// index changed, and the notes that may go once it is written.
+fn settle(
+    key: &VaultKey,
+    entries: &Path,
+    index: &mut Index,
+) -> Result<(bool, Vec<String>), SecretError> {
+    let mut changed = false;
+    let mut notes = Vec::new();
+    if let Ok(listing) = fs::read_dir(entries) {
+        for found in listing.flatten() {
+            let name = found.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(id) = of_gone_note(name) else {
+                continue;
+            };
+            if found.file_type().is_ok_and(|kind| kind.is_file()) {
+                remove_entry_file(&entries.join(id.file_name()), entries)?;
+                index.drop_id(&id);
+                notes.push(name.to_owned());
+                changed = true;
+            }
+        }
+    }
+    let open_writes: Vec<SecretId> = index
+        .listed
+        .iter()
+        .filter(|listed| listed.pending.is_some() || listed.gone)
+        .filter_map(|listed| SecretId::new(&listed.id))
+        .collect();
+    for id in open_writes {
+        let Some(listed) = index.find(&id).cloned() else {
+            continue;
+        };
+        if listed.gone {
+            remove_entry_file(&entries.join(id.file_name()), entries)?;
+            index.drop_id(&id);
+            changed = true;
+            continue;
+        }
+        match judge(key, entries, index, &id)? {
+            Judged::Fine { version, .. } => {
+                index.set(Listed {
+                    version,
+                    pending: None,
+                    ..listed
+                });
+                changed = true;
+            }
+            Judged::Absent => {
+                index.drop_id(&id);
+                changed = true;
+            }
+            // Something is wrong with it: left as it is, for the findings
+            // to name.
+            _ => {}
+        }
+    }
+    Ok((changed, notes))
+}
+
+/// Removes the file of an entry, if it is there, and has the directory
+/// keep that. Whether there was one.
+fn remove_entry_file(file: &Path, entries: &Path) -> Result<bool, SecretError> {
+    match fs::remove_file(file) {
+        Ok(()) => {
+            let _ = sync_directory(entries);
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Removes a directory of entries: what the vault wrote in it, and then
+/// the directory if it is empty. A link is no such directory.
+fn remove_entries_directory(entries: &Path) {
+    let is_directory = fs::symlink_metadata(entries).is_ok_and(|found| found.file_type().is_dir());
+    if is_directory {
+        sweep(entries, names_an_entry);
+        let _ = fs::remove_dir(entries);
+    }
+}
+
+/// The note of a secret deleted while the vault was locked.
+fn gone_note(id: &SecretId) -> String {
+    format!("{}{GONE_ENDING}", id.as_str().replace('/', "."))
+}
+
+/// The secret a note of a deletion is for; `None` for any other name.
+fn of_gone_note(name: &str) -> Option<SecretId> {
+    SecretId::new(&name.strip_suffix(GONE_ENDING)?.replace('.', "/"))
+}
+
+/// Writes a note: an empty file for its owner alone, kept by the disk.
+fn write_note(file: &Path) -> Result<(), SecretError> {
+    let note = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(file)?;
+    note.sync_all()?;
+    Ok(())
+}
+
+/// Removes the notes of deletions, once the index without their secrets
+/// stands.
+fn remove_notes(entries: &Path, notes: &[String]) {
+    for note in notes {
+        let _ = fs::remove_file(entries.join(note));
+    }
+    if !notes.is_empty() {
+        let _ = sync_directory(entries);
+    }
+}
+
+/// HMAC-SHA-256 (RFC 2104) of `message` under `key`, which has at most
+/// the 64 bytes of a block of SHA-256.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
+    const BLOCK: usize = 64;
+    let mut block = Zeroizing::new([0u8; BLOCK]);
+    if key.len() > BLOCK {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let inner_pad = Zeroizing::new((*block).map(|byte| byte ^ 0x36));
+    let outer_pad = Zeroizing::new((*block).map(|byte| byte ^ 0x5c));
+    let mut inner = Sha256::new();
+    inner.update(inner_pad.as_slice());
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(outer_pad.as_slice());
+    outer.update(inner.as_slice());
+    let mut made = Zeroizing::new([0u8; KEY_LENGTH]);
+    made.copy_from_slice(outer.finalize().as_slice());
+    made
 }
 
 /// An export file as it is written. Everything but `sealed` is in clear,
@@ -1523,26 +2982,34 @@ fn work_is_trusted(memory_kib: u32, passes: u32, lanes: u32) -> bool {
 /// The way of a master password to this key of the vault: a key made from
 /// the master password with a salt of its own, and the key of the vault
 /// wrapped under it.
-fn password_way(master: &Secret, key: &VaultKey) -> Result<WayOnDisk, SecretError> {
+/// Also the key the way wraps under.
+fn password_way(
+    master: &Secret,
+    key: &VaultKey,
+    format: u32,
+) -> Result<(WayOnDisk, VaultKey), SecretError> {
     let id = hex(&random::<8>()?);
-    password_way_as(id, master, key)
+    password_way_as(id, master, key, format)
 }
 
 /// The same under an id that is given: the way of a master password that
 /// is wrapped anew is still that way. The salt is a new one every time.
-fn password_way_as(id: String, master: &Secret, key: &VaultKey) -> Result<WayOnDisk, SecretError> {
-    let characters = std::str::from_utf8(master.expose())
-        .map_or(master.expose().len(), |text| text.chars().count());
-    if characters < MIN_MASTER {
+fn password_way_as(
+    id: String,
+    master: &Secret,
+    key: &VaultKey,
+    format: u32,
+) -> Result<(WayOnDisk, VaultKey), SecretError> {
+    if characters(master) < MIN_MASTER {
         return Err(SecretError::WeakMasterPassword);
     }
     let salt = random::<SALT_LENGTH>()?;
     let own = key_from(master, &salt, MEMORY_KIB, PASSES, LANES)?;
-    Ok(WayOnDisk::MasterPassword {
+    let way = WayOnDisk::MasterPassword {
         wrapped: seal(
             &own,
             key.as_slice(),
-            way_bound_to(&id, WayKind::MasterPassword).as_bytes(),
+            way_bound_to(&id, WayKind::MasterPassword, format).as_bytes(),
         )?,
         id,
         key_from: "argon2id".to_owned(),
@@ -1550,7 +3017,8 @@ fn password_way_as(id: String, master: &Secret, key: &VaultKey) -> Result<WayOnD
         passes: PASSES,
         lanes: LANES,
         salt: hex(&salt),
-    })
+    };
+    Ok((way, own))
 }
 
 /// The key a way wraps with, from what a hardware key answered: exactly
@@ -1562,10 +3030,10 @@ fn key_of_answer(answer: &Secret) -> Option<VaultKey> {
 
 /// The key of the vault out of a way's wrapping, if `own` is the key of
 /// that way and what comes out is the key the head was made with.
-fn unwrapped(own: &VaultKey, wrapped: &Sealed, bound_to: &str, check: &Sealed) -> Option<VaultKey> {
+fn unwrapped(own: &VaultKey, wrapped: &Sealed, bound_to: &str, head: &Head) -> Option<VaultKey> {
     let inner = open(own, wrapped, bound_to.as_bytes())?;
     let key: VaultKey = Zeroizing::new(inner.expose().try_into().ok()?);
-    let proof = open(&key, check, CHECK_BOUND_TO)?;
+    let proof = open(&key, &head.check, &head.check_bound_to())?;
     (proof.expose() == CHECK).then_some(key)
 }
 
@@ -1620,8 +3088,8 @@ fn key_by_master(head: &Head, master: &Secret) -> Result<(VaultKey, usize), Secr
         }
         asked = true;
         let own = key_from(master, &salt, *memory_kib, *passes, *lanes)?;
-        let bound_to = way_bound_to(id, WayKind::MasterPassword);
-        if let Some(key) = unwrapped(&own, wrapped, &bound_to, &head.check) {
+        let bound_to = way_bound_to(id, WayKind::MasterPassword, head.format);
+        if let Some(key) = unwrapped(&own, wrapped, &bound_to, head) {
             return Ok((key, at));
         }
     }
@@ -1643,11 +3111,18 @@ fn key_by_answer(head: &Head, way: &str, answer: &Secret) -> Result<VaultKey, Se
     else {
         return Err(SecretError::NoSuchWay);
     };
+    // Only Mimir's own relying party is ever asked: a head that names
+    // another was written by somebody else.
+    if let WayOnDisk::HardwareKey { relying_party, .. } = known {
+        if relying_party != RELYING_PARTY {
+            return Err(SecretError::Damaged);
+        }
+    }
     let Some(own) = key_of_answer(answer) else {
         return Err(SecretError::Wrong);
     };
-    let bound_to = way_bound_to(way, WayKind::HardwareKey);
-    unwrapped(&own, known.wrapped(), &bound_to, &head.check).ok_or(SecretError::Wrong)
+    let bound_to = way_bound_to(way, WayKind::HardwareKey, head.format);
+    unwrapped(&own, known.wrapped(), &bound_to, head).ok_or(SecretError::Wrong)
 }
 
 /// The key of the vault from the master password.
@@ -1775,29 +3250,41 @@ fn sweep(directory: &Path, ours: impl Fn(&str) -> bool) {
 /// it.
 fn names_an_entry(name: &str) -> bool {
     SecretId::of_file(name).is_some()
-        || beside(name).is_some_and(|stem| SecretId::of_file(&format!("{stem}.json")).is_some())
+        || of_gone_note(name).is_some()
+        || beside(name, ".new")
+            .is_some_and(|stem| SecretId::of_file(&format!("{stem}.json")).is_some())
+}
+
+/// Whether the vault could have written a file of this name beside its
+/// head: a head that a write which broke off left there, or the backup of
+/// a head that a new key which broke off left there.
+fn names_beside_the_head(name: &str) -> bool {
+    let head = HEAD.trim_end_matches(".json");
+    beside(name, ".new") == Some(head) || beside(name, ".old") == Some(head)
 }
 
 /// What a file was to become that [`write_whole`] wrote beside its place
-/// and did not get to move there, without its ending: the name less a
-/// dot, sixteen digits of hex and `.new`. `None` for any other name.
-fn beside(name: &str) -> Option<&str> {
-    let (stem, random) = name.strip_suffix(".new")?.rsplit_once('.')?;
+/// and did not get to move there (`.new`), or what a backup was the head
+/// of (`.old`), without its ending: the name less a dot, sixteen digits of
+/// hex and the ending. `None` for any other name.
+fn beside<'a>(name: &'a str, ending: &str) -> Option<&'a str> {
+    let (stem, random) = name.strip_suffix(ending)?.rsplit_once('.')?;
     let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     (random.len() == 16 && random.bytes().all(digit)).then_some(stem)
 }
 
 /// The text of a file of the vault; `None` if there is no such file. A
-/// file that is larger than any file of the vault is not one.
-fn read_small(file: &Path) -> Result<Option<String>, SecretError> {
+/// file that is larger than `limit`, larger than any such file of the
+/// vault, is not one.
+fn read_small(file: &Path, limit: u64) -> Result<Option<String>, SecretError> {
     let opened = match File::open(file) {
         Ok(opened) => opened,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let mut text = String::new();
-    match opened.take(MAX_FILE + 1).read_to_string(&mut text) {
-        Ok(read) if read as u64 <= MAX_FILE => Ok(Some(text)),
+    match opened.take(limit + 1).read_to_string(&mut text) {
+        Ok(read) if read as u64 <= limit => Ok(Some(text)),
         // Too large, or no text at all.
         _ => Err(SecretError::Damaged),
     }
@@ -1836,5 +3323,54 @@ fn write_whole(file: &Path, text: &str) -> Result<(), SecretError> {
     if written.is_err() {
         let _ = fs::remove_file(&beside);
     }
-    Ok(written?)
+    written?;
+    // The new name lasts through a loss of power only once the directory
+    // keeps it. A directory that cannot be told to is no reason to call a
+    // write failed that has happened.
+    if let Some(directory) = file.parent() {
+        let _ = sync_directory(directory);
+    }
+    Ok(())
 }
+
+#[cfg(test)]
+mod faults {
+    //! A crash at a chosen step, for tests: the run stops there as if the
+    //! machine had gone off, and nothing is cleaned up.
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    pub(super) struct Fault {
+        /// The step to stop at, counted from 1; 0 for none.
+        at: AtomicUsize,
+        steps: AtomicUsize,
+        crashed: AtomicBool,
+    }
+
+    impl Fault {
+        /// From now on, stop at this step of the next writes.
+        pub(super) fn stop_at(&self, step: usize) {
+            self.steps.store(0, Ordering::SeqCst);
+            self.crashed.store(false, Ordering::SeqCst);
+            self.at.store(step, Ordering::SeqCst);
+        }
+
+        pub(super) fn stops_here(&self) -> bool {
+            let step = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
+            let stops = self.at.load(Ordering::SeqCst) == step;
+            if stops {
+                self.crashed.store(true, Ordering::SeqCst);
+            }
+            stops
+        }
+
+        pub(super) fn crashed(&self) -> bool {
+            self.crashed.load(Ordering::SeqCst)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "secrets_tests.rs"]
+mod tests;

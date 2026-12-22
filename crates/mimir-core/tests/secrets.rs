@@ -386,7 +386,7 @@ fn a_secret_does_not_show_itself_when_it_is_printed() {
 // The ways into the vault. A vault has a key of its own, and every way in
 // wraps that key for itself: each opens the vault alone.
 
-use mimir_core::secrets::{Way, WayKind};
+use mimir_core::secrets::{KeyAnswer, Proofs, Way, WayKind};
 
 /// What a hardware key answers for the vault: 32 bytes only that key can
 /// make. Made up here.
@@ -408,6 +408,39 @@ fn add_key(vault: &Vault, number: u8) -> Way {
 
 fn kinds(vault: &Vault) -> Vec<WayKind> {
     vault.ways().unwrap().iter().map(|way| way.kind).collect()
+}
+
+/// The master password as what a way that stays brings for a new key of
+/// the vault.
+fn master_proof() -> Proofs<'static> {
+    static MASTER_SECRET: std::sync::OnceLock<Secret> = std::sync::OnceLock::new();
+    Proofs {
+        master: Some(MASTER_SECRET.get_or_init(|| secret(MASTER))),
+        keys: &[],
+    }
+}
+
+/// What the keys `numbers` answer for a new key of the vault, each to the
+/// new salt the vault asks it (the made-up keys of these tests answer the
+/// same whatever the salt). `leaving` is a way that is to go.
+fn answers_for_new_key(vault: &Vault, leaving: Option<&str>, numbers: &[u8]) -> Vec<KeyAnswer> {
+    vault
+        .questions_for_new_key(leaving)
+        .unwrap()
+        .into_iter()
+        .map(|(way, question)| {
+            let number = numbers
+                .iter()
+                .copied()
+                .find(|number| way.name == format!("Key {number}"))
+                .expect("a key of the test");
+            KeyAnswer {
+                way: way.id,
+                salt: question.salt,
+                answer: answer_of_key(number),
+            }
+        })
+        .collect()
 }
 
 #[test]
@@ -510,7 +543,10 @@ fn ways_are_added_and_removed_only_while_the_vault_is_open() {
 
     let added = vault.add_hardware_key("Key 9", &[9], [9; 32], &answer_of_key(9));
     assert_eq!(added.map(|_| ()), Err(SecretError::Locked));
-    assert_eq!(vault.remove_way(&key.id), Err(SecretError::Locked));
+    assert_eq!(
+        vault.remove_way(&key.id, &master_proof()),
+        Err(SecretError::Locked)
+    );
     assert_eq!(vault.ways().unwrap().len(), 2);
 }
 
@@ -521,24 +557,41 @@ fn no_way_is_removed_if_the_vault_would_hang_on_too_little() {
     let password = vault.ways().unwrap()[0].id.clone();
 
     // The master password alone: it stays.
-    assert_eq!(vault.remove_way(&password), Err(SecretError::TooFewWays));
+    assert_eq!(
+        vault.remove_way(&password, &master_proof()),
+        Err(SecretError::TooFewWays)
+    );
     // With one key: the key may go, the master password may not, because
     // a single key would be all that is left.
     let first = add_key(&vault, 1);
-    assert_eq!(vault.remove_way(&password), Err(SecretError::TooFewWays));
-    assert_eq!(vault.remove_way(&first.id), Ok(()));
+    assert_eq!(
+        vault.remove_way(&password, &Proofs::default()),
+        Err(SecretError::TooFewWays)
+    );
+    assert_eq!(vault.remove_way(&first.id, &master_proof()), Ok(()));
     assert_eq!(kinds(&vault), [WayKind::MasterPassword]);
     // With two keys the master password may go: one key lost or locked
-    // still leaves the other.
+    // still leaves the other. Both keys answer for the new key.
     let first = add_key(&vault, 1);
     let second = add_key(&vault, 2);
-    assert_eq!(vault.remove_way(&password), Ok(()));
+    let answers = answers_for_new_key(&vault, Some(&password), &[1, 2]);
+    let proofs = Proofs {
+        master: None,
+        keys: &answers,
+    };
+    assert_eq!(vault.remove_way(&password, &proofs), Ok(()));
     assert_eq!(kinds(&vault), [WayKind::HardwareKey, WayKind::HardwareKey]);
     // And then neither key may go.
-    assert_eq!(vault.remove_way(&first.id), Err(SecretError::TooFewWays));
-    assert_eq!(vault.remove_way(&second.id), Err(SecretError::TooFewWays));
     assert_eq!(
-        vault.remove_way("0000000000000000"),
+        vault.remove_way(&first.id, &Proofs::default()),
+        Err(SecretError::TooFewWays)
+    );
+    assert_eq!(
+        vault.remove_way(&second.id, &Proofs::default()),
+        Err(SecretError::TooFewWays)
+    );
+    assert_eq!(
+        vault.remove_way("0000000000000000", &Proofs::default()),
         Err(SecretError::NoSuchWay)
     );
 
@@ -744,32 +797,43 @@ fn another_master_password_opens_the_vault_and_the_old_one_does_not_any_more() {
     let before = head_of(directory.path());
 
     // A locked vault takes another master password, and stays locked.
+    // Without the hardware key's answer for the new key nothing is done.
     vault.lock();
     assert_eq!(
-        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
+        Err(SecretError::KeysNeeded)
+    );
+    assert_eq!(head_of(directory.path()), before);
+    let answers = answers_for_new_key(&vault, None, &[7]);
+    assert_eq!(
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &answers),
         Ok(())
     );
     assert_eq!(vault.state(), VaultState::Locked);
 
-    // The key of the vault and every secret are as they were, and so is
-    // the way of the hardware key. Only the way of the master password is
-    // wrapped anew, under a new salt and a new nonce; it is still the same
-    // way, under the id it had.
+    // (Format 3, since 22 December 2026: before, the key of the vault and
+    // every secret stayed as they were.) The vault has a new key: another
+    // proof, every secret sealed anew in a new place, and both ways
+    // wrapped anew, the hardware key under its answer to a new salt. Each
+    // is still the same way, under the id it had.
     let after = head_of(directory.path());
-    assert_eq!(after["check"], before["check"]);
-    assert_eq!(after["ways"][1], before["ways"][1]);
-    assert_eq!(after["ways"][0]["id"], before["ways"][0]["id"]);
-    assert_ne!(after["ways"][0]["salt"], before["ways"][0]["salt"]);
-    assert_ne!(
-        after["ways"][0]["wrapped"]["nonce"],
-        before["ways"][0]["wrapped"]["nonce"]
-    );
-    assert_ne!(
-        after["ways"][0]["wrapped"]["sealed"],
-        before["ways"][0]["wrapped"]["sealed"]
-    );
+    assert_ne!(after["check"], before["check"]);
+    assert_ne!(after["entries"], before["entries"]);
+    for at in 0..2 {
+        assert_eq!(after["ways"][at]["id"], before["ways"][at]["id"]);
+        assert_ne!(after["ways"][at]["salt"], before["ways"][at]["salt"]);
+        assert_ne!(
+            after["ways"][at]["wrapped"]["sealed"],
+            before["ways"][at]["wrapped"]["sealed"]
+        );
+    }
     assert_eq!(vault.ways().unwrap(), ways);
-    assert_eq!(snapshot(&directory.path().join("secrets")), entries);
+    assert!(!directory.path().join("secrets").exists());
+    let new_entries = directory
+        .path()
+        .join(after["entries"].as_str().expect("a directory of entries"));
+    assert_ne!(snapshot(&new_entries).len(), 0);
+    assert_ne!(snapshot(&new_entries)[0].1, entries[0].1);
     // Neither master password stands in a file, and nothing was left
     // beside the head.
     let all = files(directory.path());
@@ -804,12 +868,12 @@ fn a_wrong_old_master_password_or_a_new_one_that_is_too_short_changes_nothing() 
     // The old one is checked first: whoever does not know it is not even
     // told that the new one is too short.
     assert_eq!(
-        vault.change_master_password(&secret(NOT_THE_MASTER), &secret("short")),
+        vault.change_master_password(&secret(NOT_THE_MASTER), &secret("short"), &[]),
         Err(SecretError::Wrong)
     );
     // A new one that would not have been taken at set-up is not taken now.
     assert_eq!(
-        vault.change_master_password(&secret(MASTER), &secret("eleven-char")),
+        vault.change_master_password(&secret(MASTER), &secret("eleven-char"), &[]),
         Err(SecretError::WeakMasterPassword)
     );
     assert_eq!(snapshot(directory.path()), before);
@@ -818,7 +882,7 @@ fn a_wrong_old_master_password_or_a_new_one_that_is_too_short_changes_nothing() 
     // through one that is made.
     assert_eq!(vault.state(), VaultState::Unlocked);
     assert_eq!(
-        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
         Ok(())
     );
     assert_eq!(vault.state(), VaultState::Unlocked);
@@ -836,7 +900,7 @@ fn a_vault_without_a_master_password_takes_none_and_no_master_password_proves_an
     let nowhere = directory.path().join("none");
     let none = Vault::open(&nowhere);
     assert_eq!(
-        none.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        none.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
         Err(SecretError::NotSetUp)
     );
     assert_eq!(
@@ -856,12 +920,17 @@ fn a_vault_without_a_master_password_takes_none_and_no_master_password_proves_an
     let password = vault.ways().unwrap()[0].id.clone();
     add_key(&vault, 1);
     add_key(&vault, 2);
-    vault.remove_way(&password).unwrap();
+    let answers = answers_for_new_key(&vault, Some(&password), &[1, 2]);
+    let proofs = Proofs {
+        master: None,
+        keys: &answers,
+    };
+    vault.remove_way(&password, &proofs).unwrap();
     let before = snapshot(&place);
 
     // It has no master password to change: none comes back this way.
     assert_eq!(
-        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
         Err(SecretError::NoSuchWay)
     );
     // And the master password it once had is no way in.
@@ -884,7 +953,7 @@ fn a_vault_of_the_first_format_takes_another_master_password_and_keeps_its_secre
     // A proof changes nothing about it: only opening moves it over.
     assert_eq!(vault.proves_master(&secret(MASTER)), Ok(()));
     assert_eq!(
-        vault.change_master_password(&secret(NOT_THE_MASTER), &secret(NEW_MASTER)),
+        vault.change_master_password(&secret(NOT_THE_MASTER), &secret(NEW_MASTER), &[]),
         Err(SecretError::Wrong)
     );
     assert_eq!(snapshot(directory.path()), before);
@@ -893,7 +962,7 @@ fn a_vault_of_the_first_format_takes_another_master_password_and_keeps_its_secre
     // The change moves it over: the key its secrets are sealed under stays
     // the key of the vault, and the new master password is the way to it.
     assert_eq!(
-        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER)),
+        vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[]),
         Ok(())
     );
     assert_eq!(vault.state(), VaultState::Locked);
@@ -1098,17 +1167,23 @@ fn entries_behind_a_link_are_not_removed_through_it() {
     let place = directory.path().join("vault");
     let outside = directory.path().join("outside");
     let vault = set_up(&place);
-    // Somebody moved the directory of the entries elsewhere and left a
-    // link in its place. The vault reads and writes through it ...
-    std::fs::rename(place.join("secrets"), &outside).unwrap();
-    symlink(&outside, place.join("secrets")).unwrap();
     let name = password_of(PROFILE);
     vault.put(&name, &secret(PASSWORD)).unwrap();
     assert_eq!(hands_out(&vault, &name), Ok(true));
+    // Somebody moved the directory of the entries elsewhere and left a
+    // link in its place. (Since 22 December 2026 the vault neither reads
+    // nor writes through such a link; before, it did both.)
+    std::fs::rename(place.join("secrets"), &outside).unwrap();
+    symlink(&outside, place.join("secrets")).unwrap();
     let entry = outside.join(format!("ssh.{PROFILE}.password.json"));
     assert!(entry.is_file());
+    assert!(matches!(vault.get(&name), Err(SecretError::Io(_))));
+    assert!(matches!(
+        vault.put(&name, &secret(PASSWORD)),
+        Err(SecretError::Io(_))
+    ));
 
-    // ... but it deletes nothing through it: where a link leads is not
+    // ... and it deletes nothing through it: where a link leads is not
     // for the vault to empty. The head is gone, so what stays there is
     // sealed under a key that no way leads to any more, and the result
     // says that something stayed.

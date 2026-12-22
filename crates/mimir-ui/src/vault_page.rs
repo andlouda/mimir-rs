@@ -290,8 +290,8 @@ use gpui::{
 };
 use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
-    ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultProof,
-    VaultStatus, VaultWay, VaultWayKind,
+    ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultHealth,
+    VaultLayout, VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use rust_i18n::t;
 
@@ -523,6 +523,15 @@ pub enum VaultRefusal {
     WrongPassphrase,
     /// The file is no export of a vault, or it is damaged.
     NotAnExport,
+    /// A new key of the vault needs every hardware key that stays to have
+    /// answered first: nothing was changed.
+    KeysNeeded,
+    /// The vault keeps its master password, so the master password is the
+    /// way in that has to be given: nothing was changed.
+    MasterNeeded,
+    /// The list of secrets and the secrets on disk do not agree: no new
+    /// key is made over that, and nothing was changed.
+    Inconsistent,
 }
 
 /// What an export file holds against the open vault, by the names of its
@@ -609,6 +618,18 @@ pub enum VaultPageEvent {
         passphrase: SecretText,
         replace: Vec<String>,
     },
+    /// Ask the hardware key of this way, with this PIN, for its answer to
+    /// a new salt, for a new key of the vault. The answer comes back in
+    /// [`VaultPage::answered`].
+    NewKeyAnswerRequested {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Take the vault of an older format over into the format of today,
+    /// with this way in once more. The user chose it; the page never asks
+    /// for it by itself. The answer comes back in [`VaultPage::answered`].
+    TakeOverRequested { proof: VaultProof },
 }
 
 /// Stands for something typed where an event is printed.
@@ -704,6 +725,16 @@ impl fmt::Debug for VaultPageEvent {
                 .field("passphrase", &Hidden)
                 .field("replace", replace)
                 .finish(),
+            Self::NewKeyAnswerRequested { way, confirmed, .. } => formatter
+                .debug_struct("NewKeyAnswerRequested")
+                .field("way", way)
+                .field("pin", &Hidden)
+                .field("confirmed", confirmed)
+                .finish(),
+            Self::TakeOverRequested { proof } => formatter
+                .debug_struct("TakeOverRequested")
+                .field("proof", &ProofShown(proof))
+                .finish(),
         }
     }
 }
@@ -729,6 +760,9 @@ impl Refusals {
             ErrorCode::Invalid => self.invalid,
             ErrorCode::TooFewWays => VaultRefusal::TooFewWays,
             ErrorCode::Busy => VaultRefusal::Busy,
+            ErrorCode::KeysNeeded => VaultRefusal::KeysNeeded,
+            ErrorCode::MasterNeeded => VaultRefusal::MasterNeeded,
+            ErrorCode::Inconsistent => VaultRefusal::Inconsistent,
             // Whatever else the core says: it did not work, and the page
             // says no more than that.
             _ => VaultRefusal::Failed,
@@ -751,8 +785,12 @@ impl VaultPageEvent {
             Self::ImportReadRequested { .. } | Self::ImportRequested { .. } => {
                 (WrongPassphrase, NotAnExport)
             }
-            // A key was to open the vault: it is the key that is wrong.
-            Self::UnlockWithKeyRequested { .. } => (NotThisKey, Failed),
+            // A key was to open the vault, or to answer for a new key: it
+            // is the key that is wrong.
+            Self::UnlockWithKeyRequested { .. } | Self::NewKeyAnswerRequested { .. } => {
+                (NotThisKey, Failed)
+            }
+            Self::TakeOverRequested { .. } => (WrongProof, Failed),
             // A way in was asked for once more: the proof is wrong.
             Self::AddKeyRequested { .. } => (WrongProof, NameRefused),
             Self::RemoveWayRequested { .. } => (WrongProof, Failed),
@@ -1008,6 +1046,11 @@ enum Stop {
     /// The choice to replace a conflict of an import, by its place among
     /// the conflicts.
     Conflict(usize),
+    /// The action that asks a hardware key for its answer for a new key
+    /// of the vault, by the place of the key among those still to answer.
+    KeyAnswer(usize),
+    /// The action that opens the form of the takeover.
+    TakeOver,
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -1043,6 +1086,10 @@ enum Form {
     Export,
     /// Read a sealed file, then import it.
     Import,
+    /// Ask this hardware key for its answer for a new key of the vault.
+    NewKeyAnswer { way: String },
+    /// Take the vault of an older format over into the format of today.
+    TakeOver,
 }
 
 /// The open form, and the action it was opened from: where the keyboard
@@ -1157,6 +1204,12 @@ enum Problem {
     WrongPassphrase,
     /// The file is no export, or it is damaged.
     NotAnExport,
+    /// A hardware key that stays has not answered for the new key.
+    KeysNeeded,
+    /// The master password is the way in this needs.
+    MasterNeeded,
+    /// The list of secrets and the secrets on disk do not agree.
+    Inconsistent,
 }
 
 /// Where a problem is said. A problem whose place the frame does not show
@@ -1188,11 +1241,17 @@ enum Done {
         kept: u32,
         same: u32,
     },
+    /// A hardware key answered for the new key of the vault.
+    Answered,
+    /// The vault is taken over into the format of today.
+    TakenOver,
 }
 
 impl Done {
     fn text(self) -> String {
         match self {
+            Done::Answered => t!("vault.done_answered").into_owned(),
+            Done::TakenOver => t!("vault.done_taken_over").into_owned(),
             Done::Added => t!("vault.done_added").into_owned(),
             Done::Removed => t!("vault.done_removed").into_owned(),
             Done::Changed => t!("vault.done_changed").into_owned(),
@@ -1315,6 +1374,10 @@ pub struct VaultPage {
     /// touched. It says which touch the page asks for, and nothing else.
     touches: u8,
     asked: Option<Asked>,
+    /// How the vault stands as a whole, as the owner last said: its
+    /// format, what its index found, and which hardware keys have answered
+    /// for a new key. `None` until the owner has said so.
+    health: Option<VaultHealth>,
     /// The focus handles of the stops that are no fields.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1377,6 +1440,7 @@ impl VaultPage {
             sent: false,
             touches: 0,
             asked: None,
+            health: None,
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -1509,8 +1573,10 @@ impl VaultPage {
                     // These two end in another state of the vault.
                     Form::KeyUnlock { .. } | Form::DeleteVault => None,
                     // Their owner says what came of them in words of its
-                    // own (`exported`, `imported`).
-                    Form::Export | Form::Import => None,
+                    // own (`exported`, `imported`, `answered`).
+                    Form::Export | Form::Import | Form::NewKeyAnswer { .. } | Form::TakeOver => {
+                        None
+                    }
                 };
             }
         } else if matches!(self.said, Some(Said::Refused(_))) {
@@ -1536,6 +1602,84 @@ impl VaultPage {
             self.ask_the_key(cx);
         }
         cx.notify();
+    }
+
+    /// The owner's word on how the vault stands as a whole: its format,
+    /// what its index found, which hardware keys have answered for a new
+    /// key. This answers nothing the page asked for: an open form and a
+    /// request on its way stay as they are, unless the form has no place
+    /// any more.
+    pub fn set_health(&mut self, health: VaultHealth, cx: &mut Context<Self>) {
+        if self.health.as_ref() != Some(&health) {
+            self.health = Some(health);
+            self.forget_what_is_gone(cx);
+            cx.notify();
+        }
+    }
+
+    /// How the vault stands as a whole, as the owner last said.
+    pub fn health(&self) -> Option<&VaultHealth> {
+        self.health.as_ref()
+    }
+
+    /// The owner's answer to [`VaultPageEvent::NewKeyAnswerRequested`] or
+    /// [`VaultPageEvent::TakeOverRequested`]: it was done, and this is how
+    /// the vault stands now. The form is done.
+    pub fn answered(&mut self, health: VaultHealth, cx: &mut Context<Self>) {
+        let done = match self.shown_form() {
+            Some(Form::NewKeyAnswer { .. }) => Some(Done::Answered),
+            Some(Form::TakeOver) => Some(Done::TakenOver),
+            _ => None,
+        };
+        self.health = Some(health);
+        if let (Some(done), true) = (done, self.sent) {
+            self.finish_form(cx);
+            self.done = Some(done);
+        }
+        self.forget_what_is_gone(cx);
+        cx.notify();
+    }
+
+    /// The hardware keys that still have to answer before the request of
+    /// this form can make a new key of the vault, in the order of the list.
+    /// None where the form makes no new key, where the vault has said that
+    /// it needs none (an older format changes in place), and while the
+    /// owner has not said how the vault stands: the core then says so if
+    /// one is missing.
+    fn keys_to_answer(&self, form: &Form) -> Vec<VaultWay> {
+        let Some(health) = &self.health else {
+            return Vec::new();
+        };
+        let (needs, leaving) = match form {
+            Form::ChangePassword => (health.layout == VaultLayout::Current, None),
+            Form::RemoveWay { way } => (health.layout == VaultLayout::Current, Some(way.as_str())),
+            Form::TakeOver => (true, None),
+            _ => (false, None),
+        };
+        if !needs {
+            return Vec::new();
+        }
+        health
+            .keys_to_ask
+            .iter()
+            .filter(|way| Some(way.id.as_str()) != leaving)
+            .cloned()
+            .collect()
+    }
+
+    /// The names of these keys as the page shows them, one after another.
+    fn key_names(keys: &[VaultWay]) -> String {
+        keys.iter()
+            .map(|way| as_data(&way.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Whether a key of the vault has still to answer for a new key.
+    fn waits_for(&self, way: &str) -> bool {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.keys_to_ask.iter().any(|key| key.id == way))
     }
 
     /// The owner's answer to [`VaultPageEvent::ExportRequested`]: the
@@ -1742,9 +1886,11 @@ impl VaultPage {
     fn touches_needed(&self) -> Option<u8> {
         let proof = u8::from(self.proof_by() == Some(ProofBy::Key));
         match self.shown_form()? {
-            Form::KeyUnlock { .. } => Some(1),
+            Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
             Form::AddKey => Some(2 + proof),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => (proof == 1).then_some(1),
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export | Form::TakeOver => {
+                (proof == 1).then_some(1)
+            }
             Form::ChangePassword | Form::Import => None,
         }
     }
@@ -1907,8 +2053,8 @@ impl VaultPage {
     /// Whether a form sends a PIN to a key.
     fn uses_key(&self, form: &Form) -> bool {
         match form {
-            Form::KeyUnlock { .. } | Form::AddKey => true,
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => {
+            Form::KeyUnlock { .. } | Form::AddKey | Form::NewKeyAnswer { .. } => true,
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export | Form::TakeOver => {
                 self.proof_by() == Some(ProofBy::Key)
             }
             Form::ChangePassword | Form::Import => false,
@@ -1934,7 +2080,10 @@ impl VaultPage {
         // An export of a vault that keeps no secret of a profile would
         // hold nothing.
         let holds_something = !matches!(form, Form::Export) || !self.view.kept.is_empty();
-        holds_something && (!self.uses_key(form) || self.key_takes_pin())
+        // A new key of the vault is wrapped for every hardware key that
+        // stays: until each has answered, the core would refuse.
+        let keys_answered = self.keys_to_answer(form).is_empty();
+        holds_something && keys_answered && (!self.uses_key(form) || self.key_takes_pin())
     }
 
     /// Whether the state of the vault has a place for a form: the vault is
@@ -1959,6 +2108,25 @@ impl VaultPage {
             // Only into an open vault, and like everything that manages
             // it only where the core has named its ways.
             Form::Import => open && !self.view.ways.is_empty(),
+            // A key that is a way in and has not answered for a new key
+            // yet. The vault may be locked: a new master password can be
+            // given to a locked vault.
+            Form::NewKeyAnswer { way } => {
+                self.lists()
+                    && self
+                        .way(way)
+                        .is_some_and(|way| way.kind == VaultWayKind::HardwareKey)
+                    && self.waits_for(way)
+            }
+            // Only an open vault of an older format, and only where its
+            // ways are named.
+            Form::TakeOver => {
+                open && !self.view.ways.is_empty()
+                    && self
+                        .health
+                        .as_ref()
+                        .is_some_and(|health| health.layout == VaultLayout::Old)
+            }
         }
     }
 
@@ -1970,9 +2138,9 @@ impl VaultPage {
             return false;
         }
         match form {
-            Form::KeyUnlock { .. } => self.keys_usable(),
+            Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
-            Form::RemoveWay { .. } | Form::DeleteVault => self.can_prove(),
+            Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver => self.can_prove(),
             // An export that would hold nothing is not offered: the
             // section says why instead.
             Form::Export => self.can_prove() && !self.view.kept.is_empty(),
@@ -2027,7 +2195,10 @@ impl VaultPage {
     fn form_problem(&self, form: &Form, cx: &App) -> Option<Problem> {
         let pin_missing = self.pin.read(cx).text().is_empty();
         let problem = match form {
-            Form::KeyUnlock { .. } => pin_missing.then_some(Problem::PinEmpty),
+            Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => {
+                pin_missing.then_some(Problem::PinEmpty)
+            }
+            Form::TakeOver => self.proof_missing(cx).then_some(Problem::ProofEmpty),
             Form::AddKey => {
                 if self.name.read(cx).text().trim().is_empty() {
                     Some(Problem::NameEmpty)
@@ -2110,6 +2281,9 @@ impl VaultPage {
                 VaultRefusal::NoPlace => Problem::NoPlace,
                 VaultRefusal::WrongPassphrase => Problem::WrongPassphrase,
                 VaultRefusal::NotAnExport => Problem::NotAnExport,
+                VaultRefusal::KeysNeeded => Problem::KeysNeeded,
+                VaultRefusal::MasterNeeded => Problem::MasterNeeded,
+                VaultRefusal::Inconsistent => Problem::Inconsistent,
             }),
         }
     }
@@ -2181,6 +2355,9 @@ impl VaultPage {
             Problem::NoPlace => t!("vault.export_no_place").into_owned(),
             Problem::WrongPassphrase => t!("vault.import_wrong_passphrase").into_owned(),
             Problem::NotAnExport => t!("vault.import_not_an_export").into_owned(),
+            Problem::KeysNeeded => t!("vault.keys_needed").into_owned(),
+            Problem::MasterNeeded => t!("vault.master_needed").into_owned(),
+            Problem::Inconsistent => t!("vault.inconsistent").into_owned(),
         }
     }
 
@@ -2231,7 +2408,10 @@ impl VaultPage {
             Problem::NameEmpty | Problem::NameRefused => Place::Field(Stop::Name),
             Problem::NameDiffers | Problem::WrongName => Place::Field(Stop::DeleteName),
             Problem::NoYes => Place::Yes,
-            Problem::TooFewWays => Place::Answers,
+            Problem::TooFewWays
+            | Problem::KeysNeeded
+            | Problem::MasterNeeded
+            | Problem::Inconsistent => Place::Answers,
             Problem::NotThisKey | Problem::Busy | Problem::Held(..) | Problem::Refused(..) => {
                 Place::Key
             }
@@ -2584,6 +2764,17 @@ impl VaultPage {
                 pin: secret_in(&self.pin, cx),
                 confirmed,
             },
+            Form::NewKeyAnswer { way } => VaultPageEvent::NewKeyAnswerRequested {
+                way,
+                pin: secret_in(&self.pin, cx),
+                confirmed,
+            },
+            Form::TakeOver => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::TakeOverRequested { proof }
+            }
             Form::AddKey => {
                 let Some(proof) = self.proof(confirmed, cx) else {
                     return;
@@ -2704,7 +2895,7 @@ impl VaultPage {
         let careful = importing
             || matches!(
                 self.shown_form(),
-                Some(Form::RemoveWay { .. } | Form::DeleteVault)
+                Some(Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver)
             );
         if careful {
             self.focus_stop(Stop::Cancel, window, cx);
@@ -3475,6 +3666,10 @@ impl VaultPage {
             Form::DeleteVault => self.delete_vault_blocks(blocks, problem, window, cx),
             Form::Export => self.export_blocks(blocks, problem, window, cx),
             Form::Import => self.import_blocks(blocks, problem, window, cx),
+            Form::NewKeyAnswer { way } => {
+                self.new_key_answer_blocks(blocks, way, problem, window, cx)
+            }
+            Form::TakeOver => self.take_over_form_blocks(blocks, problem, window, cx),
         }
     }
 
@@ -3923,8 +4118,12 @@ impl VaultPage {
         let row = form_row(None, value_column().child(question), false);
         self.push(blocks, row.mt(m(PAD)));
 
+        let form = Form::RemoveWay {
+            way: way.to_owned(),
+        };
+        let answered = self.waiting_block(blocks, &form);
         let by_key = self.proof_by() == Some(ProofBy::Key);
-        let send = (!by_key || self.key_takes_pin()).then(|| Button {
+        let send = (answered && (!by_key || self.key_takes_pin())).then(|| Button {
             stop: Stop::Submit,
             act: Act::Submit,
             selector: "vault-remove-yes".into(),
@@ -3992,8 +4191,13 @@ impl VaultPage {
             problem,
             PAD_SMALL,
         );
+        // A new key of the vault needs every hardware key once more: until
+        // each has answered there is no action that would be refused.
+        let answered = self.waiting_block(blocks, &Form::ChangePassword);
+        let above = self.said_at(Place::Answers, problem);
+        let marked = above.is_some();
         let ends = Ends {
-            send: Some(Button {
+            send: answered.then(|| Button {
                 stop: Stop::Submit,
                 act: Act::Submit,
                 selector: "vault-change".into(),
@@ -4002,10 +4206,321 @@ impl VaultPage {
             }),
             going_on: going_on("vault-working", t!("vault.changing").into_owned()),
             leave: Self::cancel_button(),
+            above,
+            marked,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// Where the request of a form makes a new key of the vault and some
+    /// hardware keys have not answered for it yet: what that means, and
+    /// which keys still have to, with the action for each in the section
+    /// "A new key for the vault" once the form is left. `true` if none
+    /// has to any more.
+    fn waiting_block(&mut self, blocks: &mut Vec<AnyElement>, form: &Form) -> bool {
+        let waiting = self.keys_to_answer(form);
+        if waiting.is_empty() {
+            return true;
+        }
+        let names = Self::key_names(&waiting);
+        let words = div()
+            .debug_selector(|| "vault-keys-waiting".into())
+            .flex()
+            .flex_col()
+            .gap(m(PAD_SMALL))
+            .child(said(t!("vault.new_key_explained").into_owned()))
+            .child(
+                said(t!("vault.new_key_waiting", names = names).into_owned()).text_color(rgb(TEXT)),
+            );
+        let row = form_row(None, value_column().child(words), true);
+        self.push(blocks, row.mt(m(PAD)));
+        false
+    }
+
+    /// Asking a hardware key for its answer for a new key of the vault:
+    /// which key, what it says, its PIN.
+    fn new_key_answer_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        way: &str,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-new-key-answer",
+            t!("vault.new_key_title").into_owned(),
+        );
+        let why = form_sentence(
+            "vault-new-key-explained",
+            t!("vault.new_key_explained").into_owned(),
+        );
+        self.push(blocks, why.mt(m(PAD)));
+        self.way_block(blocks, way);
+        self.key_blocks(blocks, problem, window, cx);
+        let ready = self.key_takes_pin();
+        if ready {
+            self.typed_row(
+                blocks,
+                Stop::Pin,
+                t!("vault.pin").into_owned(),
+                Some(pin_kept_nowhere("vault-pin-kept-nowhere")),
+                problem,
+                PAD_SMALL,
+            );
+            self.yes_block(blocks, problem, window, cx);
+        }
+        let name = self
+            .way(way)
+            .map(|way| as_data(&way.name))
+            .unwrap_or_default();
+        let send = ready.then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-new-key-answer".into(),
+            label: t!("vault.new_key_ask", name = name).into_owned(),
+            tone: Tone::Primary,
+        });
+        let ends = Ends {
+            send,
+            going_on: self.touch_going_on(),
+            leave: Self::cancel_button(),
             above: None,
             marked: false,
         };
         self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// The takeover, in the slot: what it does, the way in once more, the
+    /// keys that still have to answer, and the action that does it. The
+    /// answer that keeps is the one that stands out.
+    fn take_over_form_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-take-over",
+            t!("vault.takeover_title").into_owned(),
+        );
+        let does = form_sentence(
+            "vault-takeover-does",
+            t!("vault.takeover_does").into_owned(),
+        );
+        self.push(blocks, does.mt(m(PAD)));
+        self.proof_blocks(blocks, true, problem, window, cx);
+        let answered = self.waiting_block(blocks, &Form::TakeOver);
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let send = (answered && (!by_key || self.key_takes_pin())).then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-take-over-yes".into(),
+            label: t!("vault.takeover_yes").into_owned(),
+            tone: Tone::Plain,
+        });
+        let going_on = if by_key {
+            self.touch_going_on()
+        } else {
+            going_on("vault-working", t!("vault.taking_over").into_owned())
+        };
+        let above = self.said_at(Place::Answers, problem);
+        let marked = above.is_some();
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Button {
+                stop: Stop::Cancel,
+                act: Act::Cancel,
+                selector: "vault-take-over-no".into(),
+                label: t!("vault.takeover_no").into_owned(),
+                tone: Tone::Primary,
+            },
+            above,
+            marked,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
+    /// What the index of the vault found, each secret named by its name in
+    /// the vault: gone from the disk, an old copy put back, a file the
+    /// vault did not write, and what was deleted while it was locked.
+    /// Nothing where nothing was found.
+    fn health_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        let Some(health) = self.health.clone() else {
+            return;
+        };
+        let lists = [
+            (
+                "vault-problem-missing",
+                "vault.problem_missing",
+                &health.missing,
+            ),
+            (
+                "vault-problem-rolled-back",
+                "vault.problem_rolled_back",
+                &health.rolled_back,
+            ),
+            (
+                "vault-problem-foreign",
+                "vault.problem_foreign",
+                &health.foreign,
+            ),
+            (
+                "vault-problem-deleted-locked",
+                "vault.problem_deleted_locked",
+                &health.deleted_while_locked,
+            ),
+        ];
+        if lists.iter().all(|(_, _, names)| names.is_empty()) {
+            return;
+        }
+        let title = page::section(t!("vault.health_title").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-health".into())
+            .child(title);
+        self.push(blocks, head);
+        for (selector, key, names) in lists {
+            if names.is_empty() {
+                continue;
+            }
+            // Names in the vault are data: made fit to be shown.
+            let names: Vec<String> = names.iter().map(|name| as_data(name)).collect();
+            // Each key written out, so that the check of the texts of the
+            // page finds it.
+            let names = names.join(", ");
+            let text = match key {
+                "vault.problem_missing" => t!("vault.problem_missing", names = names),
+                "vault.problem_rolled_back" => t!("vault.problem_rolled_back", names = names),
+                "vault.problem_foreign" => t!("vault.problem_foreign", names = names),
+                _ => t!("vault.problem_deleted_locked", names = names),
+            };
+            let line = said(text.into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(move || selector.into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+    }
+
+    /// The hardware keys and the new key of the vault: which have
+    /// answered, and an action for each that has not. Only where a vault
+    /// of today's format has hardware keys, or an older one is to be
+    /// taken over, and while no form is open.
+    fn new_key_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(health) = self.health.clone() else {
+            return;
+        };
+        let keys: Vec<VaultWay> = self.key_ways().cloned().collect();
+        if keys.is_empty() || self.form.is_some() || health.layout == VaultLayout::NotSetUp {
+            return;
+        }
+        let title = page::section(t!("vault.new_key_title").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-new-key".into())
+            .child(title);
+        self.push(blocks, head);
+        let about = said(t!("vault.new_key_explained").into_owned())
+            .debug_selector(|| "vault-new-key-about".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
+        let mut waiting = 0;
+        for way in keys {
+            let name = as_data(&way.name);
+            if health.keys_answered.contains(&way.id) {
+                let line = div()
+                    .debug_selector(move || format!("vault-new-key-answered-{}", way.id))
+                    .py(m(ROW_INSET))
+                    .flex()
+                    .gap(m(PAD_SMALL))
+                    .text_color(rgb(TEXT))
+                    .child(div().flex_none().child(AgentState::Done.mark()))
+                    .child(t!("vault.new_key_answered", name = name).into_owned());
+                self.push(blocks, block().child(line));
+                continue;
+            }
+            let form = Form::NewKeyAnswer {
+                way: way.id.clone(),
+            };
+            if self.can_open(&form) {
+                let index = waiting;
+                let ask = self.button(
+                    Button {
+                        stop: Stop::KeyAnswer(index),
+                        act: Act::Open(form),
+                        selector: format!("vault-new-key-ask-{index}"),
+                        label: t!("vault.new_key_ask", name = name).into_owned(),
+                        tone: Tone::Plain,
+                    },
+                    window,
+                    cx,
+                );
+                self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(ask));
+            }
+            waiting += 1;
+        }
+    }
+
+    /// A vault of an older format: what is missing, what the takeover
+    /// does, what it needs, that Mimir never does it by itself, and the
+    /// action that opens its form while the vault is open.
+    fn take_over_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = self
+            .health
+            .as_ref()
+            .is_some_and(|health| health.layout == VaultLayout::Old);
+        if !old || matches!(self.shown_form(), Some(Form::TakeOver)) {
+            return;
+        }
+        let title = page::section(t!("vault.takeover_title").into_owned());
+        let head = block()
+            .debug_selector(|| "vault-takeover".into())
+            .child(title);
+        self.push(blocks, head);
+        for (selector, key) in [
+            ("vault-takeover-missing", "vault.takeover_missing"),
+            ("vault-takeover-does", "vault.takeover_does"),
+            ("vault-takeover-needs", "vault.takeover_needs"),
+            ("vault-takeover-never-alone", "vault.takeover_never_alone"),
+        ] {
+            let text = match key {
+                "vault.takeover_missing" => t!("vault.takeover_missing"),
+                "vault.takeover_does" => t!("vault.takeover_does"),
+                "vault.takeover_needs" => t!("vault.takeover_needs"),
+                _ => t!("vault.takeover_never_alone"),
+            };
+            let line = said(text.into_owned()).debug_selector(move || selector.into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+        if self.view.status != Some(VaultStatus::Unlocked) {
+            let line = said(t!("vault.takeover_open_first").into_owned())
+                .debug_selector(|| "vault-takeover-open-first".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        } else if self.can_open(&Form::TakeOver) {
+            let open = self.button(
+                Button {
+                    stop: Stop::TakeOver,
+                    act: Act::Open(Form::TakeOver),
+                    selector: "vault-take-over".into(),
+                    label: t!("vault.takeover_yes").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+        }
     }
 
     /// Deleting the vault: what is lost, the way in once more, the name of
@@ -5481,6 +5996,10 @@ impl Render for VaultPage {
                 } else {
                     self.unlock_blocks(&mut blocks, problem, window, cx);
                 }
+                // An older format says what it lacks; the keys can answer
+                // for a new key also while the vault is locked.
+                self.take_over_blocks(&mut blocks, window, cx);
+                self.new_key_blocks(&mut blocks, window, cx);
                 // Who can get in and what is kept can be read while the
                 // vault is locked.
                 self.ways_blocks(&mut blocks, window, cx);
@@ -5491,6 +6010,11 @@ impl Render for VaultPage {
             Some(VaultStatus::Unlocked) => {
                 self.state_block(&mut blocks);
                 self.form_blocks(&mut blocks, problem, window, cx);
+                // What the index found is read before anything else is
+                // done with the vault.
+                self.health_blocks(&mut blocks);
+                self.take_over_blocks(&mut blocks, window, cx);
+                self.new_key_blocks(&mut blocks, window, cx);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
                 // Export and import before what deletes: what is used more

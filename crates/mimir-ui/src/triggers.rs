@@ -861,6 +861,8 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.ExportRequested", VAULT),
     entry("event:VaultPageEvent.ImportReadRequested", VAULT),
     entry("event:VaultPageEvent.ImportRequested", VAULT),
+    entry("event:VaultPageEvent.NewKeyAnswerRequested", VAULT),
+    entry("event:VaultPageEvent.TakeOverRequested", VAULT),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),
@@ -1252,6 +1254,12 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
             on_list!("event:VaultPageEvent.ImportReadRequested")
         }
         VaultPageEvent::ImportRequested { .. } => on_list!("event:VaultPageEvent.ImportRequested"),
+        VaultPageEvent::NewKeyAnswerRequested { .. } => {
+            on_list!("event:VaultPageEvent.NewKeyAnswerRequested")
+        }
+        VaultPageEvent::TakeOverRequested { .. } => {
+            on_list!("event:VaultPageEvent.TakeOverRequested")
+        }
     }
 }
 

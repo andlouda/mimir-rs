@@ -696,6 +696,11 @@ impl LocalHost {
         }
         let (pty, events) = Pty::spawn(process, spec.size)
             .map_err(|failure| HostError::Spawn(failure.to_string()))?;
+        // The user's own programs dump core as they did before Mimir set
+        // its own limit to 0 (`crate::harden`).
+        if let Some(pid) = pty.process_id() {
+            crate::harden::give_back_core_limit(pid);
+        }
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
