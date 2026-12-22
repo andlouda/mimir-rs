@@ -3528,6 +3528,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

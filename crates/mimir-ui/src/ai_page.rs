@@ -96,8 +96,9 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Window,
 };
-use mimir_core::access::{Allows, DeveloperMode, OwnPattern, Rule};
+use mimir_core::access::{Allows, DeveloperMode, OwnPattern, Rule, SealedKind, Unconfirmed};
 use mimir_core::command::{Danger, Pattern};
+use mimir_core::seal::SealState;
 use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, ReferenceKind, Tool};
 use rust_i18n::t;
 
@@ -217,8 +218,23 @@ pub struct AiState {
     pub rules: Vec<Rule>,
     /// Where the rules are kept on disk, if they are kept.
     pub rules_place: Option<PathBuf>,
-    /// The developer mode as the user left it.
+    /// The developer mode as the user left it: what its switches show.
     pub developer: DeveloperMode,
+    /// It is switched on and does not hold: its entry carries no valid
+    /// seal, or the vault is locked (`Gate::developer`). The page says so
+    /// beside the switch, which stays as the user left it.
+    pub developer_withheld: bool,
+    /// What can be said of the seals over rights entries right now
+    /// (`Gate::seal_state`): no vault, locked, open. `None` until the owner
+    /// said it; the page then shows nothing about seals.
+    pub seals: Option<SealState>,
+    /// The entries without a valid seal, for the user to confirm or take
+    /// away (`Gate::unconfirmed`). Empty unless the vault is open.
+    pub unconfirmed: Vec<Unconfirmed>,
+    /// The panes a seal keeps from AI clients right now
+    /// (`Gate::withheld_panes`): the window marks them as locked until the
+    /// vault is open, apart from the panes the user isolated.
+    pub withheld_panes: std::collections::BTreeSet<u64>,
     /// The user's own dangerous patterns, beside the fixed ones.
     pub own_patterns: Vec<OwnPattern>,
     /// Where the own patterns are kept on disk, if they are kept.
@@ -322,6 +338,15 @@ pub enum AiPageEvent {
     /// The user switched the developer mode or one of its switches: the
     /// whole mode as it is to be. The owner tells the gate.
     DeveloperChanged(DeveloperMode),
+    /// The user confirmed an entry without its seal: the owner has the gate
+    /// seal it, as the user's, and answers with a new state.
+    SealConfirmed(SealedKind, String),
+    /// The user took such an entry away (for a pattern removed outside the
+    /// window: kept it).
+    SealDiscarded(SealedKind, String),
+    /// The user wants to open or set up the vault, from the part about
+    /// seals: the page "Vault", in the place of this one.
+    VaultRequested,
 }
 
 /// A tool as the page lists it under its level.
@@ -889,10 +914,15 @@ enum Stop {
     OpenLog,
     /// The way to the page "Hooks".
     OpenHooks,
+    /// The way to the page "Vault", from the part about seals.
+    OpenVault,
     /// The action that removes the rule shown in this row.
     Rule(usize),
     /// A switch of the developer mode.
     Developer(DeveloperSwitch),
+    /// An action on the entry without its seal in this row: confirm it
+    /// (`true`) or take it away.
+    Seal(usize, bool),
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -905,11 +935,17 @@ enum Act {
     ToggleLevel(Level),
     CopyCommand,
     AskDisconnect,
-    Answer { yes: bool },
+    Answer {
+        yes: bool,
+    },
     OpenLog,
     OpenHooks,
+    OpenVault,
     RemoveRule(usize),
     ToggleDeveloper(DeveloperSwitch),
+    /// Confirm (`true`) or take away the entry without its seal in this
+    /// row.
+    Seal(usize, bool),
 }
 
 /// One of the switches of the developer mode.
@@ -927,7 +963,10 @@ impl Act {
     /// Whether the owner decides where the keyboard goes after this: both
     /// of these leave the page.
     fn hands_over(self) -> bool {
-        matches!(self, Act::Close | Act::OpenLog | Act::OpenHooks)
+        matches!(
+            self,
+            Act::Close | Act::OpenLog | Act::OpenHooks | Act::OpenVault
+        )
     }
 }
 
@@ -975,6 +1014,9 @@ pub struct AiPage {
     /// The ids of the rules as the frame that is shown lists them, so that
     /// a click removes the rule the user saw in that row and no other.
     shown_rules: Vec<String>,
+    /// The entries without their seal as the frame that is shown lists
+    /// them, for the same reason.
+    shown_seals: Vec<(SealedKind, String)>,
     /// The focus handles of the stops.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1002,6 +1044,7 @@ impl AiPage {
             now: None,
             asked: None,
             shown_rules: Vec::new(),
+            shown_seals: Vec::new(),
             handles: HashMap::new(),
             order: Vec::new(),
             place: HashMap::new(),
@@ -1251,6 +1294,7 @@ impl AiPage {
             // to say.
             Act::OpenLog => cx.emit(AiPageEvent::LogRequested),
             Act::OpenHooks => cx.emit(AiPageEvent::HooksRequested),
+            Act::OpenVault => cx.emit(AiPageEvent::VaultRequested),
             Act::RemoveRule(row) => {
                 if let Some(id) = self.shown_rules.get(row).cloned() {
                     cx.emit(AiPageEvent::RuleRemoved(id));
@@ -1265,6 +1309,19 @@ impl AiPage {
                         DeveloperSwitch::OffAtStart => mode.off_at_start = !mode.off_at_start,
                     }
                     cx.emit(AiPageEvent::DeveloperChanged(mode));
+                }
+            }
+            // Only the entry the user saw in that row, and only on a page
+            // that can be used in this run.
+            Act::Seal(row, confirm) => {
+                if let (true, Some((kind, id))) =
+                    (self.switchable(), self.shown_seals.get(row).cloned())
+                {
+                    cx.emit(if confirm {
+                        AiPageEvent::SealConfirmed(kind, id)
+                    } else {
+                        AiPageEvent::SealDiscarded(kind, id)
+                    });
                 }
             }
         }
@@ -1348,12 +1405,14 @@ impl AiPage {
                 Stop::Back
                     | Stop::OpenLog
                     | Stop::OpenHooks
+                    | Stop::OpenVault
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
                     | Stop::Level(_)
                     | Stop::Rule(_)
                     | Stop::Developer(_)
+                    | Stop::Seal(..)
             )
         });
         if let Some(stop) = lasting {
@@ -1834,6 +1893,22 @@ impl AiPage {
             );
             self.push(blocks, bare_block().mt(m(PAD)).flex().child(switch));
         }
+        // Switched on, and not holding: without its seal, or while the
+        // vault is locked, it is off whatever the switch shows. The switch
+        // stays as the user left it; this says what holds.
+        if mode.on && self.state.developer_withheld {
+            let note = prose(t!("ai.developer_not_holding").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-developer-not-holding".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
+        }
+        // While the vault is locked a switch changes nothing: said, not
+        // hidden.
+        if self.state.seals.is_some_and(SealState::waits_for_vault) {
+            let note = prose(t!("ai.developer_waits_for_vault").into_owned())
+                .debug_selector(|| "ai-developer-waits".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
+        }
         self.push(
             blocks,
             block()
@@ -1913,6 +1988,137 @@ impl AiPage {
                 .mt(m(PAD_SMALL))
                 .child(prose(place).debug_selector(|| "ai-permissions-place".into())),
         );
+    }
+
+    /// The seals over rights entries (`docs/SPEC.md`, "Siegel über
+    /// Einträge, die Rechte geben oder etwas verbergen"): what holds right
+    /// now in one sentence, and the way to the vault where it is missing or
+    /// locked; with the vault open every entry without a valid seal, in
+    /// plain words, what it does not do until the user confirms it, and the
+    /// two actions.
+    fn seal_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Not told yet (a page made before its owner said what is true):
+        // nothing to say.
+        let Some(seals) = self.state.seals else {
+            self.shown_seals.clear();
+            return;
+        };
+        let listed = self.state.unconfirmed.clone();
+        self.shown_seals = listed
+            .iter()
+            .map(|entry| (entry.kind, entry.id.clone()))
+            .collect();
+        self.section(blocks, t!("ai.seals_title").into_owned());
+        self.push(
+            blocks,
+            block().child(prose(t!("ai.seals_what").into_owned())),
+        );
+        // What holds now, as a fact of the moment: as bright as text that
+        // is read.
+        let (now, way) = match seals {
+            SealState::NoVault => (t!("ai.seals_no_vault"), Some(t!("ai.seals_make_vault"))),
+            SealState::Locked => (t!("ai.seals_locked"), Some(t!("ai.seals_open_vault"))),
+            SealState::Gone => (t!("ai.seals_gone"), None),
+            SealState::Unreadable => (t!("ai.seals_unreadable"), None),
+            SealState::Open {
+                rollback_checked: true,
+            } => (t!("ai.seals_open"), None),
+            SealState::Open {
+                rollback_checked: false,
+            } => (t!("ai.seals_open_old_vault"), None),
+        };
+        let now = prose(now.into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "ai-seals-now".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(now));
+        let withheld = self.state.withheld_panes.len();
+        if withheld > 0 {
+            let panes = prose(t!("ai.seals_panes_withheld", count = withheld).into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-panes".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(panes));
+        }
+        if let Some(way) = way {
+            let open = self.button(
+                Button {
+                    stop: Stop::OpenVault,
+                    act: Act::OpenVault,
+                    selector: "ai-seals-vault",
+                    label: way.into_owned(),
+                    tone: Tone::Framed,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, bare_block().mt(m(PAD)).flex().child(open));
+        }
+        if !matches!(seals, SealState::Open { .. }) {
+            return;
+        }
+        if listed.is_empty() {
+            let none =
+                prose(t!("ai.seals_none").into_owned()).debug_selector(|| "ai-seals-none".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(none));
+            return;
+        }
+        for (row, entry) in listed.iter().enumerate() {
+            let words = unconfirmed_text(entry);
+            let removed = entry.kind == SealedKind::PatternRemoved;
+            let confirm = self.button(
+                Button {
+                    stop: Stop::Seal(row, true),
+                    act: Act::Seal(row, true),
+                    selector: "ai-seal-confirm",
+                    label: if removed {
+                        t!("ai.seal_confirm_removal").into_owned()
+                    } else {
+                        t!("ai.seal_confirm").into_owned()
+                    },
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            let discard_label = match entry.kind {
+                SealedKind::PatternRemoved => t!("ai.seal_keep_pattern"),
+                SealedKind::Session => t!("ai.seal_isolate"),
+                SealedKind::Developer => t!("ai.seal_switch_off"),
+                _ => t!("ai.seal_delete"),
+            };
+            let discard = self.button(
+                Button {
+                    stop: Stop::Seal(row, false),
+                    act: Act::Seal(row, false),
+                    selector: "ai-seal-discard",
+                    label: discard_label.into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            );
+            let line = block()
+                .mt(m(PAD_SMALL))
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(m(PAD))
+                .debug_selector(|| "ai-seal".into())
+                .child(div().flex_1().min_w_0().text_color(rgb(TEXT)).child(words))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(m(PAD_SMALL))
+                        .child(confirm)
+                        .child(discard),
+                );
+            self.push(blocks, line);
+        }
     }
 
     /// How an agent gets connected: the command line, to be read and
@@ -2306,6 +2512,11 @@ impl Render for AiPage {
         self.level_blocks(&mut blocks, window, cx);
         self.rule_blocks(&mut blocks);
         self.permission_blocks(&mut blocks, window, cx);
+        // Only where clients can connect: the seals are what the gate
+        // of this run reads.
+        if self.state.unavailable.is_none() {
+            self.seal_blocks(&mut blocks, window, cx);
+        }
         self.danger_blocks(&mut blocks);
         self.developer_blocks(&mut blocks, window, cx);
         self.connect_blocks(&mut blocks, window, cx);
@@ -2351,6 +2562,23 @@ impl Render for AiPage {
             .text_color(rgb(TEXT_MUTED))
             .children(blocks)
     }
+}
+
+/// An entry without its seal in plain words: what it is and what it does
+/// not do until the user confirms it. What it names came from a file:
+/// data.
+pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
+    let what = as_data(&entry.what);
+    match entry.kind {
+        SealedKind::Rule => t!("ai.seal_rule", what = what),
+        SealedKind::Developer if entry.what == "ssh" => t!("ai.seal_developer_ssh"),
+        SealedKind::Developer => t!("ai.seal_developer"),
+        SealedKind::Profile => t!("ai.seal_profile", what = what),
+        SealedKind::Session => t!("ai.seal_session", what = what),
+        SealedKind::Pattern => t!("ai.seal_pattern", what = what),
+        SealedKind::PatternRemoved => t!("ai.seal_pattern_removed", what = what),
+    }
+    .into_owned()
 }
 
 /// A danger as the page and the question name it.

@@ -39,6 +39,7 @@ pub mod reading;
 pub mod record;
 pub mod remote_hooks;
 pub mod screen_lock;
+pub mod seal;
 pub mod secrets;
 mod sessions_on_host;
 pub mod ssh;

@@ -801,6 +801,10 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         own_patterns: Vec::new(),
         patterns_place: None,
         simple_commands_unasked: Default::default(),
+        developer_withheld: false,
+        seals: None,
+        unconfirmed: Vec::new(),
+        withheld_panes: Default::default(),
     };
     assert_eq!(state, busy());
 }
@@ -2205,4 +2209,107 @@ fn the_reason_the_access_cannot_start_is_said_in_both_languages() {
         assert!(!english.starts_with("ai."), "{english}");
         assert_ne!(german, english);
     }
+}
+
+// The part about seals over rights entries (`docs/SPEC.md`, "Siegel über
+// Einträge, die Rechte geben oder etwas verbergen").
+
+fn with_seals(seals: mimir_core::seal::SealState) -> AiState {
+    AiState {
+        seals: Some(seals),
+        ..ready()
+    }
+}
+
+/// Without a vault the page says plainly that rights entries are not
+/// protected, and leads to the vault page to set one up.
+#[gpui::test]
+fn without_a_vault_the_page_says_rights_are_unprotected_and_leads_to_the_vault(
+    cx: &mut TestAppContext,
+) {
+    let (_page, cx, events) = open(cx, with_seals(mimir_core::seal::SealState::NoVault));
+    assert!(shown(cx, "ai-seals-now"));
+    assert!(!shown(cx, "ai-seal"), "nothing to confirm without a vault");
+    click(cx, "ai-seals-vault");
+    assert_eq!(*events.borrow(), [AiPageEvent::VaultRequested]);
+}
+
+/// Locked: what holds is said, with the way to open the vault, and no entry
+/// is offered to confirm; the developer switches say they wait.
+#[gpui::test]
+fn with_the_vault_locked_the_page_says_what_holds_and_offers_to_open_it(cx: &mut TestAppContext) {
+    let (_page, cx, events) = open(cx, with_seals(mimir_core::seal::SealState::Locked));
+    assert!(shown(cx, "ai-seals-now"));
+    assert!(shown(cx, "ai-developer-waits"));
+    assert!(!shown(cx, "ai-seal"));
+    click(cx, "ai-seals-vault");
+    assert_eq!(*events.borrow(), [AiPageEvent::VaultRequested]);
+}
+
+/// Open: an entry without its seal is listed in plain words with its two
+/// actions; a click says which entry the user meant, and nothing else.
+#[gpui::test]
+fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
+    cx: &mut TestAppContext,
+) {
+    use mimir_core::access::{SealedKind, Unconfirmed};
+    let id = "0123456789abcdef0123456789abcdef".to_owned();
+    let state = AiState {
+        unconfirmed: vec![Unconfirmed {
+            kind: SealedKind::Rule,
+            id: id.clone(),
+            what: "focus_pane".to_owned(),
+        }],
+        ..with_seals(mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        })
+    };
+    let (_page, cx, events) = open(cx, state);
+    assert!(shown(cx, "ai-seal"));
+    assert!(!shown(cx, "ai-seals-vault"), "the vault is open already");
+    click(cx, "ai-seal-confirm");
+    click(cx, "ai-seal-discard");
+    assert_eq!(
+        *events.borrow(),
+        [
+            AiPageEvent::SealConfirmed(SealedKind::Rule, id.clone()),
+            AiPageEvent::SealDiscarded(SealedKind::Rule, id),
+        ]
+    );
+}
+
+/// A developer mode switched on that does not hold says so beside its
+/// switch, which stays as the user left it.
+#[gpui::test]
+fn a_developer_mode_that_does_not_hold_says_so_and_keeps_its_switch(cx: &mut TestAppContext) {
+    use mimir_core::access::DeveloperMode;
+    let state = AiState {
+        developer: DeveloperMode {
+            on: true,
+            ssh: false,
+            off_at_start: false,
+        },
+        developer_withheld: true,
+        ..with_seals(mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        })
+    };
+    let (_page, cx, _events) = open(cx, state);
+    assert!(shown(cx, "ai-developer-not-holding"));
+    assert!(
+        shows_on(cx, "ai-developer"),
+        "the switch as the user left it"
+    );
+}
+
+/// Where clients cannot connect in this run, the part about seals is not
+/// shown: the gate that reads them is not there.
+#[gpui::test]
+fn without_access_the_part_about_seals_is_not_shown(cx: &mut TestAppContext) {
+    let state = AiState {
+        unavailable: Some("another Mimir holds the socket".to_owned()),
+        ..AiState::default()
+    };
+    let (_page, cx, _events) = open(cx, state);
+    assert!(!shown(cx, "ai-seals-now"));
 }

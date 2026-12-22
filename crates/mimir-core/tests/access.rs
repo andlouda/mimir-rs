@@ -13,6 +13,8 @@ use mimir_core::access::{
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::command::KEY_HIDDEN;
+use mimir_core::seal::{MemorySeals, Seals, SESSION_KIND};
+use mimir_core::store::Store;
 use mimir_proto::control::{
     AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page, PaneInfo, PaneSide,
     ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil,
@@ -1195,6 +1197,110 @@ async fn an_isolated_pane_is_refused_whatever_the_levels_are() {
 
         assert_eq!(setup.window.acted(), Vec::<Asked>::new());
     }
+}
+
+/// A pane brought back from a remembered session whose entry said it was
+/// not isolated is held to the seal of that entry (`docs/SPEC.md`, "Siegel
+/// über Einträge, die Rechte geben oder etwas verbergen", decision 4 of the
+/// lead): while the vault is locked a client cannot tell it from a pane
+/// that does not exist, exactly as with an isolated pane. Opening the vault
+/// releases it at once, without anything written.
+#[tokio::test]
+async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_opens() {
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(data.path()).unwrap());
+    let place = MemorySeals::open();
+    let seals = Seals::new(place.clone());
+    setup.gate.use_seals(seals.clone());
+    setup.gate.use_store(store.clone(), data.path().to_owned());
+    // The window wrote the entry of a new session with the vault open: it
+    // carries its seal.
+    let entry = Store::new_id().unwrap();
+    let session = serde_json::json!({"profile": null, "session": "work", "isolated": false});
+    store.put(SESSION_KIND, &entry, &session).unwrap();
+    seals.after_write(&store, SESSION_KIND, &entry, None, true, false);
+    setup.gate.hold_pane(2, entry.clone());
+    assert!(!setup.gate.is_isolated(2), "sealed and open: reachable");
+    place.lock();
+    let writes = place.writes();
+
+    let calls = tools_on(2).len();
+    for (held, missing) in tools_on(2).into_iter().zip(tools_on(404)) {
+        let name = held.name();
+        let held = call(&setup, held).await;
+        let missing = call(&setup, missing).await;
+        assert_eq!(refused(&held).0, RefusalCode::UnknownPane, "{name}");
+        // The same code and the same message, to the letter.
+        assert_eq!(held, missing, "{name}");
+    }
+    assert_eq!(setup.window.acted(), Vec::<Asked>::new());
+    assert_eq!(setup.log.entries().len(), 2 * calls);
+    assert_eq!(
+        call(&setup, Tool::ListPanes {}).await,
+        ServerMessage::Panes {
+            id: ID,
+            panes: vec![pane(1), pane(3)],
+            isolated: 1,
+        }
+    );
+    assert_eq!(setup.gate.withheld_panes(), BTreeSet::from([2]));
+    assert!(
+        !setup.gate.isolated_by_user(2),
+        "no isolation of the user's"
+    );
+
+    // Opened: the same pane is there again, at once.
+    place.unlock();
+    assert_eq!(
+        call(&setup, Tool::ListPanes {}).await,
+        ServerMessage::Panes {
+            id: ID,
+            panes: vec![pane(1), pane(2), pane(3)],
+            isolated: 0,
+        }
+    );
+    assert!(setup.gate.withheld_panes().is_empty());
+    assert_eq!(
+        store
+            .get::<serde_json::Value>(SESSION_KIND, &entry)
+            .unwrap()
+            .unwrap()
+            .value,
+        Some(session),
+        "the entry is as the window wrote it"
+    );
+    assert_eq!(
+        place.writes(),
+        writes,
+        "nothing was written into the vault while it was locked"
+    );
+}
+
+/// The same pane whose entry was changed by hand (its mark "not isolated"
+/// written over an isolated session) stays kept back with the vault open.
+#[tokio::test]
+async fn a_pane_whose_entry_was_made_reachable_by_hand_stays_kept_back() {
+    let setup = setup(ALL);
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(data.path()).unwrap());
+    let place = MemorySeals::open();
+    let seals = Seals::new(place.clone());
+    setup.gate.use_seals(seals.clone());
+    setup.gate.use_store(store.clone(), data.path().to_owned());
+    let entry = Store::new_id().unwrap();
+    let isolated = serde_json::json!({"profile": null, "session": "work", "isolated": true});
+    store.put(SESSION_KIND, &entry, &isolated).unwrap();
+    seals.after_write(&store, SESSION_KIND, &entry, None, false, false);
+    // Somebody lifts the mark in the file.
+    let lifted = serde_json::json!({"profile": null, "session": "work", "isolated": false});
+    store.put(SESSION_KIND, &entry, &lifted).unwrap();
+    setup.gate.hold_pane(2, entry);
+
+    let held = call(&setup, Tool::FocusPane { pane: 2 }).await;
+    let missing = call(&setup, Tool::FocusPane { pane: 404 }).await;
+    assert_eq!(refused(&held).0, RefusalCode::UnknownPane);
+    assert_eq!(held, missing);
 }
 
 #[tokio::test]

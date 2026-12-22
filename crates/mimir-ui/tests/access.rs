@@ -518,6 +518,12 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         patterns_place: _,
         // Pane numbers only, no entry of the log.
         simple_commands_unasked: _,
+        // How the seals stand and which entries wait to be confirmed:
+        // kinds, ids and pane numbers, no entry of the log.
+        developer_withheld: _,
+        seals: _,
+        unconfirmed: _,
+        withheld_panes: _,
     } = state;
 }
 

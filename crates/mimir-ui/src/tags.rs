@@ -47,6 +47,10 @@ pub enum TagLook {
     /// Amber words in an amber hairline, bold, without a fill: the host is
     /// loaded above its threshold ([`load_tag`]).
     Strained,
+    /// Muted words in a dashed hairline: a seal keeps the pane from AI
+    /// clients until the vault is open ([`withheld_tag`]). Dashed, so that
+    /// it is never taken for the user's own isolation.
+    Withheld,
 }
 
 /// One tag.
@@ -100,11 +104,30 @@ pub fn is_isolated(tag: &Tag) -> bool {
     *tag == isolated_tag()
 }
 
-/// Whether a tag never gives way where room is short: "Server" and
-/// "isolated". The mark of simple AI commands that run unasked has a look
-/// of its own ([`TagLook::Unasked`]) and never gives way either.
+/// The tag of a pane a seal keeps from AI clients until the vault is open
+/// (`docs/SPEC.md`, "Siegel über Einträge, die Rechte geben oder etwas
+/// verbergen"): the entry that said its session was not isolated carries
+/// no seal that can be checked now. It is no isolation the user chose, so
+/// it looks different from "isolated": a dashed hairline ([`TagLook::Withheld`])
+/// and words of its own. Like "isolated" it never gives way.
+pub fn withheld_tag() -> Tag {
+    Tag {
+        text: t!("tag.withheld").into_owned(),
+        look: TagLook::Withheld,
+    }
+}
+
+/// Whether a tag is the one of a pane a seal keeps back ([`withheld_tag`]).
+pub fn is_withheld(tag: &Tag) -> bool {
+    tag.look == TagLook::Withheld
+}
+
+/// Whether a tag never gives way where room is short: "Server", "isolated"
+/// and "locked until the vault is open". The mark of simple AI commands
+/// that run unasked has a look of its own ([`TagLook::Unasked`]) and never
+/// gives way either.
 pub fn is_steadfast(tag: &Tag) -> bool {
-    is_server(tag) || is_isolated(tag)
+    is_server(tag) || is_isolated(tag) || is_withheld(tag)
 }
 
 /// The quiet tag of a pane whose shell started with the profile's own
@@ -337,5 +360,10 @@ pub fn chip(tag: &Tag, selector: String) -> Div {
             .border_color(rgb(WAITING))
             .text_color(rgb(WAITING))
             .font_weight(FontWeight::BOLD),
+        // Held back, not chosen: the hairline dashed.
+        TagLook::Withheld => chip
+            .border_dashed()
+            .border_color(rgb(TEXT_FAINT))
+            .text_color(rgb(TEXT_MUTED)),
     }
 }

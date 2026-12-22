@@ -209,6 +209,26 @@
 //! commands run unasked, and neither permissions, rules nor the developer
 //! mode: no tool reads those.
 //!
+//! # Seals
+//!
+//! Where there is a vault, what grants rights counts only with its seal
+//! ([`crate::seal`]; `docs/SPEC.md`, "Siegel über Einträge, die Rechte
+//! geben oder etwas verbergen"): a rule without one allows nothing, the
+//! developer mode without one is off, a profile without one is a server,
+//! and a pane brought back from a remembered session without one is kept
+//! from clients like an isolated one ([`Gate::hold_pane`]). While the
+//! vault is locked nothing counts as sealed, and the window cannot change
+//! rights entries ([`Gate::rights_wait_for_vault`]); opening it releases
+//! what its seals vouch for at once, because every check reads them anew.
+//! Without a vault every entry counts as stored, as before seals. The
+//! user's own patterns always hold; their removal holds only when the user
+//! removed them in the window with the vault open, and where that cannot
+//! be said every command asks ([`PatternReading::doubtful`]). The gate
+//! seals what the user does in the window ([`Gate::add_rule`], the answer
+//! "always", [`Gate::set_developer`], [`Gate::add_own_pattern`],
+//! [`Gate::remove_own_pattern`]) and what the user confirms on the page
+//! "AI" ([`Gate::confirm`]); no tool seals or confirms, and none ever may.
+//!
 //! # What is kept out of logs
 //!
 //! The audit entries hold fixed words, numbers and the cleaned name of the
@@ -240,6 +260,7 @@ use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
 use crate::pane_name;
+use crate::seal::{self, Opened, Reading, SealState, Seals};
 use crate::store::Store;
 
 /// The most bytes the text of a `Tool::WriteText` may have.
@@ -660,25 +681,85 @@ struct PatternValue {
     words: Vec<String>,
 }
 
-/// The user's own dangerous patterns in a store, read from the disk now.
-/// An entry that is not a pattern that can be is left out. The one reading
-/// of them for the gate and for the checking hook of agents.
+/// The user's own dangerous patterns in a store, as they hold now, for the
+/// checking hook of agents: with the seals of this process
+/// ([`seal::for_process`]). The one reading of them is [`read_patterns`].
 pub(crate) fn own_patterns_in(store: &Store) -> Vec<OwnPattern> {
-    let Ok(listing) = store.list::<PatternValue>(DANGER_KIND) else {
-        return Vec::new();
+    read_patterns(store, &seal::for_process()).patterns
+}
+
+/// The user's own patterns as they hold, and whether that can be said.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PatternReading {
+    /// Every pattern that holds: each one in the store, sealed or not (a
+    /// pattern only makes Mimir stricter), and each one the seals keep
+    /// whose removal the user did not make in the window. Sorted, each
+    /// pair of words once.
+    pub patterns: Vec<OwnPattern>,
+    /// It cannot be said which patterns hold: a file of a pattern or a
+    /// seal does not read, or the vault is locked and its seals were never
+    /// read in this run. Then every command asks.
+    pub doubtful: bool,
+}
+
+/// The one reading of the user's own patterns, for the gate and for the
+/// checking hook of agents (`docs/SPEC.md`, "Siegel über Einträge, die
+/// Rechte geben oder etwas verbergen").
+///
+/// A pattern is removed only when the user removed it in the window with
+/// the vault open: its seal goes then. Until that, the words its seal keeps
+/// hold, whatever the store says now. Without a vault no removal could
+/// ever have been proven, and the store is all there is, read as before
+/// seals.
+pub fn read_patterns(store: &Store, seals: &Seals) -> PatternReading {
+    let reading = seals.reading();
+    let sealed = !matches!(reading, Reading::Unsealed);
+    let mut doubtful = false;
+    let mut patterns: Vec<OwnPattern> = Vec::new();
+    match store.list::<PatternValue>(DANGER_KIND) {
+        Ok(listing) => {
+            // A file that does not read may have been a pattern.
+            doubtful |= sealed && !listing.damaged.is_empty();
+            patterns.extend(listing.live().filter_map(|entry| {
+                let words = entry.value.as_ref()?.words.clone();
+                command::is_pattern_words(&words).then(|| OwnPattern {
+                    id: entry.id.clone(),
+                    words,
+                })
+            }));
+        }
+        Err(_) => doubtful |= sealed,
+    }
+    let kept = match reading {
+        Reading::Open(opened) => {
+            doubtful |= opened.broken(DANGER_KIND);
+            Some(opened.kept(DANGER_KIND))
+        }
+        Reading::Unsealed => Some(Vec::new()),
+        Reading::Withheld(_) => seals.remembered(),
     };
-    let mut patterns: Vec<OwnPattern> = listing
-        .live()
-        .filter_map(|entry| {
-            let words = entry.value.as_ref()?.words.clone();
-            command::is_pattern_words(&words).then(|| OwnPattern {
-                id: entry.id.clone(),
-                words,
-            })
-        })
-        .collect();
+    match kept {
+        Some(kept) => {
+            for (id, value) in kept {
+                match serde_json::from_value::<PatternValue>(value) {
+                    Ok(kept) if command::is_pattern_words(&kept.words) => {
+                        patterns.push(OwnPattern {
+                            id,
+                            words: kept.words,
+                        });
+                    }
+                    _ => doubtful = true,
+                }
+            }
+        }
+        // Locked since the start: which removal was the user's is not
+        // known.
+        None => doubtful = true,
+    }
     patterns.sort_by(|a, b| (&a.words, &a.id).cmp(&(&b.words, &b.id)));
-    patterns
+    // A pattern in the store and the same one its seal keeps are one.
+    patterns.dedup_by(|a, b| a.words == b.words && a.id == b.id);
+    PatternReading { patterns, doubtful }
 }
 
 /// One of the user's own dangerous patterns: the id of its entry and its
@@ -1055,8 +1136,22 @@ struct State {
     /// What the user allowed for a pane: commands that begin with these
     /// words in this pane.
     pane_commands: BTreeSet<(u64, Vec<String>)>,
-    /// The developer mode as the user left it.
+    /// The developer mode as the user left it. Where there is a vault it
+    /// holds only while its entry carries its seal ([`Gate::developer`]).
     developer: DeveloperMode,
+    /// Where the seals of what grants rights are checked and made. Without
+    /// a vault entries count as stored.
+    seals: Seals,
+    /// The panes the window brought back from a remembered session whose
+    /// entry says it is not isolated: the id of that entry. Such a pane
+    /// reaches clients only while the entry carries its seal (or there is
+    /// no vault); checked on every look, so that opening the vault releases
+    /// it at once ([`Gate::is_isolated`]).
+    held: BTreeMap<u64, String>,
+    /// The SSH profile of each pane on a host, as the window says: a pane
+    /// whose profile counts as a server is kept from clients like an
+    /// isolated one, also where only its missing seal makes it one.
+    pane_profiles: BTreeMap<u64, String>,
     /// The panes in which the user lets simple commands run unasked, and
     /// where each runs. In memory only.
     simple: BTreeMap<u64, PaneSite>,
@@ -1124,6 +1219,9 @@ impl Gate {
                 pane_allowed: BTreeSet::new(),
                 pane_commands: BTreeSet::new(),
                 developer: DeveloperMode::default(),
+                seals: Seals::none(),
+                held: BTreeMap::new(),
+                pane_profiles: BTreeMap::new(),
                 simple: BTreeMap::new(),
                 opened: HashMap::new(),
                 opened_all: VecDeque::new(),
@@ -1188,14 +1286,119 @@ impl Gate {
         self.ring();
     }
 
+    /// Whether no client may reach this pane right now: the user isolated
+    /// it, or a seal keeps it from clients ([`Gate::withheld_panes`]). Both
+    /// look the same to a client: a pane that does not exist.
     pub fn is_isolated(&self, pane: u64) -> bool {
+        if self.state().isolated.contains(&pane) {
+            return true;
+        }
+        let (held, profile) = {
+            let state = self.state();
+            (
+                state.held.get(&pane).cloned(),
+                state.pane_profiles.get(&pane).cloned(),
+            )
+        };
+        if held.is_none() && profile.is_none() {
+            return false;
+        }
+        let reading = self.seals().reading();
+        let store = self.store();
+        held.is_some_and(|entry| !session_released(&reading, store.as_deref(), &entry))
+            || profile.is_some_and(|profile| self.server_in(&reading, &profile).0)
+    }
+
+    /// Whether the user isolated this pane, as the window shows it.
+    pub fn isolated_by_user(&self, pane: u64) -> bool {
         self.state().isolated.contains(&pane)
+    }
+
+    /// Notes that the window brought this pane back from the remembered
+    /// session in the entry `entry` (of kind `open_session`), which says it
+    /// was not isolated. Until that entry carries its seal (or while there
+    /// is no vault) the pane is kept from clients like an isolated one, and
+    /// the window marks it as kept back until the vault is open. Only the
+    /// window calls this, before the pane is reported to anybody.
+    pub fn hold_pane(&self, pane: u64, entry: String) {
+        self.state().held.insert(pane, entry);
+        self.ring();
+    }
+
+    /// Notes the SSH profile of a pane on a host. Only the window calls
+    /// this, before the pane is reported to anybody.
+    pub fn set_pane_profile(&self, pane: u64, profile: String) {
+        self.state().pane_profiles.insert(pane, profile);
+        self.ring();
+    }
+
+    /// The panes a seal keeps from clients right now, and only those: a
+    /// pane brought back from a remembered session whose entry does not
+    /// carry its seal, or a pane whose profile counts as a server only
+    /// because its seal is missing or cannot be checked. Not the panes the
+    /// user isolated, nor those of a profile that says it is a server: the
+    /// window marks these as what they are. Every one of them is reachable
+    /// again the moment its seal reads, without a restart.
+    pub fn withheld_panes(&self) -> BTreeSet<u64> {
+        let (held, profiles) = {
+            let state = self.state();
+            (state.held.clone(), state.pane_profiles.clone())
+        };
+        if held.is_empty() && profiles.is_empty() {
+            return BTreeSet::new();
+        }
+        let reading = self.seals().reading();
+        let store = self.store();
+        let mut withheld: BTreeSet<u64> = held
+            .into_iter()
+            .filter(|(_, entry)| !session_released(&reading, store.as_deref(), entry))
+            .map(|(pane, _)| pane)
+            .collect();
+        withheld.extend(
+            profiles
+                .into_iter()
+                .filter(|(_, profile)| self.server_in(&reading, profile).1)
+                .map(|(pane, _)| pane),
+        );
+        withheld
+    }
+
+    /// The panes kept from clients right now: those the user isolated and
+    /// those a seal or a server keeps.
+    fn hidden_panes(&self) -> BTreeSet<u64> {
+        let (mut hidden, profiles) = {
+            let state = self.state();
+            (state.isolated.clone(), state.pane_profiles.clone())
+        };
+        hidden.extend(self.withheld_panes());
+        if !profiles.is_empty() {
+            let reading = self.seals().reading();
+            hidden.extend(
+                profiles
+                    .into_iter()
+                    .filter(|(_, profile)| self.server_in(&reading, profile).0)
+                    .map(|(pane, _)| pane),
+            );
+        }
+        hidden
+    }
+
+    /// The panes of the remembered session in the entry `entry`.
+    pub fn panes_of_entry(&self, entry: &str) -> Vec<u64> {
+        self.state()
+            .held
+            .iter()
+            .filter(|(_, held)| held.as_str() == entry)
+            .map(|(pane, _)| *pane)
+            .collect()
     }
 
     /// A pane was closed: nothing about it is kept.
     pub fn forget_pane(&self, pane: u64) {
         let mut state = self.state();
         state.isolated.remove(&pane);
+        state.held.remove(&pane);
+        state.pane_profiles.remove(&pane);
         state.pane_allowed.retain(|(allowed, _)| *allowed != pane);
         state.pane_commands.retain(|(allowed, _)| *allowed != pane);
         let dropped = state.simple.remove(&pane).is_some();
@@ -1224,6 +1427,11 @@ impl Gate {
     /// window calls this: there is no tool for it, and there must never be
     /// one.
     pub fn set_simple_commands(&self, pane: u64, site: PaneSite, on: bool) -> bool {
+        // Whether the developer mode holds is read from its seal, before
+        // the state is looked at: never with the state locked.
+        let ssh_free = self.developer().ssh_free();
+        // As the seals say, read before the state is looked at.
+        let withheld = self.withheld_panes();
         // Checked, logged and set under one look at the state, so that an
         // isolation or a change of the developer mode cannot slip in
         // between.
@@ -1231,10 +1439,11 @@ impl Gate {
         let was = state.simple.contains_key(&pane);
         if on {
             let may = !state.isolated.contains(&pane)
+                && !withheld.contains(&pane)
                 && !state.closed.contains(&pane)
-                && (site == PaneSite::Local || state.developer.ssh_free());
+                && (site == PaneSite::Local || ssh_free);
             if !may {
-                return was && Self::unasked_in(&state, pane);
+                return was && Self::unasked_in(&state, pane, ssh_free, &withheld);
             }
             if !was {
                 // No switch without its entry.
@@ -1256,32 +1465,40 @@ impl Gate {
 
     /// Whether simple commands run unasked in this pane right now.
     pub fn simple_commands_unasked(&self, pane: u64) -> bool {
+        let ssh_free = self.developer().ssh_free();
+        let withheld = self.withheld_panes();
         let state = self.state();
-        Self::unasked_in(&state, pane)
+        Self::unasked_in(&state, pane, ssh_free, &withheld)
     }
 
     /// The panes in which simple commands run unasked right now; never an
     /// isolated one.
     pub fn simple_commands_panes(&self) -> BTreeSet<u64> {
+        let ssh_free = self.developer().ssh_free();
+        let withheld = self.withheld_panes();
         let state = self.state();
         state
             .simple
             .keys()
             .copied()
-            .filter(|pane| Self::unasked_in(&state, *pane))
+            .filter(|pane| Self::unasked_in(&state, *pane, ssh_free, &withheld))
             .collect()
     }
 
     /// Whether the switch of a pane counts in this state: it is on, the
-    /// pane is not isolated, and a pane on an SSH host has the developer
-    /// mode with its switch SSH. Looked at again on every call, although
-    /// isolating and the developer mode drop it already.
-    fn unasked_in(state: &State, pane: u64) -> bool {
+    /// pane is neither isolated nor kept back by a seal (`withheld`), and a
+    /// pane on an SSH host has the developer mode with its switch SSH
+    /// (`ssh_free`, as [`Gate::developer`] says it holds). Looked at again
+    /// on every call, although isolating and the developer mode drop it
+    /// already.
+    fn unasked_in(state: &State, pane: u64, ssh_free: bool, withheld: &BTreeSet<u64>) -> bool {
         let site = match state.simple.get(&pane) {
             Some(site) => *site,
             None => return false,
         };
-        !state.isolated.contains(&pane) && (site == PaneSite::Local || state.developer.ssh_free())
+        !state.isolated.contains(&pane)
+            && !withheld.contains(&pane)
+            && (site == PaneSite::Local || ssh_free)
     }
 
     /// The entry for the user switching simple commands in a pane.
@@ -1341,18 +1558,95 @@ impl Gate {
         };
     }
 
-    /// The developer mode right now.
+    /// Gives the gate the seals of the run: where what grants rights is
+    /// checked and sealed ([`crate::seal`]). Without a vault in them, or
+    /// without this call, entries count as stored, as before seals.
+    pub fn use_seals(&self, seals: Seals) {
+        self.state().seals = seals;
+        self.ring();
+    }
+
+    /// The seals of the run.
+    fn seals(&self) -> Seals {
+        self.state().seals.clone()
+    }
+
+    /// What can be said of the seals right now, for the page "AI".
+    pub fn seal_state(&self) -> SealState {
+        self.seals().state()
+    }
+
+    /// The store the rules are kept in, if there is one.
+    fn store(&self) -> Option<Arc<Store>> {
+        self.state().hosts.as_ref().map(|(store, _)| store.clone())
+    }
+
+    /// The developer mode as it holds right now (`docs/SPEC.md`, "Siegel
+    /// über Einträge, die Rechte geben oder etwas verbergen"): without a
+    /// vault as the user left it; with the vault open only if its entry
+    /// carries its seal and says the same; else, and while the vault is
+    /// locked, off. The switches beside `on` are as the user left them.
     pub fn developer(&self) -> DeveloperMode {
+        let (mode, store, seals) = {
+            let state = self.state();
+            (
+                state.developer,
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+                state.seals.clone(),
+            )
+        };
+        if !mode.on {
+            return mode;
+        }
+        let off = DeveloperMode { on: false, ..mode };
+        let opened = match seals.reading() {
+            Reading::Unsealed => return mode,
+            Reading::Withheld(_) => return off,
+            Reading::Open(opened) => opened,
+        };
+        let Some(store) = store else {
+            return off;
+        };
+        match stored_developer(&store) {
+            Some((id, stored))
+                if stored == mode && opened.entry_holds(&store, DEVELOPER_KIND, &id) =>
+            {
+                mode
+            }
+            _ => off,
+        }
+    }
+
+    /// Whether a change of an entry that grants rights has to wait for the
+    /// vault: it is there and cannot be opened for seals right now. The
+    /// window refuses such a change and says that the vault has to be open
+    /// (`docs/SPEC.md`); nothing is written, so the restrictive reading is
+    /// never kept as if it were the user's.
+    pub fn rights_wait_for_vault(&self) -> bool {
+        self.seal_state().waits_for_vault()
+    }
+
+    /// The developer mode as the user left it, whether it holds or not:
+    /// for the switches of the page "AI", which say beside them whether it
+    /// holds ([`Gate::developer`]).
+    pub fn developer_switches(&self) -> DeveloperMode {
         self.state().developer
     }
 
     /// Switches the developer mode as the user did on the page "AI". It
     /// holds from the next check on, also for a call whose question
     /// stands, and is kept in the store. Every switch that changed is in
-    /// the audit log. `false` if it could not be kept or logged; it holds
-    /// for this run all the same. Only the window calls this: there is no
-    /// tool for it, and there must never be one.
+    /// the audit log. `false` if it could not be kept, logged or sealed;
+    /// it is the user's setting for this run all the same, and holds as far
+    /// as its seal says ([`Gate::developer`]). While the vault is there and
+    /// cannot be opened for seals ([`Gate::rights_wait_for_vault`]) nothing
+    /// changes, nothing is logged and nothing is written: `false`. Only the
+    /// window calls this: there is no tool for it, and there must never be
+    /// one.
     pub fn set_developer(&self, mode: DeveloperMode) -> bool {
+        if self.rights_wait_for_vault() {
+            return false;
+        }
         let (before, store, dropped) = {
             let mut state = self.state();
             let before = state.developer;
@@ -1432,7 +1726,24 @@ impl Gate {
                 Err(_) => return false,
             },
         };
-        kept && store.put(DEVELOPER_KIND, &id, &mode).is_ok()
+        if !(kept && store.put(DEVELOPER_KIND, &id, &mode).is_ok()) {
+            return false;
+        }
+        // The user switched it in the window: sealed now where there is a
+        // vault (it is open: a locked one refused above).
+        self.sealed_now(&store, DEVELOPER_KIND, &id)
+    }
+
+    /// Seals an entry the user just wrote in the window, where there is a
+    /// vault; `true` if it counts now. Without a vault every entry counts
+    /// as stored.
+    fn sealed_now(&self, store: &Store, kind: &str, id: &str) -> bool {
+        let seals = self.seals();
+        match seals.reading() {
+            Reading::Unsealed => true,
+            Reading::Withheld(_) => false,
+            Reading::Open(_) => seals.seal_entry(store, kind, id),
+        }
     }
 
     /// Where the rules are kept on disk, if they are kept.
@@ -1447,32 +1758,37 @@ impl Gate {
     /// that was removed holds no longer at once. An entry that is no rule
     /// that can be (nonsense, a tool that may not be allowed for good, a
     /// host not in the form of one) is left out and allows nothing.
+    ///
+    /// Where there is a vault only a rule whose entry carries its seal
+    /// counts, and none while the vault is locked ([`crate::seal`]). The
+    /// others are on the page "AI" for the user to confirm
+    /// ([`Gate::unconfirmed`]). Without a vault every stored rule counts.
     pub fn rules(&self) -> Vec<Rule> {
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+        let Some(store) = self.store() else {
             return Vec::new();
         };
-        let Ok(listing) = store.list::<RuleValue>(RULE_KIND) else {
-            return Vec::new();
-        };
-        let mut rules: Vec<Rule> = listing
-            .live()
-            .filter_map(|entry| {
-                let allows = entry.value.as_ref()?.allows()?;
-                Some(Rule {
-                    id: entry.id.clone(),
-                    allows,
-                })
-            })
-            .collect();
-        rules.sort_by(|a, b| {
-            let key = |rule: &Rule| match &rule.allows {
-                Allows::Tool(name) => (0, name.clone(), rule.id.clone()),
-                Allows::Host(host) => (1, host.clone(), rule.id.clone()),
-                Allows::Command(words) => (2, words.join(" "), rule.id.clone()),
-            };
-            key(a).cmp(&key(b))
-        });
-        rules
+        match self.seals().reading() {
+            Reading::Unsealed => stored_rules(&store),
+            Reading::Withheld(_) => Vec::new(),
+            Reading::Open(opened) => stored_rules(&store)
+                .into_iter()
+                .filter(|rule| opened.entry_holds(&store, RULE_KIND, &rule.id))
+                .collect(),
+        }
+    }
+
+    /// The rules as the page "AI" lists them: those that count, and while
+    /// the vault is locked those the user left, which the page says do not
+    /// count until it is open. A rule without its seal in an open vault is
+    /// not among them: it is listed with the entries to confirm.
+    pub fn rules_as_left(&self) -> Vec<Rule> {
+        match self.seals().reading() {
+            Reading::Withheld(_) => self
+                .store()
+                .map(|store| stored_rules(&store))
+                .unwrap_or_default(),
+            _ => self.rules(),
+        }
     }
 
     /// The allowed hosts: the rules that allow a host.
@@ -1487,7 +1803,15 @@ impl Gate {
     /// A host is written in lower case here, whatever the caller wrote.
     /// Only the window calls this, and the gate after the user's answer
     /// "always": there is no tool for it, and there must never be one.
+    ///
+    /// Sealed at once where there is a vault. While it cannot be opened for
+    /// seals nothing is written and the answer is `false`: the call the
+    /// user answered "always" runs once, and the window does not offer
+    /// "always" then ([`Gate::rights_wait_for_vault`]).
     pub fn add_rule(&self, allows: &Allows) -> bool {
+        if self.rights_wait_for_vault() {
+            return false;
+        }
         let allows = match allows {
             Allows::Host(host) => Allows::Host(host.to_ascii_lowercase()),
             other => other.clone(),
@@ -1499,22 +1823,32 @@ impl Gate {
         if self.rules().iter().any(|rule| rule.allows == allows) {
             return true;
         }
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+        let Some(store) = self.store() else {
             return false;
         };
         let Ok(id) = Store::new_id() else {
             return false;
         };
-        store.put(RULE_KIND, &id, &value).is_ok()
+        if store.put(RULE_KIND, &id, &value).is_err() {
+            return false;
+        }
+        // The user's word in the window: sealed now where there is a vault.
+        self.sealed_now(&store, RULE_KIND, &id)
     }
 
-    /// The user's own dangerous patterns, read from the disk every time.
-    /// An entry that is not a pattern that can be is left out.
+    /// The user's own dangerous patterns as they hold, read from the disk
+    /// every time ([`read_patterns`]). An entry that is not a pattern that
+    /// can be is left out.
     pub fn own_patterns(&self) -> Vec<OwnPattern> {
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
-            return Vec::new();
+        self.pattern_reading().patterns
+    }
+
+    /// The user's own patterns and whether it can be said which hold.
+    pub fn pattern_reading(&self) -> PatternReading {
+        let Some(store) = self.store() else {
+            return PatternReading::default();
         };
-        own_patterns_in(&store)
+        read_patterns(&store, &self.seals())
     }
 
     /// Where the user's own patterns are kept on disk, if they are kept.
@@ -1528,6 +1862,10 @@ impl Gate {
     /// Adds an own dangerous pattern. `true` if it holds afterwards. Only
     /// the window calls this: a pattern only ever makes the gate stricter,
     /// and still no tool may change what the gate judges by.
+    ///
+    /// A pattern holds sealed or not, so it can be added while the vault
+    /// is locked too. With the vault open its seal keeps its words, so that
+    /// a removal outside the window can be told from the user's.
     pub fn add_own_pattern(&self, words: &[String]) -> bool {
         if !command::is_pattern_words(words) {
             return false;
@@ -1535,7 +1873,7 @@ impl Gate {
         if self.own_patterns().iter().any(|own| own.words == words) {
             return true;
         }
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+        let Some(store) = self.store() else {
             return false;
         };
         let Ok(id) = Store::new_id() else {
@@ -1544,15 +1882,28 @@ impl Gate {
         let value = PatternValue {
             words: words.to_vec(),
         };
-        store.put(DANGER_KIND, &id, &value).is_ok()
+        if store.put(DANGER_KIND, &id, &value).is_err() {
+            return false;
+        }
+        let _ = self.sealed_now(&store, DANGER_KIND, &id);
+        true
     }
 
     /// Removes an own pattern by the id of its entry. Only the window.
+    ///
+    /// Its seal goes with it, which is what makes the removal hold where
+    /// there is a vault. While the vault cannot be opened for seals nothing
+    /// is removed: `false` ([`Gate::rights_wait_for_vault`]).
     pub fn remove_own_pattern(&self, id: &str) -> bool {
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+        if self.rights_wait_for_vault() {
+            return false;
+        }
+        let Some(store) = self.store() else {
             return false;
         };
-        store.delete(DANGER_KIND, id).unwrap_or(false)
+        let deleted = store.delete(DANGER_KIND, id).unwrap_or(false);
+        let unsealed = self.seals().unseal(DANGER_KIND, id);
+        deleted && unsealed
     }
 
     /// Allows links to a host for good: [`Gate::add_rule`].
@@ -1562,12 +1913,206 @@ impl Gate {
 
     /// Removes a rule by the id of its entry; the entry stays as a mark that
     /// it was deleted. Takes effect at once. `true` if a rule was removed.
-    /// Only the window calls this.
+    /// Only the window calls this. While the vault cannot be opened for
+    /// seals nothing is removed: `false` (no rule counts then anyway).
     pub fn remove_rule(&self, id: &str) -> bool {
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
+        if self.rights_wait_for_vault() {
+            return false;
+        }
+        let Some(store) = self.store() else {
             return false;
         };
-        store.delete(RULE_KIND, id).unwrap_or(false)
+        let removed = store.delete(RULE_KIND, id).unwrap_or(false);
+        // Its seal goes too, so that a copy of the file put back allows
+        // nothing.
+        let _ = self.seals().unseal(RULE_KIND, id);
+        removed
+    }
+
+    /// Every entry that would grant a right or hide less than the
+    /// restrictive reading if it were trusted, and does not carry its seal,
+    /// for the page "AI" (`docs/SPEC.md`, "Siegel über Einträge, die Rechte
+    /// geben oder etwas verbergen"): rules, the developer mode switched on,
+    /// profiles that are no server, remembered sessions that are not
+    /// isolated, and the user's patterns that are not sealed or whose
+    /// removal was not the user's. Only while the vault is open: otherwise
+    /// nothing can be told, and the list is empty ([`Gate::seal_state`]
+    /// says why).
+    pub fn unconfirmed(&self) -> Vec<Unconfirmed> {
+        let Some(store) = self.store() else {
+            return Vec::new();
+        };
+        let Reading::Open(opened) = self.seals().reading() else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for rule in stored_rules(&store) {
+            if !opened.entry_holds(&store, RULE_KIND, &rule.id) {
+                let what = match &rule.allows {
+                    Allows::Tool(name) => name.clone(),
+                    Allows::Host(host) => host.clone(),
+                    Allows::Command(words) => words.join(" "),
+                };
+                found.push(Unconfirmed {
+                    kind: SealedKind::Rule,
+                    id: rule.id,
+                    what,
+                });
+            }
+        }
+        if let Some((id, mode)) = stored_developer(&store) {
+            if mode.on && !opened.entry_holds(&store, DEVELOPER_KIND, &id) {
+                let what = if mode.ssh { "ssh" } else { "" };
+                found.push(Unconfirmed {
+                    kind: SealedKind::Developer,
+                    id,
+                    what: what.to_owned(),
+                });
+            }
+        }
+        found.extend(unconfirmed_profiles(&store, &opened));
+        found.extend(unconfirmed_sessions(&store, &opened));
+        found.extend(unconfirmed_patterns(&store, &opened));
+        found
+    }
+
+    /// Seals an entry the page "AI" lists, as the user confirmed it there:
+    /// it counts from now on, a pane it kept back is reachable at once.
+    /// Only the window calls this, and only for what the user pressed:
+    /// there is no tool for it, and there must never be one. `false`, and
+    /// nothing done, if the vault is not open, the entry is not as listed or
+    /// the audit log does not take the entry for it.
+    pub fn confirm(&self, kind: SealedKind, id: &str) -> bool {
+        let Some(store) = self.store() else {
+            return false;
+        };
+        if !self.listed(kind, id) || !self.note_user(SEAL_CONFIRMED) {
+            return false;
+        }
+        let seals = self.seals();
+        let done = match kind {
+            SealedKind::Rule => seals.seal_entry(&store, RULE_KIND, id),
+            SealedKind::Developer => seals.seal_entry(&store, DEVELOPER_KIND, id),
+            SealedKind::Profile => seals.seal_entry(&store, seal::PROFILE_KIND, id),
+            SealedKind::Session => seals.seal_entry(&store, seal::SESSION_KIND, id),
+            SealedKind::Pattern => seals.seal_entry(&store, DANGER_KIND, id),
+            // The user says the removal was theirs: the seal goes, and with
+            // it the words that held.
+            SealedKind::PatternRemoved => {
+                let _ = store.delete(DANGER_KIND, id);
+                seals.unseal(DANGER_KIND, id)
+            }
+        };
+        if done && kind == SealedKind::Developer {
+            // What the entry says is what holds now.
+            if let Some((_, mode)) = stored_developer(&store) {
+                self.state().developer = mode;
+            }
+        }
+        self.ring();
+        done
+    }
+
+    /// Takes away an entry the page "AI" lists, as the user chose there: a
+    /// rule or a profile is deleted, the developer mode is switched off, a
+    /// remembered session is marked isolated (its pane stays open, and the
+    /// window isolates it: [`Gate::panes_of_entry`]), a pattern nobody
+    /// sealed is removed, and a pattern whose removal was not the user's is
+    /// put back. What stays is sealed as the user's word. Only the window
+    /// calls this; there is no tool for it.
+    pub fn discard(&self, kind: SealedKind, id: &str) -> bool {
+        let Some(store) = self.store() else {
+            return false;
+        };
+        if !self.listed(kind, id) || !self.note_user(SEAL_DISCARDED) {
+            return false;
+        }
+        let seals = self.seals();
+        let done = match kind {
+            SealedKind::Rule => self.remove_rule(id),
+            SealedKind::Developer => {
+                let off = DeveloperMode {
+                    on: false,
+                    ..self.developer_switches()
+                };
+                self.state().developer = off;
+                store.put(DEVELOPER_KIND, id, &off).is_ok()
+                    && seals.seal_entry(&store, DEVELOPER_KIND, id)
+            }
+            SealedKind::Profile => {
+                let deleted = store.delete(seal::PROFILE_KIND, id).unwrap_or(false);
+                deleted && seals.unseal(seal::PROFILE_KIND, id)
+            }
+            // Not deleted: the window would write a pane that is still open
+            // anew. Isolated instead, which grants nothing.
+            SealedKind::Session => match store.get::<serde_json::Value>(seal::SESSION_KIND, id) {
+                Ok(Some(entry)) => match entry.value {
+                    Some(serde_json::Value::Object(mut fields)) => {
+                        fields.insert("isolated".to_owned(), serde_json::Value::Bool(true));
+                        store
+                            .put(seal::SESSION_KIND, id, &serde_json::Value::Object(fields))
+                            .is_ok()
+                            && seals.seal_entry(&store, seal::SESSION_KIND, id)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            SealedKind::Pattern => self.remove_own_pattern(id),
+            // Kept: the words its seal keeps go back into the store, under
+            // its id, and its seal stays as it was.
+            SealedKind::PatternRemoved => {
+                let kept = match seals.reading() {
+                    Reading::Open(opened) => opened
+                        .kept(DANGER_KIND)
+                        .into_iter()
+                        .find(|(known, _)| known == id)
+                        .map(|(_, value)| value),
+                    _ => None,
+                };
+                match kept.and_then(|value| serde_json::from_value::<PatternValue>(value).ok()) {
+                    Some(value) => {
+                        store.put(DANGER_KIND, id, &value).is_ok()
+                            && seals.seal_entry(&store, DANGER_KIND, id)
+                    }
+                    None => false,
+                }
+            }
+        };
+        self.ring();
+        done
+    }
+
+    /// Whether the page lists this entry so right now: what the user
+    /// pressed is what the gate does, and nothing else.
+    fn listed(&self, kind: SealedKind, id: &str) -> bool {
+        self.unconfirmed()
+            .iter()
+            .any(|entry| entry.kind == kind && entry.id == id)
+    }
+
+    /// Writes an entry of the user's in the window, with nothing beside its
+    /// word. `false` if the log does not take it.
+    fn note_user(&self, tool: &'static str) -> bool {
+        let entry = AuditEntry {
+            time: (self.clock)(),
+            role: USER_ROLE,
+            client: WINDOW.to_owned(),
+            tool,
+            level: None,
+            pane: None,
+            profile: None,
+            key: None,
+            size: None,
+            address: None,
+            allowed_by: None,
+            named: false,
+            outcome: AuditOutcome::Done,
+            local_port: None,
+            remote_port: None,
+            ssh_key: None,
+        };
+        self.audit.record(&entry).is_ok()
     }
 
     /// Gives the hosts this long to say their remotes; tests set it so that
@@ -1591,7 +2136,7 @@ impl Gate {
 
     /// The panes that are isolated at this moment.
     fn isolated(&self) -> BTreeSet<u64> {
-        self.state().isolated.clone()
+        self.hidden_panes()
     }
 
     fn entry(&self, record: &Record, outcome: AuditOutcome) -> AuditEntry {
@@ -1774,27 +2319,52 @@ impl Gate {
         if profile == THIS_MACHINE {
             return Ok(());
         }
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
-            return Ok(());
-        };
-        match crate::profiles::purpose_in(&store, profile) {
-            Ok(Some(mimir_proto::ssh::SshPurpose::Server)) | Err(()) => {
-                Err(fixed(RefusalCode::Barred, SERVER_PROFILE))
-            }
-            Ok(_) => Ok(()),
+        if self.is_server(profile) {
+            Err(fixed(RefusalCode::Barred, SERVER_PROFILE))
+        } else {
+            Ok(())
         }
     }
 
-    /// Whether the stored profile of this id is a server, or cannot be
-    /// read (taken as one). Without a store the gate cannot tell: no.
+    /// Whether the stored profile of this id is a server, or counts as
+    /// one: its entry cannot be read, or, where there is a vault, does not
+    /// carry its seal (also while the vault is locked; `docs/SPEC.md`,
+    /// "Siegel über Einträge, die Rechte geben oder etwas verbergen").
+    /// Without a store the gate cannot tell: no.
     fn is_server(&self, profile: &str) -> bool {
-        let Some(store) = self.state().hosts.as_ref().map(|(store, _)| store.clone()) else {
-            return false;
+        self.server_in(&self.seals().reading(), profile).0
+    }
+
+    /// Whether the profile counts as a server under this reading of the
+    /// seals, and whether only a seal makes it one (it says it is none, and
+    /// its seal is missing or cannot be checked).
+    fn server_in(&self, reading: &Reading, profile: &str) -> (bool, bool) {
+        if profile == THIS_MACHINE {
+            return (false, false);
+        }
+        let Some(store) = self.store() else {
+            return (false, false);
         };
-        matches!(
-            crate::profiles::purpose_in(&store, profile),
-            Ok(Some(mimir_proto::ssh::SshPurpose::Server)) | Err(())
-        )
+        // A profile the store does not have grants nothing either way: it
+        // is left to the window, which has nothing to reach.
+        let there = matches!(
+            store.get::<serde_json::Value>(seal::PROFILE_KIND, profile),
+            Ok(Some(entry)) if entry.deleted.is_none()
+        );
+        match crate::profiles::purpose_in(&store, profile) {
+            Ok(Some(mimir_proto::ssh::SshPurpose::Server)) | Err(()) => (true, false),
+            Ok(_) if !there => (false, false),
+            Ok(_) => {
+                let by_seal = match reading {
+                    Reading::Unsealed => false,
+                    Reading::Withheld(_) => true,
+                    Reading::Open(opened) => {
+                        !opened.entry_holds(&store, seal::PROFILE_KIND, profile)
+                    }
+                };
+                (by_seal, by_seal)
+            }
+        }
     }
 
     /// Steps 1 and 2, from one look at the settings.
@@ -2209,11 +2779,11 @@ impl Gate {
     /// so is a command for a pane whose shell does not wait at its prompt.
     /// `None` for a tool that runs nothing that could be judged.
     async fn judge(&self, tool: &Tool) -> Result<Option<Judged>, Refusal> {
-        let own: Vec<Vec<String>> = self
-            .own_patterns()
-            .into_iter()
-            .map(|own| own.words)
-            .collect();
+        let reading = self.pattern_reading();
+        // Where it cannot be said which of the user's patterns hold, any
+        // command may be one: every command asks.
+        let doubtful = reading.doubtful;
+        let own: Vec<Vec<String>> = reading.patterns.into_iter().map(|own| own.words).collect();
         match tool {
             Tool::RunCommand { pane, command } => {
                 let judgment = command::judge(command, &own);
@@ -2231,7 +2801,7 @@ impl Gate {
                     self.check(tool).await?;
                     return Err(fixed(RefusalCode::Invalid, NOT_AT_PROMPT));
                 }
-                let may_rule = judgment.may_be_ruled();
+                let may_rule = judgment.may_be_ruled() && !doubtful;
                 let words = if may_rule {
                     judgment.words[..command::suggested_words(&judgment.words)].to_vec()
                 } else {
@@ -2244,7 +2814,7 @@ impl Gate {
                         words,
                     },
                     may_rule,
-                    only_remote: judgment.only_remote(),
+                    only_remote: judgment.only_remote() && !doubtful,
                     words: judgment.words,
                     line: None,
                 }))
@@ -2531,8 +3101,8 @@ impl Gate {
     /// that does not exist otherwise.
     fn still_waits_on(&self, tool: &Tool, pane: u64) -> Result<(), Refusal> {
         self.admit(tool)?;
-        let state = self.state();
-        if state.isolated.contains(&pane) || state.closed.contains(&pane) {
+        let closed = self.state().closed.contains(&pane);
+        if closed || self.is_isolated(pane) {
             return Err(fixed(RefusalCode::UnknownPane, UNKNOWN_PANE));
         }
         Ok(())
@@ -2838,6 +3408,30 @@ impl Drop for Unanswered<'_> {
     }
 }
 
+/// Whether a pane brought back from the remembered session in the entry
+/// `entry` may reach clients under this reading of the seals: without a
+/// vault always (as before seals: the window brought it back because its
+/// entry said it was not isolated); with the vault open only while the
+/// entry, as it stands now, says it is not isolated and carries its seal;
+/// otherwise never.
+fn session_released(reading: &Reading, store: Option<&Store>, entry: &str) -> bool {
+    let opened = match reading {
+        Reading::Unsealed => return true,
+        Reading::Withheld(_) => return false,
+        Reading::Open(opened) => opened,
+    };
+    let Some(store) = store else {
+        return false;
+    };
+    match store.get::<serde_json::Value>(seal::SESSION_KIND, entry) {
+        Ok(Some(found)) => found.value.as_ref().is_some_and(|value| {
+            value.get("isolated") == Some(&serde_json::Value::Bool(false))
+                && opened.holds(seal::SESSION_KIND, entry, value)
+        }),
+        _ => false,
+    }
+}
+
 /// The developer mode kept in the store, with the id of its entry: the
 /// newest live entry that reads as one.
 fn stored_developer(store: &Store) -> Option<(String, DeveloperMode)> {
@@ -2847,6 +3441,176 @@ fn stored_developer(store: &Store) -> Option<(String, DeveloperMode)> {
         .filter_map(|entry| Some((entry.modified, entry.id.clone(), (*entry.value.as_ref()?))))
         .max_by_key(|(modified, id, _)| (*modified, id.clone()))
         .map(|(_, id, mode)| (id, mode))
+}
+
+/// What the audit log calls the user confirming an entry on the page "AI",
+/// and taking one away there (`crate::audit::SEAL_ACTIONS`).
+pub const SEAL_CONFIRMED: &str = "seal_confirmed";
+pub const SEAL_DISCARDED: &str = "seal_discarded";
+
+/// What kind of entry the page "AI" lists for the user to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SealedKind {
+    /// An approval rule without its seal: it allows nothing.
+    Rule,
+    /// The developer mode, on without its seal: it is off.
+    Developer,
+    /// An SSH profile without its seal: it counts as a server.
+    Profile,
+    /// A remembered session that is not isolated, without its seal: it
+    /// comes back isolated.
+    Session,
+    /// One of the user's patterns that nobody sealed. It holds all the
+    /// same.
+    Pattern,
+    /// One of the user's patterns whose removal was not the user's in the
+    /// window: it holds still.
+    PatternRemoved,
+}
+
+/// An entry the page "AI" lists for the user to confirm or take away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    pub kind: SealedKind,
+    /// The id of its entry.
+    pub id: String,
+    /// What it is, as its entry says: the tool, host or words of a rule,
+    /// `ssh` for the developer mode with that switch, the name of a
+    /// profile, the name of a session, the words of a pattern. Read from a
+    /// file anybody of the user's could have written: data.
+    pub what: String,
+}
+
+/// The rules in the store, sealed or not, sorted. An entry that is no rule
+/// that can be is left out.
+fn stored_rules(store: &Store) -> Vec<Rule> {
+    let Ok(listing) = store.list::<RuleValue>(RULE_KIND) else {
+        return Vec::new();
+    };
+    let mut rules: Vec<Rule> = listing
+        .live()
+        .filter_map(|entry| {
+            let allows = entry.value.as_ref()?.allows()?;
+            Some(Rule {
+                id: entry.id.clone(),
+                allows,
+            })
+        })
+        .collect();
+    rules.sort_by(|a, b| {
+        let key = |rule: &Rule| match &rule.allows {
+            Allows::Tool(name) => (0, name.clone(), rule.id.clone()),
+            Allows::Host(host) => (1, host.clone(), rule.id.clone()),
+            Allows::Command(words) => (2, words.join(" "), rule.id.clone()),
+        };
+        key(a).cmp(&key(b))
+    });
+    rules
+}
+
+/// The profiles without their seal, by their names.
+fn unconfirmed_profiles(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
+    let Ok(listing) = store.list::<serde_json::Value>(seal::PROFILE_KIND) else {
+        return Vec::new();
+    };
+    listing
+        .live()
+        .filter_map(|entry| {
+            let value = entry.value.as_ref()?;
+            // A server grants nothing a seal would have to vouch for.
+            let server = value.get("purpose").and_then(serde_json::Value::as_str) == Some("server");
+            if server || opened.holds(seal::PROFILE_KIND, &entry.id, value) {
+                return None;
+            }
+            let name = value
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| !name.is_empty())
+                .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
+                .unwrap_or_default();
+            Some(Unconfirmed {
+                kind: SealedKind::Profile,
+                id: entry.id.clone(),
+                what: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The remembered sessions of this device that are not isolated and do
+/// not carry their seal, by their names. An isolated one hides what it
+/// should and needs none.
+fn unconfirmed_sessions(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
+    let Ok(listing) = store.list::<serde_json::Value>(seal::SESSION_KIND) else {
+        return Vec::new();
+    };
+    listing
+        .live()
+        .filter(|entry| entry.device == store.device())
+        .filter_map(|entry| {
+            let value = entry.value.as_ref()?;
+            let isolated = value.get("isolated").and_then(serde_json::Value::as_bool);
+            if isolated == Some(true) || opened.holds(seal::SESSION_KIND, &entry.id, value) {
+                return None;
+            }
+            let name = value
+                .get("session")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            Some(Unconfirmed {
+                kind: SealedKind::Session,
+                id: entry.id.clone(),
+                what: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The user's patterns that nobody sealed, and those whose seal stands
+/// while their entry is gone or says something else: removed or changed
+/// outside the window.
+fn unconfirmed_patterns(store: &Store, opened: &Opened) -> Vec<Unconfirmed> {
+    let mut found = Vec::new();
+    let live: Vec<(String, PatternValue)> = store
+        .list::<PatternValue>(DANGER_KIND)
+        .map(|listing| {
+            listing
+                .live()
+                .filter_map(|entry| Some((entry.id.clone(), entry.value.clone()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let sealed: Vec<String> = opened.sealed_ids(DANGER_KIND);
+    for (id, value) in &live {
+        let Ok(content) = serde_json::to_value(value) else {
+            continue;
+        };
+        // One whose seal stands for other words is named below.
+        if !opened.holds(DANGER_KIND, id, &content) && !sealed.contains(id) {
+            found.push(Unconfirmed {
+                kind: SealedKind::Pattern,
+                id: id.clone(),
+                what: value.words.join(" "),
+            });
+        }
+    }
+    for (id, kept) in opened.kept(DANGER_KIND) {
+        let standing = live.iter().find(|(known, _)| *known == id);
+        let as_sealed = standing
+            .and_then(|(_, value)| serde_json::to_value(value).ok())
+            .is_some_and(|content| content == kept);
+        if !as_sealed {
+            let words = serde_json::from_value::<PatternValue>(kept)
+                .map(|value| value.words.join(" "))
+                .unwrap_or_default();
+            found.push(Unconfirmed {
+                kind: SealedKind::PatternRemoved,
+                id,
+                what: words,
+            });
+        }
+    }
+    found
 }
 
 /// The place of one wait. Dropping it, at the end of the wait or with the

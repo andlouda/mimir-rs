@@ -18675,3 +18675,100 @@ fn taking_over_says_only_what_is_not_zero_in_the_singular_or_plural(cx: &mut Tes
     );
     assert!(!says_a_failure(&mut setup));
 }
+
+// Seals over rights entries (`docs/SPEC.md`, "Siegel über Einträge, die
+// Rechte geben oder etwas verbergen").
+
+/// A pane a seal keeps back until the vault is open carries a mark of its
+/// own, in the header and in the sidebar: not "isolated", which is the
+/// user's own, and in a dashed hairline. Opening the vault (the gate says
+/// so in the next state) takes the mark away at once, and the pane was
+/// never isolated as the user's isolation, so nothing of that is written.
+#[gpui::test]
+fn a_pane_a_seal_keeps_back_is_marked_apart_from_the_users_isolation(cx: &mut TestAppContext) {
+    use mimir_core::seal::SealState;
+    use mimir_ui::tags::TagLook;
+    let mut setup = open_two(cx);
+    let locked = mimir_ui::ai_page::AiState {
+        seals: Some(SealState::Locked),
+        withheld_panes: [2].into_iter().collect(),
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(locked, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+
+    let withheld = "locked until vault".to_owned();
+    let isolated_word = "isolated".to_owned();
+    let header = header_tags_of(&mut setup, 2);
+    assert!(
+        header
+            .iter()
+            .any(|(text, look)| *text == withheld && *look == TagLook::Withheld),
+        "{header:?}"
+    );
+    assert!(
+        !header.iter().any(|(text, _)| *text == isolated_word),
+        "{header:?}"
+    );
+    assert!(!header_tags_of(&mut setup, 1)
+        .iter()
+        .any(|(text, _)| *text == withheld));
+    let sidebar = sidebar_tags_of(&mut setup, 2);
+    assert!(sidebar.contains(&withheld), "{sidebar:?}");
+    assert_eq!(
+        isolated(&mut setup),
+        Vec::<u64>::new(),
+        "no isolation of the user's"
+    );
+
+    // The vault opened: the gate says the pane is free.
+    let open = mimir_ui::ai_page::AiState {
+        seals: Some(SealState::Open {
+            rollback_checked: true,
+        }),
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(open, 1_766_160_001_000, cx)
+    });
+    setup.cx.run_until_parked();
+    assert!(!header_tags_of(&mut setup, 2)
+        .iter()
+        .any(|(text, _)| *text == withheld));
+    assert!(!sidebar_tags_of(&mut setup, 2).contains(&withheld));
+}
+
+/// While the vault is locked no rule can be kept with its seal: the
+/// question does not offer "always".
+#[gpui::test]
+fn while_the_vault_is_locked_the_question_offers_no_always(cx: &mut TestAppContext) {
+    use mimir_core::access::{Check, Offer};
+    use mimir_core::seal::SealState;
+    let mut setup = open_two(cx);
+    let locked = mimir_ui::ai_page::AiState {
+        seals: Some(SealState::Locked),
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(locked, 1_766_160_000_000, cx)
+    });
+    let check = Check {
+        words: command_words("git status"),
+        ..Check::default()
+    };
+    let _verdict = ask_with_check(
+        &mut setup,
+        1,
+        Tool::RunCommand {
+            pane: 1,
+            command: "git status -s".into(),
+        },
+        check,
+        Offer::Command,
+    );
+    assert!(question(&mut setup).is_some(), "the window asks");
+    assert!(setup.cx.debug_bounds("ai-question-pane").is_some());
+    assert!(setup.cx.debug_bounds("ai-question-always").is_none());
+}

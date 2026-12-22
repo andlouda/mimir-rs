@@ -887,6 +887,11 @@ const ALL: &[Trigger] = &[
     entry("event:AiPageEvent.CommandCopied", CLIPBOARD),
     entry("event:AiPageEvent.RuleRemoved", RIGHTS),
     entry("event:AiPageEvent.DeveloperChanged", RIGHTS),
+    // Seals over rights entries: confirming one grants a right, so no
+    // client may (docs/SPEC.md, "Siegel über Einträge").
+    entry("event:AiPageEvent.SealConfirmed", RIGHTS),
+    entry("event:AiPageEvent.SealDiscarded", RIGHTS),
+    entry("event:AiPageEvent.VaultRequested", VAULT),
     // The page Hooks.
     entry("hooks_page::Close", LEAVE_PAGE),
     entry("hooks_page::FocusNext", HAND),
@@ -1279,6 +1284,9 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::CommandCopied => on_list!("event:AiPageEvent.CommandCopied"),
         AiPageEvent::RuleRemoved(_) => on_list!("event:AiPageEvent.RuleRemoved"),
         AiPageEvent::DeveloperChanged(_) => on_list!("event:AiPageEvent.DeveloperChanged"),
+        AiPageEvent::SealConfirmed(..) => on_list!("event:AiPageEvent.SealConfirmed"),
+        AiPageEvent::SealDiscarded(..) => on_list!("event:AiPageEvent.SealDiscarded"),
+        AiPageEvent::VaultRequested => on_list!("event:AiPageEvent.VaultRequested"),
     }
 }
 

@@ -33,6 +33,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mimir_core::seal::Seals;
 use mimir_core::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,7 +44,7 @@ use crate::split::Node;
 use crate::theme;
 
 /// The kind of the entries of the list of open sessions.
-pub const KIND: &str = "open_session";
+pub const KIND: &str = mimir_core::seal::SESSION_KIND;
 /// The version of the geometry file this program writes and reads. The
 /// `layout.json` of before was version 1.
 pub const GEOMETRY_VERSION: u32 = 2;
@@ -320,6 +321,79 @@ pub fn save(
     store: &Store,
     hosts: &HashMap<String, String>,
 ) -> std::io::Result<()> {
+    let mut nothing = |_: &str, _: Option<&OpenSession>, _: Option<&OpenSession>| {};
+    write_kept(kept, geometry, store, hosts, &mut nothing)
+}
+
+/// Writes what is kept as [`save`] does, and gives every entry it writes or
+/// deletes its seal by the rule of `Seals::after_write` (`docs/SPEC.md`,
+/// "Siegel über Einträge, die Rechte geben oder etwas verbergen"): a new
+/// entry and one whose isolation the window changed get one where the
+/// vault is open (or at its next opening in this run), but an entry that
+/// carried no valid seal never gets one on the way to "not isolated", and
+/// an entry that is written as it was keeps what it had. A deleted entry
+/// loses its seal. Nothing here ever writes what the seals make of an
+/// entry: only what the window's own arrangement says.
+pub fn save_sealed(
+    kept: &Kept,
+    geometry: &Path,
+    store: &Arc<Store>,
+    hosts: &HashMap<String, String>,
+    seals: &Seals,
+) -> std::io::Result<()> {
+    let mut seal = |id: &str, before: Option<&OpenSession>, after: Option<&OpenSession>| {
+        let value = |session: &OpenSession| serde_json::to_value(session).ok();
+        match after {
+            Some(after) => seals.after_write(
+                store,
+                KIND,
+                id,
+                before.and_then(value).as_ref(),
+                !after.isolated,
+                false,
+            ),
+            None => seals.dropped(KIND, id),
+        }
+    };
+    write_kept(kept, geometry, store, hosts, &mut seal)
+}
+
+/// The remembered sessions of this device whose entry says they were not
+/// isolated, by their names, with the id of that entry (of two for one
+/// session the one [`save`] keeps). A pane the window brings back for one
+/// of them reaches AI clients only while that entry carries its seal, or
+/// while there is no vault (`mimir_core::access::Gate::hold_pane`).
+pub fn not_isolated_entries(store: &Store) -> HashMap<String, String> {
+    let Ok(mut own) = own_entries(store) else {
+        return HashMap::new();
+    };
+    own.sort_by(|a, b| (b.1, &b.0).cmp(&(a.1, &a.0)));
+    let mut first: HashMap<String, (String, bool)> = HashMap::new();
+    for (id, _, session) in own {
+        first
+            .entry(session.session.clone())
+            .or_insert((id, session.isolated));
+    }
+    first
+        .into_iter()
+        .filter(|(_, (_, isolated))| !isolated)
+        .map(|(name, (id, _))| (name, id))
+        .collect()
+}
+
+/// Told of each entry [`write_kept`] writes: its id, what it was, what it
+/// is now (`None` where it was deleted).
+type Written<'a> = dyn FnMut(&str, Option<&OpenSession>, Option<&OpenSession>) + 'a;
+
+/// What [`save`] does, telling `written` of every entry it writes (its id,
+/// what it was, what it is now) and deletes (what it is now: `None`).
+fn write_kept(
+    kept: &Kept,
+    geometry: &Path,
+    store: &Store,
+    hosts: &HashMap<String, String>,
+    written: &mut Written<'_>,
+) -> std::io::Result<()> {
     let failed = |error: StoreError| std::io::Error::other(error.to_string());
     let mut whole = serde_json::Map::new();
     whole.insert("version".to_owned(), Value::from(GEOMETRY_VERSION));
@@ -374,13 +448,15 @@ pub fn save(
             }
             let id = match before {
                 Some((id, old)) if old == value => id,
-                Some((id, _)) => {
+                Some((id, old)) => {
                     store.put(KIND, &id, &value).map_err(failed)?;
+                    written(&id, Some(&old), Some(&value));
                     id
                 }
                 None => {
                     let id = Store::new_id().map_err(failed)?;
                     store.put(KIND, &id, &value).map_err(failed)?;
+                    written(&id, None, Some(&value));
                     id
                 }
             };
@@ -389,6 +465,7 @@ pub fn save(
         gone.extend(current.into_values().map(|(id, _)| id));
         for id in gone {
             store.delete(KIND, &id).map_err(failed)?;
+            written(&id, None, None);
         }
         let id_of = |name: &String| ids.get(name).cloned();
         let arrangement = Arrangement {
@@ -466,6 +543,14 @@ pub enum KeepAt {
         /// session name to profile id.
         hosts: Hosts,
     },
+    /// As `Entries`, and every entry written is sealed with these seals
+    /// ([`save_sealed`]): the window of a run with a core.
+    Sealed {
+        geometry: PathBuf,
+        store: Arc<Store>,
+        hosts: Hosts,
+        seals: Seals,
+    },
     /// The `layout.json` of before, as Mimir wrote it until 21 December
     /// 2026: only in a run whose takeover failed, so that nothing is lost
     /// until the next start tries again.
@@ -484,6 +569,12 @@ impl KeepAt {
                 store,
                 hosts,
             } => save(kept, geometry, store, &hosts()),
+            Self::Sealed {
+                geometry,
+                store,
+                hosts,
+                seals,
+            } => save_sealed(kept, geometry, store, &hosts(), seals),
             // The file of before is written as before: without directories.
             Self::OldFile(path) => {
                 let mut as_before = kept.clone();

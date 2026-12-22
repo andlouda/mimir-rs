@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::AccessSettings;
+use mimir_core::access::{AccessSettings, SealedKind};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
@@ -22,7 +22,8 @@ use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::control::Levels;
 use mimir_proto::{
-    ControlRequest, ControlResponse, ErrorCode, Event, Request, Response, UiRequest, UiResponse,
+    ControlRequest, ControlResponse, ErrorCode, Event, PaneId, Request, Response, UiRequest,
+    UiResponse,
 };
 use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access};
 use mimir_ui::ai_page::AiPageEvent;
@@ -364,6 +365,13 @@ fn main() -> ExitCode {
     // The approval rules are entries in the same store as the profiles. If
     // it cannot be opened, nothing is allowed for good in this run: every
     // call asks.
+    // What grants rights counts only with its seal, kept in the vault of
+    // the core (`docs/SPEC.md`, "Siegel über Einträge, die Rechte geben
+    // oder etwas verbergen").
+    let seals = core.seals();
+    if let Some(access) = &access {
+        access.gate.use_seals(seals.clone());
+    }
     if let (Some(access), Some(directory)) = (&access, &data_directory) {
         if let Ok(store) = mimir_core::store::Store::open(directory) {
             access.gate.use_store(Arc::new(store), directory.clone());
@@ -418,6 +426,9 @@ fn main() -> ExitCode {
     // it was all the same.
     let old_layout = paths.layout.clone();
     let geometry_file = paths.geometry.clone();
+    // The sessions whose entry says they were not isolated, with the ids of
+    // those entries (filled below where sessions are kept as entries).
+    let mut held_sessions = std::collections::HashMap::new();
     let (keep_at, (kept, refused)) = match (&geometry_file, &entry_store, &entry_data) {
         (Some(geometry), Some(store), Some(data)) => {
             // Which session is on which host is the core's to know; it is
@@ -456,11 +467,19 @@ fn main() -> ExitCode {
                             .into_owned(),
                         );
                     }
-                    let at = KeepAt::Entries {
+                    // Every entry the window writes is sealed by the rule of
+                    // the seals; nothing writes what they make of one.
+                    let at = KeepAt::Sealed {
                         geometry: geometry.clone(),
                         store: store.clone(),
                         hosts,
+                        seals: seals.clone(),
                     };
+                    // What the list says, as it says it: a session not
+                    // isolated there comes back so, and the gate keeps its
+                    // pane from clients until its entry's seal reads
+                    // (`Gate::hold_pane`, through the workspace).
+                    held_sessions = session_list::not_isolated_entries(store.as_ref());
                     (Some(at), session_list::load(geometry, Some(store.as_ref())))
                 }
             }
@@ -493,7 +512,7 @@ fn main() -> ExitCode {
         askpass: askpass_running,
         tmux_socket: tmux_place,
         sessions: match &keep_at {
-            Some(KeepAt::Entries { .. }) => KeptIn::Entries,
+            Some(KeepAt::Entries { .. } | KeepAt::Sealed { .. }) => KeptIn::Entries,
             Some(KeepAt::OldFile(_)) => KeptIn::OldFile,
             None => KeptIn::Nowhere,
         },
@@ -545,6 +564,7 @@ fn main() -> ExitCode {
         // A file whose arrangement was refused holds something this run
         // would not write: it is written anew at the first look.
         written: refused.is_none().then(|| kept.clone()),
+        held_sessions,
         kept,
         pane_names,
         hooks_setup,
@@ -611,6 +631,9 @@ struct Start {
     kept: Kept,
     /// What the file holds, as far as this run knows.
     written: Option<Kept>,
+    /// The remembered sessions whose entry says they were not isolated:
+    /// name to the id of that entry. Their panes wait for its seal.
+    held_sessions: std::collections::HashMap<String, String>,
     /// Where the names of panes are kept, if anywhere.
     pane_names: Option<PaneNames>,
     /// What the page "Hooks" works with.
@@ -847,6 +870,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         kept_settings,
         kept,
         written,
+        held_sessions,
         pane_names,
         hooks_setup,
         pane_folders,
@@ -1042,6 +1066,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.set_settings_info(settings_info, cx);
                 workspace.set_hooks_setup(hooks_setup, cx);
                 // Before the core has answered for the first pane.
+                // Before the first pane comes back, too: the panes of these
+                // sessions are held to their seals from the moment they are
+                // known.
+                workspace.hold_sessions(held_sessions);
                 if let Some(layout) = restored {
                     workspace.restore_layout(layout, cx);
                 }
@@ -1190,7 +1218,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             let refresh = refresh.clone();
             let audit_refresh = audit_refresh.clone();
             let sealer = sealer.clone();
-            cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, cx| {
+            cx.subscribe(&workspace, move |emitter, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
                     // The gate knows of an isolation before the next call.
@@ -1251,17 +1279,56 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::DeveloperChanged(mode) => {
                                     access.gate.set_developer(*mode);
                                 }
+                                // The user's word on the page about an
+                                // entry without its seal: the gate seals
+                                // it or takes it away, and logs it.
+                                AiPageEvent::SealConfirmed(kind, id) => {
+                                    access.gate.confirm(*kind, id);
+                                }
+                                // A remembered session taken away is not
+                                // deleted but isolated: the gate marks its
+                                // entry, and the window isolates its pane
+                                // as the user's own isolation.
+                                AiPageEvent::SealDiscarded(kind, id) => {
+                                    let panes = access.gate.panes_of_entry(id);
+                                    let done = access.gate.discard(*kind, id);
+                                    if done && *kind == SealedKind::Session {
+                                        emitter.update(cx, |workspace, cx| {
+                                            for pane in panes {
+                                                workspace.isolate_pane(PaneId(pane), cx);
+                                            }
+                                        });
+                                    }
+                                }
                                 // The page was opened and may show what
                                 // is old: it is told what is true below.
                                 // The others are the window's own.
                                 AiPageEvent::StateRequested
                                 | AiPageEvent::LogRequested
                                 | AiPageEvent::HooksRequested
+                                | AiPageEvent::VaultRequested
                                 | AiPageEvent::Closed
                                 | AiPageEvent::CommandCopied => {}
                             }
                         }
                     }
+                    // The gate holds a pane brought back from a remembered
+                    // session to the seal of its entry, and knows the
+                    // profile of a pane on a host, before anybody asks.
+                    WorkspaceEvent::Held { pane, entry } => {
+                        if let Some(access) = &access {
+                            access.gate.hold_pane(pane.0, entry.clone());
+                        }
+                    }
+                    WorkspaceEvent::PaneProfile { pane, profile } => {
+                        if let Some(access) = &access {
+                            access.gate.set_pane_profile(pane.0, profile.clone());
+                        }
+                    }
+                    // The vault opened or locked: what the seals let
+                    // through is read anew below, and the marks of the
+                    // panes follow at once.
+                    WorkspaceEvent::VaultChanged => {}
                 }
                 // Whatever it was, the page shows what is true afterwards.
                 let _ = refresh.try_send(());

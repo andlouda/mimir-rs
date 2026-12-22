@@ -493,6 +493,9 @@ impl CoreLink {
 #[derive(Clone)]
 pub struct Core {
     envelopes: mpsc::Sender<Envelope>,
+    /// The seals of what grants rights, kept in the vault of this core
+    /// (`crate::seal`); none without a vault.
+    seals: crate::seal::Seals,
 }
 
 impl Core {
@@ -623,6 +626,15 @@ impl Core {
             .take()
             .map(|backend| Arc::new(Keyring::new(backend)));
         let sources = Sources::new(vault.clone(), keyring);
+        // The seals of what grants rights live in this vault. The checking
+        // hook of agents reads the user's patterns with them, where no gate
+        // is.
+        let seals = vault
+            .clone()
+            .map_or_else(crate::seal::Seals::none, crate::seal::Seals::of_vault);
+        if vault.is_some() {
+            crate::seal::use_for_process(seals.clone());
+        }
         // Mimir as the password helper of `ssh`, with the secrets of this
         // vault; the window hears when a login waits for it to be opened.
         let askpass = options.askpass.take().map(|listener| {
@@ -648,7 +660,7 @@ impl Core {
             ssh_hosts: HashMap::new(),
             retired: Vec::new(),
             pane_hosts: HashMap::new(),
-            profiles: Profiles::open(options.data.as_deref()),
+            profiles: Profiles::open(options.data.as_deref()).sealed_by(seals.clone()),
             host_sessions: HostSessions::open(options.data.as_deref()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
@@ -689,7 +701,14 @@ impl Core {
             screen_lock_watched: false,
         };
         tokio::spawn(run(state, receiver, screen_lock));
-        (Self { envelopes }, events_receiver)
+        (Self { envelopes, seals }, events_receiver)
+    }
+
+    /// The seals of what grants rights, in the vault of this core: for the
+    /// gate of the control interface and the window, which check and make
+    /// them with the same vault (`crate::seal`). None without a vault.
+    pub fn seals(&self) -> crate::seal::Seals {
+        self.seals.clone()
     }
 
     /// Queues a request now and returns the future of its response, for
@@ -1828,9 +1847,17 @@ impl State {
             }
             Request::DeleteVault { proof, name } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(delete_vault(vault, key, &proof, &name))
+                    let done = delete_vault(vault, key, &proof, &name);
+                    // The user ended the vault: from now on there is none,
+                    // and entries count as stored, as at a start without
+                    // one. A vault that vanishes otherwise stays "gone".
+                    if done.is_ok() {
+                        seals.vault_ended();
+                    }
+                    either(done)
                 });
                 return;
             }

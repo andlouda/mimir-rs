@@ -401,6 +401,16 @@ pub enum WorkspaceEvent {
     /// user asked for it. The log is on the disk and not the window's to
     /// read.
     AuditRequested,
+    /// A pane shows a remembered session again whose entry (this id) says
+    /// it was not isolated: whoever lets AI clients in holds it to the seal
+    /// of that entry, before the next call.
+    Held { pane: PaneId, entry: String },
+    /// A pane on a host, with the id of its profile: whoever lets AI
+    /// clients in keeps it from them while the profile counts as a server.
+    PaneProfile { pane: PaneId, profile: String },
+    /// The vault was opened or locked: what its seals let through is to be
+    /// read anew (`docs/SPEC.md`, "Siegel über Einträge").
+    VaultChanged,
 }
 
 struct Pane {
@@ -957,6 +967,13 @@ pub struct Workspace {
     /// The sessions whose pane was isolated when it went. No AI client is
     /// told of them, and a pane that shows one again is isolated.
     isolated_without_pane: HashSet<String>,
+    /// The remembered sessions whose entry says they were not isolated,
+    /// with the id of that entry, until a pane shows each again: that pane
+    /// is held to the seal of the entry (`Gate::hold_pane`).
+    held_sessions: HashMap<String, String>,
+    /// The panes held so, with the id of their entry: a pane that takes the
+    /// place of one is held as well.
+    held_panes: HashMap<PaneId, String>,
     /// The hooks of the SSH hosts: what the core said, what was read on a
     /// host, plans and the offer in a pane.
     host_hooks: host_hooks::HostHooksState,
@@ -1117,6 +1134,8 @@ impl Workspace {
             _hosts_watch: None,
             hosts_watching: false,
             isolated_without_pane: HashSet::new(),
+            held_sessions: HashMap::new(),
+            held_panes: HashMap::new(),
             ai: None,
             ai_state: AiState::default(),
             ai_now: None,
@@ -1407,7 +1426,9 @@ impl Workspace {
     /// `None` while it is off.
     pub fn developer_mark(&self) -> Option<String> {
         let mode = self.ai_state.developer;
-        if !mode.on {
+        // Switched on and not holding (no seal, or the vault is locked):
+        // the window does not say it is on.
+        if !mode.on || self.ai_state.developer_withheld {
             return None;
         }
         Some(if mode.ssh {
@@ -1426,10 +1447,19 @@ impl Workspace {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_ai_clients(clients, cx));
         // The mark of the developer mode is drawn by the workspace itself.
-        if self.ai_state.developer != state.developer {
+        if self.ai_state.developer != state.developer
+            || self.ai_state.developer_withheld != state.developer_withheld
+        {
             cx.notify();
         }
+        // The marks of the panes a seal keeps back follow at once: opening
+        // the vault takes them away without a restart.
+        let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
+        if withheld_changed {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
         // The marks of the panes whose simple AI commands run unasked, and
         // the words of their menus, follow what the gate says.
         if self.simple_commands_changed(&before, &state) {
@@ -2186,6 +2216,48 @@ impl Workspace {
         }
     }
 
+    /// Isolates a pane as the user's own isolation: the user took away, on
+    /// the page "AI", the entry that said its session was not isolated.
+    pub fn isolate_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if self.panes.contains_key(&pane) {
+            self.unclaimed.remove(&pane);
+            self.set_isolated(pane, true, cx);
+        }
+    }
+
+    /// The remembered sessions whose entry says they were not isolated,
+    /// with the ids of those entries (`session_list::not_isolated_entries`).
+    /// A pane that shows one of them again is held to the seal of its
+    /// entry from the moment it is known (`Gate::hold_pane`); it is not
+    /// isolated as the user's isolation, and nothing about it is written.
+    pub fn hold_sessions(&mut self, held: HashMap<String, String>) {
+        self.held_sessions = held;
+    }
+
+    /// Holds a pane that shows a remembered session again to the seal of
+    /// its entry, once: the session's next pane is a pane of this run.
+    fn hold_if_remembered(&mut self, pane: PaneId, name: &str, cx: &mut Context<Self>) {
+        if let Some(entry) = self.held_sessions.remove(name) {
+            self.held_panes.insert(pane, entry.clone());
+            cx.emit(WorkspaceEvent::Held { pane, entry });
+        }
+    }
+
+    /// Notes the profile of a pane on a host, and tells whoever lets AI
+    /// clients in: a pane whose profile counts as a server is kept from
+    /// them, also where only its missing seal makes it one.
+    fn note_pane_profile(&mut self, pane: PaneId, profile: String, cx: &mut Context<Self>) {
+        self.pane_profiles.insert(pane, profile.clone());
+        cx.emit(WorkspaceEvent::PaneProfile { pane, profile });
+    }
+
+    /// Whether a seal keeps this pane from AI clients right now, as the gate
+    /// said last: it is marked "locked until the vault is open", apart from
+    /// the user's own isolation.
+    pub fn is_withheld(&self, pane: PaneId) -> bool {
+        self.ai_state.withheld_panes.contains(&pane.0)
+    }
+
     /// Whether the profile with this id is a server for maintenance, as
     /// the window knows the profiles.
     pub(crate) fn is_server_profile(&self, id: &str) -> bool {
@@ -2507,6 +2579,9 @@ impl Workspace {
                 if let Some(said) = said {
                     self.note = Some(said.into_owned());
                 }
+                // Nothing counts as sealed from now on: the panes a seal
+                // kept back are marked so at once.
+                cx.emit(WorkspaceEvent::VaultChanged);
                 self.load_profiles(window, cx);
                 cx.notify();
             }
@@ -2590,7 +2665,7 @@ impl Workspace {
                 match response {
                     Response::PaneOpened { pane } => {
                         this.pane_hosts.insert(pane, label);
-                        this.pane_profiles.insert(pane, profile);
+                        this.note_pane_profile(pane, profile, cx);
                         // A connect: how the hooks of the host stand now.
                         this.ask_host_hooks(cx);
                         // The host may have named the session before this
@@ -2725,6 +2800,9 @@ impl Workspace {
                 .saved
                 .as_ref()
                 .is_some_and(|saved| saved.isolated.contains(&name));
+        // One the list says was not isolated waits for the seal of its
+        // entry, before anybody can ask for it.
+        self.hold_if_remembered(pane, &name, cx);
         self.sessions.insert(pane, name);
         if was_isolated {
             self.set_isolated(pane, true, cx);
@@ -3003,6 +3081,7 @@ impl Workspace {
         self.reopened.remove(&id);
         self.ended.remove(&id);
         self.isolated.remove(&id);
+        self.held_panes.remove(&id);
         self.uploads.remove(&id);
         self.wait_order.remove(&id);
         self.inbox_calls.remove(&id);
@@ -3151,6 +3230,9 @@ impl Workspace {
                         // The way to the log does what the key for it does.
                         AiPageEvent::LogRequested => this.show_audit(window, cx),
                         AiPageEvent::HooksRequested => this.show_hooks(window, cx),
+                        // From the part about seals: the vault is to be
+                        // opened or set up.
+                        AiPageEvent::VaultRequested => this.show_vault(window, cx),
                         AiPageEvent::CommandCopied => {
                             if let Some(command) = this.ai_state.command.clone() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
@@ -3818,7 +3900,14 @@ impl Workspace {
                 };
                 let (in_file, kept) = match response {
                     Response::Vault { status, kept } => {
+                        let was = this.vault_state.as_ref().map(|(status, _)| *status);
                         this.vault_state = Some((status, kept.clone()));
+                        // Opened, locked, set up or ended: what the seals
+                        // let through is read anew, and panes a seal kept
+                        // back are released at once.
+                        if was != Some(status) {
+                            cx.emit(WorkspaceEvent::VaultChanged);
+                        }
                         (status != VaultStatus::Unavailable, kept)
                     }
                     _ => {
@@ -3983,6 +4072,13 @@ impl Workspace {
                     }
                     other => {
                         let reason = match other {
+                            // What a profile is for and where it leads is
+                            // kept with a seal of the vault: it waits for
+                            // the vault to be open (`docs/SPEC.md`).
+                            Response::Error {
+                                code: ErrorCode::Locked,
+                                ..
+                            } => t!("seal.profile_needs_vault").into_owned(),
                             Response::Error { message, .. } => message,
                             _ => String::new(),
                         };
@@ -4153,7 +4249,7 @@ impl Workspace {
                             let _ = asked.send(Ok(Carried::Opened { pane: pane.0 }));
                         }
                         this.pane_hosts.insert(pane, label);
-                        this.pane_profiles.insert(pane, id.clone());
+                        this.note_pane_profile(pane, id.clone(), cx);
                         // A connect: how the hooks of the host stand now.
                         this.ask_host_hooks(cx);
                         // The host may have named the session before this
@@ -4304,11 +4400,12 @@ impl Workspace {
                             );
                         }
                         this.pane_hosts.insert(pane, label);
-                        this.pane_profiles.insert(pane, profile);
+                        this.note_pane_profile(pane, profile, cx);
                         // A connect: how the hooks of the host stand now.
                         this.ask_host_hooks(cx);
                         this.wants_session.insert(pane);
                         this.taken_up.insert(pane);
+                        this.hold_if_remembered(pane, &name, cx);
                         this.sessions.insert(pane, name);
                         if was_isolated {
                             this.set_isolated(pane, true, cx);
@@ -4403,12 +4500,16 @@ impl Workspace {
                         // What held for the old pane holds for the one in
                         // its place from this moment on, before anybody
                         // can ask for it.
+                        if let Some(entry) = this.held_panes.get(&lost).cloned() {
+                            this.held_panes.insert(pane, entry.clone());
+                            cx.emit(WorkspaceEvent::Held { pane, entry });
+                        }
                         if this.isolated.contains(&lost) {
                             this.set_isolated(pane, true, cx);
                         }
                         if let Some((profile, label)) = host {
                             this.pane_hosts.insert(pane, label);
-                            this.pane_profiles.insert(pane, profile);
+                            this.note_pane_profile(pane, profile, cx);
                             this.wants_session.insert(pane);
                             // A connect: how the hooks of the host stand.
                             this.ask_host_hooks(cx);
@@ -4852,9 +4953,13 @@ impl Workspace {
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
         let server = self.is_server_pane(pane).then(tags::server_tag);
         let isolated = self.isolated.contains(&pane).then(tags::isolated_tag);
+        // Kept back by a seal until the vault is open: a mark of its own,
+        // never the user's isolation.
+        let withheld = self.is_withheld(pane).then(tags::withheld_tag);
         server
             .into_iter()
             .chain(isolated)
+            .chain(withheld)
             .chain(tags::with_check_tag(
                 tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
                 self.host_hooks.pane_checks.get(&pane),
@@ -5326,6 +5431,11 @@ impl Workspace {
         !self.sessions.values().any(|shown| shown == session)
             && !self.opening.contains(session)
             && !self.isolated_without_pane.contains(session)
+            // One the list says was not isolated, without a pane yet, while
+            // there is a vault: its seal is checked only once a pane shows
+            // it, so until then it is kept from clients.
+            && !(self.held_sessions.contains_key(session)
+                && self.ai_state.seals != Some(mimir_core::seal::SealState::NoVault))
             && !self
                 .saved
                 .as_ref()
@@ -6445,6 +6555,7 @@ impl Workspace {
             .into_iter()
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(tags::isolated_tag))
+            .chain(self.is_withheld(pane).then(tags::withheld_tag))
             .map(|tag| tags::TAG_GAP + tags::tag_width(&tag))
             .sum()
     }

@@ -1,0 +1,873 @@
+//! Seals over what grants rights (`docs/SPEC.md`, "Siegel über Einträge, die
+//! Rechte geben oder etwas verbergen"; owner's decision D0 of 22 December
+//! 2026: "das klingt gut doch"). The vault is a place in memory that the
+//! test sets up, opens and locks; the store is a real one in a directory of
+//! its own. Every case of the lead's brief has its test here: no vault,
+//! locked, open with a valid seal, open with tampered content, an older
+//! version put back, a missing seal, opening releases at once, nothing is
+//! written while locked. That the control interface cannot tell a pane a
+//! seal keeps back from a missing one is in `tests/access.rs`.
+
+use std::sync::{Arc, Mutex};
+
+use mimir_core::access::{
+    AccessSettings, Allows, Carried, ClientInfo, Confirmation, DeveloperMode, Executor, Gate,
+    Refusal, Reply, Role, SealedKind, Service, DANGER_KIND, DEVELOPER_KIND, RULE_KIND,
+    SEAL_CONFIRMED, SEAL_DISCARDED,
+};
+use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
+use mimir_core::seal::{MemorySeals, SealState, Seals, INDEX_NAME, PROFILE_KIND, SESSION_KIND};
+use mimir_core::store::Store;
+use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
+use mimir_proto::ssh::{SshProfile, SshPurpose};
+
+const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+
+struct Log(Mutex<Vec<AuditEntry>>);
+
+impl AuditSink for Log {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok(())
+    }
+}
+
+/// A window without panes that says no to every question and does what it
+/// is asked without a word.
+struct Window;
+
+impl Executor for Window {
+    fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn carry_out(&self, _tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async { Ok(Carried::Done) })
+    }
+
+    fn confirm(&self, _question: Confirmation) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
+}
+
+struct Setup {
+    gate: Gate,
+    place: Arc<MemorySeals>,
+    seals: Seals,
+    store: Arc<Store>,
+    log: Arc<Log>,
+    directory: tempfile::TempDir,
+}
+
+/// A gate with every level on, a store, and a vault in the state `place`
+/// is in.
+fn setup_with(place: Arc<MemorySeals>) -> Setup {
+    let directory = tempfile::tempdir().unwrap();
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: Levels {
+            read: true,
+            navigate: true,
+            write: true,
+            run: true,
+        },
+    });
+    let seals = Seals::new(place.clone());
+    gate.use_seals(seals.clone());
+    let store = Arc::new(Store::open(directory.path()).unwrap());
+    gate.use_store(store.clone(), directory.path().to_owned());
+    Setup {
+        gate,
+        place,
+        seals,
+        store,
+        log,
+        directory,
+    }
+}
+
+/// With the vault open.
+fn setup() -> Setup {
+    setup_with(MemorySeals::open())
+}
+
+impl Setup {
+    /// What a start of Mimir reads from the store again, as a new gate on
+    /// the same store and the same vault does.
+    fn restart(&self) -> Gate {
+        let gate = Gate::with_clock(Arc::new(Window), self.log.clone(), || 1_000_000);
+        gate.set_settings(self.gate.settings());
+        gate.use_seals(self.seals.clone());
+        gate.use_store(self.store.clone(), self.directory.path().to_owned());
+        gate
+    }
+
+    /// Every entry of the kinds that grant rights, as the store has them on
+    /// disk, with their times: what a test compares to show nothing was
+    /// written.
+    fn on_disk(&self) -> Vec<(String, String, u64, Option<serde_json::Value>)> {
+        let mut all = Vec::new();
+        for kind in [
+            RULE_KIND,
+            DEVELOPER_KIND,
+            PROFILE_KIND,
+            SESSION_KIND,
+            DANGER_KIND,
+        ] {
+            let listing = self.store.list::<serde_json::Value>(kind).unwrap();
+            for entry in listing.entries {
+                all.push((kind.to_owned(), entry.id, entry.modified, entry.value));
+            }
+        }
+        all
+    }
+}
+
+const DEVELOPER_ON: DeveloperMode = DeveloperMode {
+    on: true,
+    ssh: true,
+    off_at_start: false,
+};
+
+fn rule_value(tool: &str) -> serde_json::Value {
+    serde_json::json!({ "tool": tool })
+}
+
+/// An agent host, as the window would save it.
+fn agent_host() -> SshProfile {
+    SshProfile {
+        name: "Build box".to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        agent_host: true,
+        purpose: Some(SshPurpose::AgentHost),
+        ..SshProfile::default()
+    }
+}
+
+fn session(isolated: bool) -> serde_json::Value {
+    serde_json::json!({"profile": null, "session": "work", "isolated": isolated})
+}
+
+fn client() -> ClientInfo {
+    ClientInfo {
+        role: Role::Test,
+        name: "test".to_owned(),
+    }
+}
+
+fn barred(answer: &ServerMessage) -> bool {
+    matches!(
+        answer,
+        ServerMessage::Refused {
+            code: RefusalCode::Barred,
+            ..
+        }
+    )
+}
+
+// Case 1: no vault. Mimir works as before seals.
+
+#[tokio::test]
+async fn without_a_vault_every_entry_counts_as_stored_and_the_page_says_so() {
+    let setup = setup_with(MemorySeals::not_set_up());
+    let id = Store::new_id().unwrap();
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("focus_pane"))
+        .unwrap();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    let developer = Store::new_id().unwrap();
+    setup
+        .store
+        .put(DEVELOPER_KIND, &developer, &DEVELOPER_ON)
+        .unwrap();
+    let gate = setup.restart();
+
+    assert_eq!(gate.seal_state(), SealState::NoVault);
+    assert_eq!(gate.rules().len(), 1, "a rule counts as stored");
+    assert!(gate.developer().on, "the developer mode counts as stored");
+    let answer = gate
+        .call(
+            &client(),
+            1,
+            Tool::ListHostSessions {
+                profile: PROFILE.to_owned(),
+            },
+        )
+        .await;
+    assert!(!barred(&answer), "an agent host is no server: {answer:?}");
+    assert!(gate.unconfirmed().is_empty(), "nothing to confirm");
+    // A pane of a remembered session is reachable, as before.
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    gate.hold_pane(2, entry);
+    assert!(!gate.is_isolated(2));
+    // Writing works as before, and nothing is put into a vault.
+    assert!(gate.add_rule(&Allows::Host("docs.example.net".to_owned())));
+    assert!(gate.set_developer(DeveloperMode::default()));
+    assert_eq!(setup.place.writes(), 0);
+}
+
+// Case 2: the vault is there and locked.
+
+#[tokio::test]
+async fn with_the_vault_locked_nothing_grants() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    assert!(setup.gate.confirm(SealedKind::Profile, PROFILE));
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup
+        .seals
+        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.gate.hold_pane(2, entry);
+    assert_eq!(setup.gate.rules().len(), 1);
+    assert!(setup.gate.developer().on);
+    assert!(!setup.gate.is_isolated(2));
+
+    setup.place.lock();
+
+    assert_eq!(setup.gate.seal_state(), SealState::Locked);
+    assert!(setup.gate.rules().is_empty(), "no rule holds");
+    assert!(!setup.gate.developer().on, "the developer mode is off");
+    assert_eq!(
+        setup.gate.developer_switches(),
+        DEVELOPER_ON,
+        "the switches stay as the user left them"
+    );
+    let answer = setup
+        .gate
+        .call(
+            &client(),
+            1,
+            Tool::ListHostSessions {
+                profile: PROFILE.to_owned(),
+            },
+        )
+        .await;
+    assert!(barred(&answer), "a profile counts as a server: {answer:?}");
+    assert!(setup.gate.is_isolated(2), "the pane is kept from clients");
+    assert!(
+        !setup.gate.isolated_by_user(2),
+        "but it is no isolation of the user's"
+    );
+    assert!(setup.gate.unconfirmed().is_empty(), "nothing can be told");
+    // The page lists the rules as the user left them, and says they do not
+    // count until the vault is open.
+    assert_eq!(setup.gate.rules_as_left().len(), 1);
+}
+
+#[test]
+fn opening_the_vault_releases_everything_at_once_without_a_restart() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup
+        .seals
+        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.gate.hold_pane(2, entry);
+    setup.place.lock();
+    assert!(setup.gate.rules().is_empty());
+    assert!(setup.gate.is_isolated(2));
+
+    setup.place.unlock();
+
+    // The same gate, the same pane: as before the lock.
+    assert_eq!(
+        setup.gate.seal_state(),
+        SealState::Open {
+            rollback_checked: true
+        }
+    );
+    assert_eq!(setup.gate.rules().len(), 1);
+    assert!(setup.gate.developer().on);
+    assert!(!setup.gate.is_isolated(2));
+    assert!(setup.gate.withheld_panes().is_empty());
+}
+
+/// The lead's decision 2: the restrictive reading is never kept as if it
+/// were the user's. Whatever the gate is asked or told while the vault is
+/// locked, nothing is written into the store or the vault; opening it gives
+/// back exactly what was stored.
+#[test]
+fn nothing_is_written_while_the_vault_is_locked_and_opening_restores_exactly_what_was_kept() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    assert!(setup
+        .gate
+        .add_own_pattern(&["terraform".to_owned(), "apply".to_owned()]));
+    let rule = setup.gate.rules()[0].clone();
+    let pattern = setup.gate.own_patterns()[0].id.clone();
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup
+        .seals
+        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.gate.hold_pane(2, entry);
+    let kept = setup.on_disk();
+    setup.place.lock();
+    let writes = setup.place.writes();
+
+    // Every way the window reads or changes rights while locked.
+    let _ = setup.gate.rules();
+    let _ = setup.gate.rules_as_left();
+    let _ = setup.gate.developer();
+    let _ = setup.gate.unconfirmed();
+    let _ = setup.gate.withheld_panes();
+    let _ = setup.gate.pattern_reading();
+    let _ = setup.gate.is_isolated(2);
+    assert!(
+        !setup.gate.set_developer(DeveloperMode::default()),
+        "refused: it waits for the vault"
+    );
+    assert!(!setup.gate.add_rule(&Allows::Tool("close_pane".to_owned())));
+    assert!(!setup.gate.remove_rule(&rule.id));
+    assert!(!setup.gate.remove_own_pattern(&pattern));
+    assert!(setup.gate.rights_wait_for_vault());
+    // And a new gate, as after a restart with the vault locked.
+    let again = setup.restart();
+    let _ = again.developer();
+    let _ = again.rules();
+
+    assert_eq!(setup.on_disk(), kept, "the store is as it was");
+    assert_eq!(setup.place.writes(), writes, "nothing went into the vault");
+    assert_eq!(setup.gate.developer_switches(), DEVELOPER_ON);
+
+    setup.place.unlock();
+    assert_eq!(setup.gate.rules(), vec![rule]);
+    assert!(setup.gate.developer().on);
+    assert!(!setup.gate.is_isolated(2));
+    assert_eq!(setup.on_disk(), kept);
+}
+
+// Case 3: the vault is open.
+
+#[test]
+fn a_rule_the_user_adds_with_the_vault_open_counts() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    assert_eq!(setup.gate.rules().len(), 1);
+    assert!(setup.gate.unconfirmed().is_empty());
+}
+
+#[test]
+fn a_rule_without_a_seal_allows_nothing_and_is_listed() {
+    let setup = setup();
+    let id = Store::new_id().unwrap();
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("focus_pane"))
+        .unwrap();
+
+    assert!(setup.gate.rules().is_empty(), "a rule nobody sealed");
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::Rule
+            && entry.id == id
+            && entry.what == "focus_pane"));
+}
+
+#[test]
+fn a_sealed_rule_whose_content_was_changed_allows_nothing() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let id = setup.gate.rules()[0].id.clone();
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("close_pane"))
+        .unwrap();
+
+    assert!(setup.gate.rules().is_empty());
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::Rule && entry.what == "close_pane"));
+}
+
+#[test]
+fn a_sealed_rule_copied_to_another_id_or_kind_allows_nothing() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let sealed = setup.gate.rules();
+    let other = Store::new_id().unwrap();
+    setup
+        .store
+        .put(RULE_KIND, &other, &rule_value("focus_pane"))
+        .unwrap();
+    setup
+        .store
+        .put(DEVELOPER_KIND, &sealed[0].id, &DEVELOPER_ON)
+        .unwrap();
+    let gate = setup.restart();
+
+    assert_eq!(gate.rules(), sealed, "only the one that was sealed");
+    assert!(
+        !gate.developer().on,
+        "a seal of a rule is no seal of a mode"
+    );
+}
+
+/// An older version of the same entry, put back from a copy, has a seal
+/// the index no longer holds.
+#[test]
+fn an_older_version_put_back_grants_nothing() {
+    let setup = setup();
+    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    let id = setup
+        .store
+        .list::<serde_json::Value>(DEVELOPER_KIND)
+        .unwrap()
+        .entries[0]
+        .id
+        .clone();
+    let older = setup
+        .store
+        .get::<serde_json::Value>(DEVELOPER_KIND, &id)
+        .unwrap()
+        .unwrap()
+        .value
+        .unwrap();
+    // The user switches it off: sealed so.
+    assert!(setup.gate.set_developer(DeveloperMode::default()));
+    // The copy of before is put back, and Mimir starts again.
+    setup.store.put(DEVELOPER_KIND, &id, &older).unwrap();
+    let gate = setup.restart();
+
+    assert_eq!(
+        gate.developer_switches(),
+        DEVELOPER_ON,
+        "what the file says"
+    );
+    assert!(!gate.developer().on, "but it does not hold");
+    // A removed rule put back is no better.
+    assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let rule = gate.rules()[0].id.clone();
+    assert!(gate.remove_rule(&rule));
+    setup
+        .store
+        .put(RULE_KIND, &rule, &rule_value("focus_pane"))
+        .unwrap();
+    assert!(gate.rules().is_empty());
+}
+
+/// A vault of format 2 lets an older index be put back: the page says so
+/// (`SealState::Open { rollback_checked: false }`); format 3 refuses it in
+/// the vault itself (`Vault::findings`, tests of `secrets`).
+#[test]
+fn a_vault_of_the_old_format_is_said_to_let_an_older_index_back() {
+    let place = MemorySeals::open();
+    place.set_rollback_checked(false);
+    let setup = setup_with(place);
+    assert_eq!(
+        setup.gate.seal_state(),
+        SealState::Open {
+            rollback_checked: false
+        }
+    );
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    assert!(setup.place.get_raw(INDEX_NAME).is_some());
+}
+
+#[test]
+fn an_index_written_by_somebody_else_seals_nothing_and_is_not_written_over() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    setup.place.lock();
+    setup.place.put_raw(
+        INDEX_NAME,
+        b"{\"version\":1,\"seals\":[{\"kind\":\"approval_rule\"}]}",
+    );
+    setup.place.unlock();
+
+    assert_eq!(setup.gate.seal_state(), SealState::Unreadable);
+    assert!(setup.gate.rules().is_empty());
+    assert!(!setup.gate.add_rule(&Allows::Tool("close_pane".to_owned())));
+    assert_eq!(
+        setup.place.get_raw(INDEX_NAME).unwrap(),
+        b"{\"version\":1,\"seals\":[{\"kind\":\"approval_rule\"}]}".to_vec()
+    );
+}
+
+#[tokio::test]
+async fn a_profile_without_a_seal_counts_as_a_server_until_confirmed() {
+    let setup = setup();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    let tool = Tool::ListHostSessions {
+        profile: PROFILE.to_owned(),
+    };
+
+    let answer = setup.gate.call(&client(), 1, tool.clone()).await;
+    assert!(barred(&answer), "{answer:?}");
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::Profile && entry.what == "Build box"));
+
+    assert!(setup.gate.confirm(SealedKind::Profile, PROFILE));
+    let answer = setup.gate.call(&client(), 2, tool.clone()).await;
+    assert!(!barred(&answer), "{answer:?}");
+
+    // Its host changed in the file: a server again.
+    let moved = SshProfile {
+        host: "10.0.0.9".to_owned(),
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &moved).unwrap();
+    let answer = setup.gate.call(&client(), 3, tool).await;
+    assert!(barred(&answer), "{answer:?}");
+}
+
+#[test]
+fn a_server_needs_no_seal_and_is_not_listed() {
+    let setup = setup();
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        ..agent_host()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &server).unwrap();
+    assert!(setup.gate.unconfirmed().is_empty());
+}
+
+#[test]
+fn the_developer_mode_written_by_hand_is_off_and_listed() {
+    let setup = setup();
+    let id = Store::new_id().unwrap();
+    setup.store.put(DEVELOPER_KIND, &id, &DEVELOPER_ON).unwrap();
+    let gate = setup.restart();
+
+    assert_eq!(gate.developer_switches(), DEVELOPER_ON);
+    assert!(!gate.developer().on, "no seal, no developer mode");
+    assert!(gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::Developer && entry.id == id));
+}
+
+// The rule of the window's writes: no seal on the way to "grants" for what
+// nobody sealed.
+
+#[test]
+fn a_session_marked_reachable_by_hand_does_not_get_a_seal_through_an_isolation_and_back() {
+    let setup = setup();
+    let entry = Store::new_id().unwrap();
+    // Written by somebody else: not isolated, no seal.
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup.gate.hold_pane(2, entry.clone());
+    assert!(setup.gate.is_isolated(2));
+    // The window isolates its pane (by itself, for a server on its way) and
+    // lifts that again; each time it writes the entry anew.
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(true))
+        .unwrap();
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        Some(&session(false)),
+        false,
+        false,
+    );
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        Some(&session(true)),
+        true,
+        false,
+    );
+
+    assert!(setup.gate.is_isolated(2), "still kept back");
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|listed| listed.kind == SealedKind::Session && listed.id == entry));
+}
+
+#[test]
+fn a_session_the_window_writes_while_locked_is_sealed_at_the_next_opening() {
+    let setup = setup();
+    setup.place.lock();
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup
+        .seals
+        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.gate.hold_pane(2, entry);
+    assert!(setup.gate.is_isolated(2));
+
+    setup.place.unlock();
+    assert!(!setup.gate.is_isolated(2), "the window's own new entry");
+}
+
+#[test]
+fn an_isolation_written_while_locked_cannot_be_undone_by_the_copy_of_before() {
+    let setup = setup();
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup
+        .seals
+        .after_write(&setup.store, SESSION_KIND, &entry, None, true, false);
+    setup.place.lock();
+    // The user isolates the pane while the vault is locked.
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(true))
+        .unwrap();
+    setup.seals.after_write(
+        &setup.store,
+        SESSION_KIND,
+        &entry,
+        Some(&session(false)),
+        false,
+        false,
+    );
+    setup.place.unlock();
+    // The copy of before is put back.
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup.gate.hold_pane(2, entry);
+    assert!(setup.gate.is_isolated(2));
+}
+
+// Confirming and taking away: only on the page, logged as the user's.
+
+#[test]
+fn confirming_on_the_page_seals_it_and_is_logged_as_the_users() {
+    let setup = setup();
+    let id = Store::new_id().unwrap();
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("focus_pane"))
+        .unwrap();
+
+    assert!(setup.gate.confirm(SealedKind::Rule, &id));
+
+    assert_eq!(setup.gate.rules().len(), 1);
+    assert!(setup.gate.unconfirmed().is_empty());
+    let log = setup.log.0.lock().unwrap();
+    assert!(log
+        .iter()
+        .any(|entry| entry.tool == SEAL_CONFIRMED && entry.role == "user"));
+}
+
+#[test]
+fn only_what_the_page_lists_is_confirmed() {
+    let setup = setup();
+    let id = Store::new_id().unwrap();
+    assert!(!setup.gate.confirm(SealedKind::Rule, &id));
+    assert!(setup.log.0.lock().unwrap().is_empty());
+    // Locked: nothing is listed, nothing is confirmed.
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("focus_pane"))
+        .unwrap();
+    setup.place.lock();
+    assert!(!setup.gate.confirm(SealedKind::Rule, &id));
+    assert!(setup.log.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn taking_a_session_away_isolates_it_and_is_logged() {
+    let setup = setup();
+    let entry = Store::new_id().unwrap();
+    setup
+        .store
+        .put(SESSION_KIND, &entry, &session(false))
+        .unwrap();
+    setup.gate.hold_pane(2, entry.clone());
+    assert_eq!(setup.gate.panes_of_entry(&entry), vec![2]);
+
+    assert!(setup.gate.discard(SealedKind::Session, &entry));
+
+    let stored = setup
+        .store
+        .get::<serde_json::Value>(SESSION_KIND, &entry)
+        .unwrap()
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(stored["isolated"], serde_json::Value::Bool(true));
+    assert!(setup.gate.is_isolated(2));
+    assert!(
+        setup.gate.unconfirmed().is_empty(),
+        "an isolated session grants nothing"
+    );
+    let log = setup.log.0.lock().unwrap();
+    assert!(log
+        .iter()
+        .any(|entry| entry.tool == SEAL_DISCARDED && entry.role == "user"));
+}
+
+#[test]
+fn taking_a_rule_away_deletes_it() {
+    let setup = setup();
+    let id = Store::new_id().unwrap();
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("focus_pane"))
+        .unwrap();
+    assert!(setup.gate.discard(SealedKind::Rule, &id));
+    let entry = setup
+        .store
+        .get::<serde_json::Value>(RULE_KIND, &id)
+        .unwrap()
+        .unwrap();
+    assert!(entry.deleted.is_some());
+}
+
+// The user's own patterns.
+
+#[test]
+fn a_pattern_removed_outside_the_window_holds_and_is_listed() {
+    let setup = setup();
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(setup.gate.add_own_pattern(&words));
+    let id = setup.gate.own_patterns()[0].id.clone();
+    assert!(setup.store.delete(DANGER_KIND, &id).unwrap());
+
+    let reading = setup.gate.pattern_reading();
+    assert!(reading.patterns.iter().any(|own| own.words == words));
+    assert!(!reading.doubtful);
+    assert!(setup
+        .gate
+        .unconfirmed()
+        .iter()
+        .any(|entry| entry.kind == SealedKind::PatternRemoved && entry.id == id));
+
+    assert!(setup.gate.confirm(SealedKind::PatternRemoved, &id));
+    assert!(setup.gate.own_patterns().is_empty());
+}
+
+#[test]
+fn a_pattern_the_user_removes_is_gone() {
+    let setup = setup();
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(setup.gate.add_own_pattern(&words));
+    let id = setup.gate.own_patterns()[0].id.clone();
+    assert!(setup.gate.remove_own_pattern(&id));
+    assert!(setup.gate.own_patterns().is_empty());
+    assert!(!setup.gate.pattern_reading().doubtful);
+}
+
+#[test]
+fn locked_since_the_start_the_patterns_cannot_be_told() {
+    let setup = setup_with(MemorySeals::locked());
+    assert!(setup.gate.pattern_reading().doubtful, "every command asks");
+}
+
+#[test]
+fn locked_after_a_read_the_patterns_of_the_seals_still_hold() {
+    let setup = setup();
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(setup.gate.add_own_pattern(&words));
+    let id = setup.gate.own_patterns()[0].id.clone();
+    setup.place.lock();
+    let _ = setup.store.delete(DANGER_KIND, &id);
+    let reading = setup.gate.pattern_reading();
+    assert!(!reading.doubtful);
+    assert!(reading.patterns.iter().any(|own| own.words == words));
+}
+
+#[test]
+fn a_vault_that_vanishes_in_the_run_is_taken_as_locked() {
+    let setup = setup();
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    setup.place.remove();
+    assert_eq!(setup.gate.seal_state(), SealState::Gone);
+    assert!(setup.gate.rules().is_empty());
+    // The user ended it in the window: from now on there is none.
+    setup.seals.vault_ended();
+    assert_eq!(setup.gate.seal_state(), SealState::NoVault);
+    assert_eq!(setup.gate.rules().len(), 1);
+}
+
+// No client seals.
+
+#[tokio::test]
+async fn no_control_tool_seals_or_confirms() {
+    for name in Tool::NAMES {
+        for word in ["seal", "confirm"] {
+            assert!(!name.contains(word), "{name}");
+        }
+    }
+    let setup = setup();
+    let id = Store::new_id().unwrap();
+    setup
+        .store
+        .put(RULE_KIND, &id, &rule_value("focus_pane"))
+        .unwrap();
+    setup
+        .store
+        .put(PROFILE_KIND, PROFILE, &agent_host())
+        .unwrap();
+    let before = setup.gate.unconfirmed();
+    assert_eq!(before.len(), 2);
+    for name in Tool::NAMES {
+        // A wait would only wait.
+        if name == "wait_for" {
+            continue;
+        }
+        let Some(tool) = Tool::plain(name) else {
+            continue;
+        };
+        let _ = setup.gate.call(&client(), 1, tool).await;
+    }
+    assert_eq!(setup.gate.unconfirmed(), before);
+    assert!(setup.gate.rules().is_empty());
+    for wire in [
+        r#"{"type":"seal","kind":"rule","id":"0"}"#,
+        r#"{"type":"confirm_seal","kind":"rule","id":"0"}"#,
+    ] {
+        assert!(serde_json::from_str::<Tool>(wire).is_err(), "{wire}");
+    }
+}

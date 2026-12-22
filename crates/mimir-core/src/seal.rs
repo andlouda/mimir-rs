@@ -1,0 +1,1221 @@
+//! Seals over the entries of the store that grant rights or hide something
+//! (`docs/SPEC.md`, "Siegel über Einträge, die Rechte geben oder etwas
+//! verbergen"; owner's decision D0).
+//!
+//! The entries of the store are files of the user's: any process of the
+//! user can write one. An entry of a kind that grants rights (a rule, the
+//! developer mode, what a profile is for and where it leads) or hides
+//! something (the isolated mark of a remembered session) therefore counts
+//! only with a seal while there is a vault, and only Mimir's window seals,
+//! for what the user does there, while the vault is open.
+//!
+//! - **A seal** is HMAC-SHA-256 ([`crate::secrets::hmac_sha256`], tested
+//!   against RFC 4231) under the seal key over a message in a fixed form
+//!   with a length before every part ([`message`]): what the seal is (a
+//!   fixed word with its version), the kind of the entry, its id, and the
+//!   part of its content that grants or hides ([`sealed_content`]) in a
+//!   canonical encoding ([`canonical`]). An entry copied under another id
+//!   or kind does not fit, nor does any other content.
+//! - **The key** is 32 random bytes, kept as a secret of the vault
+//!   ([`KEY_NAME`]) and made on first need while the vault is open. As a
+//!   secret it outlives a new key of the vault.
+//! - **Against putting an older version back** the vault also keeps the
+//!   index of the seals ([`INDEX_NAME`]): for every sealed entry the seal
+//!   of its current content and nothing else. An older content of the same
+//!   entry has another seal, which the index no longer holds. In a vault
+//!   of format 3 the index cannot be put back either (the vault refuses a
+//!   secret whose file is older than its own sealed index says); in format
+//!   2 it can, and [`SealState::Open`] says so ([`SealVault::rollback_checked`]).
+//! - **Read once per opening.** Reading a secret is a use of the vault and
+//!   keeps it open; the gate checks seals on every call of every client.
+//!   So the key and the index are read once after the vault opens, kept in
+//!   memory, and wiped at every lock ([`crate::secrets::HeldCopy`]).
+//! - **Nothing is guessed.** A key or an index that does not read is never
+//!   written over: then nothing counts as sealed ([`SealState::Unreadable`]).
+//! - **Without a vault** nothing can be sealed: entries count as stored, as
+//!   before seals ([`SealState::NoVault`]). The page "AI" says so.
+//! - **Locked is restrictive** ([`SealState::Locked`]): nothing counts as
+//!   sealed. Nothing is written for that reading: the stored entries stay as
+//!   they are, so that opening the vault gives back exactly what was kept.
+//!
+//! There is no tool of the control interface that seals, confirms or
+//! removes a seal, and there must never be one: a client could grant itself
+//! rights with it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+use crate::secrets::{HeldCopy, Layout, Secret, SecretId, SecretSource, Vault, VaultState};
+use crate::store::Store;
+
+/// The name of the key of the seals in the vault.
+pub const KEY_NAME: &str = "mimir-seal-key";
+/// The name of the index of the seals in the vault.
+pub const INDEX_NAME: &str = "mimir-seal-index";
+/// The kind of the entries of the remembered sessions (written by the
+/// window, `mimir_ui::session_list`).
+pub const SESSION_KIND: &str = "open_session";
+/// The kind of the entries of the SSH profiles (`crate::profiles`).
+pub const PROFILE_KIND: &str = "ssh_profile";
+/// The kind of the user's own dangerous patterns (`crate::access`), whose
+/// seals keep their words so that a removal can be told from the user's.
+pub const PATTERN_KIND: &str = "danger_pattern";
+/// What every seal is bound to, first in its message.
+const BOUND_TO: &[u8] = b"mimir entry seal 1";
+/// The version of the index as it is written. Another is not read.
+const INDEX_VERSION: u32 = 1;
+const KEY_LENGTH: usize = 32;
+/// The most seals one index holds. The vault takes 64 KiB a secret; one
+/// seal takes about 180 bytes.
+pub const MAX_SEALS: usize = 300;
+
+/// What can be said of the seals right now, for the gate and the page
+/// "AI".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SealState {
+    /// There is no vault: nothing can be sealed, and every entry counts as
+    /// it is stored, as before seals. The page "AI" says that rights
+    /// entries are not protected against changes from outside.
+    #[default]
+    NoVault,
+    /// The vault is locked: no seal can be checked, and nothing counts as
+    /// sealed until it is opened.
+    Locked,
+    /// The vault was there in this run and is gone: as locked, until Mimir
+    /// starts again or the user ended the vault in the window.
+    Gone,
+    /// The vault is open, and its key or index of the seals does not read
+    /// (or the index is full): nothing counts as sealed.
+    Unreadable,
+    /// The vault is open and the seals are checked. `rollback_checked`:
+    /// the vault is of format 3, which refuses an older index put back.
+    Open { rollback_checked: bool },
+}
+
+impl SealState {
+    /// Whether rights entries count only with a seal that cannot be checked
+    /// now: the restrictive reading holds, and the window does not change
+    /// rights entries (it says the change needs the open vault).
+    pub fn waits_for_vault(self) -> bool {
+        matches!(self, Self::Locked | Self::Gone | Self::Unreadable)
+    }
+
+    /// Whether stored entries count as they are, without a seal.
+    pub fn unsealed(self) -> bool {
+        self == Self::NoVault
+    }
+}
+
+/// The key of the seals. It is wiped when it is dropped, and printing it
+/// shows nothing of it.
+pub struct SealKey(Zeroizing<[u8; KEY_LENGTH]>);
+
+impl fmt::Debug for SealKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SealKey(..)")
+    }
+}
+
+crate::secrets::never_implements!(SealKey: Clone, fmt::Display, serde::Serialize);
+
+/// The vault could not give or keep a value: it is locked, gone, or what
+/// it holds under the name does not read. What went wrong is not told
+/// further; every such case grants nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultUnreadable;
+
+/// Where the key and the index of the seals are kept: the vault, or in
+/// tests a place in memory. Each read or write is of one whole value.
+pub trait SealVault: Send + Sync {
+    /// Whether there is a vault, and whether it is open. May look at the
+    /// disk.
+    fn state(&self) -> VaultState;
+    /// Whether the vault is open, from memory alone.
+    fn is_open(&self) -> bool;
+    /// Whether the vault refuses a secret put back from an older copy
+    /// (format 3).
+    fn rollback_checked(&self) -> bool;
+    /// The value of this name; `Ok(None)` if there is none, `Err` if there
+    /// is one that does not read, or the vault is locked.
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable>;
+    /// Keeps the value under this name, in the place of what was there.
+    fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable>;
+    /// Calls `listener` at every lock from now on.
+    fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>);
+}
+
+/// The vault of the run as the place of the seals.
+pub struct VaultSeals {
+    vault: Arc<Vault>,
+}
+
+impl VaultSeals {
+    pub fn new(vault: Arc<Vault>) -> Self {
+        Self { vault }
+    }
+}
+
+impl SealVault for VaultSeals {
+    fn state(&self) -> VaultState {
+        self.vault.state()
+    }
+
+    fn is_open(&self) -> bool {
+        self.vault.is_open()
+    }
+
+    fn rollback_checked(&self) -> bool {
+        matches!(self.vault.layout(), Ok(Layout::Current))
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+        let id = SecretId::new(name).ok_or(VaultUnreadable)?;
+        match SecretSource::get(self.vault.as_ref(), &id) {
+            Ok(Some(secret)) => Ok(Some(Zeroizing::new(secret.expose().to_vec()))),
+            Ok(None) => Ok(None),
+            Err(_) => Err(VaultUnreadable),
+        }
+    }
+
+    fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+        let id = SecretId::new(name).ok_or(VaultUnreadable)?;
+        SecretSource::put(self.vault.as_ref(), &id, &Secret::new(value.to_vec()))
+            .map_err(|_| VaultUnreadable)
+    }
+
+    fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
+        self.vault.tell_on_lock(listener);
+    }
+}
+
+/// A place for the seals in memory, for tests: a vault that is not set up,
+/// locked or open as the test says, with nothing in it at first. It counts
+/// its writes, so that a test can show that nothing was written.
+pub struct MemorySeals {
+    state: Mutex<VaultState>,
+    rollback_checked: AtomicBool,
+    values: Mutex<BTreeMap<String, Vec<u8>>>,
+    listeners: Mutex<Vec<Weak<dyn HeldCopy>>>,
+    writes: AtomicUsize,
+}
+
+impl MemorySeals {
+    fn with(state: VaultState) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(state),
+            rollback_checked: AtomicBool::new(true),
+            values: Mutex::new(BTreeMap::new()),
+            listeners: Mutex::new(Vec::new()),
+            writes: AtomicUsize::new(0),
+        })
+    }
+
+    /// An open vault of format 3 with nothing in it.
+    pub fn open() -> Arc<Self> {
+        Self::with(VaultState::Unlocked)
+    }
+
+    /// A vault that is there and locked.
+    pub fn locked() -> Arc<Self> {
+        Self::with(VaultState::Locked)
+    }
+
+    /// No vault yet.
+    pub fn not_set_up() -> Arc<Self> {
+        Self::with(VaultState::NotSetUp)
+    }
+
+    /// Locks it, and tells whoever listens, as [`Vault::lock`] does.
+    pub fn lock(&self) {
+        *lock(&self.state) = VaultState::Locked;
+        let listeners: Vec<Arc<dyn HeldCopy>> = lock(&self.listeners)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for listener in listeners {
+            listener.end();
+        }
+    }
+
+    /// Opens it (or sets it up open).
+    pub fn unlock(&self) {
+        *lock(&self.state) = VaultState::Unlocked;
+    }
+
+    /// Takes it away, as if its files were deleted.
+    pub fn remove(&self) {
+        self.lock();
+        *lock(&self.state) = VaultState::NotSetUp;
+        lock(&self.values).clear();
+    }
+
+    /// A vault of format 2: an older index can be put back.
+    pub fn set_rollback_checked(&self, checked: bool) {
+        self.rollback_checked.store(checked, Ordering::SeqCst);
+    }
+
+    /// How many values were written into it so far.
+    pub fn writes(&self) -> usize {
+        self.writes.load(Ordering::SeqCst)
+    }
+
+    /// What is kept under a name, as somebody with the key of the vault
+    /// could read it: for tests that copy an index and put it back.
+    pub fn get_raw(&self, name: &str) -> Option<Vec<u8>> {
+        lock(&self.values).get(name).cloned()
+    }
+
+    /// Puts a value in, as somebody with the key of the vault could (or a
+    /// vault of format 2 lets anybody put an older copy back).
+    pub fn put_raw(&self, name: &str, value: &[u8]) {
+        lock(&self.values).insert(name.to_owned(), value.to_vec());
+    }
+}
+
+impl SealVault for MemorySeals {
+    fn state(&self) -> VaultState {
+        *lock(&self.state)
+    }
+
+    fn is_open(&self) -> bool {
+        self.state() == VaultState::Unlocked
+    }
+
+    fn rollback_checked(&self) -> bool {
+        self.rollback_checked.load(Ordering::SeqCst)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+        if !self.is_open() {
+            return Err(VaultUnreadable);
+        }
+        Ok(lock(&self.values).get(name).cloned().map(Zeroizing::new))
+    }
+
+    fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+        if !self.is_open() {
+            return Err(VaultUnreadable);
+        }
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.put_raw(name, value);
+        Ok(())
+    }
+
+    fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
+        lock(&self.listeners).push(listener);
+    }
+}
+
+/// One seal in the index.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealRecord {
+    kind: String,
+    id: String,
+    /// The HMAC, as 64 lowercase hex characters.
+    mac: String,
+    /// Whether a content that grants may follow this one with a seal of
+    /// its own when the window writes it ([`Seals::after_write`]): the
+    /// user's word stands behind it. `false` for a seal made over content
+    /// that grants nothing and came after a content without a valid seal.
+    #[serde(default = "yes")]
+    lineage: bool,
+    /// For the user's dangerous patterns: the content the seal was made
+    /// over, so that a removal outside the window can be told and undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<Value>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The index as it is written into the vault.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexOnDisk {
+    version: u32,
+    seals: Vec<SealRecord>,
+}
+
+/// The index, by kind and id.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Index {
+    seals: BTreeMap<(String, String), SealRecord>,
+}
+
+impl Index {
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let on_disk: IndexOnDisk = serde_json::from_slice(bytes).ok()?;
+        if on_disk.version != INDEX_VERSION || on_disk.seals.len() > MAX_SEALS {
+            return None;
+        }
+        let mut seals = BTreeMap::new();
+        for record in on_disk.seals {
+            decode_mac(&record.mac)?;
+            let place = (record.kind.clone(), record.id.clone());
+            // Each entry once, or the index is not one Mimir wrote.
+            if seals.insert(place, record).is_some() {
+                return None;
+            }
+        }
+        Some(Self { seals })
+    }
+
+    fn write(&self) -> Option<Zeroizing<Vec<u8>>> {
+        let on_disk = IndexOnDisk {
+            version: INDEX_VERSION,
+            seals: self.seals.values().cloned().collect(),
+        };
+        serde_json::to_vec(&on_disk).ok().map(Zeroizing::new)
+    }
+}
+
+/// The key and the index of the seals while the vault is open: what every
+/// check reads, without the vault.
+#[derive(Clone)]
+pub struct Opened {
+    key: Arc<SealKey>,
+    index: Index,
+}
+
+impl fmt::Debug for Opened {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Opened")
+            .field("seals", &self.index.seals.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Opened {
+    /// Whether this content of the entry `id` of `kind` carries the seal
+    /// the index holds for it, compared in constant time.
+    pub fn holds(&self, kind: &str, id: &str, content: &Value) -> bool {
+        let Some(record) = self.index.seals.get(&(kind.to_owned(), id.to_owned())) else {
+            return false;
+        };
+        let Some(kept) = decode_mac(&record.mac) else {
+            return false;
+        };
+        let made = mac(&self.key, kind, id, &sealed_content(kind, content));
+        bool::from(made.as_slice().ct_eq(kept.as_slice()))
+    }
+
+    /// Whether the entry `id` of `kind`, as it stands in the store now,
+    /// carries its seal: it is there, not deleted, and its content fits.
+    pub fn entry_holds(&self, store: &Store, kind: &str, id: &str) -> bool {
+        match store.get::<Value>(kind, id) {
+            Ok(Some(entry)) => entry
+                .value
+                .as_ref()
+                .is_some_and(|value| self.holds(kind, id, value)),
+            _ => false,
+        }
+    }
+
+    /// Whether the index holds a seal for this entry at all.
+    pub fn has_seal(&self, kind: &str, id: &str) -> bool {
+        self.index
+            .seals
+            .contains_key(&(kind.to_owned(), id.to_owned()))
+    }
+
+    /// The ids the index holds a seal for, of one kind.
+    pub fn sealed_ids(&self, kind: &str) -> Vec<String> {
+        self.index
+            .seals
+            .keys()
+            .filter(|(known, _)| known == kind)
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+
+    /// Whether the seal of this entry may be followed by a seal over a
+    /// content that grants (see [`SealRecord::lineage`]).
+    fn lineage(&self, kind: &str, id: &str) -> bool {
+        self.index
+            .seals
+            .get(&(kind.to_owned(), id.to_owned()))
+            .is_some_and(|record| record.lineage)
+    }
+
+    /// The content kept with each seal of one kind whose seal fits it: the
+    /// words of the user's patterns. A record whose seal does not fit its
+    /// content is left out here and named by [`Opened::broken`].
+    pub fn kept(&self, kind: &str) -> Vec<(String, Value)> {
+        self.index
+            .seals
+            .iter()
+            .filter(|((known, _), _)| known == kind)
+            .filter_map(|((_, id), record)| {
+                let kept = record.kept.clone()?;
+                self.holds(kind, id, &kept).then(|| (id.clone(), kept))
+            })
+            .collect()
+    }
+
+    /// Whether a record of this kind keeps no content, or one its seal
+    /// does not fit: the index was written by somebody else.
+    pub fn broken(&self, kind: &str) -> bool {
+        self.index
+            .seals
+            .iter()
+            .filter(|((known, _), _)| known == kind)
+            .any(|((_, id), record)| match &record.kept {
+                Some(kept) => !self.holds(kind, id, kept),
+                None => true,
+            })
+    }
+}
+
+/// How the seals read right now: what a check decides on.
+#[derive(Debug, Clone)]
+pub enum Reading {
+    /// No vault: entries count as stored.
+    Unsealed,
+    /// The restrictive reading: nothing counts as sealed, for this reason.
+    Withheld(SealState),
+    /// The vault is open: what carries its seal counts.
+    Open(Arc<Opened>),
+}
+
+/// Something the window wrote while the vault was locked, to be done to the
+/// index as soon as it is open in this run.
+enum Pending {
+    /// Seal this content of the entry, if the store still holds it then.
+    Seal {
+        store: Arc<Store>,
+        kind: String,
+        id: String,
+        content: Value,
+        lineage: bool,
+    },
+    /// Drop the seal of the entry.
+    Drop { kind: String, id: String },
+}
+
+/// The seals of a run. Cheap to clone; every clone is the same seals.
+/// Without a place ([`Seals::none`]) there is no vault: entries count as
+/// stored.
+#[derive(Clone, Default)]
+pub struct Seals {
+    inner: Option<Arc<Inner>>,
+}
+
+struct Inner {
+    vault: Arc<dyn SealVault>,
+    /// The key and the index while the vault is open, read once after it
+    /// opened; `None` while it is locked, wiped at every lock.
+    cache: Mutex<Option<Arc<Opened>>>,
+    /// One read or change of the index at a time: two at once would lose
+    /// one.
+    turn: Mutex<()>,
+    /// The vault was there in this run: if it is gone now, that is not
+    /// taken for "no vault" ([`SealState::Gone`]).
+    seen: AtomicBool,
+    /// What was kept with the seals of the user's patterns at the last
+    /// read in this run: they hold while the vault is locked. `None` until
+    /// the index was read once.
+    remembered: Mutex<Option<Vec<(String, Value)>>>,
+    /// What the window wrote while the vault was locked, for the next
+    /// opening in this run. In memory only.
+    pending: Mutex<Vec<Pending>>,
+}
+
+impl HeldCopy for Inner {
+    /// A lock wipes the key and the index from memory. Quick, and without
+    /// a call of the vault.
+    fn end(&self) {
+        *lock(&self.cache) = None;
+    }
+}
+
+impl fmt::Debug for Seals {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Seals")
+            .field("vault", &self.inner.is_some())
+            .finish()
+    }
+}
+
+impl Seals {
+    /// Seals kept in this place.
+    pub fn new(vault: Arc<dyn SealVault>) -> Self {
+        let inner = Arc::new(Inner {
+            vault,
+            cache: Mutex::new(None),
+            turn: Mutex::new(()),
+            seen: AtomicBool::new(false),
+            remembered: Mutex::new(None),
+            pending: Mutex::new(Vec::new()),
+        });
+        let listener: Arc<dyn HeldCopy> = inner.clone();
+        inner.vault.tell_on_lock(Arc::downgrade(&listener));
+        Self { inner: Some(inner) }
+    }
+
+    /// Seals of the vault of the run.
+    pub fn of_vault(vault: Arc<Vault>) -> Self {
+        Self::new(Arc::new(VaultSeals::new(vault)))
+    }
+
+    /// No vault in this run at all: entries count as stored.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// What can be said of the seals right now.
+    pub fn state(&self) -> SealState {
+        match self.reading() {
+            Reading::Unsealed => SealState::NoVault,
+            Reading::Withheld(state) => state,
+            Reading::Open(_) => SealState::Open {
+                rollback_checked: self
+                    .inner
+                    .as_ref()
+                    .is_some_and(|inner| inner.vault.rollback_checked()),
+            },
+        }
+    }
+
+    /// How the seals read right now. While the vault is open the key and
+    /// the index are read once and kept until the next lock; reading them
+    /// is a use of the vault only that once.
+    pub fn reading(&self) -> Reading {
+        let Some(inner) = self.inner.as_ref() else {
+            return Reading::Unsealed;
+        };
+        match inner.vault.state() {
+            VaultState::NotSetUp => {
+                inner.end();
+                if inner.seen.load(Ordering::SeqCst) {
+                    Reading::Withheld(SealState::Gone)
+                } else {
+                    Reading::Unsealed
+                }
+            }
+            VaultState::Locked => {
+                inner.seen.store(true, Ordering::SeqCst);
+                inner.end();
+                Reading::Withheld(SealState::Locked)
+            }
+            VaultState::Unlocked => {
+                inner.seen.store(true, Ordering::SeqCst);
+                match self.opened(inner) {
+                    Some(opened) => Reading::Open(opened),
+                    None => Reading::Withheld(SealState::Unreadable),
+                }
+            }
+        }
+    }
+
+    /// The key and the index, from memory or read now (and what waited
+    /// for the opening done to them). `None` if they do not read, or the
+    /// vault locked meanwhile.
+    fn opened(&self, inner: &Inner) -> Option<Arc<Opened>> {
+        if let Some(opened) = lock(&inner.cache).clone() {
+            return inner.vault.is_open().then_some(opened);
+        }
+        let _turn = lock(&inner.turn);
+        if let Some(opened) = lock(&inner.cache).clone() {
+            return inner.vault.is_open().then_some(opened);
+        }
+        let mut opened = read_or_make(inner.vault.as_ref())?;
+        let pending = std::mem::take(&mut *lock(&inner.pending));
+        if !pending.is_empty() {
+            for item in &pending {
+                apply(&mut opened, item);
+            }
+            if !write_index(inner.vault.as_ref(), &opened.index) {
+                // Kept for the next try; what is in memory is what the
+                // vault keeps.
+                lock(&inner.pending).extend(pending);
+                opened = read_or_make(inner.vault.as_ref())?;
+            }
+        }
+        let opened = Arc::new(opened);
+        *lock(&inner.remembered) = Some(opened.kept(PATTERN_KIND));
+        // Only if the vault is still open: a lock in between wiped the
+        // cache, and nothing is put back after it.
+        if !inner.vault.is_open() {
+            return None;
+        }
+        *lock(&inner.cache) = Some(opened.clone());
+        Some(opened)
+    }
+
+    /// The user ended the vault in the window: from now on there is no
+    /// vault, and entries count as stored (as at a start without one).
+    pub fn vault_ended(&self) {
+        if let Some(inner) = self.inner.as_ref() {
+            inner.end();
+            inner.seen.store(false, Ordering::SeqCst);
+            lock(&inner.pending).clear();
+        }
+    }
+
+    /// What was kept with the seals of the user's patterns at the last read
+    /// of the index in this run, whose seals fit. `None` if it was never
+    /// read.
+    pub fn remembered(&self) -> Option<Vec<(String, Value)>> {
+        let inner = self.inner.as_ref()?;
+        lock(&inner.remembered).clone()
+    }
+
+    /// Seals the entry `id` of `kind` as it stands in the store now, as the
+    /// user's word in the window, in the place of its seal before. `true`
+    /// if it is sealed now; `false` if there is no vault, it is not open,
+    /// the entry is not there or the index cannot be written. Nothing waits
+    /// for a later opening: whoever calls this while the vault is locked
+    /// refuses the change instead (`docs/SPEC.md`).
+    pub fn seal_entry(&self, store: &Store, kind: &str, id: &str) -> bool {
+        let value = match store.get::<Value>(kind, id) {
+            Ok(Some(entry)) => entry.value,
+            _ => None,
+        };
+        match value {
+            Some(value) => self.seal(kind, id, &value, true),
+            None => false,
+        }
+    }
+
+    /// Seals this content of the entry `id` of `kind`.
+    fn seal(&self, kind: &str, id: &str, content: &Value, lineage: bool) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        let Reading::Open(_) = self.reading() else {
+            return false;
+        };
+        self.change(inner, |opened| {
+            let content = sealed_content(kind, content);
+            let record = SealRecord {
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+                mac: hex(mac(&opened.key, kind, id, &content).as_slice()),
+                lineage,
+                kept: (kind == PATTERN_KIND).then(|| content.clone()),
+            };
+            let place = (kind.to_owned(), id.to_owned());
+            if !opened.index.seals.contains_key(&place) && opened.index.seals.len() >= MAX_SEALS {
+                return false;
+            }
+            opened.index.seals.insert(place, record);
+            true
+        })
+    }
+
+    /// Drops the seal of the entry `id` of `kind`. `true` if it is gone
+    /// now (or there was none, or there is no vault); `false` while the
+    /// vault is locked or the index cannot be written.
+    pub fn unseal(&self, kind: &str, id: &str) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return true;
+        };
+        match self.reading() {
+            Reading::Unsealed => true,
+            Reading::Withheld(_) => false,
+            Reading::Open(opened) => {
+                if !opened.has_seal(kind, id) {
+                    return true;
+                }
+                self.change(inner, |opened| {
+                    opened
+                        .index
+                        .seals
+                        .remove(&(kind.to_owned(), id.to_owned()))
+                        .is_some()
+                })
+            }
+        }
+    }
+
+    /// The seal of an entry the window writes now from its own state (a
+    /// remembered session, a profile the user saved), called right after
+    /// the write. `before` is the content the entry had (`None` for a new
+    /// entry); `grants` says whether the content written now grants or
+    /// hides nothing less than the restrictive reading (a session that is
+    /// not isolated, a profile that is no server); `user_edit` that the
+    /// user typed or chose the sealed part of it now.
+    ///
+    /// The rule (`docs/SPEC.md`): what grants is sealed only if the entry
+    /// is new, the user chose it now, or the content before carried its
+    /// seal and that seal was the user's word ([`SealRecord::lineage`]).
+    /// So no write of the window turns a content nobody sealed into one
+    /// with a seal on the way, also not through a step that grants nothing
+    /// (an isolation of a pane the window lifts again by itself). What
+    /// grants nothing is sealed always, so that an older version that
+    /// granted cannot be put back. A write that leaves the sealed part as
+    /// it was changes nothing. With the vault locked the same is done at
+    /// its next opening in this run, from what is known now.
+    pub fn after_write(
+        &self,
+        store: &Arc<Store>,
+        kind: &str,
+        id: &str,
+        before: Option<&Value>,
+        grants: bool,
+        user_edit: bool,
+    ) {
+        let Some(inner) = self.inner.as_ref() else {
+            return;
+        };
+        let content = match store.get::<Value>(kind, id) {
+            Ok(Some(entry)) => entry.value,
+            _ => None,
+        };
+        let Some(content) = content else {
+            self.dropped(kind, id);
+            return;
+        };
+        // The part the seal is made over did not change: the seal it had
+        // (or that it had none) stays as it is.
+        if before
+            .is_some_and(|before| sealed_content(kind, before) == sealed_content(kind, &content))
+        {
+            return;
+        }
+        match self.reading() {
+            Reading::Unsealed => {}
+            Reading::Open(opened) => {
+                let lineage = user_edit
+                    || before.is_none_or(|before| {
+                        opened.holds(kind, id, before) && opened.lineage(kind, id)
+                    });
+                if grants && !lineage {
+                    let _ = self.unseal(kind, id);
+                } else {
+                    let _ = self.seal(kind, id, &content, lineage);
+                }
+            }
+            Reading::Withheld(_) => {
+                // Whether the content before carried its seal cannot be
+                // told now: only a new entry or the user's own choice keeps
+                // its lineage.
+                let lineage = user_edit || before.is_none();
+                let item = if grants && !lineage {
+                    Pending::Drop {
+                        kind: kind.to_owned(),
+                        id: id.to_owned(),
+                    }
+                } else {
+                    Pending::Seal {
+                        store: store.clone(),
+                        kind: kind.to_owned(),
+                        id: id.to_owned(),
+                        content: sealed_content(kind, &content),
+                        lineage,
+                    }
+                };
+                lock(&inner.pending).push(item);
+            }
+        }
+    }
+
+    /// An entry the window deleted: its seal goes, now or at the next
+    /// opening in this run, so that a copy put back counts for nothing.
+    pub fn dropped(&self, kind: &str, id: &str) {
+        let Some(inner) = self.inner.as_ref() else {
+            return;
+        };
+        if !self.unseal(kind, id) {
+            lock(&inner.pending).push(Pending::Drop {
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+            });
+        }
+    }
+
+    /// One change of the index: read from memory, changed, written into the
+    /// vault, and only then taken as what holds. `false` if `change` said
+    /// no or the vault did not take it.
+    fn change(&self, inner: &Inner, change: impl FnOnce(&mut Opened) -> bool) -> bool {
+        if self.opened(inner).is_none() {
+            return false;
+        }
+        let _turn = lock(&inner.turn);
+        // Read again under the turn: a change just before this one is in
+        // it.
+        let Some(current) = lock(&inner.cache).clone() else {
+            return false;
+        };
+        let mut opened = (*current).clone();
+        if !change(&mut opened) {
+            return false;
+        }
+        if !write_index(inner.vault.as_ref(), &opened.index) {
+            return false;
+        }
+        let opened = Arc::new(opened);
+        *lock(&inner.remembered) = Some(opened.kept(PATTERN_KIND));
+        if inner.vault.is_open() {
+            *lock(&inner.cache) = Some(opened);
+        }
+        true
+    }
+}
+
+/// Does one thing the window wrote while the vault was locked to the index
+/// that was just read.
+fn apply(opened: &mut Opened, item: &Pending) {
+    match item {
+        Pending::Drop { kind, id } => {
+            opened.index.seals.remove(&(kind.clone(), id.clone()));
+        }
+        Pending::Seal {
+            store,
+            kind,
+            id,
+            content,
+            lineage,
+        } => {
+            let place = (kind.clone(), id.clone());
+            // Only what the store still holds as it was written: a file
+            // changed meanwhile is not sealed, and loses the seal it had.
+            let same = matches!(
+                store.get::<Value>(kind, id),
+                Ok(Some(entry)) if entry.value.as_ref().map(|value| sealed_content(kind, value)).as_ref() == Some(content)
+            );
+            if !same {
+                opened.index.seals.remove(&place);
+                return;
+            }
+            if !opened.index.seals.contains_key(&place) && opened.index.seals.len() >= MAX_SEALS {
+                return;
+            }
+            let record = SealRecord {
+                kind: kind.clone(),
+                id: id.clone(),
+                mac: hex(mac(&opened.key, kind, id, content).as_slice()),
+                lineage: *lineage,
+                kept: (kind == PATTERN_KIND).then(|| content.clone()),
+            };
+            opened.index.seals.insert(place, record);
+        }
+    }
+}
+
+fn write_index(vault: &dyn SealVault, index: &Index) -> bool {
+    index
+        .write()
+        .is_some_and(|bytes| vault.put(INDEX_NAME, &bytes).is_ok())
+}
+
+/// The seals of the core of this process, for the checking hook of agents,
+/// which reads the user's patterns where no gate is: set once, by the core
+/// that has the vault.
+static PROCESS: OnceLock<Seals> = OnceLock::new();
+
+/// Gives the process its seals; only the first call counts.
+pub fn use_for_process(seals: Seals) {
+    let _ = PROCESS.set(seals);
+}
+
+/// The seals of the process, or none.
+pub fn for_process() -> Seals {
+    PROCESS.get().cloned().unwrap_or_default()
+}
+
+fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The key and the index as they are, or made if neither is there yet. A
+/// key that is missing is made anew with an empty index: the old seals
+/// could not be checked without it, so every entry waits for the user's
+/// word again. Whatever does not read gives `None`, and nothing is written
+/// over it.
+fn read_or_make(vault: &dyn SealVault) -> Option<Opened> {
+    let key = match vault.get(KEY_NAME).ok()? {
+        Some(bytes) => {
+            let bytes: [u8; KEY_LENGTH] = bytes.as_slice().try_into().ok()?;
+            SealKey(Zeroizing::new(bytes))
+        }
+        None => {
+            let made = random_key()?;
+            vault.put(KEY_NAME, made.0.as_slice()).ok()?;
+            // The index of a key that is gone is of no use, and an empty
+            // one takes its place.
+            let empty = Index::default().write()?;
+            vault.put(INDEX_NAME, &empty).ok()?;
+            // Read back, so that what counts is what the vault keeps.
+            let back = vault.get(KEY_NAME).ok()??;
+            if back.as_slice() != made.0.as_slice() {
+                return None;
+            }
+            made
+        }
+    };
+    let index = match vault.get(INDEX_NAME).ok()? {
+        Some(bytes) => Index::read(&bytes)?,
+        None => Index::default(),
+    };
+    Some(Opened {
+        key: Arc::new(key),
+        index,
+    })
+}
+
+/// 32 bytes from the system's random source; `None` if it gives none.
+fn random_key() -> Option<SealKey> {
+    let mut bytes = Zeroizing::new([0u8; KEY_LENGTH]);
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(bytes.as_mut_slice()))
+        .ok()?;
+    Some(SealKey(bytes))
+}
+
+/// What of an entry a seal is made over:
+///
+/// - for a remembered session its profile, its session and whether it is
+///   isolated (where its shell works grants nothing);
+/// - for an SSH profile what it is for, where it leads and what its agents
+///   are: its purpose, host, port, user, jump host and `agents`. Settings
+///   the window keeps beside them (hooks, answers, the clipboard, its name)
+///   can change without the profile losing its seal;
+/// - for every other kind the whole value.
+pub fn sealed_content(kind: &str, value: &Value) -> Value {
+    let fields: &[&str] = match kind {
+        SESSION_KIND => &["isolated", "profile", "session"],
+        PROFILE_KIND => &["agents", "host", "jump", "port", "purpose", "user"],
+        _ => return value.clone(),
+    };
+    let mut picked = serde_json::Map::new();
+    for name in fields {
+        let field = value.get(*name).cloned().unwrap_or(Value::Null);
+        picked.insert((*name).to_owned(), field);
+    }
+    Value::Object(picked)
+}
+
+/// The seal of a content: HMAC-SHA-256 under the key over [`message`].
+fn mac(key: &SealKey, kind: &str, id: &str, content: &Value) -> Zeroizing<[u8; 32]> {
+    crate::secrets::hmac_sha256(key.0.as_slice(), &message(kind, id, content))
+}
+
+/// The message a seal is made over: what it is bound to, the kind, the id,
+/// each with its length before it (8 bytes, big-endian), and then the
+/// content in its canonical encoding. No two different triples give the
+/// same message.
+pub fn message(kind: &str, id: &str, content: &Value) -> Vec<u8> {
+    let mut message = Vec::new();
+    for part in [BOUND_TO, kind.as_bytes(), id.as_bytes()] {
+        with_length(part, &mut message);
+    }
+    canonical(content, &mut message);
+    message
+}
+
+/// A part with its length before it.
+fn with_length(part: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(&(part.len() as u64).to_be_bytes());
+    out.extend_from_slice(part);
+}
+
+/// A JSON value in a canonical encoding, one byte that says what follows
+/// and then:
+///
+/// - `z` null, `t` true, `f` false: nothing more;
+/// - `n` a number, `s` a string: its text (the number as `serde_json`
+///   writes it, the string as UTF-8) with its length before it;
+/// - `a` an array: the number of its items (8 bytes, big-endian), then each
+///   item;
+/// - `o` an object: the number of its fields, then for each, sorted by
+///   name, the name with its length before it and the value.
+///
+/// Every part says how long it is, so the encoding of one value is never
+/// the beginning of another's, and two values that differ never encode the
+/// same.
+pub fn canonical(value: &Value, out: &mut Vec<u8>) {
+    match value {
+        Value::Null => out.push(b'z'),
+        Value::Bool(true) => out.push(b't'),
+        Value::Bool(false) => out.push(b'f'),
+        Value::Number(number) => {
+            out.push(b'n');
+            with_length(number.to_string().as_bytes(), out);
+        }
+        Value::String(text) => {
+            out.push(b's');
+            with_length(text.as_bytes(), out);
+        }
+        Value::Array(items) => {
+            out.push(b'a');
+            out.extend_from_slice(&(items.len() as u64).to_be_bytes());
+            for item in items {
+                canonical(item, out);
+            }
+        }
+        Value::Object(fields) => {
+            out.push(b'o');
+            out.extend_from_slice(&(fields.len() as u64).to_be_bytes());
+            let mut names: Vec<&String> = fields.keys().collect();
+            names.sort();
+            for name in names {
+                with_length(name.as_bytes(), out);
+                canonical(&fields[name], out);
+            }
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        text.push(char::from(b"0123456789abcdef"[usize::from(byte & 0x0f)]));
+    }
+    text
+}
+
+/// A seal from its hex form; `None` for anything else.
+fn decode_mac(text: &str) -> Option<[u8; 32]> {
+    let digits = text.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let value = |digit: u8| match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    };
+    let mut made = [0u8; 32];
+    for (at, pair) in digits.chunks(2).enumerate() {
+        made[at] = (value(pair[0])? << 4) | value(pair[1])?;
+    }
+    Some(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_canonical_encoding_puts_a_length_before_every_part() {
+        let value = serde_json::json!({"b": [1, true, null], "a": "x"});
+        let mut out = Vec::new();
+        canonical(&value, &mut out);
+        let mut wanted = vec![b'o'];
+        wanted.extend_from_slice(&2u64.to_be_bytes());
+        wanted.extend_from_slice(&1u64.to_be_bytes());
+        wanted.push(b'a');
+        wanted.push(b's');
+        wanted.extend_from_slice(&1u64.to_be_bytes());
+        wanted.push(b'x');
+        wanted.extend_from_slice(&1u64.to_be_bytes());
+        wanted.push(b'b');
+        wanted.push(b'a');
+        wanted.extend_from_slice(&3u64.to_be_bytes());
+        wanted.push(b'n');
+        wanted.extend_from_slice(&1u64.to_be_bytes());
+        wanted.push(b'1');
+        wanted.push(b't');
+        wanted.push(b'z');
+        assert_eq!(out, wanted);
+    }
+
+    /// What string joining would mix up, the lengths keep apart.
+    #[test]
+    fn parts_that_join_the_same_give_different_messages() {
+        let content = serde_json::json!({});
+        assert_ne!(message("ab", "c", &content), message("a", "bc", &content));
+        let one = serde_json::json!({"words": ["rm -rf", "x"]});
+        let two = serde_json::json!({"words": ["rm", "-rf x"]});
+        assert_ne!(message("k", "i", &one), message("k", "i", &two));
+        let text = serde_json::json!({"a": "1"});
+        let number = serde_json::json!({"a": 1});
+        assert_ne!(message("k", "i", &text), message("k", "i", &number));
+    }
+
+    #[test]
+    fn a_seal_reads_back_from_hex_and_nothing_else_does() {
+        let made = [0xa5u8; 32];
+        assert_eq!(decode_mac(&hex(&made)), Some(made));
+        assert_eq!(decode_mac(&hex(&made).to_uppercase()), None);
+        assert_eq!(decode_mac("00"), None);
+    }
+
+    #[test]
+    fn a_key_that_does_not_read_is_never_replaced() {
+        let place = MemorySeals::open();
+        place.put_raw(KEY_NAME, b"short");
+        let seals = Seals::new(place.clone());
+        assert_eq!(seals.state(), SealState::Unreadable);
+        assert!(!seals.seal(
+            "approval_rule",
+            "0123",
+            &serde_json::json!({"tool": "x"}),
+            true
+        ));
+        assert_eq!(
+            place.get_raw(KEY_NAME),
+            Some(b"short".to_vec()),
+            "the key that is there stays"
+        );
+    }
+
+    #[test]
+    fn an_index_that_does_not_read_seals_nothing() {
+        let place = MemorySeals::open();
+        place.put_raw(INDEX_NAME, b"{not an index");
+        place.put_raw(KEY_NAME, &[7u8; 32]);
+        let seals = Seals::new(place.clone());
+        assert_eq!(seals.state(), SealState::Unreadable);
+        assert!(!seals.seal(
+            "approval_rule",
+            "0123",
+            &serde_json::json!({"tool": "x"}),
+            true
+        ));
+        assert_eq!(place.get_raw(INDEX_NAME), Some(b"{not an index".to_vec()));
+    }
+
+    #[test]
+    fn a_seal_fits_its_kind_id_and_content_only() {
+        let seals = Seals::new(MemorySeals::open());
+        let content = serde_json::json!({"tool": "focus_pane"});
+        assert!(seals.seal("approval_rule", "aa", &content, true));
+        let Reading::Open(opened) = seals.reading() else {
+            panic!("open");
+        };
+        assert!(opened.holds("approval_rule", "aa", &content));
+        assert!(!opened.holds("approval_rule", "bb", &content));
+        assert!(!opened.holds("developer_mode", "aa", &content));
+        assert!(!opened.holds(
+            "approval_rule",
+            "aa",
+            &serde_json::json!({"tool": "close_pane"})
+        ));
+    }
+
+    #[test]
+    fn the_key_and_the_index_are_read_once_and_wiped_at_a_lock() {
+        let place = MemorySeals::open();
+        let seals = Seals::new(place.clone());
+        assert!(matches!(seals.reading(), Reading::Open(_)));
+        // Made on first need: the key and an empty index.
+        let made = place.writes();
+        assert_eq!(made, 2);
+        for _ in 0..5 {
+            assert!(matches!(seals.reading(), Reading::Open(_)));
+        }
+        assert_eq!(place.writes(), made, "reading writes nothing");
+        place.lock();
+        assert!(
+            lock(&seals.inner.as_ref().expect("a place").cache).is_none(),
+            "the lock wiped the key from memory"
+        );
+        assert_eq!(seals.state(), SealState::Locked);
+    }
+}

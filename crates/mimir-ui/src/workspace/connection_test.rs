@@ -110,7 +110,7 @@ impl Workspace {
                         this.connection_tests
                             .insert(pane, (label.clone(), way.clone()));
                         this.pane_hosts.insert(pane, label.clone());
-                        this.pane_profiles.insert(pane, id.clone());
+                        this.note_pane_profile(pane, id.clone(), cx);
                         // Nothing runs on the host: no session, and the
                         // pane says none.
                         this.no_session.insert(pane);

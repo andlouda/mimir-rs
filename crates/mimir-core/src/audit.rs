@@ -201,6 +201,12 @@ pub const VAULT_ACTIONS: [&str; 7] = [
     "vault_locked_screen",
     "vault_auto_lock_changed",
 ];
+/// The words of the entries the window writes when the user confirmed an
+/// entry without its seal on the page "AI", or took it away there
+/// (`crate::access::Gate::confirm`, `crate::access::Gate::discard`;
+/// `docs/SPEC.md`, "Siegel über Einträge, die Rechte geben oder etwas
+/// verbergen"). They belong to the role [`USER`] alone and name nothing.
+pub const SEAL_ACTIONS: [&str; 2] = ["seal_confirmed", "seal_discarded"];
 /// The role of an entry the core writes when Mimir, as the password helper
 /// of `ssh`, gave a stored secret for a login or withheld it
 /// (`crate::askpass`), the only client such an entry may name, and the only
@@ -859,6 +865,7 @@ fn encode(entry: &AuditEntry) -> Option<String> {
             || CHECK_ACTIONS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)
+            || SEAL_ACTIONS.contains(&tool)
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {

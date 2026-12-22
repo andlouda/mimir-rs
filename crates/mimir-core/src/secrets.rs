@@ -999,7 +999,7 @@ fn entry_bound_to(id: &SecretId, version: u64) -> String {
     format!("{ENTRY_BOUND_TO_3}\0{version}\0{}", id.as_str())
 }
 
-type VaultKey = Zeroizing<[u8; KEY_LENGTH]>;
+pub(crate) type VaultKey = Zeroizing<[u8; KEY_LENGTH]>;
 
 /// The vault of this machine: a directory with a head and one sealed file
 /// for each secret.
@@ -3013,7 +3013,7 @@ fn remove_notes(entries: &Path, notes: &[String]) {
 
 /// HMAC-SHA-256 (RFC 2104) of `message` under `key`, which has at most
 /// the 64 bytes of a block of SHA-256.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
     const BLOCK: usize = 64;
     let mut block = Zeroizing::new([0u8; BLOCK]);
     if key.len() > BLOCK {

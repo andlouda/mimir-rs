@@ -389,6 +389,9 @@ pub fn ai_state(
         }
     };
     let settings = access.gate.settings();
+    // The switches as the user left them; whether the mode holds is said
+    // beside them.
+    let developer = access.gate.developer_switches();
     let clients = access
         .clients()
         .into_iter()
@@ -407,9 +410,13 @@ pub fn ai_state(
         clients,
         isolated,
         test_interface,
-        rules: access.gate.rules(),
+        rules: access.gate.rules_as_left(),
         rules_place: access.gate.rules_place(),
-        developer: access.gate.developer(),
+        developer,
+        developer_withheld: developer.on && !access.gate.developer().on,
+        seals: Some(access.gate.seal_state()),
+        unconfirmed: access.gate.unconfirmed(),
+        withheld_panes: access.gate.withheld_panes(),
         own_patterns: access.gate.own_patterns(),
         patterns_place: access.gate.patterns_place(),
         simple_commands_unasked: access.gate.simple_commands_panes(),

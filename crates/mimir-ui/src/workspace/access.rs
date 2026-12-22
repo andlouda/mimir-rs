@@ -883,7 +883,13 @@ impl Workspace {
                 Verdict::CommandForPane(words),
             )
         });
-        let command_always = (offer == Offer::Command && words > 0).then(|| {
+        // While the vault is locked no rule can be kept with its seal: "always"
+        // is not offered then (`docs/SPEC.md`, "Siegel über Einträge").
+        let rules_kept = !self
+            .ai_state
+            .seals
+            .is_some_and(mimir_core::seal::SealState::waits_for_vault);
+        let command_always = (offer == Offer::Command && words > 0 && rules_kept).then(|| {
             button(
                 "ai-question-always",
                 t!("question.allow_command_always").into_owned(),
@@ -896,7 +902,7 @@ impl Workspace {
                 cx.listener(|this, _, _, cx| this.shorten_question_words(cx)),
             )
         });
-        let always = offer.offers(Verdict::Always).then(|| {
+        let always = (offer.offers(Verdict::Always) && rules_kept).then(|| {
             let label = if offer == Offer::Host {
                 t!("question.allow_host")
             } else {

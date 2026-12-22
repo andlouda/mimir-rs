@@ -11,9 +11,14 @@ use std::sync::Arc;
 use mimir_proto::ssh::{SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, Response};
 
+use crate::seal::Seals;
 use crate::ssh_keys::{KeyKind, KeyStore};
 use crate::ssh_profile::{check, valid_secret_source};
 use crate::store::{Store, StoreError};
+
+/// Why a profile that reaches more is not saved while the vault is locked.
+pub const VAULT_FOR_PROFILE: &str = "the vault is locked: what a profile that is no server is \
+    for and where it leads is kept with a seal of the vault, so open the vault first";
 
 /// The kind of the entries in the store.
 const KIND: &str = "ssh_profile";
@@ -22,6 +27,9 @@ const KIND: &str = "ssh_profile";
 #[derive(Clone)]
 pub(crate) struct Profiles {
     store: Result<Arc<Store>, String>,
+    /// Where a profile the user saves is sealed (`crate::seal`): what it
+    /// is for and where it leads count for AI clients only with its seal.
+    seals: Seals,
 }
 
 impl Profiles {
@@ -33,7 +41,20 @@ impl Profiles {
                 .map(Arc::new)
                 .map_err(|failure| failure.to_string()),
         };
-        Self { store }
+        Self {
+            store,
+            seals: Seals::none(),
+        }
+    }
+
+    /// The same profiles, sealed with these seals when the user saves one.
+    pub(crate) fn sealed_by(self, seals: Seals) -> Self {
+        Self { seals, ..self }
+    }
+
+    /// The seals the profiles are sealed with: those of the core's vault.
+    pub(crate) fn seals(&self) -> &Seals {
+        &self.seals
     }
 
     fn store(&self) -> Result<&Store, Response> {
@@ -174,10 +195,51 @@ impl Profiles {
             }
         };
         let profile = SshProfile { id, ..checked };
+        // What the profile was before, and whether this save changes what
+        // it is for, where it leads or what its agents are: the part the
+        // seal is made over (`docs/SPEC.md`, "Siegel über Einträge, die
+        // Rechte geben oder etwas verbergen").
+        let before = store
+            .get::<serde_json::Value>(KIND, &profile.id)
+            .ok()
+            .flatten()
+            .filter(|entry| entry.deleted.is_none())
+            .and_then(|entry| entry.value);
+        let after = serde_json::to_value(&profile).unwrap_or_default();
+        let changed = before
+            .as_ref()
+            .map(|before| crate::seal::sealed_content(KIND, before))
+            != Some(crate::seal::sealed_content(KIND, &after));
+        let grants = profile.purpose != Some(SshPurpose::Server);
+        // While the vault cannot be opened for seals, a save that makes a
+        // profile reach more is refused, with what to do: it would count
+        // as a server until the vault opens, unlike what the user chose.
+        if needs_kind && grants && changed && self.seals.state().waits_for_vault() {
+            return Response::Error {
+                code: ErrorCode::Locked,
+                message: VAULT_FOR_PROFILE.to_owned(),
+            };
+        }
         match store.put(KIND, &profile.id, &profile) {
-            Ok(_) => Response::ProfileSaved {
-                profile: Box::new(profile),
-            },
+            Ok(_) => {
+                // What the user saved in the window is sealed by the rule
+                // of `Seals::after_write`. An import is not: the old file is
+                // not the user's word in the window, so it waits for the
+                // user to confirm it on the page "AI".
+                if let (true, Ok(shared)) = (needs_kind, self.store.as_ref()) {
+                    self.seals.after_write(
+                        shared,
+                        KIND,
+                        &profile.id,
+                        before.as_ref(),
+                        grants,
+                        changed,
+                    );
+                }
+                Response::ProfileSaved {
+                    profile: Box::new(profile),
+                }
+            }
             Err(failure) => unavailable(failure.to_string()),
         }
     }
@@ -189,7 +251,11 @@ impl Profiles {
             Err(response) => return response,
         };
         match store.delete(KIND, id) {
-            Ok(_) => Response::Done,
+            Ok(_) => {
+                // A copy of the file put back counts for nothing.
+                self.seals.dropped(KIND, id);
+                Response::Done
+            }
             Err(StoreError::InvalidId) => invalid("this is no id of a profile"),
             Err(failure) => unavailable(failure.to_string()),
         }
@@ -261,5 +327,151 @@ fn unavailable(message: String) -> Response {
     Response::Error {
         code: ErrorCode::Unavailable,
         message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seal::{MemorySeals, Reading};
+
+    /// An agent host as the page SSH saves it.
+    fn agent_host() -> SshProfile {
+        SshProfile {
+            name: "Build box".to_owned(),
+            host: "10.0.0.5".to_owned(),
+            user: "dev".to_owned(),
+            agent_host: true,
+            purpose: Some(SshPurpose::AgentHost),
+            ..SshProfile::default()
+        }
+    }
+
+    fn profiles(place: &Arc<MemorySeals>, directory: &Path) -> Profiles {
+        Profiles::open(Some(directory)).sealed_by(Seals::new(place.clone()))
+    }
+
+    fn sealed(profiles: &Profiles, id: &str) -> bool {
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        match profiles.seals().reading() {
+            Reading::Open(opened) => opened.entry_holds(store, KIND, id),
+            _ => false,
+        }
+    }
+
+    /// The lead's decision 6: while the vault is locked, a save that makes
+    /// a profile reach more is refused with a word of what to do, and
+    /// nothing is written; a server is saved (it grants nothing).
+    #[test]
+    fn a_profile_that_reaches_more_waits_for_the_vault() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::locked();
+        let profiles = profiles(&place, directory.path());
+
+        let refused = profiles.save(&agent_host());
+        assert!(
+            matches!(
+                refused,
+                Response::Error {
+                    code: ErrorCode::Locked,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        assert_eq!(store.list::<SshProfile>(KIND).unwrap().entries.len(), 0);
+
+        let server = SshProfile {
+            purpose: Some(SshPurpose::Server),
+            agent_host: false,
+            ..agent_host()
+        };
+        assert!(matches!(
+            profiles.save(&server),
+            Response::ProfileSaved { .. }
+        ));
+    }
+
+    #[test]
+    fn a_profile_the_user_saves_with_the_vault_open_carries_its_seal() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+
+        let Response::ProfileSaved { profile } = profiles.save(&agent_host()) else {
+            panic!("saved");
+        };
+        assert!(sealed(&profiles, &profile.id));
+        // Its name changes: the seal stays, nothing was written into the
+        // vault for it.
+        let writes = place.writes();
+        let renamed = SshProfile {
+            name: "Builds".to_owned(),
+            ..*profile.clone()
+        };
+        assert!(matches!(
+            profiles.save(&renamed),
+            Response::ProfileSaved { .. }
+        ));
+        assert!(sealed(&profiles, &profile.id));
+        assert_eq!(place.writes(), writes);
+    }
+
+    #[test]
+    fn a_profile_taken_over_from_the_go_version_is_not_sealed() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let old = SshProfile {
+            purpose: None,
+            ..agent_host()
+        };
+
+        let Response::ProfileSaved { profile } = profiles.save_imported(&old) else {
+            panic!("saved");
+        };
+        assert!(!sealed(&profiles, &profile.id));
+    }
+
+    /// A profile changed by hand to an agent host is not sealed by a save
+    /// of the window that leaves that part as it is (a switch of its hooks).
+    #[test]
+    fn a_save_that_carries_a_change_by_hand_over_does_not_seal_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = MemorySeals::open();
+        let profiles = profiles(&place, directory.path());
+        let server = SshProfile {
+            purpose: Some(SshPurpose::Server),
+            agent_host: false,
+            ..agent_host()
+        };
+        let Response::ProfileSaved { profile } = profiles.save(&server) else {
+            panic!("saved");
+        };
+        // By hand: an agent host now.
+        let Ok(store) = profiles.store() else {
+            panic!("a store");
+        };
+        let by_hand = SshProfile {
+            purpose: Some(SshPurpose::AgentHost),
+            agent_host: true,
+            ..*profile.clone()
+        };
+        store.put(KIND, &profile.id, &by_hand).unwrap();
+        // The window switches something beside and saves what it read.
+        let switched = SshProfile {
+            clipboard_write: true,
+            ..by_hand
+        };
+        assert!(matches!(
+            profiles.save(&switched),
+            Response::ProfileSaved { .. }
+        ));
+        assert!(!sealed(&profiles, &profile.id));
     }
 }
