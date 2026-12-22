@@ -392,6 +392,8 @@ mod tests {
             "vault_locked_suspend",
             "vault_locked_screen",
             "vault_auto_lock_changed",
+            crate::record::KEY_SWAPPED_WORD,
+            crate::record::KEY_ORPHANED_WORD,
         ];
         for tool in tools {
             log.record(&vault_entry(tool)).unwrap();

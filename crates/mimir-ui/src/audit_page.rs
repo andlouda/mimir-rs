@@ -519,6 +519,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_locked_suspend" => "audit.tool_vault_locked_suspend",
         "vault_auto_lock_changed" => "audit.tool_vault_auto_lock_changed",
         "vault_locked_screen" => "audit.tool_vault_locked_screen",
+        "vault_record_key_swapped" => "audit.tool_vault_record_key_swapped",
+        "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

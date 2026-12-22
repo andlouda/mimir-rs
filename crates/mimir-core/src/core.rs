@@ -586,11 +586,16 @@ impl Core {
             .vault
             .as_deref()
             .map(|directory| Arc::new(Vault::open(directory)));
+        // Whether a vault was seen in this run: one latch for the record
+        // and the seals, so that a vault that vanishes (or was hidden
+        // before this start, with the record's key left beside it) is
+        // taken as locked by both, never as absent (`crate::vault_seen`).
+        let vault_seen = crate::vault_seen::VaultSeen::new();
         // The record of what the agents did, in its own place; tidied once
         // at the start, away from the core. Sealed with the vault whenever
-        // one is set up, plain without one (`docs/SPEC.md`, "Verschlüsselt
-        // mit dem Vault"). Its level for this machine is an entry of the
-        // store, "what was done" where there is none.
+        // one is set up or was seen, plain without one (`docs/SPEC.md`,
+        // "Verschlüsselt mit dem Vault"). Its level for this machine is an
+        // entry of the store, "what was done" where there is none.
         let record_store = options
             .record
             .as_deref()
@@ -598,7 +603,13 @@ impl Core {
                 let vault = vault
                     .clone()
                     .map(|vault| vault as Arc<dyn record::RecordVault>);
-                RecordStore::with_vault(directory, record::RecordLimits::default(), vault).ok()
+                RecordStore::with_vault_seen(
+                    directory,
+                    record::RecordLimits::default(),
+                    vault,
+                    vault_seen.clone(),
+                )
+                .ok()
             })
             .map(Arc::new);
         if let Some(record_store) = &record_store {
@@ -638,7 +649,9 @@ impl Core {
         // is.
         let seals = vault
             .clone()
-            .map_or_else(crate::seal::Seals::none, crate::seal::Seals::of_vault);
+            .map_or_else(crate::seal::Seals::none, |vault| {
+                crate::seal::Seals::of_vault_seen(vault, vault_seen.clone())
+            });
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
         }
@@ -818,13 +831,26 @@ fn record_code(failure: &record::RecordError) -> ErrorCode {
 /// After the vault was opened (or set up): the record checks its key
 /// against the vault's (or makes one) and seals what waited in memory.
 /// Nothing of this keeps the vault from being open; what the check found
-/// is for the page to show.
-fn record_after_opening(store: Option<&RecordStore>, vault: Option<&Vault>) {
+/// is for the page to show, and a swapped or orphaned key is written into
+/// the log of hooks once, when it is found.
+fn record_after_opening(
+    store: Option<&RecordStore>,
+    vault: Option<&Vault>,
+    log: Option<&AuditLog>,
+) {
     let (Some(store), Some(vault)) = (store, vault) else {
         return;
     };
     if vault.state() == VaultState::Unlocked {
         let _ = store.unlocked();
+    }
+    let word = match store.take_key_finding() {
+        Some(record::KeyCheck::Swapped) => record::KEY_SWAPPED_WORD,
+        Some(record::KeyCheck::Orphaned) => record::KEY_ORPHANED_WORD,
+        _ => return,
+    };
+    if let Some(log) = log {
+        let _ = log.record(&crate::vault_lock::vault_entry(word));
     }
 }
 
@@ -1683,26 +1709,28 @@ impl State {
             }
             Request::SetUpVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
+                let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let answer =
                         with_vault(
                             vault.as_deref(),
                             |vault| Ok(vault.set_up(&secret(&master))?),
                         );
-                    record_after_opening(record.as_deref(), vault.as_deref());
+                    record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     answer
                 });
                 return;
             }
             Request::UnlockVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
+                let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let answer =
                         with_vault(
                             vault.as_deref(),
                             |vault| Ok(vault.unlock(&secret(&master))?),
                         );
-                    record_after_opening(record.as_deref(), vault.as_deref());
+                    record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     answer
                 });
                 return;
@@ -1823,10 +1851,11 @@ impl State {
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let record = self.record_store.clone();
+                let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
-                    record_after_opening(record.as_deref(), vault);
+                    record_after_opening(record.as_deref(), vault, log.as_deref());
                     answer
                 });
                 return;
@@ -1900,14 +1929,21 @@ impl State {
             Request::DeleteVault { proof, name } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let seals = self.profiles.seals().clone();
+                let record = self.record_store.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let done = delete_vault(vault, key, &proof, &name);
                     // The user ended the vault: from now on there is none,
                     // and entries count as stored, as at a start without
                     // one. A vault that vanishes otherwise stays "gone".
+                    // The record is plain again; its key beside it and its
+                    // sealed entries go (nothing opens them now), so that
+                    // the next start does not take them for a vault.
                     if done.is_ok() {
                         seals.vault_ended();
+                        if let Some(record) = record.as_deref() {
+                            let _ = record.vault_ended();
+                        }
                     }
                     either(done)
                 });
@@ -3008,10 +3044,13 @@ impl State {
                         // the open vault can tell (all of them need no
                         // key): asked before the log, so that the log does
                         // not say what could not be done.
-                        let locked = vault
+                        // Not open is locked here, also a vault seen in
+                        // this run and gone now: the record is sealed then
+                        // and its key is not to be had.
+                        let open = vault
                             .as_deref()
-                            .is_some_and(|vault| vault.state() == VaultState::Locked);
-                        if locked && store.is_sealed() && !matches!(scope, RecordScope::All {}) {
+                            .is_some_and(|vault| vault.state() == VaultState::Unlocked);
+                        if !open && store.is_sealed() && !matches!(scope, RecordScope::All {}) {
                             return Err((
                                 ErrorCode::Locked,
                                 record::RecordError::Locked.to_string(),

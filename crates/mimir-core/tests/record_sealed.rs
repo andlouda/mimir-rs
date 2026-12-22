@@ -5,7 +5,9 @@
 //! open, the public key beside the record is checked, the plain record is
 //! sealed or removed only on the owner's word, a run without a vault keeps
 //! the plain record as before, and text from a host is cleaned wherever it
-//! is shown.
+//! is shown. Once a vault was seen the record is never plain again in the
+//! run (finding H2), and the public key beside the record is never sealed
+//! to before the vault vouched for it in the run (finding H4).
 //!
 //! The plain record of a run without a vault is tested in `record.rs`,
 //! unchanged from before the seal.
@@ -21,15 +23,19 @@ use mimir_core::record::{
     RecordLine, RecordSite, RecordStore, RecordVault, PUBLIC_FILE,
 };
 use mimir_core::record_seal::{self, LinePlace, PrivateKey, PublicKey};
+use mimir_core::seal::{MemorySeals, SealState, Seals};
 use mimir_core::secrets::{Secret, SecretError, SecretId, SecretSource, Vault};
+use mimir_core::vault_seen::VaultSeen;
 use mimir_proto::{PaneId, RecordEntry, RecordLevel, RecordScope};
 use serde_json::{json, Value};
 
 /// A vault for the tests: set up or not, open or locked, and the one key
-/// of the record.
+/// of the record. `hidden` is a vault whose head was renamed while it was
+/// open: it says it is not set up, and still answers from memory.
 struct Keys {
     set_up: AtomicBool,
     open: AtomicBool,
+    hidden: AtomicBool,
     key: Mutex<Option<Vec<u8>>>,
 }
 
@@ -38,6 +44,7 @@ impl Keys {
         Arc::new(Self {
             set_up: AtomicBool::new(true),
             open: AtomicBool::new(true),
+            hidden: AtomicBool::new(false),
             key: Mutex::new(None),
         })
     }
@@ -63,7 +70,7 @@ impl Keys {
 
 impl RecordVault for Keys {
     fn is_set_up(&self) -> bool {
-        self.set_up.load(Ordering::SeqCst)
+        self.set_up.load(Ordering::SeqCst) && !self.hidden.load(Ordering::SeqCst)
     }
 
     fn record_key(&self) -> Result<Option<Secret>, SecretError> {
@@ -299,16 +306,32 @@ fn a_record_written_while_the_vault_is_locked_opens_after_it_is_opened() {
     assert_eq!(read_pane(&store, 1, NOW + 2), ["while-locked"]);
 
     // Another run, the vault locked from its start: the public key beside
-    // the record is enough to write.
+    // the record is not taken on its word (finding H4; the old code sealed
+    // to it at once). The entry waits in memory until the vault vouches
+    // for the key, and nothing of it is on disk, sealed or plain.
     keys.lock();
     let again = store_with(place.path(), &keys);
     again
         .append(&entry(1, NOW + 3, "next-run"), NOW + 3)
         .unwrap();
-    assert_eq!(again.seal_state().waiting, 0);
+    let state = again.seal_state();
+    assert!(state.vault);
+    assert!(!state.sealing);
+    assert_eq!(state.waiting, 1);
+    assert_eq!(sealed_files(place.path()).len(), 1);
+    assert!(!contains(&all_bytes(place.path()), "next-run"));
+    assert!(!root(place.path()).join("local").exists());
     keys.unlock();
     assert_eq!(again.unlocked().unwrap(), KeyCheck::Fine);
+    assert_eq!(again.seal_state().waiting, 0);
     assert_eq!(read_pane(&again, 1, NOW + 4), ["while-locked", "next-run"]);
+    // Vouched for once, the key is kept in memory: locked again, what
+    // comes is written at once.
+    keys.lock();
+    again
+        .append(&entry(1, NOW + 5, "locked-again"), NOW + 5)
+        .unwrap();
+    assert_eq!(again.seal_state().waiting, 0);
 }
 
 #[test]
@@ -511,48 +534,248 @@ fn a_line_moved_within_its_file_or_into_another_does_not_open() {
 
 // The public key beside the record.
 
+/// Finding H4: whoever can write beside the record puts a public key of
+/// their own there before a start. The old code sealed everything of the
+/// run to it until the vault was opened (they could read it, the owner
+/// could not), and a key put back before the next start hid that.
 #[test]
-fn a_swapped_public_key_is_found_named_and_not_used() {
+fn a_swapped_public_key_is_never_sealed_to_and_is_found_at_the_opening() {
     let place = tempfile::tempdir().unwrap();
     let (store, keys) = sealed_store(place.path());
     store.append(&entry(6, NOW, "before-swap"), NOW).unwrap();
     let ours = public_key(place.path());
     drop(store);
+    let before = sealed_files(place.path());
 
     // Somebody puts a key of their own beside the record.
     let theirs = PrivateKey::generate().unwrap();
     let pub_file = root(place.path()).join(PUBLIC_FILE);
     std::fs::write(&pub_file, theirs.public().to_text()).unwrap();
+    let theirs_opens = |place: &Path| {
+        sealed_files(place).into_iter().any(|file| {
+            let first = lines(&file)[0].clone();
+            record_seal::open(&theirs, &first_place(&file), first.as_bytes()).is_ok()
+        })
+    };
 
-    // The next run writes to it while the vault is locked...
+    // The next run, the vault locked: nothing is sealed to their key, the
+    // entry waits in memory, nothing of it is on disk.
     keys.lock();
     let store = store_with(place.path(), &keys);
     store
         .append(&entry(6, NOW + 1, "to-their-key"), NOW + 1)
         .unwrap();
-    // ...and they can read that file.
-    let theirs_opens = sealed_files(place.path()).into_iter().any(|file| {
-        let first = lines(&file)[0].clone();
-        record_seal::open(&theirs, &first_place(&file), first.as_bytes()).is_ok()
-    });
-    assert!(theirs_opens, "a file sealed to their key");
+    assert_eq!(store.seal_state().waiting, 1);
+    assert_eq!(sealed_files(place.path()), before);
+    assert!(!theirs_opens(place.path()), "a file sealed to their key");
+    assert!(!contains(&all_bytes(place.path()), "to-their-key"));
 
-    // At the opening of the vault the swap is found and set right.
+    // At the opening of the vault the swap is found, set right, and told
+    // once for the audit log.
     keys.unlock();
     assert_eq!(store.unlocked().unwrap(), KeyCheck::Swapped);
     assert_eq!(public_key(place.path()), ours);
     assert_eq!(store.seal_state().check, Some(KeyCheck::Swapped));
-    // It stays said for the run, also after another opening.
+    assert_eq!(store.take_key_finding(), Some(KeyCheck::Swapped));
+    assert_eq!(store.take_key_finding(), None);
+    // It stays said for the run, also after another opening, and is not
+    // told to the log twice.
     assert_eq!(store.unlocked().unwrap(), KeyCheck::Swapped);
-    // Their key is used no more: what comes is sealed to ours.
+    assert_eq!(store.take_key_finding(), None);
+    // What waited is sealed to ours, and so is what comes.
     store
         .append(&entry(6, NOW + 4, "after-swap"), NOW + 4)
         .unwrap();
     let read = store
         .read(&RecordScope::Pane { pane: PaneId(6) }, NOW + 5, 10)
         .unwrap();
-    assert_eq!(subjects(&read.entries), ["before-swap", "after-swap"]);
-    assert_eq!(read.unopened, 1);
+    assert_eq!(
+        subjects(&read.entries),
+        ["before-swap", "to-their-key", "after-swap"]
+    );
+    assert_eq!(read.unopened, 0);
+    assert_eq!(read.damaged, 0);
+    assert!(!theirs_opens(place.path()));
+}
+
+// Once a vault was seen, never plain again (finding H2).
+
+/// Renaming the head of the vault in the middle of a run makes it say "not
+/// set up". The old code asked that on every write: every entry and every
+/// seal after it went into the plain files, and reads switched to them.
+#[test]
+fn a_vault_hidden_in_the_run_never_turns_the_record_plain() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(1, NOW, "before-hiding"), NOW).unwrap();
+    keys.lock();
+    keys.set_up.store(false, Ordering::SeqCst);
+    store
+        .append(&entry(1, NOW + 1, "after-hiding"), NOW + 1)
+        .unwrap();
+    store.seal(1, true, NOW + 2).unwrap();
+    assert!(store.is_sealed());
+    let state = store.seal_state();
+    assert!(state.vault);
+    // Sealed to the key the vault vouched for in this run: written, and
+    // nothing plain.
+    assert_eq!(state.waiting, 0);
+    for plain in ["local", "seals"] {
+        assert!(!root(place.path()).join(plain).exists(), "{plain}");
+    }
+    assert!(!contains(&all_bytes(place.path()), "after-hiding"));
+    // Reads are refused as without the open vault, never served plain.
+    let pane = RecordScope::Pane { pane: PaneId(1) };
+    assert!(matches!(
+        store.read(&pane, NOW + 3, 10),
+        Err(RecordError::NoVault)
+    ));
+    assert!(matches!(
+        store.read_for_client(1, NOW + 3, 10),
+        Err(RecordError::NoVault)
+    ));
+    assert!(record::needs_the_vault(&RecordError::NoVault));
+    assert_eq!(store.sealed_through(1), u64::MAX);
+    // The head back and the vault open: all of it is there, the seal too.
+    keys.set_up.store(true, Ordering::SeqCst);
+    keys.unlock();
+    assert_eq!(
+        read_pane(&store, 1, NOW + 3),
+        ["before-hiding", "after-hiding"]
+    );
+    assert_eq!(store.sealed_through(1), u64::MAX);
+}
+
+/// The same before a start: what only a vault leaves behind (`record.pub`,
+/// or a sealed file of entries) keeps the record sealed, and entries wait
+/// in memory. The old code wrote them plain.
+#[test]
+fn a_vault_hidden_before_a_start_keeps_the_record_from_going_plain() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(2, NOW, "first-run"), NOW).unwrap();
+    drop(store);
+    keys.set_up.store(false, Ordering::SeqCst);
+    let no_plain = |place: &Path| {
+        for plain in ["local", "seals"] {
+            assert!(!root(place).join(plain).exists(), "{plain}");
+        }
+    };
+
+    let next = store_with(place.path(), &keys);
+    assert!(next.is_sealed());
+    next.append(&entry(2, NOW + 1, "hidden-run"), NOW + 1)
+        .unwrap();
+    next.seal(2, true, NOW + 2).unwrap();
+    assert_eq!(next.seal_state().waiting, 2);
+    assert!(!contains(&all_bytes(place.path()), "hidden-run"));
+    no_plain(place.path());
+    drop(next);
+
+    // The key beside the record gone too: the sealed files still tell.
+    std::fs::remove_file(root(place.path()).join(PUBLIC_FILE)).unwrap();
+    let next = store_with(place.path(), &keys);
+    assert!(next.is_sealed());
+    next.append(&entry(2, NOW + 3, "hidden-run"), NOW + 3)
+        .unwrap();
+    assert_eq!(next.seal_state().waiting, 1);
+    no_plain(place.path());
+    drop(next);
+
+    // Everything a vault leaves behind gone as well: nothing tells this
+    // device from one that never had a vault, and the record is plain
+    // (SPEC says so; the window says "no vault").
+    for file in sealed_files(place.path()) {
+        std::fs::remove_file(file).unwrap();
+    }
+    let next = store_with(place.path(), &keys);
+    assert!(!next.is_sealed());
+}
+
+/// A vault gone in the run (seen, and its head away now) that still
+/// answers from memory is never given a new key of the record: that would
+/// orphan everything sealed before. Not a fault of the old code (it took
+/// such a vault for none and wrote plain); a guard for the latch, which
+/// keeps asking the vault.
+#[test]
+fn a_vault_gone_in_the_run_is_never_given_a_new_key_of_the_record() {
+    let place = tempfile::tempdir().unwrap();
+    let keys = Keys::open();
+    let store = store_with(place.path(), &keys);
+    store.append(&entry(4, NOW, "waits"), NOW).unwrap();
+    keys.hidden.store(true, Ordering::SeqCst);
+    assert!(matches!(store.unlocked(), Err(RecordError::NoVault)));
+    assert!(keys.key.lock().unwrap().is_none());
+    assert!(!root(place.path()).join(PUBLIC_FILE).exists());
+    assert_eq!(store.seal_state().waiting, 1);
+    keys.hidden.store(false, Ordering::SeqCst);
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Made);
+    assert_eq!(read_pane(&store, 4, NOW), ["waits"]);
+}
+
+/// Only the user's ending of the vault in the window makes the record
+/// plain again. The public key and the sealed entries go with the vault
+/// (nothing opens them now), so that the next start does not take them
+/// for a vault; what waited in memory is written plain, its seal too.
+#[test]
+fn ending_the_vault_makes_the_record_plain_and_keeps_what_waited() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(3, NOW, "sealed-gone"), NOW).unwrap();
+    drop(store);
+    keys.lock();
+    let store = store_with(place.path(), &keys);
+    store.append(&entry(3, NOW + 1, "waited"), NOW + 1).unwrap();
+    store.seal(3, true, NOW + 2).unwrap();
+    assert_eq!(store.seal_state().waiting, 2);
+
+    // The user deleted the vault in the window.
+    keys.set_up.store(false, Ordering::SeqCst);
+    store.vault_ended().unwrap();
+    assert!(!store.is_sealed());
+    assert!(!store.seal_state().vault);
+    assert_eq!(store.seal_state().waiting, 0);
+    assert!(!root(place.path()).join(PUBLIC_FILE).exists());
+    assert!(sealed_files(place.path()).is_empty());
+    assert_eq!(read_pane(&store, 3, NOW + 3), ["waited"]);
+    assert!(root(place.path()).join("seals/pane-3").exists());
+    assert_eq!(store.sealed_through(3), u64::MAX);
+    store
+        .append(&entry(3, NOW + 4, "plain-after"), NOW + 4)
+        .unwrap();
+    assert!(root(place.path()).join("local/pane-3.jsonl").exists());
+    // The next start takes nothing for a vault.
+    let next = store_with(place.path(), &keys);
+    assert!(!next.is_sealed());
+}
+
+/// The record and the seals of a run share one latch: a vault hidden
+/// before the start, with the record's key left beside the record, is
+/// "gone" for the seals too (rights entries count only with a seal), not
+/// "no vault" (every entry counts as stored). On the old code the seals
+/// had a latch of their own that nothing set at a start.
+#[test]
+fn the_seals_take_a_vault_the_record_saw_at_the_start_as_gone() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    drop(store);
+    keys.set_up.store(false, Ordering::SeqCst);
+    let seen = VaultSeen::new();
+    let vault: Arc<dyn RecordVault> = keys.clone();
+    let record = RecordStore::with_vault_seen(
+        &root(place.path()),
+        RecordLimits::default(),
+        Some(vault),
+        seen.clone(),
+    )
+    .unwrap();
+    let seals = Seals::with_seen(MemorySeals::not_set_up(), seen);
+    assert_eq!(seals.state(), SealState::Gone);
+    assert!(record.is_sealed());
+    // Only the user's ending lowers it, for both.
+    seals.vault_ended();
+    assert_eq!(seals.state(), SealState::NoVault);
+    assert!(!record.is_sealed());
 }
 
 // Without a vault: plain, as before the seal.

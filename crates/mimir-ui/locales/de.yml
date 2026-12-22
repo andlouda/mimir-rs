@@ -945,6 +945,8 @@ audit.tool_vault_locked_idle: "Tresor hat sich nach der Zeit ohne Benutzung gesp
 audit.tool_vault_locked_suspend: "Tresor hat sich beim Ruhezustand gesperrt"
 audit.tool_vault_locked_screen: "Tresor hat sich bei der Bildschirmsperre gesperrt"
 audit.tool_vault_auto_lock_changed: "Zeit geändert, nach der sich der Tresor sperrt"
+audit.tool_vault_record_key_swapped: "Öffentlicher Schlüssel der Aufzeichnung war nicht der des Tresors: richtiggestellt"
+audit.tool_vault_record_key_orphaned: "Tresor hatte keinen Schlüssel zur Aufzeichnung daneben: ein neuer wurde gemacht"
 audit.tool_hooks_host_recommended_off: "Hooks eines SSH-Hosts: Mimirs entfernt"
 audit.tool_simple_commands_on: "KI-Befehle: einfache ohne Frage eingeschaltet"
 audit.tool_simple_commands_off: "KI-Befehle: fragen wieder"

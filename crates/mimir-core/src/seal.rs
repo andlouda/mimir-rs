@@ -33,7 +33,10 @@
 //! - **Nothing is guessed.** A key or an index that does not read is never
 //!   written over: then nothing counts as sealed ([`SealState::Unreadable`]).
 //! - **Without a vault** nothing can be sealed: entries count as stored, as
-//!   before seals ([`SealState::NoVault`]). The page "AI" says so.
+//!   before seals ([`SealState::NoVault`]). The page "AI" says so. "No
+//!   vault" is believed only while none was seen in this run, by the seals
+//!   or by the record at the start ([`crate::vault_seen::VaultSeen`]); a
+//!   vault gone after that is [`SealState::Gone`].
 //! - **Locked is restrictive** ([`SealState::Locked`]): nothing counts as
 //!   sealed. Nothing is written for that reading: the stored entries stay as
 //!   they are, so that opening the vault gives back exactly what was kept.
@@ -56,6 +59,7 @@ use zeroize::Zeroizing;
 
 use crate::secrets::{HeldCopy, Layout, Secret, SecretId, SecretSource, Vault, VaultState};
 use crate::store::Store;
+use crate::vault_seen::VaultSeen;
 
 /// The name of the key of the seals in the vault.
 pub const KEY_NAME: &str = "mimir-seal-key";
@@ -90,8 +94,9 @@ pub enum SealState {
     /// The vault is locked: no seal can be checked, and nothing counts as
     /// sealed until it is opened.
     Locked,
-    /// The vault was there in this run and is gone: as locked, until Mimir
-    /// starts again or the user ended the vault in the window.
+    /// The vault was there in this run and is gone: as locked, until the
+    /// user ended the vault in the window. At a start, what only a vault
+    /// leaves behind beside the record counts as a vault seen.
     Gone,
     /// The vault is open, and its key or index of the seals does not read
     /// (or the index is full): nothing counts as sealed.
@@ -520,9 +525,11 @@ struct Inner {
     /// One read or change of the index at a time: two at once would lose
     /// one.
     turn: Mutex<()>,
-    /// The vault was there in this run: if it is gone now, that is not
-    /// taken for "no vault" ([`SealState::Gone`]).
-    seen: AtomicBool,
+    /// The vault was there in this run (or the record saw what only a
+    /// vault leaves behind at the start): if it is gone now, that is not
+    /// taken for "no vault" ([`SealState::Gone`]). Shared with the record
+    /// of the run ([`VaultSeen`]).
+    seen: VaultSeen,
     /// What was kept with the seals of the user's patterns at the last
     /// read in this run: they hold while the vault is locked. `None` until
     /// the index was read once.
@@ -550,13 +557,21 @@ impl fmt::Debug for Seals {
 }
 
 impl Seals {
-    /// Seals kept in this place.
+    /// Seals kept in this place, with a latch of their own.
     pub fn new(vault: Arc<dyn SealVault>) -> Self {
+        Self::with_seen(vault, VaultSeen::new())
+    }
+
+    /// Seals kept in this place that ask `seen` whether a vault was seen
+    /// in this run: the core gives the one latch of the run to the record
+    /// and to the seals, so that a vault the record saw at the start is
+    /// not taken for "no vault" here either.
+    pub fn with_seen(vault: Arc<dyn SealVault>, seen: VaultSeen) -> Self {
         let inner = Arc::new(Inner {
             vault,
             cache: Mutex::new(None),
             turn: Mutex::new(()),
-            seen: AtomicBool::new(false),
+            seen,
             remembered: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
         });
@@ -568,6 +583,11 @@ impl Seals {
     /// Seals of the vault of the run.
     pub fn of_vault(vault: Arc<Vault>) -> Self {
         Self::new(Arc::new(VaultSeals::new(vault)))
+    }
+
+    /// Seals of the vault of the run, with the latch of the run.
+    pub fn of_vault_seen(vault: Arc<Vault>, seen: VaultSeen) -> Self {
+        Self::with_seen(Arc::new(VaultSeals::new(vault)), seen)
     }
 
     /// No vault in this run at all: entries count as stored.
@@ -596,27 +616,26 @@ impl Seals {
         let Some(inner) = self.inner.as_ref() else {
             return Reading::Unsealed;
         };
-        match inner.vault.state() {
+        let state = inner.vault.state();
+        // The one latch decides whether "not set up" is believed.
+        let counts = inner.seen.counts(state);
+        match state {
             VaultState::NotSetUp => {
                 inner.end();
-                if inner.seen.load(Ordering::SeqCst) {
+                if counts {
                     Reading::Withheld(SealState::Gone)
                 } else {
                     Reading::Unsealed
                 }
             }
             VaultState::Locked => {
-                inner.seen.store(true, Ordering::SeqCst);
                 inner.end();
                 Reading::Withheld(SealState::Locked)
             }
-            VaultState::Unlocked => {
-                inner.seen.store(true, Ordering::SeqCst);
-                match self.opened(inner) {
-                    Some(opened) => Reading::Open(opened),
-                    None => Reading::Withheld(SealState::Unreadable),
-                }
-            }
+            VaultState::Unlocked => match self.opened(inner) {
+                Some(opened) => Reading::Open(opened),
+                None => Reading::Withheld(SealState::Unreadable),
+            },
         }
     }
 
@@ -660,7 +679,7 @@ impl Seals {
     pub fn vault_ended(&self) {
         if let Some(inner) = self.inner.as_ref() {
             inner.end();
-            inner.seen.store(false, Ordering::SeqCst);
+            inner.seen.ended();
             lock(&inner.pending).clear();
         }
     }

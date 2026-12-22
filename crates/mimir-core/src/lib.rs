@@ -52,6 +52,7 @@ pub mod tmux;
 pub mod tmux_offer;
 pub mod usb_key;
 pub mod vault_lock;
+pub mod vault_seen;
 
 pub use crate::core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 

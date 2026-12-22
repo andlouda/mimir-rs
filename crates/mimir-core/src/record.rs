@@ -44,20 +44,38 @@
 //! was done. The private key is a secret of the vault ([`RECORD_KEY`]),
 //! read without counting as a use of it ([`RecordVault::record_key`]).
 //!
-//! Writing needs no open vault: the store keeps the public key. Before
-//! there is one (the vault not opened since the update, or the file of the
-//! key gone) lines wait in memory, at most [`MAX_WAITING_BYTES`], and are
-//! sealed when the vault is opened ([`RecordStore::unlocked`]).
+//! Writing needs no open vault once the vault vouched for the key in this
+//! run: the store keeps the public key in memory. Before that (from the
+//! start of a run until the vault is first opened in it) lines wait in
+//! memory, at most [`MAX_WAITING_BYTES`] (a seal of an isolated pane is
+//! never dropped), and are sealed when the vault is opened
+//! ([`RecordStore::unlocked`]). `record.pub` is never sealed to on its own
+//! word (finding H4): it is a file of the user's like every other, and
+//! nothing that could vouch for it can be checked without the vault (a
+//! fingerprint beside it could be written by whoever wrote the key; one
+//! in the vault or under a seal needs the vault open). What waits is lost
+//! if Mimir ends before the vault is opened; the page "History" counts it.
 //!
 //! At every opening the public key beside the record is checked against
 //! the one of the private key in the vault ([`KeyCheck`]). Another one is
-//! named, set right, and not used any further.
+//! named, set right, written into the audit log by the core
+//! ([`RecordStore::take_key_finding`]), and never used: nothing of the run
+//! was sealed to it.
+//!
+//! **Once a vault was seen, the record is never plain again in the run**
+//! (finding H2; [`VaultSeen`]): a vault set up at any moment of the run,
+//! or at the start `record.pub` or a sealed file of entries, latches it.
+//! A vault that is gone afterwards (its head renamed, say) is taken as
+//! locked: lines are sealed to the key the vault vouched for, or wait;
+//! reads are refused ([`RecordError::NoVault`]); every pane counts as
+//! isolated for clients. Only the user's ending of the vault in the window
+//! ([`RecordStore::vault_ended`]) makes it plain again.
 //!
 //! Reading needs the open vault: [`RecordError::Locked`] while it is
 //! locked, to the window and to a client alike, never an empty answer.
 //!
-//! **Without a vault** (none in this run, or none set up) the record is
-//! plain, as it was before the seal, and the window says so:
+//! **Without a vault** (none in this run, or none set up and none seen)
+//! the record is plain, as it was before the seal, and the window says so:
 //!
 //! ```text
 //! <record>/local/pane-<n>.jsonl          a pane on this machine
@@ -107,6 +125,7 @@ use crate::guard::{Call, Decision, Verdict};
 use crate::pane_mark::PaneMark;
 use crate::record_seal::{self, LinePlace, PrivateKey, PublicKey, SealError, FILE_ID_LENGTH};
 use crate::secrets::{Secret, SecretError, SecretId, SecretSource, Vault, VaultState};
+use crate::vault_seen::VaultSeen;
 
 pub use crate::record_seal::RECORD_KEY;
 
@@ -176,6 +195,12 @@ pub const AUDIT_WORD: &str = "hook_record";
 /// while there is a vault: sealed, or removed.
 pub const PLAIN_SEALED_WORD: &str = "record_plain_sealed";
 pub const PLAIN_REMOVED_WORD: &str = "record_plain_removed";
+/// The words in the audit log for what the check of the public key found
+/// at an opening of the vault: another key than the vault's beside the
+/// record, or a key beside it that the vault has no private half for (one
+/// of `crate::audit::VAULT_ACTIONS`).
+pub const KEY_SWAPPED_WORD: &str = "vault_record_key_swapped";
+pub const KEY_ORPHANED_WORD: &str = "vault_record_key_orphaned";
 
 /// The events the record takes from a hook.
 pub const RECORD_EVENTS: [&str; 9] = [
@@ -725,9 +750,11 @@ pub enum KeyCheck {
     /// The vault had no key for the record yet: one was made, and its
     /// public half put beside the record.
     Made,
-    /// The public key there was another one than the vault's: lines sealed
-    /// to it before do not open, and whoever put it there may read them.
-    /// It was set right.
+    /// The public key there was another one than the vault's (changed by
+    /// somebody, or damaged). Nothing of this run was sealed to it: lines
+    /// wait for the vault to vouch for a key. Files sealed to it by an
+    /// earlier version of Mimir do not open, and whoever put it there may
+    /// read them. It was set right.
     Swapped,
     /// A public key was there, and the vault has no key for the record (a
     /// vault set up anew): one was made. What was sealed before does not
@@ -916,6 +943,9 @@ struct Turn {
     waiting: VecDeque<Waiting>,
     waiting_bytes: usize,
     lost: u64,
+    /// A swapped or orphaned key found and not yet written into the audit
+    /// log ([`RecordStore::take_key_finding`]).
+    finding: Option<KeyCheck>,
 }
 
 impl Turn {
@@ -978,6 +1008,9 @@ pub struct RecordStore {
     limits: RecordLimits,
     /// The vault of the run; `None` for a run without one.
     vault: Option<Arc<dyn RecordVault>>,
+    /// Whether a vault was seen in this run: then the record is never
+    /// plain, whatever the vault says now.
+    seen: VaultSeen,
     turn: Mutex<Turn>,
 }
 
@@ -1017,31 +1050,48 @@ impl RecordStore {
         Self::with_vault(directory, limits, None)
     }
 
-    /// The store of a run with the vault `vault`: sealed whenever a vault
-    /// is set up. The public key beside it, if there is one, is what lines
-    /// are sealed to until the vault is opened and says whether it is the
-    /// right one.
+    /// The store of a run with the vault `vault`, with a latch of its own
+    /// ([`RecordStore::with_vault_seen`]).
     pub fn with_vault(
         directory: &Path,
         limits: RecordLimits,
         vault: Option<Arc<dyn RecordVault>>,
     ) -> Result<Self, RecordError> {
+        Self::with_vault_seen(directory, limits, vault, VaultSeen::new())
+    }
+
+    /// The store of a run with the vault `vault`: sealed whenever a vault
+    /// is set up or was seen in the run (`seen`, the one latch of the run,
+    /// shared with the seals). With a vault, `record.pub` or a sealed file
+    /// of entries already there counts as a vault seen. Nothing is sealed
+    /// to `record.pub` until the vault was opened in this run and vouched
+    /// for it: lines wait in memory until then.
+    pub fn with_vault_seen(
+        directory: &Path,
+        limits: RecordLimits,
+        vault: Option<Arc<dyn RecordVault>>,
+        seen: VaultSeen,
+    ) -> Result<Self, RecordError> {
         if !directory.is_absolute() {
             return Err(RecordError::NotAbsolute);
         }
         private_directory(directory, true)?;
-        let public = match read_public(directory) {
-            OnDisk::Key(key) => Some(key),
-            OnDisk::Missing | OnDisk::Other => None,
-        };
+        if let Some(vault) = vault.as_deref() {
+            // What only a vault leaves behind: whoever hid the vault
+            // before this start does not make the record plain by it.
+            let left_behind = !matches!(read_public(directory), OnDisk::Missing)
+                || !sealed_files(&directory.join(SEALED)).is_empty();
+            if left_behind || vault.is_set_up() {
+                seen.saw();
+            }
+        }
         Ok(Self {
             directory: directory.to_owned(),
             limits,
             vault,
-            turn: Mutex::new(Turn {
-                public,
-                ..Turn::default()
-            }),
+            seen,
+            // No key until the vault vouches for one (finding H4).
+            turn: Mutex::new(Turn::default()),
         })
     }
 
@@ -1059,13 +1109,17 @@ impl RecordStore {
         self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The vault, if one is set up: then the record is sealed.
+    /// The vault, if one is set up or was seen in this run: then the
+    /// record is sealed. Asked through the latch, never on what the vault
+    /// says now alone.
     fn sealed_vault(&self) -> Option<&dyn RecordVault> {
-        self.vault.as_deref().filter(|vault| vault.is_set_up())
+        self.vault
+            .as_deref()
+            .filter(|vault| self.seen.counts_set_up(vault.is_set_up()))
     }
 
     /// Whether what comes now is sealed (or waits for a key): there is a
-    /// vault.
+    /// vault, or there was one in this run.
     pub fn is_sealed(&self) -> bool {
         self.sealed_vault().is_some()
     }
@@ -1265,6 +1319,9 @@ impl RecordStore {
             turn.writing.clear();
         }
         turn.public = Some(public);
+        if matches!(check, KeyCheck::Swapped | KeyCheck::Orphaned) {
+            turn.finding = Some(check);
+        }
         // What went wrong in this run stays said for the run.
         turn.check = Some(match (turn.check, check) {
             (Some(earlier @ (KeyCheck::Swapped | KeyCheck::Orphaned)), KeyCheck::Fine) => earlier,
@@ -1317,6 +1374,9 @@ impl RecordStore {
                 };
                 Ok((private, check))
             }
+            // A vault that is gone (seen in the run, its head away now)
+            // never gets a new key: that would orphan the record for good.
+            None if !vault.is_set_up() => Err(RecordError::NoVault),
             None => {
                 let private = PrivateKey::generate().map_err(RecordError::Seal)?;
                 vault
@@ -1341,6 +1401,68 @@ impl RecordStore {
         let mut turn = self.turn();
         self.key(&mut turn)?;
         Ok(turn.check.unwrap_or(KeyCheck::Fine))
+    }
+
+    /// A swapped or orphaned key found by a check since the last call, once:
+    /// what the core writes into the audit log after an opening of the
+    /// vault. `None` when nothing was found or it was taken already.
+    pub fn take_key_finding(&self) -> Option<KeyCheck> {
+        self.turn().finding.take()
+    }
+
+    /// The user ended the vault in the window (deleted it, with a proof):
+    /// from now on there is none, and the record is plain, as at a start
+    /// without one. The private key went with the vault, so the public key
+    /// beside the record and the sealed files of entries can never be
+    /// opened again: they go, so that the next start does not take them
+    /// for a vault. What waited in memory for a key is written plain, the
+    /// seals of isolated panes first. The sealed seals stay (no key reads
+    /// them now): while they are there, every pane counts as isolated for
+    /// clients. The latch is lowered for the whole run (the seals too).
+    pub fn vault_ended(&self) -> Result<(), RecordError> {
+        let mut turn = self.turn();
+        self.seen.ended();
+        turn.public = None;
+        turn.writing.clear();
+        turn.check = None;
+        turn.finding = None;
+        let waiting = std::mem::take(&mut turn.waiting);
+        turn.waiting_bytes = 0;
+        let (seals, entries): (Vec<Waiting>, Vec<Waiting>) = waiting
+            .into_iter()
+            .partition(|line| line.stream == Stream::Isolation);
+        let mut failed = None;
+        for line in seals.iter().chain(entries.iter()) {
+            let written = match line.stream {
+                Stream::Isolation => match seal_from(&line.plain) {
+                    Some((pane, isolated, time)) => self.seal_plainly(pane, isolated, time),
+                    None => Ok(()),
+                },
+                Stream::Pane { .. } => match decode(&line.plain) {
+                    Stored::Entry(entry) => self.append_plain(&entry),
+                    Stored::Other | Stored::Damaged => Ok(()),
+                },
+            };
+            if let Err(error) = written {
+                failed.get_or_insert(error);
+            }
+        }
+        for path in sealed_files(&self.directory.join(SEALED)) {
+            if let Err(error) = remove(&path) {
+                failed.get_or_insert(error);
+            }
+            turn.last_written.remove(&path);
+        }
+        let public = self.directory.join(PUBLIC_FILE);
+        if !matches!(read_public(&self.directory), OnDisk::Missing) {
+            if let Err(error) = remove(&public) {
+                failed.get_or_insert(error);
+            }
+        }
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Tidies the store: files older than the age limit go, plain files
