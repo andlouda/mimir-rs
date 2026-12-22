@@ -531,6 +531,7 @@ fn drag_selects_and_copies(cx: &mut TestAppContext) {
 12. **Wayland primary selection can be a silent no-op** (section 5). Acceptance tests for select-to-copy need a compositor with the primary-selection protocol.
 13. **Pointer leaving the window during a drag** is compositor behaviour, UNVERIFIED (section 3).
 14. Nothing Zed-specific is required. All of the above is in the published `gpui` crate; `gpui_platform` is only needed for `application()` in the binary.
+15. **Text has no smaller min-content width than its whole line.** `StyledText` measures with `wrap_width` only for a known or definite width (`G/src/elements/text.rs:674-681`); asked for its min-content width it lays the text out in one line. A flex item that holds text therefore keeps its automatic minimum at the width of the whole sentence and runs past a narrow row instead of wrapping. Give such an item `.min_w_0()` (or a `max_w`), and wrap rows with `flex_wrap` so that it can take a line of its own (`page::form_row`, `page::beside`). Found on the page SSH on 22 December 2026, read from the source; the window tests in `tests/ssh_page_fit.rs` hold it.
 
 ## 9. What was not verified
 

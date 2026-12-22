@@ -4023,30 +4023,16 @@ fn vault_state(vault: Option<&Vault>) -> Response {
         VaultState::Locked => VaultStatus::Locked,
         VaultState::Unlocked => VaultStatus::Unlocked,
     };
-    // Only what is a secret of a profile is named: the vault may hold
-    // other secrets one day.
+    // Only what is a secret of a profile is named here: the secret parts of
+    // Mimir's SSH keys are listed with the keys. The same rule decides what
+    // an export takes along (`crate::secrets::may_leave_in_export`), so the
+    // count the page shows is the count that goes.
     let mut kept: Vec<KeptSecret> = vault
         .kept()
         .unwrap_or_default()
         .iter()
-        .filter_map(|name| {
-            let mut parts = name.as_str().split('/');
-            let (Some("ssh"), Some(profile), Some(slot), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            else {
-                return None;
-            };
-            let slot = match slot {
-                "login" => SecretSlot::Login,
-                "jump" => SecretSlot::Jump,
-                _ => return None,
-            };
-            // Only under a name the core itself would have given.
-            (secret_of(profile, slot).as_ref() == Some(name)).then(|| KeptSecret {
-                profile: profile.to_owned(),
-                slot,
-            })
-        })
+        .filter_map(crate::askpass::profile_secret)
+        .map(|(profile, slot)| KeptSecret { profile, slot })
         .collect();
     kept.sort_by(|a, b| {
         (&a.profile, a.slot != SecretSlot::Login).cmp(&(&b.profile, b.slot != SecretSlot::Login))

@@ -43,7 +43,7 @@ use mimir_ui::sidebar::SidebarEvent;
 use mimir_ui::split::{Axis, Edge, Node};
 use mimir_ui::ssh_page::SshView;
 use mimir_ui::terminal::CloseChoice;
-use mimir_ui::vault_page::{KeptRow, VaultView};
+use mimir_ui::vault_page::{KeptKey, KeptRow, KnownProfile, VaultView};
 use mimir_ui::workspace::{
     self, Ask, ClosePane, FirstPanes, HeaderButton, MinimizePane, OpenSettings, RestorePane,
     SplitDown, SplitRight, ToggleIsolation, ToggleSidebar, Workspace, WorkspaceEvent, ZoomPane,
@@ -4172,6 +4172,13 @@ fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
                     slot: SecretSlot::Jump,
                 },
             ],
+            // Mimir has no SSH key in this test.
+            ssh_keys: Vec::new(),
+            // The profiles of this machine, for naming what an export holds.
+            profiles: vec![KnownProfile {
+                id: build_box().id,
+                name: "Build box".to_owned(),
+            }],
             directory: Some("/home/someone/.local/share/mimir-rs-vault".into()),
             // The core has named the vault and no way into it, and no key
             // was asked: there is none that could open this vault.
@@ -4192,6 +4199,62 @@ fn the_vault_row_of_the_sidebar_shows_how_the_vault_stands_and_what_it_keeps(
         .read_with(setup.cx, |workspace, _| workspace.pane_bounds(PaneId(1)));
     assert_eq!(hidden, None);
     assert_eq!(setup.shape(), "[1 2]");
+}
+
+#[gpui::test]
+fn the_page_vault_lists_the_ssh_keys_of_mimir_when_it_is_shown_and_when_they_change(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::{SshKeyInfo, SshKeyKind};
+    let mut setup = open_two(cx);
+    setup.core.ssh_keys.borrow_mut().push(listed_key());
+
+    // Shown: the window asks the core for the keys and hands them over.
+    choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    let laptop = KeptKey {
+        name: "Laptop".to_owned(),
+        kind: SshKeyKind::VaultKey,
+    };
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.ssh_keys, std::slice::from_ref(&laptop));
+    // The vault is locked, and the page still says what it keeps.
+    assert!(painted(&mut setup, "vault-key-0"));
+    assert!(painted(&mut setup, "vault-keys-kept"));
+    assert!(!painted(&mut setup, "vault-empty"));
+
+    // A key is made on the hardware key while the page is shown: when
+    // `ssh-keygen` has ended, the page hears of it.
+    let stick = SshKeyInfo {
+        id: "fedcba9876543210fedcba9876543210".to_owned(), // gitleaks:allow (test dummy, not a key)
+        name: "Stick".to_owned(),
+        kind: SshKeyKind::HardwareKey {
+            verify_required: true,
+        },
+        ..listed_key()
+    };
+    setup.core.ssh_keys.borrow_mut().push(stick.clone());
+    setup.event(Event::SshKeyMade {
+        pane: PaneId(77),
+        outcome: mimir_proto::SshKeygenOutcome::Made { key: stick },
+    });
+    setup.cx.run_until_parked();
+    let stick = KeptKey {
+        name: "Stick".to_owned(),
+        kind: SshKeyKind::HardwareKey {
+            verify_required: true,
+        },
+    };
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.ssh_keys, [laptop.clone(), stick.clone()]);
+    assert!(painted(&mut setup, "vault-key-1"));
+
+    // A new state of the vault keeps the keys: the view the window hands
+    // over is whole.
+    type_into_vault_field(&mut setup, "vault-master", MASTER);
+    press(&mut setup, "vault-unlock");
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.status, Some(VaultStatus::Unlocked));
+    assert_eq!(view.ssh_keys, [laptop, stick]);
 }
 
 #[gpui::test]

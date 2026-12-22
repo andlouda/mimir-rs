@@ -111,7 +111,12 @@
 //!   ways the owner has not named shows no such table and offers nothing
 //!   that depends on one.
 //! - **The kept secrets** are a table as before. A name is never cut
-//!   short: it takes another line in its cell.
+//!   short: it takes another line in its cell. Under them stand Mimir's
+//!   SSH keys, read only, with what the user called them and their kind:
+//!   the vault keeps their secret part too, and a page that said "nothing
+//!   is kept" while it does would not be true. One sentence says that an
+//!   export leaves that part in the vault and that a key is deleted on the
+//!   page "SSH".
 //! - **What deletes the vault stands last**, under everything that is used
 //!   more often, with one sentence that says what it does. Distance is
 //!   part of the safeguard. Who has no way in any more cannot delete the
@@ -172,8 +177,11 @@
 //!   password asks for the old one, which is that proof.
 //! - **Removing asks whether this way is meant**, and names it. Enter in
 //!   the field of the proof removes nothing: it goes to the answer that
-//!   keeps. The core may refuse because too few ways would be left; the
-//!   page then says what would be left and what a vault needs.
+//!   keeps. A way whose removal would leave too few (a vault keeps a
+//!   master password, or at least two other ways, as the core holds it)
+//!   has no action that removes: an action that can never succeed is not
+//!   offered. Should the core still refuse, the page says what would be
+//!   left and what a vault needs.
 //! - **Deleting the vault is never one click and never Enter alone.** The
 //!   form says first how many secrets are lost and that they do not come
 //!   back. It asks for the proof and for the name of the vault, typed out
@@ -181,11 +189,22 @@
 //!   deletes on the page at all, and Enter in a field never presses it.
 //!   The answer that keeps is the one that stands out.
 //! - **An export is sealed or it is not written** (`docs/SPEC.md`, "Export
-//!   und Import"). The form says what goes (every secret) and what does
-//!   not (the ways in), asks for the path of a new file, a passphrase of
-//!   its own twice, and a way in once more. The path is no secret and
-//!   stays in its field after a "no"; everything masked is emptied when
-//!   the request leaves.
+//!   und Import"). The form says what goes (the passwords and passphrases
+//!   of profiles, counted as the core exports them, in one sentence for
+//!   one and another for several) and what does not (the ways in, and the
+//!   secret parts of SSH keys), asks for the path of a new file, a
+//!   passphrase of its own twice, and a way in once more. A vault that
+//!   keeps no secret of a profile offers no export: the section says that
+//!   it would hold nothing. The path is no secret and stays in its field
+//!   after a "no"; everything masked is emptied when the request leaves.
+//! - **An import names what it adds** the way the list names a secret:
+//!   the profile and which of its secrets. A profile this machine does not
+//!   have is said in words, with the start of its id. Choosing "replace"
+//!   says that the value here is then gone for good.
+//! - **A form fits its window.** Its rows are [`page::form_row`]s: in a
+//!   narrow window or at a large text the value goes under its name, and a
+//!   button beside a field goes under the field ([`page::beside`]). No
+//!   field is squeezed to nothing and no button is cut.
 //! - **An import changes nothing before it is chosen.** First the file is
 //!   read with its passphrase, and the form shows what it holds by name:
 //!   what is added, how many are the same, and every conflict with its own
@@ -269,6 +288,7 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, ScrollHandle,
     Stateful, Subscription, Window,
 };
+use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
     ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultProof,
     VaultStatus, VaultWay, VaultWayKind,
@@ -348,6 +368,16 @@ const WAY_COLUMN: f32 = INDENT * 10.;
 /// The column with what the user called a way: 24 cells. A longer name
 /// takes another line.
 const WAY_NAME_COLUMN: f32 = INDENT * 12.;
+/// The column that says what kind an SSH key is: 24 cells. A longer kind
+/// ("hardware key, PIN on every use") takes another line.
+const KEY_KIND_COLUMN: f32 = INDENT * 12.;
+/// How much of the id of a profile names one this machine does not know:
+/// enough to tell two apart, short enough to be read.
+const SHORT_ID: usize = 8;
+/// The least a field gets beside what stands with it: 20 cells. Where a
+/// row has less room for the field and its button, the button goes to the
+/// next line and the field takes the line.
+const FIELD_MIN: f32 = INDENT * 10.;
 /// The bar beside a row that has a problem.
 const PROBLEM_BAR: f32 = 2.;
 /// The tries that are left on a key while few are left: twice the size of
@@ -398,6 +428,14 @@ pub struct VaultView {
     pub status: Option<VaultStatus>,
     /// The secrets that are kept, in the order they are shown.
     pub kept: Vec<KeptRow>,
+    /// Mimir's SSH keys, in the order they are shown. Their secret part
+    /// (the seed of a key in the vault, the handle of one on a hardware
+    /// key) is kept in this vault too, so the page names them among what
+    /// it keeps; they are managed on the page "SSH".
+    pub ssh_keys: Vec<KeptKey>,
+    /// The profiles of this machine, by id, with what they are called: how
+    /// a secret in an export file is named before it is imported.
+    pub profiles: Vec<KnownProfile>,
     /// The directory of the vault, if the program has one.
     pub directory: Option<PathBuf>,
     /// The name of the vault: what has to be typed out to delete it.
@@ -420,6 +458,30 @@ pub struct KeptRow {
     /// profile.
     pub name: Option<String>,
     pub slot: SecretSlot,
+}
+
+/// One of Mimir's SSH keys, as the owner knows it: what the user called
+/// it and what kind of key it is. Never a part of the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptKey {
+    pub name: String,
+    pub kind: SshKeyKind,
+}
+
+/// A profile of this machine: its id, and what it is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownProfile {
+    pub id: String,
+    pub name: String,
+}
+
+/// A row of the list of SSH keys as it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyLine {
+    /// What the user called the key, made fit to be shown.
+    pub name: String,
+    /// What kind of key it is, in words.
+    pub kind: String,
 }
 
 /// Why the last thing the user asked for did not happen.
@@ -807,6 +869,17 @@ pub fn refused_text(why: KeyRefusal) -> String {
         KeyRefusal::NotTouched => t!("vault.refused_not_touched").into_owned(),
         KeyRefusal::NotSupported => t!("vault.refused_not_supported").into_owned(),
         KeyRefusal::Other => t!("vault.refused_other").into_owned(),
+    }
+}
+
+/// What an export of a vault that keeps this many secrets of profiles
+/// takes along, in words: that it would hold nothing, the one secret, or
+/// all of them. Each says that the secret parts of SSH keys stay.
+pub fn export_text(count: usize) -> String {
+    match count {
+        0 => t!("vault.export_nothing").into_owned(),
+        1 => t!("vault.export_what_one").into_owned(),
+        _ => t!("vault.export_what", count = count).into_owned(),
     }
 }
 
@@ -1287,6 +1360,47 @@ impl VaultPage {
         &self.view
     }
 
+    /// The owner's list of Mimir's SSH keys, anew: a key was made or
+    /// deleted. Only the list changes. This answers nothing the page asked
+    /// for, so an open form and a request on its way stay as they are.
+    pub fn set_ssh_keys(&mut self, keys: Vec<KeptKey>, cx: &mut Context<Self>) {
+        if self.view.ssh_keys != keys {
+            self.view.ssh_keys = keys;
+            cx.notify();
+        }
+    }
+
+    /// The rows of the list of SSH keys as they are shown. None where the
+    /// page shows no list: without a vault, and while its state is not
+    /// known.
+    pub fn key_lines(&self) -> Vec<KeyLine> {
+        if !self.lists() {
+            return Vec::new();
+        }
+        self.view
+            .ssh_keys
+            .iter()
+            .map(|key| KeyLine {
+                // What the core hands out is data: made fit to be shown.
+                name: as_data(&key.name),
+                kind: crate::ssh_page::key_kind_text(key.kind),
+            })
+            .collect()
+    }
+
+    /// Whether removing this way would leave the vault with enough ways in:
+    /// a master password, or at least two others. The core keeps to the
+    /// same rule and refuses otherwise; an action that can never succeed
+    /// is not offered.
+    fn may_remove(&self, id: &str) -> bool {
+        let left: Vec<&VaultWay> = self.view.ways.iter().filter(|way| way.id != id).collect();
+        left.len() < self.view.ways.len()
+            && (left
+                .iter()
+                .any(|way| way.kind == VaultWayKind::MasterPassword)
+                || left.len() >= 2)
+    }
+
     /// The owner's answer: the state as it is now. Clears what was typed
     /// and leaves an open form if the status changed, and takes back any
     /// refusal.
@@ -1440,6 +1554,33 @@ impl VaultPage {
             .filter(|name| self.replace.contains(*name))
             .cloned()
             .collect()
+    }
+
+    /// What the page says an export takes along, where it says so: in the
+    /// form of an export, and in the section of export and import of an
+    /// open vault that keeps nothing an export could take.
+    pub fn export_says(&self) -> Option<String> {
+        let count = self.view.kept.len();
+        let in_form = matches!(self.shown_form(), Some(Form::Export));
+        let in_section = self.view.status == Some(VaultStatus::Unlocked)
+            && !self.view.ways.is_empty()
+            && !matches!(self.shown_form(), Some(Form::Import))
+            && count == 0;
+        (in_form || in_section).then(|| export_text(count))
+    }
+
+    /// What an import shows of the file it read, as the page names it: the
+    /// secrets that are added, then those with another value than here,
+    /// each in the order of the list. Empty unless an import shows what
+    /// its file holds.
+    pub fn import_names(&self) -> (Vec<String>, Vec<String>) {
+        let Some((_, holds)) = &self.holds else {
+            return (Vec::new(), Vec::new());
+        };
+        let named = |names: &[String]| -> Vec<String> {
+            names.iter().map(|name| self.import_label(name)).collect()
+        };
+        (named(&holds.new), named(&holds.conflicts))
     }
 
     /// A form whose request is done: it is closed, and what was typed and
@@ -1739,7 +1880,10 @@ impl VaultPage {
     /// Whether a form can be sent at all as things stand: nothing is sent
     /// to a key that takes no PIN.
     fn sendable(&self, form: &Form) -> bool {
-        !self.uses_key(form) || self.key_takes_pin()
+        // An export of a vault that keeps no secret of a profile would
+        // hold nothing.
+        let holds_something = !matches!(form, Form::Export) || !self.view.kept.is_empty();
+        holds_something && (!self.uses_key(form) || self.key_takes_pin())
     }
 
     /// Whether the state of the vault has a place for a form: the vault is
@@ -1754,7 +1898,9 @@ impl VaultPage {
                         .is_some_and(|way| way.kind == VaultWayKind::HardwareKey)
             }
             Form::AddKey => open && !self.view.ways.is_empty(),
-            Form::RemoveWay { way } => open && self.way(way).is_some(),
+            // Only a way whose removal leaves enough ways in: the core
+            // would refuse any other, always.
+            Form::RemoveWay { way } => open && self.way(way).is_some() && self.may_remove(way),
             Form::ChangePassword => self.lists() && self.has_master(),
             Form::DeleteVault => self.lists() && !self.view.ways.is_empty(),
             // Only out of an open vault, with a way in to prove it by.
@@ -1775,7 +1921,10 @@ impl VaultPage {
         match form {
             Form::KeyUnlock { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::Export => self.can_prove(),
+            Form::RemoveWay { .. } | Form::DeleteVault => self.can_prove(),
+            // An export that would hold nothing is not offered: the
+            // section says why instead.
+            Form::Export => self.can_prove() && !self.view.kept.is_empty(),
             Form::ChangePassword | Form::Import => true,
         }
     }
@@ -3048,9 +3197,14 @@ impl VaultPage {
             _ => "vault-master",
         };
         let field = self.field(stop).unwrap_or(&self.master).clone();
+        // It grows to its measure, and keeps at least `FIELD_MIN` beside
+        // what stands with it: with less room that goes to the next line.
+        // Alone on a line narrower than that, it takes the line.
         div()
             .debug_selector(move || selector.into())
-            .flex_1()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(m(FIELD_MIN))
             .min_w_0()
             .max_w(m(FIELD_WIDTH))
             .child(field)
@@ -3903,11 +4057,25 @@ impl VaultPage {
         cx: &mut Context<Self>,
     ) {
         self.form_head(blocks, "vault-form-export", t!("vault.export").into_owned());
+        // The secrets of profiles are what goes, counted by the rule the
+        // core exports by: the list of kept secrets is made by it.
         let count = self.view.kept.len();
-        let what = form_sentence(
-            "vault-export-what",
-            t!("vault.export_what", count = count).into_owned(),
-        );
+        if count == 0 {
+            // Nothing would go: no file, no passphrase, no proof. The form
+            // says so, and leaving it is all there is to do.
+            let nothing = form_sentence("vault-export-nothing", export_text(0));
+            self.push(blocks, nothing.mt(m(PAD)));
+            let ends = Ends {
+                send: None,
+                going_on: going_on("vault-working", t!("vault.exporting").into_owned()),
+                leave: Self::cancel_button(),
+                above: None,
+                marked: false,
+            };
+            self.form_ends(blocks, ends, window, cx);
+            return;
+        }
+        let what = form_sentence("vault-export-what", export_text(count));
         self.push(blocks, what.mt(m(PAD)));
         // The ways in stay behind, and why: said before anything is typed.
         let ways = form_sentence("vault-export-ways", t!("vault.export_ways").into_owned());
@@ -4121,26 +4289,42 @@ impl VaultPage {
     }
 
     /// A secret of an export, as the list of secrets would name it: the
-    /// profile and which of its secrets, where the vault knows the
-    /// profile, else its name as data.
+    /// profile and which of its secrets. A profile this machine knows is
+    /// named as it is called here; one it does not know is said in words,
+    /// with the start of its id. Only a name that is no secret of a profile
+    /// at all is shown as it is, as data.
     fn import_label(&self, name: &str) -> String {
         let mut parts = name.split('/');
-        let known = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some("ssh"), Some(profile), Some(slot), None) => {
-                let slot = match slot {
-                    "login" => Some(SecretSlot::Login),
-                    "jump" => Some(SecretSlot::Jump),
-                    _ => None,
-                };
-                slot.and_then(|slot| {
-                    let row = self.view.kept.iter().find(|row| row.profile == profile)?;
-                    let named = row.name.as_deref().filter(|name| !name.trim().is_empty())?;
-                    Some(format!("{} \u{b7} {}", as_data(named), slot_text(slot)))
-                })
-            }
-            _ => None,
+        let (Some("ssh"), Some(profile), Some(slot), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return as_data(name);
         };
-        known.unwrap_or_else(|| as_data(name))
+        let slot = match slot {
+            "login" => SecretSlot::Login,
+            "jump" => SecretSlot::Jump,
+            _ => return as_data(name),
+        };
+        let called = self
+            .view
+            .profiles
+            .iter()
+            .find(|known| known.id == profile)
+            .map(|known| known.name.as_str())
+            .or_else(|| {
+                let row = self.view.kept.iter().find(|row| row.profile == profile)?;
+                row.name.as_deref()
+            })
+            .filter(|called| !called.trim().is_empty());
+        let who = match called {
+            Some(called) => as_data(called),
+            None => {
+                let id: String = profile.chars().take(SHORT_ID).collect();
+                let id = format!("{}\u{2026}", as_data(&id));
+                t!("vault.import_profile_elsewhere", id = id).into_owned()
+            }
+        };
+        format!("{who} \u{b7} {}", slot_text(slot))
     }
 
     /// Export and import, under the secrets: what they are in a sentence,
@@ -4169,6 +4353,12 @@ impl VaultPage {
         };
         let about = said(about).debug_selector(|| "vault-transfer-about".into());
         self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
+        // Why there is no export: it would hold nothing.
+        let open = self.view.status == Some(VaultStatus::Unlocked);
+        if open && self.view.kept.is_empty() {
+            let nothing = said(export_text(0)).debug_selector(|| "vault-export-nothing".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(nothing));
+        }
 
         let mut actions = Vec::new();
         if self.can_open(&Form::Export) {
@@ -4364,11 +4554,22 @@ impl VaultPage {
         self.push(blocks, head);
 
         let lines = self.lines();
+        let keys = self.key_lines();
         if lines.is_empty() {
-            // An empty list says what would be in it.
-            let empty =
-                said(t!("vault.empty").into_owned()).debug_selector(|| "vault-empty".into());
+            // An empty list says what would be in it. Where the vault keeps
+            // the secret parts of SSH keys, it does not say that nothing is
+            // kept: only that no secret of a profile is.
+            let (key, selector) = if keys.is_empty() {
+                (t!("vault.empty").into_owned(), "vault-empty")
+            } else {
+                (
+                    t!("vault.empty_profiles").into_owned(),
+                    "vault-empty-profiles",
+                )
+            };
+            let empty = said(key).debug_selector(move || selector.into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(empty));
+            self.key_blocks_kept(blocks, &keys);
             return;
         }
         self.push(blocks, column_heads());
@@ -4388,6 +4589,45 @@ impl VaultPage {
             let row = self.row(index, line, question, room, window, cx);
             self.push(blocks, row);
         }
+        self.key_blocks_kept(blocks, &keys);
+    }
+
+    /// Mimir's SSH keys among what the vault keeps: the names of the
+    /// columns, a row for each key with what the user called it and what
+    /// kind it is, and one sentence on where their secret part is and
+    /// where a key is deleted. Read only: nothing here changes a key.
+    /// Nothing where Mimir has no SSH key.
+    fn key_blocks_kept(&mut self, blocks: &mut Vec<AnyElement>, keys: &[KeyLine]) {
+        if keys.is_empty() {
+            return;
+        }
+        self.push(blocks, key_heads());
+        for (index, line) in keys.iter().enumerate() {
+            // A name is the user's own and as bright as text that is read.
+            // A cell takes another line rather than cut a name short.
+            let name = page::cell(PROFILE_COLUMN)
+                .debug_selector(move || format!("vault-key-name-{index}"))
+                .py(m(ROW_INSET))
+                .text_color(rgb(TEXT))
+                .child(line.name.clone());
+            let kind = page::cell(KEY_KIND_COLUMN)
+                .debug_selector(move || format!("vault-key-kind-{index}"))
+                .py(m(ROW_INSET))
+                .child(line.kind.clone());
+            let row = block()
+                .debug_selector(move || format!("vault-key-{index}"))
+                .py(m(ROW_GAP))
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_x(m(PAD))
+                .child(name)
+                .child(kind);
+            self.push(blocks, row);
+        }
+        let about =
+            said(t!("vault.keys_kept").into_owned()).debug_selector(|| "vault-keys-kept".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
     }
 
     /// One row of the list: the profile, which of its secrets it is, and
@@ -4762,12 +5002,15 @@ fn note_block() -> Div {
 }
 
 /// The name of a field, in the first column of a form. A row without a
-/// name keeps the column.
+/// name keeps the column, and no height: where the value goes under the
+/// name in a narrow window, no empty line stands above it.
 fn label_cell(label: Option<String>) -> Div {
+    let named = label.is_some();
     div()
         .w(m(LABEL_COLUMN))
+        .max_w_full()
         .flex_none()
-        .py(m(ROW_INSET))
+        .when(named, |cell| cell.py(m(ROW_INSET)))
         .children(label)
 }
 
@@ -4778,16 +5021,14 @@ fn value_column() -> Div {
 }
 
 /// A row of a form: the name of what it holds in the first column, and in
-/// the second what is typed or read. A row that says what is wrong is
-/// `marked`.
+/// the second what is typed or read. Built on [`page::form_row`]: where the
+/// value would be squeezed beside the name, it goes under it and takes the
+/// whole width, so nothing of a form runs past the edge in a narrow
+/// window or at a large text. A row that says what is wrong is `marked`.
 fn form_row(label: Option<String>, value: Div, marked: bool) -> Div {
     block()
         .relative()
-        .flex()
-        .items_start()
-        .gap(m(PAD))
-        .child(label_cell(label))
-        .child(value)
+        .child(page::form_row(label_cell(label), value))
         // A bar at the edge marks the row: a problem is told by its place
         // and its words, not by a colour. Red is the lamp of an agent that
         // failed.
@@ -4805,7 +5046,10 @@ fn form_row(label: Option<String>, value: Div, marked: bool) -> Div {
 }
 
 /// A field with its name before it. `beside` stands behind the field,
-/// `under` right under it. A row that says what is wrong with its field is
+/// `under` right under it. Where the row is too narrow for the field and
+/// what stands beside it, that goes to the next line whole
+/// ([`page::beside`]); the field is never squeezed to nothing and no
+/// button is cut. A row that says what is wrong with its field is
 /// `marked`.
 fn field_row(
     label: String,
@@ -4815,14 +5059,7 @@ fn field_row(
     marked: bool,
 ) -> Div {
     let value = value_column()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(m(PAD))
-                .child(field)
-                .children(beside),
-        )
+        .child(page::beside().child(field).children(beside))
         .children(under);
     form_row(Some(label), value, marked)
 }
@@ -4872,14 +5109,14 @@ fn rule_line() -> Div {
 
 /// A block with something in the second column of the form, where the
 /// fields are, and nothing before it. What stands there keeps its own
-/// width.
+/// width; in a row too narrow for the column and it, it starts at the
+/// edge of the form instead.
 fn beside_labels(content: AnyElement) -> Div {
-    block()
-        .flex()
-        .items_start()
-        .gap(m(PAD))
-        .child(div().w(m(LABEL_COLUMN)).flex_none())
-        .child(div().flex_1().min_w_0().flex().child(content))
+    form_row(
+        None,
+        value_column().child(div().flex().child(content)),
+        false,
+    )
 }
 
 /// What is wrong with a field, right under it: as bright as text that is
@@ -5083,6 +5320,31 @@ fn column_heads() -> Div {
             "vault-head-secret",
             SECRET_COLUMN,
             t!("vault.column_secret").into_owned(),
+        ))
+}
+
+/// The same above the list of SSH keys: it is the name of that group as
+/// well, so its first column says what the rows are.
+fn key_heads() -> Div {
+    let head = |selector: &'static str, width: f32, name: String| {
+        page::cell(width)
+            .debug_selector(move || selector.into())
+            .child(page::column_head(name))
+    };
+    block()
+        .debug_selector(|| "vault-keys-columns".into())
+        .mt(m(PAD))
+        .flex()
+        .gap_x(m(PAD))
+        .child(head(
+            "vault-head-key",
+            PROFILE_COLUMN,
+            t!("vault.column_key").into_owned(),
+        ))
+        .child(head(
+            "vault-head-key-kind",
+            KEY_KIND_COLUMN,
+            t!("vault.column_kind").into_owned(),
         ))
 }
 

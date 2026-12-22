@@ -7,8 +7,15 @@ changes where the character has to show. The pixels are read from the
 framebuffer file of that server (Xvfb -fbdir), so nothing is asked of the
 program or of the server while the clock runs.
 
+Under Wayland (--wayland, a private labwc) the key comes from a virtual
+keyboard and the pixels from the compositor (wlr-screencopy, the cells of
+the character only). Asking for pixels takes the compositor a moment of
+its own; the line reports how long one look took, which is how finely
+that measurement can tell.
+
     latency.py --socket PATH --framebuffer FILE --window-x X --window-y Y
                [--samples N] [--label TEXT] [--limit-ms MS]
+    latency.py --socket PATH --wayland --window-x X --window-y Y [...]
 
 Prints one line with the median, the 90th percentile and the longest time.
 With --limit-ms the exit status is 1 if the 90th percentile is above it.
@@ -63,10 +70,82 @@ class Framebuffer:
         return b"".join(rows)
 
 
+class WaylandScreen:
+    """Pixels of a rectangle of the first output, through
+    zwlr_screencopy_manager_v1 into a shared memory buffer."""
+
+    def __init__(self, helper, wayland):
+        import mmap as _mmap
+
+        self.helper, self.wayland, self.mmap = helper, wayland, _mmap
+        self.shm, _ = wayland.bind("wl_shm", 1)
+        self.output, _ = wayland.bind("wl_output", 1)
+        self.manager, _ = wayland.bind("zwlr_screencopy_manager_v1", 1)
+        self.buffers = {}
+        self.looks = []
+
+    def _buffer(self, fmt, width, height, stride):
+        key = (fmt, width, height, stride)
+        if key not in self.buffers:
+            size = stride * height
+            fd = os.memfd_create("mimir-latency-screen")
+            os.ftruncate(fd, size)
+            pool = self.wayland.new_id()
+            u = self.helper.wl_uint
+            self.wayland.request(self.shm, 0, u(pool) + self.helper.wl_int(size), fds=[fd])  # create_pool
+            buffer = self.wayland.new_id(lambda opcode, payload: None)
+            # create_buffer(id, offset, width, height, stride, format)
+            self.wayland.request(
+                pool, 0,
+                u(buffer) + self.helper.wl_int(0) + self.helper.wl_int(width) + self.helper.wl_int(height)
+                + self.helper.wl_int(stride) + u(fmt),
+            )
+            memory = self.mmap.mmap(fd, size, access=self.mmap.ACCESS_READ)
+            os.close(fd)
+            self.buffers[key] = (buffer, memory)
+        return self.buffers[key]
+
+    def area(self, x, y, width, height):
+        state = {"done": False, "failed": False, "memory": None}
+        frame = None
+
+        def frame_event(opcode, payload):
+            reader = self.helper.WlReader(payload)
+            if opcode == 0:  # buffer(format, width, height, stride)
+                fmt, w, h, stride = reader.uint(), reader.uint(), reader.uint(), reader.uint()
+                buffer, memory = self._buffer(fmt, w, h, stride)
+                state["memory"] = memory
+                self.wayland.request(frame, 0, self.helper.wl_uint(buffer))  # copy
+            elif opcode == 2:  # ready
+                state["done"] = True
+            elif opcode == 3:  # failed
+                state["failed"] = state["done"] = True
+
+        began = time.perf_counter()
+        frame = self.wayland.new_id(frame_event)
+        i = self.helper.wl_int
+        # capture_output_region(frame, overlay_cursor, output, x, y, width, height)
+        self.wayland.request(
+            self.manager, 1,
+            self.helper.wl_uint(frame) + i(0) + self.helper.wl_uint(self.output) + i(x) + i(y) + i(width) + i(height),
+        )
+        deadline = time.monotonic() + 5
+        while not state["done"]:
+            if time.monotonic() > deadline:
+                raise SystemExit("the compositor gave no pixels")
+            self.wayland.dispatch(0.5)
+        self.wayland.request(frame, 1)  # destroy
+        self.looks.append(time.perf_counter() - began)
+        if state["failed"] or state["memory"] is None:
+            raise SystemExit("the compositor refused to give pixels")
+        return bytes(state["memory"][:])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--socket", required=True)
-    parser.add_argument("--framebuffer", required=True)
+    parser.add_argument("--framebuffer")
+    parser.add_argument("--wayland", action="store_true", help="a private labwc instead of Xvfb")
     parser.add_argument("--window-x", type=int, default=0)
     parser.add_argument("--window-y", type=int, default=0)
     parser.add_argument("--samples", type=int, default=60)
@@ -88,10 +167,18 @@ def main():
     left = arguments.window_x + geometry["x"]
     top = arguments.window_y + geometry["y"]
 
-    screen = Framebuffer(arguments.framebuffer)
-    x = helper.X11(False)
-    xtest = helper.XTest(x)
-    keyboard = helper.XKeyboard(x, xtest)
+    if arguments.wayland:
+        wayland = helper.Wayland(False)
+        screen = WaylandScreen(helper, wayland)
+        seat, _ = wayland.bind("wl_seat", 1)
+        keyboard = helper.WlKeyboard(wayland, seat)
+        pointer = helper.WlPointer(wayland, seat, None)
+        time.sleep(0.5)  # programs bind the new devices of the seat
+    else:
+        screen = Framebuffer(arguments.framebuffer)
+        x = helper.X11(False)
+        xtest = helper.XTest(x)
+        keyboard = helper.XKeyboard(x, xtest)
 
     def watched(column):
         """The cell the character goes into and the one the cursor moves to."""
@@ -99,9 +186,14 @@ def main():
 
     # A click gives the window the keyboard: a move, a press, a release.
     middle = (round(left + 40 * cell), round(top + 5 * line))
-    xtest.fake(6, 0, *middle)
-    xtest.fake(4, 1)
-    xtest.fake(5, 1)
+    if arguments.wayland:
+        pointer.move(*middle)
+        pointer.button(1, True)
+        pointer.button(1, False)
+    else:
+        xtest.fake(6, 0, *middle)
+        xtest.fake(4, 1)
+        xtest.fake(5, 1)
     time.sleep(0.5)
 
     def cpu_seconds():
@@ -151,14 +243,16 @@ def main():
             if watched(PROMPT + place) != before:
                 shown = time.perf_counter()
                 break
-            time.sleep(0.0005)
+            if not arguments.wayland:
+                time.sleep(0.0005)
         keyboard.send_key(code, False)
         if shown is None:
             unanswered += 1
         else:
             times.append((shown - pressed) * 1000)
 
-    x.sync()
+    if not arguments.wayland:
+        x.sync()
     cpu = ""
     if cpu_before is not None:
         per_key = (cpu_seconds() - cpu_before) / arguments.samples * 1000
@@ -178,6 +272,11 @@ def main():
         f"LATENCY {arguments.label}: median {median:.0f} ms, 90 % under {ninety:.0f} ms, "
         f"longest {times[-1]:.0f} ms, shortest {times[0]:.0f} ms "
         f"({len(times)} keys, {unanswered} without an answer){cpu}"
+        + (
+            f"; one look at the pixels took {statistics.median(screen.looks) * 1000:.1f} ms (median)"
+            if arguments.wayland and screen.looks
+            else ""
+        )
     )
     if unanswered or (arguments.limit_ms is not None and ninety > arguments.limit_ms):
         return 1

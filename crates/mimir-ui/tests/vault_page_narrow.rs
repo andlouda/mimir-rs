@@ -1,0 +1,296 @@
+//! Every form of the page "Vault" in a narrow window, at the usual and at
+//! the largest text size, in German and in English: no field and no button
+//! runs past the right edge, no field is squeezed to nothing, and every
+//! button is at least as wide as its words.
+//!
+//! The room is that of a small laptop screen split in two with the sidebar
+//! shown. The page builds its form rows from `page::form_row` and
+//! `page::beside`: where a value has no room beside its name it goes under
+//! it, and a button beside a field goes under the field.
+//!
+//! This file has one test, because it sets the language of the program for
+//! the whole process; nothing else may run beside it.
+
+use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use mimir_proto::{KeySends, KeyStatus, SecretSlot, VaultStatus, VaultWay, VaultWayKind};
+use mimir_ui::theme::{self, TextSize, PAD, SIDEBAR_WIDTH, TEXT_SIZE};
+use mimir_ui::vault_page::{self, ImportHolds, KeptRow, VaultPage, VaultView};
+
+/// The room the page has: a window of 640 pixels with the sidebar beside
+/// the page.
+const ROOM: f32 = 640. - SIDEBAR_WIDTH;
+/// Tall enough for every form with what follows it.
+const TALL: f32 = 4000.;
+/// The least a field keeps, in characters of the terminal's type: less is
+/// no field to type into.
+const FIELD_LEAST: f32 = 10.;
+
+const MASTER: &str = "not-a-real-master-password";
+const PASSPHRASE: &str = "not-a-real-export-passphrase";
+const EXPORT_FILE: &str = "/home/someone/backup.mimir-export";
+const VAULT: &str = "vault";
+
+fn master_way() -> VaultWay {
+    VaultWay {
+        id: "w-master".to_owned(),
+        kind: VaultWayKind::MasterPassword,
+        name: String::new(),
+    }
+}
+
+fn kept() -> Vec<KeptRow> {
+    vec![
+        KeptRow {
+            profile: "p-build".to_owned(),
+            name: Some("Build server".to_owned()),
+            slot: SecretSlot::Login,
+        },
+        KeptRow {
+            profile: "p-lab".to_owned(),
+            name: Some("Lab".to_owned()),
+            slot: SecretSlot::Jump,
+        },
+    ]
+}
+
+/// A vault in this state with two secrets and a master password.
+fn vault(status: VaultStatus) -> VaultView {
+    VaultView {
+        status: Some(status),
+        kept: kept(),
+        directory: Some("/home/someone/.local/share/mimir-rs/vault".into()),
+        name: VAULT.to_owned(),
+        ways: vec![master_way()],
+        key: Some(KeyStatus::Ready {
+            tries: 8,
+            sends: KeySends::Freely,
+        }),
+        ..VaultView::default()
+    }
+}
+
+fn not_set_up() -> VaultView {
+    VaultView {
+        status: Some(VaultStatus::NotSetUp),
+        ..VaultView::default()
+    }
+}
+
+/// The page alone in a window of [`ROOM`], at this text size.
+fn open_narrow(
+    cx: &mut TestAppContext,
+    view: VaultView,
+    text_size: u32,
+) -> (Entity<VaultPage>, &mut VisualTestContext) {
+    cx.update(vault_page::init);
+    let (page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(view, cx));
+    let text_size = TextSize::from_pixels(text_size).expect("a step");
+    cx.update(|window, _| theme::apply_text_size(text_size, window));
+    cx.simulate_resize(size(px(ROOM), px(TALL)));
+    cx.run_until_parked();
+    (page, cx)
+}
+
+fn bounds_if_any(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    cx.debug_bounds(selector)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    bounds_if_any(cx, selector).unwrap_or_else(|| panic!("the page shows no {selector}"))
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let middle = bounds(cx, selector).center();
+    cx.simulate_click(middle, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
+    click(cx, field);
+    cx.simulate_input(text);
+    cx.run_until_parked();
+}
+
+/// How wide a text of so many characters is in the type of the page at this
+/// scale: the text system of the tests gives every character of the
+/// terminal's type six tenths of the size of the type.
+fn text_width(text: &str, scale: f32) -> f32 {
+    text.chars().count() as f32 * 0.6 * TEXT_SIZE * scale
+}
+
+/// Holds that these fields and buttons lie within the room, that no field
+/// is squeezed to nothing, and that every button is at least as wide as
+/// its words with the room beside them.
+fn assert_fits(
+    cx: &mut VisualTestContext,
+    at: &str,
+    locale: &str,
+    fields: &[&str],
+    buttons: &[(&str, &str)],
+) {
+    let scale = cx.update(|window, _| theme::scale(window));
+    let edge = px(ROOM) + px(0.5);
+    for field in fields {
+        let painted = bounds(cx, field);
+        assert!(
+            painted.left() >= px(0.) && painted.right() <= edge,
+            "{at}: the field {field} runs past the edge: {painted:?}"
+        );
+        let least = FIELD_LEAST * 0.6 * TEXT_SIZE * scale;
+        assert!(
+            f32::from(painted.size.width) >= least - 0.5,
+            "{at}: the field {field} is squeezed: {painted:?}"
+        );
+    }
+    for (button, key) in buttons {
+        let words = mimir_ui::text(key, locale);
+        let painted = bounds(cx, button);
+        assert!(
+            painted.left() >= px(0.) && painted.right() <= edge,
+            "{at}: the button {button} (\"{words}\") runs past the edge: {painted:?}"
+        );
+        let wide = text_width(&words, scale) + 2. * PAD * scale;
+        assert!(
+            f32::from(painted.size.width) >= wide - 0.5,
+            "{at}: the button {button} (\"{words}\") is cut: {painted:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_languages(
+    cx: &mut TestAppContext,
+) {
+    for locale in ["de", "en"] {
+        rust_i18n::set_locale(locale);
+        for text_size in [14, 20] {
+            let at = |form: &str| format!("{form} ({locale}, size {text_size})");
+
+            // Each form in a window of its own: one form cannot hide
+            // another's fault.
+
+            // A locked vault: the master password and the action behind it.
+            {
+                let (_page, cx) = open_narrow(cx, vault(VaultStatus::Locked), text_size);
+                assert_fits(
+                    cx,
+                    &at("unlock"),
+                    locale,
+                    &["vault-master"],
+                    &[("vault-unlock", "vault.unlock")],
+                );
+            }
+
+            // No vault yet: the new master password twice.
+            {
+                let (_page, cx) = open_narrow(cx, not_set_up(), text_size);
+                assert_fits(
+                    cx,
+                    &at("set up"),
+                    locale,
+                    &["vault-master", "vault-master-again"],
+                    &[("vault-set-up", "vault.set_up")],
+                );
+            }
+
+            // Export.
+            {
+                let (_page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);
+                click(cx, "vault-export");
+                assert_fits(
+                    cx,
+                    &at("export"),
+                    locale,
+                    &[
+                        "vault-file",
+                        "vault-passphrase",
+                        "vault-passphrase-again",
+                        "vault-proof-master",
+                    ],
+                    &[
+                        ("vault-export-yes", "vault.export_yes"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+            }
+
+            // Import: the file and its passphrase, then what it holds.
+            {
+                let (page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);
+                click(cx, "vault-import");
+                assert_fits(
+                    cx,
+                    &at("import"),
+                    locale,
+                    &["vault-file", "vault-passphrase"],
+                    &[
+                        ("vault-import-read", "vault.import_read"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                type_into(cx, "vault-file", EXPORT_FILE);
+                type_into(cx, "vault-passphrase", PASSPHRASE);
+                click(cx, "vault-import-read");
+                let holds = ImportHolds {
+                    new: vec!["ssh/p-new/login".to_owned()],
+                    same: Vec::new(),
+                    conflicts: vec!["ssh/p-lab/jump".to_owned()],
+                };
+                page.update(cx, |page, cx| page.show_import(holds, cx));
+                cx.run_until_parked();
+                assert_fits(
+                    cx,
+                    &at("import, read"),
+                    locale,
+                    &["vault-passphrase"],
+                    &[
+                        ("vault-import-yes", "vault.import_yes"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                let choice = bounds(cx, "vault-conflict-0");
+                assert!(
+                    choice.left() >= px(0.) && choice.right() <= px(ROOM) + px(0.5),
+                    "{}: {choice:?}",
+                    at("import, a conflict")
+                );
+            }
+
+            // Changing the master password.
+            {
+                let (_page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);
+                click(cx, "vault-change-password");
+                assert_fits(
+                    cx,
+                    &at("change"),
+                    locale,
+                    &["vault-old", "vault-new", "vault-new-again"],
+                    &[
+                        ("vault-change", "vault.form_change"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+            }
+
+            // Deleting the vault, with what arms it typed.
+            {
+                let (_page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);
+                click(cx, "vault-delete-vault");
+                type_into(cx, "vault-proof-master", MASTER);
+                type_into(cx, "vault-delete-name-field", VAULT);
+                assert_fits(
+                    cx,
+                    &at("delete"),
+                    locale,
+                    &["vault-proof-master", "vault-delete-name-field"],
+                    &[
+                        ("vault-delete-vault-yes", "vault.delete_vault_yes"),
+                        ("vault-delete-vault-no", "vault.delete_vault_no"),
+                    ],
+                );
+            }
+        }
+    }
+    rust_i18n::set_locale("en");
+}

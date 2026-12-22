@@ -1310,6 +1310,8 @@ fn the_keyring_is_offered_as_the_place_of_the_secrets_only_where_the_run_reaches
 ) {
     let (page, cx, _events) = open(cx);
     click(cx, "ssh-new");
+    // A login that keeps a secret: only then is where it is kept a question.
+    click(cx, "ssh-auth-password");
 
     // Without a keyring there is no choice, and one line says why.
     assert!(!shown(cx, "ssh-switch-keyring"));
@@ -2675,8 +2677,10 @@ fn the_record_of_a_host_is_on_by_default_and_prompts_need_the_record(cx: &mut Te
         draft(&page, cx).hooks_record,
         mimir_proto::RecordLevel::Actions
     );
-    // Prompts and answers: on and off again.
+    // Prompts and answers: on (after the question, which has a test of its
+    // own) and off again.
     click(cx, "ssh-switch-record-prompts");
+    click(cx, "ssh-record-prompts-yes");
     assert_eq!(
         draft(&page, cx).hooks_record,
         mimir_proto::RecordLevel::Prompts
@@ -2688,6 +2692,7 @@ fn the_record_of_a_host_is_on_by_default_and_prompts_need_the_record(cx: &mut Te
     assert_eq!(draft(&page, cx).hooks_record, mimir_proto::RecordLevel::Off);
     click(cx, "ssh-switch-record");
     click(cx, "ssh-switch-record-prompts");
+    click(cx, "ssh-record-prompts-yes");
     click(cx, "ssh-save");
     let requests = saved(&events);
     assert_eq!(requests.len(), 1);
@@ -3073,4 +3078,352 @@ fn test_and_duplicate_wait_until_the_changes_are_saved(cx: &mut TestAppContext) 
     assert!(!shown(cx, "ssh-test") && !shown(cx, "ssh-duplicate"));
     assert!(shown(cx, "ssh-check-save-first"));
     assert_eq!(*events.borrow(), []);
+}
+
+// What the lead found in the built program on 22 December 2026. The look in
+// narrow windows, at both text sizes and in both languages, has its tests
+// in `ssh_page_fit.rs`.
+
+#[gpui::test]
+fn duplicate_stands_in_the_band_and_the_test_keeps_its_own_sentence(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    list(&page, cx, vec![build_server(), lab()]);
+    click(cx, "ssh-edit-0");
+
+    // Duplicate acts on the whole profile: in the band, with Save.
+    let band = bounds(cx, "ssh-band");
+    assert!(inside(bounds(cx, "ssh-duplicate"), band));
+    assert!(inside(bounds(cx, "ssh-save"), band));
+    // The test of the connection stays under the login, alone with what
+    // it does.
+    let test = bounds(cx, "ssh-test");
+    assert!(inside(test, bounds(cx, "ssh-main")));
+    assert!(!inside(
+        bounds(cx, "ssh-duplicate"),
+        bounds(cx, "ssh-check")
+    ));
+    assert!(shown(cx, "ssh-test-help"));
+    for locale in ["de", "en"] {
+        let help = mimir_ui::text("ssh.test_help", locale);
+        let duplicate = mimir_ui::text("ssh.duplicate", locale);
+        assert!(!help.contains(&duplicate), "{locale}: {help}");
+    }
+
+    // The band is read first: from the first field back over the choice of
+    // the kind and the way back to Duplicate, and Enter there copies.
+    click(cx, "ssh-field-name");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab enter");
+    let copy = draft(&page, cx);
+    assert_eq!(copy.id, "");
+    assert!(
+        copy_names("Build server").contains(&copy.name),
+        "{}",
+        copy.name
+    );
+    // A copy that is not saved is not offered to be copied again.
+    assert!(!shown(cx, "ssh-duplicate"));
+}
+
+#[gpui::test]
+fn prompts_are_recorded_only_after_the_question_and_off_goes_without_one(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(&page, cx, vec![build_server()]);
+    click(cx, "ssh-edit-0");
+    let level = |page: &Entity<SshPage>, cx: &mut VisualTestContext| draft(page, cx).hooks_record;
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Actions);
+
+    // The switch asks first, in place, and changes nothing yet.
+    click(cx, "ssh-switch-record-prompts");
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Actions);
+    for part in [
+        "ssh-record-prompts-question",
+        "ssh-record-prompts-yes",
+        "ssh-record-prompts-no",
+    ] {
+        assert!(shown(cx, part), "{part}");
+    }
+    // The keyboard is on "Keep off": Enter keeps it off and takes the
+    // question back.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Actions);
+    assert!(!shown(cx, "ssh-record-prompts-question"));
+
+    // The keyboard is back on the switch. Enter on it alone asks again and
+    // never switches it on; a second Enter is on "Keep off" again.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Actions);
+    assert!(shown(cx, "ssh-record-prompts-question"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Actions);
+
+    // Only the yes records prompts.
+    click(cx, "ssh-switch-record-prompts");
+    click(cx, "ssh-record-prompts-yes");
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Prompts);
+    // Off goes at once, without a question.
+    click(cx, "ssh-switch-record-prompts");
+    assert_eq!(level(&page, cx), mimir_proto::RecordLevel::Actions);
+    assert!(!shown(cx, "ssh-record-prompts-question"));
+    // Nothing of this was asked of the owner.
+    assert_eq!(*events.borrow(), []);
+
+    // The question and its answers in both languages.
+    for locale in ["de", "en"] {
+        for key in [
+            "ssh.record_prompts_question",
+            "ssh.record_prompts_yes",
+            "ssh.record_prompts_no",
+        ] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.is_empty() && text != key, "{key} in {locale}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_logins_of_openssh_are_a_named_group_under_their_way(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+
+    // A small name over the three logins, and the group stands in from the
+    // four ways: it is no fifth way.
+    let name = bounds(cx, "ssh-auth-group-name");
+    let agent = bounds(cx, "ssh-auth-agent");
+    assert!(above(name, agent), "{name:?} {agent:?}");
+    assert!(above(bounds(cx, "ssh-way-configured"), name));
+    assert!(
+        agent.left() > bounds(cx, "ssh-way-configured").left(),
+        "{agent:?} is not indented"
+    );
+    assert!(inside(agent, bounds(cx, "ssh-auth-group")));
+    // The stored way has the group too; a way with a key has none.
+    click(cx, "ssh-way-stored");
+    assert!(shown(cx, "ssh-auth-group-name"));
+    click(cx, "ssh-way-vault-key");
+    assert!(!shown(cx, "ssh-auth-group") && !shown(cx, "ssh-auth-group-name"));
+
+    // "SSH agent", and its help keeps that a hardware key in the agent
+    // asks for a touch.
+    assert_eq!(mimir_ui::text("ssh.auth_agent", "en"), "SSH agent");
+    assert_eq!(mimir_ui::text("ssh.auth_agent", "de"), "SSH-Agent");
+    assert!(mimir_ui::text("ssh.auth_agent_help", "en").contains("hardware key"));
+    assert!(mimir_ui::text("ssh.auth_agent_help", "de").contains("Hardware-Schlüssel"));
+    assert_eq!(
+        mimir_ui::text("ssh.auth_group", "en"),
+        "How OpenSSH logs in"
+    );
+    assert_eq!(
+        mimir_ui::text("ssh.auth_group", "de"),
+        "Wie OpenSSH sich anmeldet"
+    );
+}
+
+#[gpui::test]
+fn where_secrets_are_kept_is_said_only_where_the_profile_keeps_one(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+
+    // The agent keeps no secret: nothing to say about the vault.
+    assert!(!shown(cx, "ssh-keyring-missing"));
+    click(cx, "ssh-way-stored");
+    assert!(shown(cx, "ssh-keyring-missing"));
+    click(cx, "ssh-way-hardware-key");
+    assert!(!shown(cx, "ssh-keyring-missing"));
+    click(cx, "ssh-way-vault-key");
+    assert!(!shown(cx, "ssh-keyring-missing"));
+    // A key file has a passphrase to keep.
+    click(cx, "ssh-way-configured");
+    click(cx, "ssh-auth-key");
+    assert!(shown(cx, "ssh-keyring-missing"));
+    // So has a jump host with a password, whatever the target does.
+    click(cx, "ssh-auth-agent");
+    assert!(!shown(cx, "ssh-keyring-missing"));
+    click(cx, "ssh-switch-jump");
+    click(cx, "ssh-jump-auth-password");
+    assert!(shown(cx, "ssh-keyring-missing"));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.login_way()),
+        Some(LoginWay::Configured)
+    );
+}
+
+#[gpui::test]
+fn the_keys_of_a_way_stand_in_a_row_named_key(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    // No key yet: the sentence stands in the row, beside its name.
+    let name = bounds(cx, "ssh-login-keys-name");
+    let none = bounds(cx, "ssh-login-keys-none");
+    assert!(inside(none, bounds(cx, "ssh-login-keys")));
+    assert!(left_of(name, none), "{name:?} {none:?}");
+
+    with_keys(&page, cx);
+    let key = bounds(cx, "ssh-login-key-0");
+    assert!(inside(key, bounds(cx, "ssh-login-keys")));
+    assert!(left_of(bounds(cx, "ssh-login-keys-name"), key));
+    for (locale, word) in [("en", "Key"), ("de", "Schlüssel")] {
+        assert_eq!(mimir_ui::text("ssh_keys.key", locale), word);
+    }
+}
+
+/// A key in the vault with this id and name, else like the one of
+/// [`ssh_keys`].
+fn vault_key(id: &str, name: &str) -> SshKeyInfo {
+    SshKeyInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        ..ssh_keys().remove(0)
+    }
+}
+
+const OTHER_VAULT_KEY: &str = "1111111111111111aaaaaaaaaaaaaaaa"; // gitleaks:allow (test dummy, an id of no key)
+
+#[gpui::test]
+fn a_key_made_from_the_editor_is_chosen_once_it_is_listed(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    let old = vault_key(VAULT_KEY, "Old");
+    page.update(cx, |page, cx| page.set_ssh_keys(vec![old.clone()], cx));
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    // The way takes the key there is.
+    assert_eq!(
+        draft(&page, cx).login,
+        SshLogin::VaultKey {
+            key: VAULT_KEY.to_owned(),
+            ignore_forward_agent: false
+        }
+    );
+
+    type_into(cx, "key-name", "Laptop");
+    click(cx, "ssh-make-vault-key");
+    // A list without it changes nothing: the key is not there yet.
+    page.update(cx, |page, cx| page.set_ssh_keys(vec![old.clone()], cx));
+    assert!(
+        matches!(draft(&page, cx).login, SshLogin::VaultKey { ref key, .. } if key == VAULT_KEY)
+    );
+    // Once listed it is chosen, as a click on it would choose it.
+    let new = vault_key(OTHER_VAULT_KEY, "Laptop");
+    page.update(cx, |page, cx| page.set_ssh_keys(vec![old.clone(), new], cx));
+    assert_eq!(
+        draft(&page, cx).login,
+        SshLogin::VaultKey {
+            key: OTHER_VAULT_KEY.to_owned(),
+            ignore_forward_agent: false
+        }
+    );
+    // Chosen once: the user can choose another afterwards, and a later
+    // list does not take it back.
+    click(cx, "ssh-login-key-0");
+    page.update(cx, |page, cx| {
+        let new = vault_key(OTHER_VAULT_KEY, "Laptop");
+        page.set_ssh_keys(vec![old.clone(), new], cx)
+    });
+    assert!(
+        matches!(draft(&page, cx).login, SshLogin::VaultKey { ref key, .. } if key == VAULT_KEY)
+    );
+
+    // On the hardware key the same, through ssh-keygen in a pane.
+    click(cx, "ssh-way-hardware-key");
+    assert!(shown(cx, "ssh-login-keys-none"));
+    type_into(cx, "key-name", "Stick");
+    click(cx, "ssh-make-hardware-key");
+    with_keys(&page, cx);
+    assert_eq!(
+        draft(&page, cx).login,
+        SshLogin::HardwareKey {
+            key: HARDWARE_KEY.to_owned()
+        }
+    );
+}
+
+#[gpui::test]
+fn the_question_before_a_key_is_deleted_names_it_and_the_keyboard_keeps_it(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+
+    click(cx, "ssh-key-delete-0");
+    assert!(shown(cx, "ssh-key-delete-question-0"));
+    // Enter after the click is no way to delete a key.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), []);
+    assert!(!shown(cx, "ssh-key-delete-question-0"));
+    assert!(shown(cx, "ssh-login-key-0"));
+
+    // It names the key and says what deleting does, in both languages.
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("ssh_keys.delete_question", locale);
+        assert!(text.contains("%{name}"), "{locale}: {text}");
+        assert!(text.contains("authorized_keys"), "{locale}: {text}");
+    }
+    assert!(
+        mimir_ui::text("ssh_keys.delete_question", "en").contains("cannot make the same key again")
+    );
+    assert!(mimir_ui::text("ssh_keys.delete_question", "de").contains("nicht wieder anlegen"));
+}
+
+#[gpui::test]
+fn the_override_of_the_forwarding_says_that_nothing_is_forwarded_either_way(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx, _events) = open(cx);
+    with_keys(&page, cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-way-vault-key");
+    click(cx, "ssh-switch-ignore-forward");
+    // The warning is the question, read whole; the keyboard is on "Do not
+    // override".
+    assert!(shown(cx, "ssh-ignore-forward-question"));
+    cx.simulate_keystrokes("enter");
+    assert!(!matches!(
+        draft(&page, cx).login,
+        SshLogin::VaultKey {
+            ignore_forward_agent: true,
+            ..
+        }
+    ));
+
+    // Help and warning say the same: nothing is forwarded on this
+    // connection either way; no danger of a forwarded agent is claimed.
+    for (locale, nothing, danger) in [
+        ("en", "forwards nothing", "could use your own agent"),
+        ("de", "nichts weiter", "könnte deinen eigenen Agenten"),
+    ] {
+        for key in [
+            "ssh_keys.ignore_forward_help",
+            "ssh_keys.ignore_forward_warning",
+        ] {
+            let text = mimir_ui::text(key, locale);
+            assert!(text.contains(nothing), "{key} in {locale}: {text}");
+            assert!(!text.contains(danger), "{key} in {locale}: {text}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_profile_without_a_kind_carries_a_quiet_mark_in_its_row(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    let agents = SshProfile {
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        ..lab()
+    };
+    list(&page, cx, vec![build_server(), mail(), agents]);
+
+    // Without a kind: the mark in its row, under its name.
+    assert!(inside(
+        bounds(cx, "ssh-no-kind-0"),
+        bounds(cx, "ssh-name-0")
+    ));
+    // A server has its own mark, an agent host none.
+    assert!(!shown(cx, "ssh-no-kind-1") && shown(cx, "ssh-server-1"));
+    assert!(!shown(cx, "ssh-no-kind-2") && !shown(cx, "ssh-server-2"));
+    assert_eq!(mimir_ui::text("tag.no_kind", "en"), "no kind");
+    assert_eq!(mimir_ui::text("tag.no_kind", "de"), "ohne Art");
 }

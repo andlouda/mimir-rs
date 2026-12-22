@@ -63,7 +63,8 @@ use crate::terminal::{self, TerminalView, TerminalViewEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, TextSize};
 use crate::vault_page::{
-    self, ImportHolds, KeptRow, VaultPage, VaultPageEvent, VaultRefusal, VaultView,
+    self, ImportHolds, KeptKey, KeptRow, KnownProfile, VaultPage, VaultPageEvent, VaultRefusal,
+    VaultView,
 };
 
 mod access;
@@ -849,6 +850,10 @@ pub struct Workspace {
     tmux_offers: Vec<tmux_offer::ShownOffer>,
     /// The bar of "Insert public key…" of the pane menu, while it is open.
     key_picker: Option<ssh_keys::KeyPicker>,
+    /// Mimir's SSH keys as the core last listed them: the page "Vault"
+    /// shows them among what the vault keeps, since their secret part is
+    /// there.
+    ssh_key_list: Vec<mimir_proto::ssh::SshKeyInfo>,
     /// The panes in which `ssh-keygen` makes a key on the hardware key.
     keygens: HashMap<PaneId, ssh_keys::Keygen>,
     /// The name of the key the hardware key refused `verify-required` for,
@@ -1055,6 +1060,7 @@ impl Workspace {
             question_words: None,
             tmux_offers: Vec::new(),
             key_picker: None,
+            ssh_key_list: Vec::new(),
             keygens: HashMap::new(),
             keygen_retry: None,
             connection_tests: HashMap::new(),
@@ -3232,6 +3238,8 @@ impl Workspace {
         // The names of the profiles come with it: a secret is named by
         // the profile it belongs to.
         self.load_profiles(window, cx);
+        // Mimir's SSH keys, whose secret part the vault keeps too.
+        self.load_ssh_keys(cx);
         cx.notify();
     }
 
@@ -3260,9 +3268,29 @@ impl Workspace {
             })
             .collect();
         let (name, ways) = self.vault_ways.clone().unwrap_or_default();
+        let ssh_keys = self
+            .ssh_key_list
+            .iter()
+            .map(|key| KeptKey {
+                name: key.name.clone(),
+                kind: key.kind,
+            })
+            .collect();
+        // What the profiles of this machine are called: the page names a
+        // secret of an export file by its profile before it is imported.
+        let profiles = self
+            .profiles
+            .iter()
+            .map(|profile| KnownProfile {
+                id: profile.id.clone(),
+                name: profile.label(),
+            })
+            .collect();
         VaultView {
             status,
             kept,
+            ssh_keys,
+            profiles,
             directory,
             name,
             ways,

@@ -74,6 +74,13 @@ pub fn server_tag() -> Tag {
     Tag::quiet(t!("tag.server").into_owned())
 }
 
+/// The tag of a profile in the list of the page SSH that has no kind yet
+/// (one from before the kinds, or taken over from the old Mimir): quiet,
+/// for it behaves as before and waits for nothing.
+pub fn no_kind_tag() -> Tag {
+    Tag::quiet(t!("tag.no_kind").into_owned())
+}
+
 /// Whether a tag is the one of a server ([`server_tag`]).
 pub fn is_server(tag: &Tag) -> bool {
     *tag == server_tag()

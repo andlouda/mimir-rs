@@ -48,8 +48,10 @@
 //!
 //! # Export and import
 //!
-//! There is no export in clear. [`Vault::export_to`] writes every secret of
-//! the open vault into one new file, sealed with XChaCha20-Poly1305 under a
+//! There is no export in clear. [`Vault::export_to`] writes the secrets of
+//! SSH profiles that the open vault keeps ([`may_leave_in_export`]; never
+//! the secret part of one of Mimir's SSH keys) into one new file, sealed
+//! with XChaCha20-Poly1305 under a
 //! key that Argon2id makes from a passphrase of the export's own, with the
 //! work the vault itself asks for. In clear the file has a magic word, its
 //! format, the work and the salt of Argon2id and the nonce; all of that is
@@ -1126,6 +1128,23 @@ fn export_bound_to(file: &ExportFile) -> String {
     )
 }
 
+/// The one rule for what may leave the vault in an export, and come into
+/// it from one (`docs/SPEC.md`, "Export und Import"): the passwords and
+/// passphrases of SSH profiles, under the name the core gives them
+/// (`ssh/<id of the profile>/login` or `…/jump`), and nothing else. The
+/// secret parts of Mimir's SSH keys (`ssh-key/…`) never leave the vault:
+/// the specification forbids exporting a private key. A name of any other
+/// form is not exported either, so a secret that comes one day is kept in
+/// the vault until the specification says otherwise.
+///
+/// [`Vault::export_to`] writes only what this allows, [`read_export`]
+/// leaves out of what it opens whatever this does not allow (an export of
+/// an older build may hold a key's seed: it is not planted here), and the
+/// core counts the kept secrets the page shows by the same rule.
+pub fn may_leave_in_export(id: &SecretId) -> bool {
+    crate::askpass::profile_secret(id).is_some()
+}
+
 /// The secrets of an export file, opened. Printing it shows the names and
 /// never a secret.
 pub struct Exported {
@@ -1182,9 +1201,11 @@ pub struct Imported {
 }
 
 impl Vault {
-    /// Writes every secret of the open vault into a new file at `file`,
-    /// sealed under a key that Argon2id makes from `passphrase` with the
-    /// work the vault asks for. Returns how many secrets were written.
+    /// Writes every secret of the open vault that may leave it
+    /// ([`may_leave_in_export`]: those of SSH profiles, never a part of an
+    /// SSH key) into a new file at `file`, sealed under a key that Argon2id
+    /// makes from `passphrase` with the work the vault asks for. Returns
+    /// how many secrets were written.
     ///
     /// Refused: a locked vault ([`SecretError::Locked`]), a passphrase
     /// shorter than a master password may be ([`SecretError::WeakPassphrase`]),
@@ -1199,7 +1220,7 @@ impl Vault {
     pub fn export_to(&self, file: &Path, passphrase: &Secret) -> Result<usize, SecretError> {
         self.may_export_to(file, passphrase)?;
         let mut entries = Vec::new();
-        for id in self.kept()? {
+        for id in self.kept()?.into_iter().filter(may_leave_in_export) {
             if let Some(secret) = self.get(&id)? {
                 entries.push((id, secret));
             }
@@ -1267,7 +1288,13 @@ impl Vault {
     pub fn plan_import(&self, exported: &Exported) -> Result<ImportPlan, SecretError> {
         self.opened()?;
         let mut plan = ImportPlan::default();
-        for (id, secret) in &exported.entries {
+        // [`read_export`] has left out what may not come in already; the
+        // rule is kept here as well, where an import decides.
+        let allowed = exported
+            .entries
+            .iter()
+            .filter(|(id, _)| may_leave_in_export(id));
+        for (id, secret) in allowed {
             match self.get(id)? {
                 None => plan.new.push(id.clone()),
                 Some(there) if there.expose() == secret.expose() => plan.same.push(id.clone()),
@@ -1347,7 +1374,11 @@ pub fn read_export(file: &Path, passphrase: &Secret) -> Result<Exported, SecretE
     // two apart, and the answer does not guess.
     let bound = export_bound_to(&written);
     let plain = open(&own, &sealed, bound.as_bytes()).ok_or(SecretError::Wrong)?;
-    let entries = entries_of(plain.expose()).ok_or(SecretError::Damaged)?;
+    let mut entries = entries_of(plain.expose()).ok_or(SecretError::Damaged)?;
+    // What may not leave a vault does not come into one either: an export
+    // of an older build may hold the seed of an SSH key, and that is not
+    // planted in this vault, not even shown as something to import.
+    entries.retain(|(id, _)| may_leave_in_export(id));
     Ok(Exported { entries })
 }
 

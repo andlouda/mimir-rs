@@ -28,9 +28,9 @@ use mimir_proto::{
 use mimir_ui::page::{BAND_HEIGHT, MAIN_MAX_WIDTH, RAIL_WIDTH, WIDE_FROM};
 use mimir_ui::theme::{INDENT, PAD, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT};
 use mimir_ui::vault_page::{
-    self, action_width, held_text, loses_text, refused_text, slot_text, state_text, tries_text,
-    way_kind_text, ImportHolds, KeptLine, KeptRow, Typed, VaultPage, VaultPageEvent, VaultRefusal,
-    VaultView, WayLine, LABEL_COLUMN, MIN_MASTER,
+    self, action_width, export_text, held_text, loses_text, refused_text, slot_text, state_text,
+    tries_text, way_kind_text, ImportHolds, KeptKey, KeptLine, KeptRow, KeyLine, KnownProfile,
+    Typed, VaultPage, VaultPageEvent, VaultRefusal, VaultView, WayLine, LABEL_COLUMN, MIN_MASTER,
 };
 
 type Events = Rc<RefCell<Vec<VaultPageEvent>>>;
@@ -3503,23 +3503,25 @@ fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
             locked_with(keys(), Some(READY)),
             vec!["vault-way-open-0", "vault-way-open-1", "vault-delete-vault"],
         ),
-        // Open: ways are added and removed here.
+        // Open: ways are added and removed here, but only a way whose
+        // removal leaves enough: a master password, or two other ways.
+        // The only way in is never offered for removal.
         (
             "open, a master password",
             open_with(master(), Some(READY)),
             vec![
                 "vault-change-password",
-                "vault-way-remove-0",
                 "vault-add-key",
                 "vault-delete-vault",
             ],
         ),
+        // Without the master password one key would be left: no.
+        // Without the key the master password is left: yes.
         (
             "open, a master password and a key",
             open_with(both(), Some(READY)),
             vec![
                 "vault-change-password",
-                "vault-way-remove-0",
                 "vault-way-remove-1",
                 "vault-add-key",
                 "vault-delete-vault",
@@ -3531,6 +3533,17 @@ fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
             open_with(both(), Some(KeyStatus::NoKey)),
             vec![
                 "vault-change-password",
+                "vault-way-remove-1",
+                "vault-add-key",
+                "vault-delete-vault",
+            ],
+        ),
+        // With two keys beside it, the master password can go as well.
+        (
+            "open, a master password and two keys",
+            open_with(vec![master_way(), desk_key(), spare_key()], Some(READY)),
+            vec![
+                "vault-change-password",
                 "vault-way-remove-0",
                 "vault-way-remove-1",
                 "vault-add-key",
@@ -3538,16 +3551,12 @@ fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
             ],
         ),
         // Without a master password there is none to change, and a key
-        // proves what is asked for once more.
+        // proves what is asked for once more. Of two keys neither can go:
+        // one key alone would be left.
         (
             "open, keys only",
             open_with(keys(), Some(READY)),
-            vec![
-                "vault-way-remove-0",
-                "vault-way-remove-1",
-                "vault-add-key",
-                "vault-delete-vault",
-            ],
+            vec!["vault-add-key", "vault-delete-vault"],
         ),
         // What needs no hardware key stays while this run cannot talk to
         // them.
@@ -3556,7 +3565,6 @@ fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
             open_with(both(), unavailable_keys),
             vec![
                 "vault-change-password",
-                "vault-way-remove-0",
                 "vault-way-remove-1",
                 "vault-delete-vault",
                 "vault-keys-unavailable",
@@ -4750,8 +4758,15 @@ fn removing_a_way_asks_for_a_proof_and_then_whether_this_way_is_meant(cx: &mut T
     assert_eq!(events.borrow().len(), 1);
     assert!(outlined(cx, "vault-way-remove-1"));
 
-    // What would be left is said of the way the form is about: without
-    // the master password, the key alone.
+    // Without the master password the key alone would be left: the core
+    // would always refuse, so the page does not offer it.
+    assert!(!shown(cx, "vault-way-remove-0"));
+
+    // What would be left is said of the way the form is about. With two
+    // keys beside it the master password may go; should the core refuse
+    // all the same (the ways changed meanwhile), the page names the keys.
+    let three = vec![master_way(), desk_key(), spare_key()];
+    set(&page, cx, open_with(three, Some(READY)));
     click(cx, "vault-way-remove-0");
     cx.simulate_input(MASTER);
     click(cx, "vault-remove-yes");
@@ -4767,7 +4782,9 @@ fn removing_a_way_asks_for_a_proof_and_then_whether_this_way_is_meant(cx: &mut T
     refuse(&page, cx, VaultRefusal::TooFewWays);
     let said = problem(&page, cx).unwrap_or_default();
     assert!(
-        said.contains("these would be left: the hardware key Desk key."),
+        said.contains(
+            "these would be left: the hardware key Desk key, the hardware key Spare key."
+        ),
         "{said}"
     );
 
@@ -4776,9 +4793,13 @@ fn removing_a_way_asks_for_a_proof_and_then_whether_this_way_is_meant(cx: &mut T
     cx.simulate_input(MASTER);
     click(cx, "vault-remove-yes");
     assert_eq!(events.borrow().len(), 3);
-    set(&page, cx, open_with(vec![desk_key()], Some(READY)));
+    set(
+        &page,
+        cx,
+        open_with(vec![desk_key(), spare_key()], Some(READY)),
+    );
     assert!(!shown(cx, "vault-form-remove"));
-    assert_eq!(way_lines(&page, cx).len(), 1);
+    assert_eq!(way_lines(&page, cx).len(), 2);
     assert_eq!(done(&page, cx).as_deref(), Some("The way in is removed."));
 
     // A form about a way that is gone is gone with it.
@@ -5347,7 +5368,9 @@ const OPENERS: [&str; 5] = [
 
 #[gpui::test]
 fn the_page_shows_one_form_at_a_time(cx: &mut TestAppContext) {
-    let ways = vec![master_way(), desk_key()];
+    // Three ways: each of the first two may be removed, so every opener is
+    // there.
+    let ways = vec![master_way(), desk_key(), spare_key()];
     let (page, cx, events) = open(cx, open_with(ways, Some(READY)));
     for opener in OPENERS {
         assert!(shown(cx, opener), "{opener}");
@@ -5543,9 +5566,10 @@ fn tab_walks_the_ways_of_a_locked_and_of_an_open_vault_in_the_order_they_are_rea
     set(&page, cx, open_with(ways, Some(READY)));
     cx.focus(&page);
     assert!(outlined(cx, "vault-back"));
+    // The master password cannot be removed here: the key alone would be
+    // left. Only the key has an action that removes.
     let stops = [
         "vault-change-password",
-        "vault-way-remove-0",
         "vault-way-remove-1",
         "vault-add-key",
         "vault-delete-0",
@@ -5806,7 +5830,14 @@ fn nothing_of_the_ways_is_painted_outside_the_page_in_a_small_and_in_a_large_win
             key_way(SPARE, &unbroken),
         ]
     };
-    let keys = || vec![key_way(DESK, &long), key_way(SPARE, &unbroken)];
+    // Three keys: with two, neither could be removed.
+    let keys = || {
+        vec![
+            key_way(DESK, &long),
+            key_way(SPARE, &unbroken),
+            key_way("w-key-third", "Third key"),
+        ]
+    };
     let reserve = KeyStatus::Ready {
         tries: 3,
         sends: KeySends::NotReserve,
@@ -6297,4 +6328,393 @@ fn a_no_to_an_export_or_an_import_is_said_in_their_own_words() {
     // No promise beyond what the core does: there is no export in clear.
     assert!(mimir_ui::text("vault.export_what", "en").contains("no export in clear"));
     assert!(mimir_ui::text("vault.export_what", "de").contains("Klartext gibt es nicht"));
+}
+
+// What the vault keeps besides the secrets of profiles, and what an export
+// takes along (`docs/BLOCKED.md`, "Vault-Export ohne SSH-Schlüssel").
+
+/// Two SSH keys of Mimir: one in the vault, one on a hardware key.
+fn kept_keys() -> Vec<KeptKey> {
+    vec![
+        KeptKey {
+            name: "Laptop".to_owned(),
+            kind: mimir_proto::ssh::SshKeyKind::VaultKey,
+        },
+        KeptKey {
+            name: "Stick".to_owned(),
+            kind: mimir_proto::ssh::SshKeyKind::HardwareKey {
+                verify_required: true,
+            },
+        },
+    ]
+}
+
+/// The rows of the list of SSH keys as the page shows them.
+fn key_lines(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Vec<KeyLine> {
+    page.read_with(cx, |page, _| page.key_lines())
+}
+
+/// What the page says an export takes along, where it says so.
+fn export_says(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, _| page.export_says())
+}
+
+#[gpui::test]
+fn the_kept_secrets_name_the_ssh_keys_of_mimir_whose_secret_part_the_vault_keeps(
+    cx: &mut TestAppContext,
+) {
+    // No secret of a profile, but the secret parts of two keys.
+    let view = VaultView {
+        ssh_keys: kept_keys(),
+        ..in_state(VaultStatus::Locked, Vec::new())
+    };
+    let (page, cx, events) = open(cx, with_ways(view, vec![master_way()], Some(READY)));
+
+    // The page does not say that nothing is kept: only that no secret of a
+    // profile is, and then which keys it keeps.
+    assert!(!shown(cx, "vault-empty"));
+    assert_eq!(
+        key_lines(&page, cx),
+        [
+            KeyLine {
+                name: "Laptop".to_owned(),
+                kind: mimir_ui::text("ssh_keys.kind_vault", "en"),
+            },
+            KeyLine {
+                name: "Stick".to_owned(),
+                kind: mimir_ui::text("ssh_keys.kind_hardware_pin", "en"),
+            },
+        ]
+    );
+    assert_in_order(
+        cx,
+        &[
+            "vault-kept",
+            "vault-empty-profiles",
+            "vault-keys-columns",
+            "vault-key-0",
+            "vault-key-1",
+            "vault-keys-kept",
+        ],
+    );
+    assert!(inside(bounds(cx, "vault-key-1"), bounds(cx, "vault-main")));
+
+    // Read only: a click on a key does nothing, and Tab does not stop there.
+    let before_click = events.borrow().len();
+    click(cx, "vault-key-0");
+    click(cx, "vault-key-name-1");
+    assert_eq!(events.borrow().len(), before_click, "{:?}", events.borrow());
+
+    // One sentence says where their secret part is, that an export does not
+    // take it along, and where a key is deleted.
+    for (locale, parts) in [
+        (
+            "en",
+            ["stays in this vault", "export does not take it", "page SSH"],
+        ),
+        (
+            "de",
+            [
+                "bleibt in diesem Tresor",
+                "Export nimmt ihn nicht mit",
+                "Seite SSH",
+            ],
+        ),
+    ] {
+        let said = mimir_ui::text("vault.keys_kept", locale);
+        for part in parts {
+            assert!(said.contains(part), "{locale}: {said}");
+        }
+        let empty = mimir_ui::text("vault.empty_profiles", locale);
+        assert_ne!(empty, mimir_ui::text("vault.empty", locale), "{locale}");
+    }
+
+    // With secrets of profiles, the keys stand under them.
+    let view = VaultView {
+        ssh_keys: kept_keys(),
+        ..locked()
+    };
+    set(&page, cx, with_ways(view, vec![master_way()], Some(READY)));
+    assert!(!shown(cx, "vault-empty") && !shown(cx, "vault-empty-profiles"));
+    assert_in_order(
+        cx,
+        &[
+            "vault-row-3",
+            "vault-keys-columns",
+            "vault-key-0",
+            "vault-key-1",
+            "vault-keys-kept",
+        ],
+    );
+
+    // Without keys there is no word of them, and an empty vault says that
+    // nothing is kept.
+    set(
+        &page,
+        cx,
+        with_ways(
+            in_state(VaultStatus::Locked, Vec::new()),
+            vec![master_way()],
+            Some(READY),
+        ),
+    );
+    assert!(key_lines(&page, cx).is_empty());
+    assert!(shown(cx, "vault-empty") && !shown(cx, "vault-keys-kept"));
+    assert!(!shown(cx, "vault-keys-columns") && !shown(cx, "vault-key-0"));
+
+    // Without a vault there is no list at all.
+    let view = VaultView {
+        ssh_keys: kept_keys(),
+        ..not_set_up()
+    };
+    set(&page, cx, view);
+    assert!(key_lines(&page, cx).is_empty());
+    assert!(!shown(cx, "vault-key-0"));
+}
+
+#[gpui::test]
+fn a_new_list_of_ssh_keys_answers_nothing_the_page_asked_for(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    click(cx, "vault-change-password");
+    type_into(cx, "vault-old", MASTER);
+    type_into(cx, "vault-new", OTHER);
+    type_into(cx, "vault-new-again", OTHER);
+    click(cx, "vault-change");
+    assert!(matches!(
+        events.borrow().last(),
+        Some(VaultPageEvent::ChangePasswordRequested { .. })
+    ));
+    assert!(shown(cx, "vault-working"));
+
+    // A key was made meanwhile: the list changes, and nothing else.
+    page.update(cx, |page, cx| page.set_ssh_keys(kept_keys(), cx));
+    assert_eq!(key_lines(&page, cx).len(), 2);
+    assert!(shown(cx, "vault-form-change") && shown(cx, "vault-working"));
+    assert_eq!(done(&page, cx), None);
+
+    // The owner's answer comes after it: the form is done, the keys stay.
+    let view = view_of(&page, cx);
+    assert_eq!(view.ssh_keys, kept_keys());
+    set(&page, cx, view);
+    assert!(!shown(cx, "vault-form-change"));
+    assert_eq!(
+        done(&page, cx),
+        Some(mimir_ui::text("vault.done_changed", "en"))
+    );
+    assert_eq!(key_lines(&page, cx).len(), 2);
+}
+
+#[gpui::test]
+fn an_export_says_what_goes_for_one_secret_and_offers_nothing_for_none(cx: &mut TestAppContext) {
+    // The words: one sentence for one secret, another for several, and for
+    // none that an export would hold nothing. Each says that the secret
+    // parts of SSH keys stay in the vault.
+    assert_eq!(export_text(0), mimir_ui::text("vault.export_nothing", "en"));
+    assert_eq!(
+        export_text(1),
+        mimir_ui::text("vault.export_what_one", "en")
+    );
+    assert_eq!(export_text(2), counted("vault.export_what", 2));
+    for locale in ["en", "de"] {
+        for key in [
+            "vault.export_nothing",
+            "vault.export_what_one",
+            "vault.export_what",
+        ] {
+            let text = mimir_ui::text(key, locale);
+            assert!(text.contains("SSH"), "{locale}, {key}: {text}");
+        }
+        let one = mimir_ui::text("vault.export_what_one", locale);
+        assert!(
+            !one.contains("%{count}") && !one.contains('1'),
+            "{locale}: {one}"
+        );
+    }
+    assert!(mimir_ui::text("vault.export_what_one", "en").contains("no export in clear"));
+    assert!(mimir_ui::text("vault.export_what_one", "de").contains("Klartext gibt es nicht"));
+    assert!(mimir_ui::text("vault.export_nothing", "en").contains("would hold nothing"));
+    assert!(mimir_ui::text("vault.export_nothing", "de").contains("enthielte also nichts"));
+
+    // One secret: the form says so in its own words.
+    let one = VaultView {
+        kept: vec![row("p-build", Some("Build server"), SecretSlot::Login)],
+        ..unlocked()
+    };
+    let (page, cx, events) = open(cx, with_ways(one, vec![master_way()], Some(READY)));
+    assert_eq!(export_says(&page, cx), None);
+    click(cx, "vault-export");
+    assert!(shown(cx, "vault-export-what") && shown(cx, "vault-export-yes"));
+    assert_eq!(export_says(&page, cx), Some(export_text(1)));
+    // Several: the number.
+    set(
+        &page,
+        cx,
+        with_ways(unlocked(), vec![master_way()], Some(READY)),
+    );
+    assert_eq!(export_says(&page, cx), Some(export_text(4)));
+    click(cx, "vault-cancel");
+
+    // None, though the vault keeps the secret parts of SSH keys: no export
+    // is offered, and the section says why.
+    let none = || {
+        let view = VaultView {
+            ssh_keys: kept_keys(),
+            ..in_state(VaultStatus::Unlocked, Vec::new())
+        };
+        with_ways(view, vec![master_way()], Some(READY))
+    };
+    set(&page, cx, none());
+    assert!(!shown(cx, "vault-export") && shown(cx, "vault-import"));
+    assert!(shown(cx, "vault-export-nothing"));
+    assert_eq!(export_says(&page, cx), Some(export_text(0)));
+    assert_in_order(cx, &["vault-transfer-about", "vault-export-nothing"]);
+
+    // The secrets of profiles go while the form is open: the form says that
+    // nothing would go, and has nothing to send.
+    set(
+        &page,
+        cx,
+        with_ways(unlocked(), vec![master_way()], Some(READY)),
+    );
+    click(cx, "vault-export");
+    type_into(cx, "vault-file", EXPORT_FILE);
+    set(&page, cx, none());
+    assert!(shown(cx, "vault-form-export") && shown(cx, "vault-export-nothing"));
+    assert!(!shown(cx, "vault-export-yes") && !shown(cx, "vault-file"));
+    assert!(!shown(cx, "vault-passphrase") && !shown(cx, "vault-proof-master"));
+    assert!(shown(cx, "vault-cancel"));
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .all(|event| !matches!(event, VaultPageEvent::ExportRequested { .. })),
+        "{:?}",
+        events.borrow()
+    );
+}
+
+#[gpui::test]
+fn an_import_names_what_it_adds_by_profile_and_says_a_profile_that_is_not_here(
+    cx: &mut TestAppContext,
+) {
+    let agent_vm = "c7ac9bd6e0f14a2b8d3e5f6a7b8c9d0e"; // gitleaks:allow (test dummy, not a key)
+    let elsewhere = "0123456789abcdef0123456789abcdef"; // gitleaks:allow (test dummy, not a key)
+    let view = VaultView {
+        profiles: vec![
+            KnownProfile {
+                id: agent_vm.to_owned(),
+                name: "Agent VM".to_owned(),
+            },
+            KnownProfile {
+                id: "p-lab".to_owned(),
+                name: "Lab".to_owned(),
+            },
+        ],
+        ..open_with(vec![master_way()], Some(READY))
+    };
+    let (page, cx, _events) = open(cx, view);
+    click(cx, "vault-import");
+    type_into(cx, "vault-file", EXPORT_FILE);
+    type_into(cx, "vault-passphrase", PASSPHRASE);
+    click(cx, "vault-import-read");
+    let new_here = format!("ssh/{agent_vm}/login");
+    let new_elsewhere = format!("ssh/{elsewhere}/jump");
+    show_import(
+        &page,
+        cx,
+        ImportHolds {
+            new: names(&[new_here.as_str(), new_elsewhere.as_str()]),
+            same: Vec::new(),
+            conflicts: names(&["ssh/p-lab/login"]),
+        },
+    );
+    assert!(shown(cx, "vault-import-new"));
+
+    // Added ones are named as other values are: profile and secret. A
+    // profile this machine does not have is said in words, with the start
+    // of its id.
+    let (added, conflicts) = page.read_with(cx, |page, _| page.import_names());
+    assert_eq!(
+        added,
+        [
+            "Agent VM \u{b7} Login".to_owned(),
+            "a profile not on this machine (id 01234567\u{2026}) \u{b7} Jump host".to_owned(),
+        ]
+    );
+    assert_eq!(conflicts, ["Lab \u{b7} Login".to_owned()]);
+    for label in added.iter().chain(&conflicts) {
+        assert!(!label.contains("ssh/"), "{label}");
+    }
+    for locale in ["en", "de"] {
+        let words = mimir_ui::text("vault.import_profile_elsewhere", locale);
+        assert!(words.contains("%{id}"), "{locale}: {words}");
+    }
+}
+
+#[test]
+fn replacing_on_import_says_that_the_value_here_is_gone_for_good() {
+    assert_eq!(
+        mimir_ui::text("vault.import_replaced", "en"),
+        "Is replaced with the one in the file. The value here is then gone for good."
+    );
+    assert!(mimir_ui::text("vault.import_replaced", "de").contains("endgültig weg"));
+    // What stays is said apart from it.
+    assert!(!mimir_ui::text("vault.import_kept", "en").contains("gone"));
+}
+
+#[gpui::test]
+fn a_way_is_offered_for_removal_only_where_enough_ways_in_would_be_left(cx: &mut TestAppContext) {
+    // The rule of the core: a master password, or at least two other ways,
+    // must stay.
+    let third = || key_way("w-key-third", "Third key");
+    let (page, cx, _events) = open(cx, VaultView::default());
+    let cases: Vec<(&str, Vec<VaultWay>, Vec<bool>)> = vec![
+        ("the master password alone", vec![master_way()], vec![false]),
+        (
+            "a master password and a key",
+            vec![master_way(), desk_key()],
+            vec![false, true],
+        ),
+        (
+            "two keys",
+            vec![desk_key(), spare_key()],
+            vec![false, false],
+        ),
+        (
+            "a master password and two keys",
+            vec![master_way(), desk_key(), spare_key()],
+            vec![true, true, true],
+        ),
+        (
+            "three keys",
+            vec![desk_key(), spare_key(), third()],
+            vec![true, true, true],
+        ),
+    ];
+    for (name, ways, removable) in cases {
+        set(&page, cx, VaultView::default());
+        set(&page, cx, open_with(ways, Some(READY)));
+        for (index, expected) in removable.iter().enumerate() {
+            let action = format!("vault-way-remove-{index}");
+            assert_eq!(shown(cx, &action), *expected, "{name}: {action}");
+        }
+    }
+
+    // The ways change while a way is about to be removed, so that it may
+    // not go any more: the form goes with its action.
+    set(&page, cx, VaultView::default());
+    set(
+        &page,
+        cx,
+        open_with(vec![master_way(), desk_key(), spare_key()], Some(READY)),
+    );
+    click(cx, "vault-way-remove-0");
+    assert!(shown(cx, "vault-form-remove"));
+    set(
+        &page,
+        cx,
+        open_with(vec![master_way(), desk_key()], Some(READY)),
+    );
+    assert!(!shown(cx, "vault-form-remove"));
+    assert!(!shown(cx, "vault-way-remove-0") && shown(cx, "vault-way-remove-1"));
 }

@@ -34,19 +34,27 @@
 //!
 //! ```text
 //! +------------------------------------------------------------------------+
-//! | Edit profile "Build box"    [Save profile] [Cancel] [Back to the panes] |
+//! | Edit profile "Build box"  [Save profile] [Cancel] [Duplicate] [Back]    |
 //! +----------------------------------------------------+-------------------+
 //! | Where ---------------------------------------------- | Keep sessions in  |
 //! | Name        [Build box____________]                  | tmux on the host  |
 //! | Host        [10.0.0.5_____________]                  | Programs keep ... |
 //! |             A host is needed                         |                   |
 //! | Login ---------------------------------------------- | Let the host      |
-//! | ( ) SSH agent or hardware key  (o) Key file  ( ) ... | write to my       |
-//! | Key file    [~/.ssh/id_ed25519____] [Choose...]      | clipboard         |
+//! | (o) OpenSSH as configured  ( ) Stored password ...   | write to my       |
+//! |  | How OpenSSH logs in                               | clipboard         |
+//! |  | ( ) SSH agent  (o) Key file  ( ) Password         |                   |
+//! | Key file    [~/.ssh/id_ed25519____] [Choose...]      |                   |
 //! | Session -------------------------------------------- | Programs on the   |
 //! | [ o] Keep sessions in tmux on the host               | host can then ... |
 //! +----------------------------------------------------+-------------------+
 //! ```
+//!
+//! A labelled row of the editor is a [`page::form_row`]: where the window
+//! is too narrow for the name and the value side by side, the value goes
+//! under its name and takes the whole width; a field and its button stand
+//! [`page::beside`] each other and the button goes to the next line where
+//! both do not fit. Nothing of the form runs past the edge or is cut.
 //!
 //! - **The list is a table.** One row for a profile: its name, where it
 //!   goes, how it logs in, and what becomes of the programs in a pane when
@@ -64,8 +72,9 @@
 //!   is wrong with it right under it; choices and switches start at the
 //!   left edge, where their marks are read down the page.
 //! - **The band holds what is done with the page as a whole**: a new
-//!   profile in the list, Save and Cancel in the editor, and last the way
-//!   back to the panes. It does not scroll, so Save is always at hand. What
+//!   profile in the list, Save and Cancel in the editor (and Duplicate for
+//!   a saved profile without unsaved changes), and last the way back to
+//!   the panes. It does not scroll, so Save is always at hand. What
 //!   a refused Save has to say and no field shows stands right under it.
 //! - **Sentences that explain are notes.** In a wide window they stand in
 //!   the rail; in a narrow one they are the last block of the main part.
@@ -106,8 +115,10 @@
 //!
 //! # Questions
 //!
-//! Deleting a profile, forgetting a kept secret and discarding changes ask
-//! in place, where the action was. The keyboard goes to the answer that
+//! Deleting a profile or a key, forgetting a kept secret, discarding
+//! changes, overriding the forwarding of the user's SSH settings and
+//! recording prompts and answers ask in place, where the action was. A
+//! question in the form wraps and is never cut. The keyboard goes to the answer that
 //! changes nothing. A question lives as long as the keyboard is on one of
 //! its answers: Escape, an answer or moving on takes it back.
 //!
@@ -193,6 +204,13 @@ const LABEL_COLUMN: f32 = INDENT * 10.;
 /// How wide a field gets at most: 48 cells. Fields do not stretch across a
 /// wide window.
 const FIELD_WIDTH: f32 = INDENT * 24.;
+/// The width a field asks for beside its button: 24 cells. Where the row
+/// has less room for both, the button goes to the next line and the field
+/// takes the row; it is never squeezed away.
+const FIELD_MIN: f32 = INDENT * 12.;
+/// How far the group of the logins of OpenSSH stands in from the ways of
+/// the login it belongs to.
+const GROUP_INDENT: f32 = INDENT;
 /// The field of a port: five digits and room for the cursor.
 const PORT_WIDTH: f32 = INDENT * 5.;
 /// How wide a sentence of help gets at most: about 75 characters.
@@ -882,6 +900,9 @@ enum Question {
     /// Go ahead with a key in the vault although the user's own SSH
     /// settings forward the agent? The warning is the question.
     IgnoreForward,
+    /// Record prompts and answers on this host as well? The warning is the
+    /// question; off goes without one.
+    RecordPrompts,
 }
 
 /// An open question, and where the keyboard was when it was asked.
@@ -1031,13 +1052,14 @@ fn cells(text: &str) -> usize {
     text.chars().count()
 }
 
-/// How many cells the tag of a server takes in its row, under the name:
-/// its word and the room inside its hairline. None for another row.
+/// How many cells the tag of a server, or of a profile without a kind,
+/// takes in its row, under the name: its words and the room inside its
+/// hairline. None for an agent host.
 fn server_cells(row: &ProfileRow) -> usize {
-    if row.purpose == Some(SshPurpose::Server) {
-        cells(&t!("tag.server")) + 2
-    } else {
-        0
+    match row.purpose {
+        Some(SshPurpose::Server) => cells(&t!("tag.server")) + 2,
+        None => cells(&t!("tag.no_kind")) + 2,
+        Some(SshPurpose::AgentHost) => 0,
     }
 }
 
@@ -1189,6 +1211,17 @@ impl Draft {
     fn own_way(&self) -> bool {
         !self.way.with_key()
     }
+
+    /// Whether the profile keeps a password or a passphrase, or can as it
+    /// is chosen: the stored way, a login of the target or of the jump
+    /// host that has a field for one. Where it does not, where its secrets
+    /// would be kept is no question.
+    fn keeps_secret(&self) -> bool {
+        let target =
+            self.own_way() && (self.way == LoginWay::Stored || self.auth != SshAuth::Agent);
+        let jump = self.jump && self.jump_auth != SshAuth::Agent;
+        target || jump
+    }
 }
 
 /// The editor while it is open.
@@ -1214,6 +1247,30 @@ struct Editor {
     /// The new profile is a copy of the saved profile with this name: the
     /// page says so, and that its kept secrets did not come along.
     copy_of: Option<String>,
+    /// The key this editor asked to have made, until it is in the list:
+    /// then the profile takes it, as a click on it would.
+    asked_key: Option<AskedKey>,
+}
+
+/// A key of Mimir's the editor asked for and has not seen yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AskedKey {
+    name: String,
+    hardware: bool,
+    /// The ids of the keys there were when it was asked for: the new key
+    /// is none of them.
+    known: Vec<String>,
+}
+
+impl AskedKey {
+    /// Whether this key of the list is the one that was asked for.
+    fn is(&self, key: &SshKeyInfo) -> bool {
+        let kind_fits = match key.kind {
+            SshKeyKind::HardwareKey { .. } => self.hardware,
+            SshKeyKind::VaultKey => !self.hardware,
+        };
+        kind_fits && key.name == self.name && !self.known.contains(&key.id)
+    }
 }
 
 /// The row the keyboard goes to once a profile is saved.
@@ -1457,7 +1514,31 @@ impl SshPage {
             self.key_said = None;
         }
         self.ssh_keys = keys;
+        self.take_asked_key();
         cx.notify();
+    }
+
+    /// The key this editor asked to have made is in the list now: the
+    /// profile takes it, as a click on it would, if its way still takes a
+    /// key of that kind. Until it is there the editor keeps waiting for it.
+    fn take_asked_key(&mut self) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let Some(asked) = &editor.asked_key else {
+            return;
+        };
+        let Some(key) = self.ssh_keys.iter().find(|key| asked.is(key)) else {
+            return;
+        };
+        if editor.draft.way.takes(key.kind) {
+            editor.draft.login_key = Some(key.id.clone());
+            editor.refused = false;
+            editor
+                .problems
+                .retain(|problem| problem.field != SshField::LoginKey);
+        }
+        editor.asked_key = None;
     }
 
     /// The SSH keys of Mimir the page shows.
@@ -1955,6 +2036,7 @@ impl SshPage {
             saving: false,
             choosing: None,
             copy_of: None,
+            asked_key: None,
         });
         self.asked = None;
         self.landing = None;
@@ -2343,12 +2425,12 @@ impl SshPage {
                     RecordLevel::Off
                 };
             }
+            // Off at once; on only through the warning (`Act::Toggle` asks
+            // it, `Question::RecordPrompts` sets it).
             Switch::RecordPrompts => {
-                draft.hooks_record = match draft.hooks_record {
-                    RecordLevel::Actions => RecordLevel::Prompts,
-                    RecordLevel::Prompts => RecordLevel::Actions,
-                    RecordLevel::Off => RecordLevel::Off,
-                };
+                if draft.hooks_record == RecordLevel::Prompts {
+                    draft.hooks_record = RecordLevel::Actions;
+                }
             }
             // Off at once; on only through the warning (`Act::Toggle` asks
             // it, `Question::IgnoreForward` sets it).
@@ -2526,6 +2608,18 @@ impl SshPage {
                 }
                 self.focus_stop(Stop::Switch(Switch::IgnoreForward), window, cx);
             }
+            Question::RecordPrompts => {
+                let available = self.is_available(Switch::RecordPrompts);
+                if let Some(editor) = &mut self.editor {
+                    // Only on top of what was done: without the record
+                    // there is nothing to add prompts to.
+                    if available && editor.draft.hooks_record == RecordLevel::Actions {
+                        editor.draft.hooks_record = RecordLevel::Prompts;
+                        editor.refused = false;
+                    }
+                }
+                self.focus_stop(Stop::Switch(Switch::RecordPrompts), window, cx);
+            }
         }
     }
 
@@ -2553,6 +2647,14 @@ impl SshPage {
                 t!("ssh_keys.vault_making").into_owned()
             },
         ));
+        let known = self.ssh_keys.iter().map(|key| key.id.clone()).collect();
+        if let Some(editor) = &mut self.editor {
+            editor.asked_key = Some(AskedKey {
+                name: name.clone(),
+                hardware,
+                known,
+            });
+        }
         cx.emit(if hardware {
             SshPageEvent::MakeHardwareKeyRequested { name }
         } else {
@@ -2649,6 +2751,14 @@ impl SshPage {
                     && !self.is_on(Switch::IgnoreForward) =>
             {
                 self.ask(Question::IgnoreForward, window, cx);
+            }
+            // Prompts and answers are recorded only after the warning,
+            // which is the question; a key on the switch never does it.
+            Act::Toggle(Switch::RecordPrompts)
+                if self.is_available(Switch::RecordPrompts)
+                    && !self.is_on(Switch::RecordPrompts) =>
+            {
+                self.ask(Question::RecordPrompts, window, cx);
             }
             Act::Toggle(switch) => self.toggle(switch, cx),
             Act::TakeLoginKey(id) => {
@@ -2946,6 +3056,64 @@ impl SshPage {
             .child(no)
     }
 
+    /// A question in the form, where what is asked has to be read whole:
+    /// the words take as many lines as they need over the whole width of
+    /// the block, and the answers stand under them. Nothing is cut. Like
+    /// each answer, the words come with their name for tests.
+    fn question_block(
+        &mut self,
+        question: Question,
+        (text_selector, text): (String, String),
+        yes: (String, String),
+        no: (String, String),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let yes = self.button(
+            Button {
+                stop: Some(Stop::Yes),
+                act: Act::Answer {
+                    question: question.clone(),
+                    yes: true,
+                },
+                selector: yes.0,
+                label: yes.1,
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        let no = self.button(
+            Button {
+                stop: Some(Stop::No),
+                act: Act::Answer {
+                    question,
+                    yes: false,
+                },
+                selector: no.0,
+                label: no.1,
+                tone: Tone::Primary,
+            },
+            window,
+            cx,
+        );
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(m(PAD_SMALL))
+            .child(
+                div()
+                    .debug_selector(move || text_selector)
+                    .w_full()
+                    .min_w_0()
+                    .text_color(rgb(TEXT))
+                    .child(text),
+            )
+            .child(page::beside().child(yes).child(no))
+    }
+
     /// The band of the page: its name, then what is done with the page as
     /// a whole, and last the way back to the panes. The band does not
     /// scroll, so its stops have no block to bring into view.
@@ -3103,13 +3271,20 @@ impl SshPage {
             actions = actions.child(edit).child(delete);
         }
 
-        // A server says so under its name, with the tag its panes carry.
-        let server = (row.purpose == Some(SshPurpose::Server)).then(|| {
-            let tag = crate::tags::server_tag();
+        // A server says so under its name, with the tag its panes carry. A
+        // profile from before the kinds says that it has none, so that the
+        // state is seen in its row and not only in the notes. An agent
+        // host, the usual case, carries no mark.
+        let mark = match row.purpose {
+            Some(SshPurpose::Server) => Some((crate::tags::server_tag(), "server")),
+            None => Some((crate::tags::no_kind_tag(), "no-kind")),
+            Some(SshPurpose::AgentHost) => None,
+        };
+        let server = mark.map(|(tag, what)| {
             div()
-                .debug_selector(move || format!("ssh-server-{index}"))
+                .debug_selector(move || format!("ssh-{what}-{index}"))
                 .flex()
-                .child(crate::tags::chip(&tag, format!("ssh-server-tag-{index}")))
+                .child(crate::tags::chip(&tag, format!("ssh-{what}-tag-{index}")))
         });
         let name = list_cell(columns.name)
             .debug_selector(move || format!("ssh-name-{index}"))
@@ -3298,13 +3473,19 @@ impl SshPage {
         let cell = if input.port() {
             cell.w(m(PORT_WIDTH)).flex_none()
         } else {
-            cell.flex_1().max_w(m(FIELD_WIDTH))
+            // It asks for room of its own beside a button and grows into
+            // the rest of the row, up to the width a field gets.
+            cell.flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(m(FIELD_MIN))
+                .max_w(m(FIELD_WIDTH))
         };
         cell.child(self.field(input).clone())
     }
 
     /// A field with its name before it and, if there is one, its problem
-    /// right under it. `beside` stands behind the field.
+    /// right under it: a row of the form ([`page::form_row`]). `beside`
+    /// stands behind the field, and goes under it where both do not fit.
     fn field_block(
         &self,
         input: Input,
@@ -3322,27 +3503,14 @@ impl SshPage {
                 .child(problem_text(problem))
         });
         let value = div()
-            .flex_1()
-            .min_w_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(m(PAD))
-                    .child(field)
-                    .children(beside),
-            )
+            .child(page::beside().child(field).children(beside))
             .children(line);
         block()
             .mt(m(PAD_SMALL))
             .relative()
-            .flex()
-            .items_start()
-            .gap(m(PAD))
-            .child(label_cell(label))
-            .child(value)
+            .child(page::form_row(label_cell(label), value))
             // A bar at the edge marks the field: a problem is told by its
             // place and its words, not by a colour. Red is the lamp of an
             // agent that failed.
@@ -3602,23 +3770,53 @@ impl SshPage {
         }
         // A choice starts at the left edge, where its marks are read down
         // the page; what belongs to a field stands in the column of the
-        // fields.
+        // fields. The logins of OpenSSH under a way of the target are a
+        // group of that way: they stand in, behind a hairline, under a
+        // small name, so that they are not read as a fifth way.
         let choice = self.choice(Choice::Auth { jump }, window, cx);
-        self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(choice));
+        let help = (draft.auth_of(jump) == SshAuth::Agent).then(|| {
+            // This login has no field. What it needs instead stands right
+            // under the choice.
+            let selector = if jump {
+                "ssh-jump-auth-help"
+            } else {
+                "ssh-auth-help"
+            };
+            prose(t!("ssh.auth_agent_help").into_owned())
+                .px(m(PAD))
+                .mt(m(PAD_SMALL))
+                .debug_selector(move || selector.into())
+        });
+        if jump {
+            self.push(blocks, bare_block().mt(m(PAD_SMALL)).child(choice));
+            if let Some(help) = help {
+                self.push(blocks, bare_block().child(help));
+            }
+        } else {
+            // Not as wide as the main part: it is stretched to the room
+            // its indent leaves.
+            let group = div()
+                .flex_none()
+                .debug_selector(|| "ssh-auth-group".into())
+                .mt(m(PAD_SMALL))
+                .ml(m(GROUP_INDENT))
+                .border_l_1()
+                .border_color(rgb(LINE))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(m(PAD))
+                        .debug_selector(|| "ssh-auth-group-name".into())
+                        .child(page::column_head(t!("ssh.auth_group").into_owned())),
+                )
+                .child(choice)
+                .children(help);
+            self.push(blocks, group);
+        }
 
         match draft.auth_of(jump) {
-            SshAuth::Agent => {
-                // This login has no field. What it needs instead stands
-                // where the fields of the others stand.
-                let selector = if jump {
-                    "ssh-jump-auth-help"
-                } else {
-                    "ssh-auth-help"
-                };
-                let help = prose(t!("ssh.auth_agent_help").into_owned())
-                    .debug_selector(move || selector.into());
-                self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
-            }
+            SshAuth::Agent => {}
             SshAuth::Key => {
                 let path = Input::key_path(jump);
                 let field = self.input(path);
@@ -3689,19 +3887,28 @@ impl SshPage {
             .filter(|key| draft.way.takes(key.kind))
             .cloned()
             .collect();
+        // One row of the form named "Key": the keys of this kind, each a
+        // choice, with the actions of the chosen one under it; or the line
+        // that says there is none yet. What is wrong stands under them.
+        let mut list = div()
+            .debug_selector(|| "ssh-login-keys".into())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(m(PAD_SMALL));
         if keys.is_empty() {
             let none = prose(t!("ssh_keys.none_of_kind").into_owned())
+                .py(m(ROW_INSET))
                 .text_color(rgb(TEXT_FAINT))
                 .debug_selector(|| "ssh-login-keys-none".into());
-            self.push(blocks, beside_labels(none).mt(m(PAD_SMALL)));
+            list = list.child(none);
         }
         for (index, key) in keys.iter().enumerate() {
             let chosen = draft.login_key.as_deref() == Some(key.id.as_str());
-            let row = self.login_key_row(index, key, chosen, window, cx);
-            self.push(blocks, beside_labels(row).mt(m(PAD_SMALL)));
+            list = list.child(self.login_key_row(index, key, chosen, window, cx));
             if chosen {
                 let actions = self.key_actions(index, key, window, cx);
-                self.push(blocks, beside_labels(actions).mt(m(PAD_SMALL)));
+                list = list.child(actions.w_full());
             }
         }
         if let Some(problem) = self.editor.as_ref().and_then(|editor| {
@@ -3716,8 +3923,14 @@ impl SshPage {
                 .py(m(ROW_INSET))
                 .text_color(rgb(TEXT))
                 .child(problem_text(problem));
-            self.push(blocks, beside_labels(line));
+            list = list.child(line);
         }
+        let name = label_cell(t!("ssh_keys.key").into_owned())
+            .debug_selector(|| "ssh-login-keys-name".into());
+        self.push(
+            blocks,
+            block().mt(m(PAD_SMALL)).child(page::form_row(name, list)),
+        );
         // A new key of this way's kind.
         let field = self.input(Input::KeyName);
         let make = self.button(
@@ -3762,9 +3975,12 @@ impl SshPage {
             let hint = t!("ssh_keys.ignore_forward_help").into_owned();
             self.switch_block(blocks, Switch::IgnoreForward, Some(hint), window, cx);
             if asking {
-                let question = self.question(
+                let question = self.question_block(
                     Question::IgnoreForward,
-                    t!("ssh_keys.ignore_forward_warning").into_owned(),
+                    (
+                        "ssh-ignore-forward-question".into(),
+                        t!("ssh_keys.ignore_forward_warning").into_owned(),
+                    ),
                     (
                         "ssh-ignore-forward-yes".into(),
                         t!("ssh_keys.ignore_forward_yes").into_owned(),
@@ -3776,7 +3992,7 @@ impl SshPage {
                     window,
                     cx,
                 );
-                self.push(blocks, beside_labels(question).mt(m(PAD_SMALL)));
+                self.push(blocks, under_switch(question));
             }
         }
     }
@@ -3828,15 +4044,20 @@ impl SshPage {
             .hover(|style| style.text_color(rgb(TEXT)))
             .child(choice_mark(chosen))
             .child(div().min_w_0().child(key.name.clone()))
+            // Each part takes another line of its own where the row is
+            // narrow, and breaks only where it is wider than the row.
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .max_w_full()
                     .text_size(m(TEXT_SMALL))
                     .child(key_kind_text(key.kind)),
             )
             .child(
                 div()
+                    .debug_selector(move || format!("ssh-login-key-fingerprint-{index}"))
                     .min_w_0()
+                    .max_w_full()
                     .text_size(m(TEXT_SMALL))
                     .child(key.fingerprint.clone()),
             )
@@ -3859,9 +4080,15 @@ impl SshPage {
             .as_ref()
             .is_some_and(|asked| asked.question == question);
         if asking {
-            return self.question(
+            // It names the key and says what deleting does; it is read
+            // whole, never cut. The keyboard is on Keep.
+            let name = key.name.clone();
+            return self.question_block(
                 question,
-                t!("ssh_keys.delete_question").into_owned(),
+                (
+                    format!("ssh-key-delete-question-{index}"),
+                    t!("ssh_keys.delete_question", name = name).into_owned(),
+                ),
                 (
                     format!("ssh-key-delete-yes-{index}"),
                     t!("ssh.delete").into_owned(),
@@ -3874,7 +4101,7 @@ impl SshPage {
                 cx,
             );
         }
-        let mut row = div().flex().flex_wrap().items_center().gap(m(PAD_SMALL));
+        let mut row = page::beside();
         if self.paste_target {
             row = row.child(self.button(
                 Button {
@@ -3928,6 +4155,7 @@ impl SshPage {
             .map(|(_, said)| {
                 div()
                     .debug_selector(|| "ssh-key-said".into())
+                    .min_w_0()
                     .text_color(rgb(TEXT))
                     .child(said.clone())
             });
@@ -4031,7 +4259,9 @@ impl SshPage {
 
     /// Where the secrets of the profile are kept: the switch for the
     /// system's keyring where this run reaches one (or the profile names
-    /// it already), else one line that says why there is no choice.
+    /// it already), else one line that says why there is no choice. Only
+    /// where the profile keeps a secret: a profile that logs in without
+    /// one (the agent, a key of Mimir's) has nothing to keep anywhere.
     fn keyring_block(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -4040,6 +4270,9 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) {
         let names_it = draft.secret_source.as_deref() == Some(KEYRING);
+        if !names_it && !draft.keeps_secret() {
+            return;
+        }
         if self.keyring || names_it {
             let hint = if self.keyring {
                 t!("ssh.keyring_help").into_owned()
@@ -4055,11 +4288,12 @@ impl SshPage {
         self.push(blocks, block().mt(m(PAD_SMALL)).child(why));
     }
 
-    /// Under the login of a saved profile: "Test connection" and
-    /// "Duplicate" (`docs/SPEC.md`, "Verbindung testen", "Profil
-    /// duplizieren"). Both take the profile as it is saved, so they stand
-    /// only while nothing is changed; otherwise a line says to save first.
-    /// A new profile has neither.
+    /// Under the login of a saved profile: "Test connection" with what it
+    /// does (`docs/SPEC.md`, "Verbindung testen"). It takes the profile as
+    /// it is saved, so it stands only while nothing is changed; otherwise a
+    /// line says to save first. A new profile has no test. "Duplicate"
+    /// acts on the whole profile and stands in the band
+    /// ([`Self::save_actions`]).
     fn check_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -4088,25 +4322,12 @@ impl SshPage {
             window,
             cx,
         );
-        let duplicate = self.button(
-            Button {
-                stop: Some(Stop::Duplicate),
-                act: Act::Duplicate,
-                selector: "ssh-duplicate".into(),
-                label: t!("ssh.duplicate").into_owned(),
-                tone: Tone::Plain,
-            },
-            window,
-            cx,
+        let row = page::beside().child(test).child(
+            prose(t!("ssh.test_help").into_owned())
+                .min_w_0()
+                .text_color(rgb(TEXT_MUTED))
+                .debug_selector(|| "ssh-test-help".into()),
         );
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(m(PAD))
-            .child(test)
-            .child(duplicate)
-            .child(prose(t!("ssh.test_help").into_owned()).text_color(rgb(TEXT_MUTED)));
         self.push(
             blocks,
             block()
@@ -4175,13 +4396,14 @@ impl SshPage {
             window,
             cx,
         );
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(m(PAD))
-            .child(set_up)
-            .child(prose(t!("ssh.hooks_set_up_help").into_owned()).text_color(rgb(TEXT_MUTED)));
+        // The sentence beside the action goes under it, whole, where the
+        // row has no room for both.
+        let row = page::beside().child(set_up).child(
+            prose(t!("ssh.hooks_set_up_help").into_owned())
+                .min_w_0()
+                .text_color(rgb(TEXT_MUTED))
+                .debug_selector(|| "ssh-hooks-set-up-help".into()),
+        );
         self.push(blocks, block().mt(m(PAD_SMALL)).child(row));
         self.check_switch_block(blocks, draft, window, cx);
     }
@@ -4204,8 +4426,8 @@ impl SshPage {
         };
         self.switch_block(blocks, Switch::HooksCheck, Some(help), window, cx);
         // The record of the agents ("Aufzeichnung der Agenten"): what was
-        // done by default, prompts and answers only with the warning in
-        // plain words beside the switch.
+        // done by default; prompts and answers only after the question
+        // with the warning, as the page Hooks asks it.
         let help = t!("ssh.record_help").into_owned();
         self.switch_block(blocks, Switch::Record, Some(help), window, cx);
         let help = if draft.hooks_record == RecordLevel::Off {
@@ -4214,6 +4436,30 @@ impl SshPage {
             t!("ssh.record_prompts_warning").into_owned()
         };
         self.switch_block(blocks, Switch::RecordPrompts, Some(help), window, cx);
+        let asking = self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.question == Question::RecordPrompts);
+        if asking {
+            let question = self.question_block(
+                Question::RecordPrompts,
+                (
+                    "ssh-record-prompts-question".into(),
+                    t!("ssh.record_prompts_question").into_owned(),
+                ),
+                (
+                    "ssh-record-prompts-yes".into(),
+                    t!("ssh.record_prompts_yes").into_owned(),
+                ),
+                (
+                    "ssh-record-prompts-no".into(),
+                    t!("ssh.record_prompts_no").into_owned(),
+                ),
+                window,
+                cx,
+            );
+            self.push(blocks, under_switch(question));
+        }
     }
 
     /// One port forward: where it listens here, where it leads, and in the
@@ -4339,13 +4585,11 @@ impl SshPage {
             window,
             cx,
         );
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(m(PAD))
-            .child(add)
-            .child(prose(t!("ssh.forward_help").into_owned()).text_color(rgb(TEXT_MUTED)));
+        let row = page::beside().child(add).child(
+            prose(t!("ssh.forward_help").into_owned())
+                .min_w_0()
+                .text_color(rgb(TEXT_MUTED)),
+        );
         self.push(blocks, beside_labels(row).mt(m(PAD_SMALL)));
         if let Some(problem) = self.forward_problem {
             // Told by its place and its words, as the problem of a field.
@@ -4425,7 +4669,29 @@ impl SshPage {
             window,
             cx,
         );
-        vec![save.into_any_element(), cancel.into_any_element()]
+        let mut actions = vec![save.into_any_element(), cancel.into_any_element()];
+        // "Duplicate" (`docs/SPEC.md`, "Profil duplizieren") acts on the
+        // whole profile as it is saved: only for a saved profile without
+        // unsaved changes, and not while Save is on its way.
+        let duplicable = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| !editor.draft.id.is_empty());
+        if duplicable && !saving && !self.has_unsaved_changes(cx) {
+            let duplicate = self.button(
+                Button {
+                    stop: Some(Stop::Duplicate),
+                    act: Act::Duplicate,
+                    selector: "ssh-duplicate".into(),
+                    label: t!("ssh.duplicate").into_owned(),
+                    tone: Tone::Plain,
+                },
+                window,
+                cx,
+            );
+            actions.push(duplicate.into_any_element());
+        }
+        actions
     }
 
     /// What a refused Save has to say and no field on the page shows. It
@@ -4719,14 +4985,25 @@ fn label_cell(label: String) -> Div {
 }
 
 /// A block with something in the second column of the editor, where the
-/// fields are, and nothing before it.
+/// fields are, and nothing before it: a row of the form without a name.
+/// Where the window is too narrow for the column of the names and the
+/// value beside it, the content takes the whole width, as the value of a
+/// named row does.
 fn beside_labels(content: impl IntoElement) -> Div {
-    block()
-        .flex()
-        .items_start()
-        .gap(m(PAD))
-        .child(div().w(m(LABEL_COLUMN)).flex_none())
-        .child(div().flex_1().min_w_0().child(content))
+    block().child(page::form_row(
+        div().w(m(LABEL_COLUMN)),
+        div().flex().flex_col().child(content),
+    ))
+}
+
+/// A block under a switch whose content starts where the words of the
+/// switch start, as its hint does.
+fn under_switch(content: impl IntoElement) -> Div {
+    bare_block()
+        .mt(m(PAD_SMALL))
+        .pl(m(PAD + SWITCH_WIDTH + PAD))
+        .pr(m(PAD))
+        .child(content)
 }
 
 /// A sentence in the main part that is needed where it stands, in the

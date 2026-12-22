@@ -52,7 +52,9 @@ pub(super) struct Keygen {
 impl Workspace {
     /// Asks the core for the SSH keys of Mimir and for whether a hardware
     /// key is a way into the vault, and hands both to the page "SSH",
-    /// with whether there is a pane a command can be written into.
+    /// with whether there is a pane a command can be written into. The
+    /// keys go to the page "Vault" as well, which shows them among what the
+    /// vault keeps: every change of a key comes through here.
     pub(super) fn load_ssh_keys(&mut self, cx: &mut Context<Self>) {
         let keys = self.client.send(Request::ListSshKeys {});
         let ways = self.client.send(Request::VaultWays {});
@@ -67,6 +69,13 @@ impl Workspace {
                     if ways.iter().any(|way| way.kind == VaultWayKind::HardwareKey)
             );
             let _ = this.update(cx, |this, cx| {
+                this.ssh_key_list = keys.clone();
+                if let Some((page, _)) = &this.vault {
+                    // Only the keys: this is no answer to anything the
+                    // page asked for.
+                    let kept = this.vault_view().ssh_keys;
+                    page.update(cx, |page, cx| page.set_ssh_keys(kept, cx));
+                }
                 let paste_target = this.key_target().is_some();
                 if let Some((page, _)) = &this.ssh {
                     page.update(cx, |page, cx| {

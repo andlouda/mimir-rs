@@ -1209,3 +1209,12 @@ Nach "Sicherheit und Stabilität zuerst" selbst entschieden:
 ## Schlüsselbund: Baustein offline geprüft (Lead, 22. Dezember 2026)
 
 `secret-service` 6.0.0 mit `rt-tokio` und `crypto-rust` löst sich offline auf (ein neues Paket im `Cargo.lock`, alles Übrige liegt schon im Baum). Eingeschaltet ist es nicht: Der echte Schlüsselbund ließe sich hier nur gegen den Schlüsselbund der Sitzung des Nutzers prüfen, und einen Wegwerf-Dienst (eigener D-Bus mit eigenem Secret-Service-Dienst) gibt es auf diesem Rechner nicht. Die Quelle ist hinter der Schnittstelle gebaut und mit einem Test-Doppel geprüft (`crates/mimir-core/tests/secret_sources.rs`); `crates/mimir-core/src/keyring_system.rs` ist ungebaut. Zum Einschalten braucht es das Ja des Eigentümers und einen Weg, gegen einen Wegwerf-Dienst zu testen.
+
+## Vault-Export ohne SSH-Schlüssel
+
+22. Dezember 2026, beim Bau. Der Lead fand im gebauten Programm: Nach einem Schlüssel im Tresor und einem auf dem Hardware-Schlüssel meldete der Export zwei Geheimnisse, und die Exportdatei enthielt `ssh-key/<id>/seed` und `ssh-key/<id>/handle`. `docs/SPEC.md` ("Schlüssel im Tresor") verbietet den Export des geheimen Schlüssels.
+
+1. **Eine Regel für alles, was den Tresor verlässt** (`crates/mimir-core/src/secrets.rs`, `may_leave_in_export`): nur Geheimnisse von Profilen unter dem Namen, den der Kern vergibt (`ssh/<32 Zeichen 0-9a-f>/login|jump`). Alles andere bleibt im Tresor, auch künftige Arten von Geheimnissen, bis die Spezifikation etwas anderes sagt (Sicherheit zuerst).
+2. **Beim Lesen und Importieren dieselbe Regel:** Eine Exportdatei eines älteren Stands mit `ssh-key/…` öffnet weiter; diese Einträge werden still weggelassen, nicht gezeigt und nicht importiert, auch wenn ihr Name in der Liste zum Ersetzen steht. Abgelehnt wird die Datei nicht, damit die Geheimnisse der Profile darin nicht verloren sind.
+3. **Die Zahl auf der Seite** kommt aus derselben Regel (`askpass::profile_secret`, die Liste der gespeicherten Geheimnisse im Kern).
+4. **Die Seite Tresor** listet Mimirs SSH-Schlüssel (Name und Art, nur lesend) unter den gespeicherten Geheimnissen: Ihr geheimer Teil liegt in diesem Tresor, ein Export nimmt ihn nicht mit, gelöscht wird ein Schlüssel auf der Seite SSH im Profil.

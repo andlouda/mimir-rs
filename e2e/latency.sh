@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Measures how long a typed character takes to appear in a pane
-# (e2e/latency.py): the real program under a private Xvfb with software
-# rendering, real key presses, the time to the first changed pixel. Once
-# with the machine at rest and once with every core busy, without and with
-# tmux. Nothing touches the session of the user.
+# (e2e/latency.py): the real program under a private Xvfb or labwc with
+# software rendering, real key presses, the time to the first changed
+# pixel. Once with the machine at rest and once with every core busy,
+# without and with tmux. Nothing touches the session of the user.
 #
 # Build first:  cargo build -p mimir-ui --bin mimir
 # Usage:        e2e/latency.sh [work-dir]
 # Environment:  MODES ("none tmux"), LOADS ("0 4": busy loops beside the
-#               program), SAMPLES (60), LIMIT_MS (none: only measure)
+#               program), SAMPLES (60), LIMIT_MS (none: only measure),
+#               DISPLAY_SERVER ("x11" or "wayland": a private labwc whose
+#               pixels are read through wlr-screencopy)
 set -u
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
@@ -26,15 +28,40 @@ FAILS=0
 # The program chooses software rendering by itself where it has to.
 ICD=""
 prepare_work_dir
-mkdir -p "$W/fb"
-# The server keeps its screen in a file, where the measurement reads it.
-XVFB_ARGS=(-fbdir "$W/fb")
-start_x11 || exit 1
+SERVER="${DISPLAY_SERVER:-x11}"
+if [ "$SERVER" = wayland ]; then
+  # labwc puts every window at the top left, where the measurement looks.
+  mkdir -p "$W/labwc-config"
+  cat >"$W/labwc-config/rc.xml" <<XML
+<?xml version="1.0"?>
+<labwc_config>
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no">
+      <action name="MoveTo" x="$WINDOW_X" y="$WINDOW_Y" />
+    </windowRule>
+  </windowRules>
+</labwc_config>
+XML
+  start_wayland || exit 1
+  WHERE=(--wayland)
+else
+  mkdir -p "$W/fb"
+  # The server keeps its screen in a file, where the measurement reads it.
+  XVFB_ARGS=(-fbdir "$W/fb")
+  start_x11 || exit 1
+  WHERE=(--framebuffer "$W/fb/Xvfb_screen0")
+fi
 printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/home/.bashrc"
 mkdir -p "$W/home/.config/mimir-rs"
 
 measure() { # <none|tmux> <busy loops>
   local mode="$1" load="$2" socket="$W/xdg/mimir-test.sock" burners=() pid i limit=()
+  # Every run begins as a first start. What a run before it remembered
+  # (layout, sessions, settings taken over) would bring its pane back
+  # "started anew" with a line above the grid that goes at the first key
+  # and moves the grid, so the cells watched would be the wrong ones.
+  rm -rf "$W/home/.local" "$W/home/.cache" "$W/home/.config/mimir-rs"
+  mkdir -p "$W/home/.config/mimir-rs"
   printf '{"persistence": "%s"}\n' "$mode" >"$W/home/.config/mimir-rs/settings.json"
   spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$socket" \
     --test-position "$WINDOW_X,$WINDOW_Y"
@@ -47,8 +74,8 @@ measure() { # <none|tmux> <busy loops>
   done
   [ -n "${LIMIT_MS:-}" ] && limit=(--limit-ms "$LIMIT_MS")
   run timeout 600 "$PY" -I "$REPO/e2e/latency.py" --socket "$socket" \
-    --framebuffer "$W/fb/Xvfb_screen0" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" \
-    --samples "$SAMPLES" --label "$mode, $load busy loops" --pid "$APP" "${limit[@]}" |
+    "${WHERE[@]}" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" \
+    --samples "$SAMPLES" --label "$SERVER, $mode, $load busy loops" --pid "$APP" "${limit[@]}" |
     tee -a "$W/results.txt"
   [ "${PIPESTATUS[0]}" = 0 ] || FAILS=$((FAILS + 1))
   for pid in "${burners[@]}"; do kill "$pid" 2>/dev/null; done

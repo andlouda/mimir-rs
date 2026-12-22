@@ -120,6 +120,26 @@ pub fn secret_id(profile: &str, slot: SecretSlot) -> Option<SecretId> {
         .flatten()
 }
 
+/// The way back from [`secret_id`]: the profile and the slot of a name the
+/// core itself gives a secret of a profile, and `None` for any other name
+/// (a key of Mimir's under `ssh-key/…`, a name of another form, a profile
+/// id that is none).
+pub fn profile_secret(id: &SecretId) -> Option<(String, SecretSlot)> {
+    let mut parts = id.as_str().split('/');
+    let (Some("ssh"), Some(profile), Some(slot), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let slot = match slot {
+        "login" => SecretSlot::Login,
+        "jump" => SecretSlot::Jump,
+        _ => return None,
+    };
+    // Only under a name the core itself would have given.
+    (secret_id(profile, slot).as_ref() == Some(id)).then(|| (profile.to_owned(), slot))
+}
+
 // Which question gets the secret.
 
 /// One `ssh` of a login that may get a secret: the one to the host of the
