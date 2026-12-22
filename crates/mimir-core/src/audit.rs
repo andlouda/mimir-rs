@@ -193,12 +193,14 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// (`docs/SPEC.md`, "Export und Import"), and for its lock ("Selbstsperre
 /// des Tresors"): a wrong master password (each one), a lock after the
 /// time without use, after a suspend or on a screen lock, and the user's
-/// choice of that time; and what the check of the record's public key
+/// choice of that time; what the check of the record's public key
 /// found at an opening (`crate::record::KEY_SWAPPED_WORD`,
-/// `crate::record::KEY_ORPHANED_WORD`). They belong to the role [`USER`]
-/// alone and name nothing: no path, no secret, no name of one, nothing
-/// that was typed.
-pub const VAULT_ACTIONS: [&str; 9] = [
+/// `crate::record::KEY_ORPHANED_WORD`); and after an opening, that the key
+/// or the index of the seals over rights entries does not read or is gone
+/// although the vault lists it (`crate::seal::SealState::Unreadable`).
+/// They belong to the role [`USER`] alone and name nothing: no path, no
+/// secret, no name of one, nothing that was typed.
+pub const VAULT_ACTIONS: [&str; 10] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -208,6 +210,7 @@ pub const VAULT_ACTIONS: [&str; 9] = [
     "vault_auto_lock_changed",
     "vault_record_key_swapped",
     "vault_record_key_orphaned",
+    "vault_seals_unreadable",
 ];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there

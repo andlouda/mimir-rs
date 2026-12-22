@@ -854,6 +854,25 @@ fn record_after_opening(
     }
 }
 
+/// After the vault was opened: the seals over rights entries are looked
+/// at (nothing is made), and if their key or index does not read, or is
+/// gone although the vault lists it (`crate::seal::SealState::Unreadable`),
+/// that is written into the log of hooks (`vault_seals_unreadable`,
+/// nothing beside it), so that a deletion from outside is never silent.
+/// The page "AI" says the same.
+fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
+    if !seals.unreadable_now() {
+        return;
+    }
+    if let Some(log) = log {
+        let _ = log.record(&crate::vault_lock::vault_entry(SEALS_UNREADABLE));
+    }
+}
+
+/// The word of the entry [`seals_after_opening`] writes; one of
+/// `crate::audit::VAULT_ACTIONS`.
+const SEALS_UNREADABLE: &str = "vault_seals_unreadable";
+
 fn stopped() -> Response {
     error(ErrorCode::Stopped, "the core has stopped")
 }
@@ -1723,7 +1742,7 @@ impl State {
             }
             Request::UnlockVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
-                let log = self.hook_log.clone();
+                let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     let answer =
                         with_vault(
@@ -1731,6 +1750,7 @@ impl State {
                             |vault| Ok(vault.unlock(&secret(&master))?),
                         );
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
+                    seals_after_opening(&seals, log.as_deref());
                     answer
                 });
                 return;
@@ -1851,11 +1871,12 @@ impl State {
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let record = self.record_store.clone();
-                let log = self.hook_log.clone();
+                let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
                     record_after_opening(record.as_deref(), vault, log.as_deref());
+                    seals_after_opening(&seals, log.as_deref());
                     answer
                 });
                 return;
@@ -5777,6 +5798,35 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finding H3 of the third review: seals whose key or index is gone
+    /// from the vault are never silent. After an opening that finds them
+    /// so, the log says it; after one that reads them, nothing is written.
+    #[test]
+    fn seals_that_do_not_read_after_an_opening_are_written_into_the_log() {
+        let place = tempfile::tempdir().unwrap();
+        let log = AuditLog::open(&place.path().join("hooks")).unwrap();
+        let broken = crate::seal::MemorySeals::open();
+        broken.put_raw(crate::seal::KEY_NAME, b"short");
+        seals_after_opening(&crate::seal::Seals::new(broken.clone()), Some(&log));
+        assert_eq!(
+            broken.get_raw(crate::seal::KEY_NAME),
+            Some(b"short".to_vec())
+        );
+        let fine = crate::seal::MemorySeals::open();
+        seals_after_opening(&crate::seal::Seals::new(fine.clone()), Some(&log));
+        assert_eq!(fine.writes(), 0, "looking makes nothing");
+
+        let read = log.recent(10).unwrap();
+        assert_eq!(read.damaged, 0);
+        let tools: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|entry| entry.tool.as_str())
+            .collect();
+        assert_eq!(tools, [SEALS_UNREADABLE]);
+        assert!(crate::audit::VAULT_ACTIONS.contains(&SEALS_UNREADABLE));
+    }
 
     #[tokio::test]
     async fn a_step_that_cannot_start_says_why_and_ends_as_lost() {

@@ -32,6 +32,9 @@
 //!   memory, and wiped at every lock ([`crate::secrets::HeldCopy`]).
 //! - **Nothing is guessed.** A key or an index that does not read is never
 //!   written over: then nothing counts as sealed ([`SealState::Unreadable`]).
+//!   One that is gone, although the vault lists it, does not read either
+//!   (`crate::secrets::OWN_SECRETS`): it is never taken for "never made",
+//!   and no new key or empty index takes its place (`read_or_make`).
 //! - **Without a vault** nothing can be sealed: entries count as stored, as
 //!   before seals ([`SealState::NoVault`]). The page "AI" says so. "No
 //!   vault" is believed only while none was seen in this run, by the seals
@@ -45,7 +48,7 @@
 //! removes a seal, and there must never be one: a client could grant itself
 //! rights with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -99,7 +102,9 @@ pub enum SealState {
     /// leaves behind beside the record counts as a vault seen.
     Gone,
     /// The vault is open, and its key or index of the seals does not read
-    /// (or the index is full): nothing counts as sealed.
+    /// or is gone although the vault lists it: nothing counts as sealed,
+    /// and which of the user's patterns hold cannot be said, so every
+    /// command asks.
     Unreadable,
     /// The vault is open and the seals are checked. `rollback_checked`:
     /// the vault is of format 3, which refuses an older index put back.
@@ -204,11 +209,17 @@ impl SealVault for VaultSeals {
 
 /// A place for the seals in memory, for tests: a vault that is not set up,
 /// locked or open as the test says, with nothing in it at first. It counts
-/// its writes, so that a test can show that nothing was written.
+/// its writes, so that a test can show that nothing was written. Like the
+/// vault it knows which names it ever kept: in format 3 one of them that is
+/// taken away ([`MemorySeals::take_away`]) does not read, as the vault
+/// refuses one of its own secrets whose file is gone.
 pub struct MemorySeals {
     state: Mutex<VaultState>,
     rollback_checked: AtomicBool,
     values: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Every name a value was ever kept under: what the sealed index of a
+    /// vault of format 3 lists.
+    listed: Mutex<BTreeSet<String>>,
     listeners: Mutex<Vec<Weak<dyn HeldCopy>>>,
     writes: AtomicUsize,
 }
@@ -219,6 +230,7 @@ impl MemorySeals {
             state: Mutex::new(state),
             rollback_checked: AtomicBool::new(true),
             values: Mutex::new(BTreeMap::new()),
+            listed: Mutex::new(BTreeSet::new()),
             listeners: Mutex::new(Vec::new()),
             writes: AtomicUsize::new(0),
         })
@@ -261,6 +273,14 @@ impl MemorySeals {
         self.lock();
         *lock(&self.state) = VaultState::NotSetUp;
         lock(&self.values).clear();
+        lock(&self.listed).clear();
+    }
+
+    /// Takes the value under a name away, as whoever can write the files
+    /// of the vault deletes its file (or leaves a note of a deletion
+    /// beside it): the vault still lists it.
+    pub fn take_away(&self, name: &str) {
+        lock(&self.values).remove(name);
     }
 
     /// A vault of format 2: an older index can be put back.
@@ -283,6 +303,7 @@ impl MemorySeals {
     /// vault of format 2 lets anybody put an older copy back).
     pub fn put_raw(&self, name: &str, value: &[u8]) {
         lock(&self.values).insert(name.to_owned(), value.to_vec());
+        lock(&self.listed).insert(name.to_owned());
     }
 }
 
@@ -303,7 +324,16 @@ impl SealVault for MemorySeals {
         if !self.is_open() {
             return Err(VaultUnreadable);
         }
-        Ok(lock(&self.values).get(name).cloned().map(Zeroizing::new))
+        match lock(&self.values).get(name).cloned() {
+            Some(value) => Ok(Some(Zeroizing::new(value))),
+            // Listed and gone: what the vault of format 3 says of one of
+            // Mimir's own secrets (`crate::secrets::OWN_SECRETS`). Format 2
+            // cannot tell it from one never kept.
+            None if self.rollback_checked() && lock(&self.listed).contains(name) => {
+                Err(VaultUnreadable)
+            }
+            None => Ok(None),
+        }
     }
 
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
@@ -674,6 +704,18 @@ impl Seals {
         Some(opened)
     }
 
+    /// Whether the key or the index of the seals does not read right now,
+    /// or is gone although the vault lists it ([`SealState::Unreadable`]):
+    /// looked at without making anything and without keeping it, for the
+    /// log after an opening of the vault. `false` without a vault, while it
+    /// is not open, and where nothing of the seals was ever kept.
+    pub fn unreadable_now(&self) -> bool {
+        let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        inner.vault.is_open() && matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable)
+    }
+
     /// The user ended the vault in the window: from now on there is no
     /// vault, and entries count as stored (as at a start without one).
     pub fn vault_ended(&self) {
@@ -950,39 +992,96 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The key and the index as they are, or made if neither is there yet. A
-/// key that is missing is made anew with an empty index: the old seals
-/// could not be checked without it, so every entry waits for the user's
-/// word again. Whatever does not read gives `None`, and nothing is written
-/// over it.
+/// What the vault keeps of the seals, as read, before anything is made.
+enum Kept {
+    /// The key and the index read.
+    Read(Opened),
+    /// Nothing of them was ever kept, or an empty index alone (a crash
+    /// between its write and the key's): a key may be made.
+    Fresh { index_there: bool },
+    /// [`SealState::Unreadable`]: nothing counts as sealed, and nothing is
+    /// made or written over what is there.
+    Unreadable,
+}
+
+/// The key and the index as the vault keeps them. The one place that
+/// decides what may be made anew; unreadable ([`Kept::Unreadable`]) is:
+///
+/// - a key or an index that does not read;
+/// - a key or an index the vault lists and whose file is gone, or that a
+///   note says was deleted: the vault of format 3 refuses them
+///   (`crate::secrets::OWN_SECRETS`), and that is taken as it is, never as
+///   "none";
+/// - no key beside an index that holds seals: a new key would make every
+///   seal in it worthless, and the empty index it needs would be written
+///   over the one there;
+/// - a key without an index in a vault of format 2, which cannot tell an
+///   index deleted from its directory from one never written.
+fn read_kept(vault: &dyn SealVault) -> Kept {
+    let Ok(kept_key) = vault.get(KEY_NAME) else {
+        return Kept::Unreadable;
+    };
+    let kept_index = match vault.get(INDEX_NAME) {
+        Ok(Some(bytes)) => match Index::read(&bytes) {
+            Some(index) => Some(index),
+            None => return Kept::Unreadable,
+        },
+        Ok(None) => None,
+        Err(VaultUnreadable) => return Kept::Unreadable,
+    };
+    match (kept_key, kept_index) {
+        (Some(bytes), index) => {
+            let Ok(bytes) = <[u8; KEY_LENGTH]>::try_from(bytes.as_slice()) else {
+                return Kept::Unreadable;
+            };
+            let index = match index {
+                Some(index) => index,
+                // Format 3: the vault does not list it, so it was never
+                // written (a crash of an older build between key and
+                // index).
+                None if vault.rollback_checked() => Index::default(),
+                None => return Kept::Unreadable,
+            };
+            Kept::Read(Opened {
+                key: Arc::new(SealKey(Zeroizing::new(bytes))),
+                index,
+            })
+        }
+        (None, Some(index)) if !index.seals.is_empty() => Kept::Unreadable,
+        (None, index) => Kept::Fresh {
+            index_there: index.is_some(),
+        },
+    }
+}
+
+/// The key and the index as they are, or made where nothing of them was
+/// ever kept ([`read_kept`]). `None` ([`SealState::Unreadable`]) for
+/// whatever does not read, and nothing is written over it.
+///
+/// A key is made only where no seal can be lost by it: with no index, or
+/// an empty one. The empty index is written first, then the key, so that a
+/// crash between the two leaves an empty index and no key, which the next
+/// opening finishes.
 fn read_or_make(vault: &dyn SealVault) -> Option<Opened> {
-    let key = match vault.get(KEY_NAME).ok()? {
-        Some(bytes) => {
-            let bytes: [u8; KEY_LENGTH] = bytes.as_slice().try_into().ok()?;
-            SealKey(Zeroizing::new(bytes))
-        }
-        None => {
-            let made = random_key()?;
-            vault.put(KEY_NAME, made.0.as_slice()).ok()?;
-            // The index of a key that is gone is of no use, and an empty
-            // one takes its place.
-            let empty = Index::default().write()?;
-            vault.put(INDEX_NAME, &empty).ok()?;
-            // Read back, so that what counts is what the vault keeps.
-            let back = vault.get(KEY_NAME).ok()??;
-            if back.as_slice() != made.0.as_slice() {
-                return None;
-            }
-            made
-        }
+    let index_there = match read_kept(vault) {
+        Kept::Read(opened) => return Some(opened),
+        Kept::Unreadable => return None,
+        Kept::Fresh { index_there } => index_there,
     };
-    let index = match vault.get(INDEX_NAME).ok()? {
-        Some(bytes) => Index::read(&bytes)?,
-        None => Index::default(),
-    };
+    if !index_there {
+        let empty = Index::default().write()?;
+        vault.put(INDEX_NAME, &empty).ok()?;
+    }
+    let made = random_key()?;
+    vault.put(KEY_NAME, made.0.as_slice()).ok()?;
+    // Read back, so that what counts is what the vault keeps.
+    let back = vault.get(KEY_NAME).ok()??;
+    if back.as_slice() != made.0.as_slice() {
+        return None;
+    }
     Some(Opened {
-        key: Arc::new(key),
-        index,
+        key: Arc::new(made),
+        index: Index::default(),
     })
 }
 

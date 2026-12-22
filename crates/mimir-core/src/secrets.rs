@@ -24,7 +24,7 @@
 //!   is open and is wiped when it is locked. What is kept (the names) can
 //!   be listed without the key, and a secret can be deleted without it:
 //!   whoever wants a secret gone does not have to prove that they could
-//!   read it.
+//!   read it. Mimir's own secrets ([`OWN_SECRETS`]) are the exception.
 //! - **Nothing is guessed.** A file that does not open is damaged, and the
 //!   answer says so. Why is not passed on: a reason could quote the file.
 //! - Files are for their owner alone (0600 in a directory with 0700) and
@@ -60,7 +60,10 @@
 //!   vault and bound to the head. A secret whose file is older than the
 //!   index says (copied back), one that is gone, and one the index does
 //!   not know are found and named ([`Vault::findings`]); the first and the
-//!   last are refused.
+//!   last are refused. One of Mimir's own secrets ([`OWN_SECRETS`]) that
+//!   is gone is refused as well, and a note of a deletion while locked
+//!   counts for nothing for it: Mimir would otherwise make it anew and lose
+//!   what it protected without a word.
 //! - **A vault of format 2 is taken over once, on the owner's word**
 //!   ([`Vault::take_over`]), never by itself. Until then it works as it
 //!   did, without the two safeguards above.
@@ -182,6 +185,25 @@ const MAX_HEAD: u64 = 4 << 20;
 /// The ending of the note a secret that was deleted while the vault was
 /// locked leaves behind: without the key the index cannot say so.
 const GONE_ENDING: &str = ".gone";
+/// The secrets Mimir keeps in the vault for itself and relies on: the key
+/// and the index of the seals over rights entries (`crate::seal`), and the
+/// private key of the record of the agents (`crate::record_seal`). Mimir
+/// never deletes one of them while the vault is locked, and whoever finds
+/// one gone would make it anew and lose what it protected without a word.
+/// So in a vault of format 3 a note of a deletion counts for nothing for
+/// them, and one that the sealed index lists and whose file is gone is
+/// damaged, never absent (`handed_out`).
+pub const OWN_SECRETS: [&str; 3] = [
+    crate::seal::KEY_NAME,
+    crate::seal::INDEX_NAME,
+    crate::record_seal::RECORD_KEY,
+];
+
+/// Whether this is one of [`OWN_SECRETS`].
+pub fn is_own(id: &SecretId) -> bool {
+    OWN_SECRETS.contains(&id.as_str())
+}
+
 /// The directory of entries of a vault that got a new key: this, and 16
 /// hex digits. A vault that was set up has [`ENTRIES`].
 const ENTRIES_PREFIX: &str = "secrets-";
@@ -665,7 +687,9 @@ pub struct Findings {
     pub foreign: Vec<SecretId>,
     /// Deleted while the vault was locked: told, and no fault. (Without
     /// the key the index could not say so; whoever can write the files can
-    /// delete one this way as well, which is why it is named.)
+    /// delete one this way as well, which is why it is named.) Never one
+    /// of [`OWN_SECRETS`]: for them a note counts for nothing, and a file
+    /// that is gone is `missing`.
     pub deleted_while_locked: Vec<SecretId>,
 }
 
@@ -2087,11 +2111,7 @@ impl Vault {
         if let Some(HeadOnDisk::Now(head)) = &head {
             if head.format == FORMAT {
                 let index = open_index(key, head)?;
-                return match judge(key, &entries, &index, id)? {
-                    Judged::Fine { secret, .. } => Ok(Some(secret)),
-                    Judged::Absent | Judged::Missing | Judged::DeletedWhileLocked => Ok(None),
-                    Judged::RolledBack | Judged::Foreign => Err(SecretError::Damaged),
-                };
+                return handed_out(id, judge(key, &entries, &index, id)?);
             }
         }
         let Some(text) = read_small(&entries.join(id.file_name()), MAX_FILE)? else {
@@ -2118,8 +2138,9 @@ impl SecretSource for Vault {
 
     /// In format 3 a secret is handed out only if its file is the write the
     /// index names; one that is older (copied back) or that the index does
-    /// not know is refused as damaged, and one that is gone is not there.
-    /// [`Vault::findings`] names each of them.
+    /// not know is refused as damaged, and one that is gone is not there,
+    /// except one of [`OWN_SECRETS`], which is damaged then
+    /// (`handed_out`). [`Vault::findings`] names each of them.
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
         let _turn = self.turn();
         let key = self.opened()?;
@@ -2158,7 +2179,9 @@ impl SecretSource for Vault {
     /// to prove that they could read it. In format 3 an open vault strikes
     /// it from the index as well (in steps, as a write); a locked one
     /// cannot, and leaves a note beside it instead, which the next write
-    /// of the index takes in and [`Vault::findings`] names until then.
+    /// of the index takes in and [`Vault::findings`] names until then. One
+    /// of [`OWN_SECRETS`] is not deleted while the vault is locked
+    /// ([`SecretError::Locked`]): a note counts for nothing for them.
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
         let _turn = self.turn();
         let head = self.head()?;
@@ -2172,6 +2195,9 @@ impl SecretSource for Vault {
             return remove_entry_file(&file, &entries);
         };
         let key = self.key().clone();
+        if key.is_none() && is_own(id) {
+            return Err(SecretError::Locked);
+        }
         // Deleting a secret of the open vault is a use of it.
         self.touch();
         let Some(key) = key else {
@@ -2851,7 +2877,11 @@ fn judge(
     index: &Index,
     id: &SecretId,
 ) -> Result<Judged, SecretError> {
-    let noted = fs::symlink_metadata(entries.join(gone_note(id))).is_ok();
+    // A note of a deletion while locked is written by whoever deletes
+    // without the key; Mimir never deletes one of its own secrets so
+    // ([`Vault::delete`]). For them a note counts for nothing: their file
+    // is judged as if there were none.
+    let noted = !is_own(id) && fs::symlink_metadata(entries.join(gone_note(id))).is_ok();
     // `None`: no file; `Some(None)`: a file that does not open as this
     // secret; else the secret with the number of its write.
     let found = match read_small(&entries.join(id.file_name()), MAX_FILE) {
@@ -2892,6 +2922,27 @@ fn judge(
     })
 }
 
+/// What a read of the secret `id` of a vault of format 3 gives, by what
+/// [`judge`] found: the one place that decides between "not there" and
+/// "damaged".
+///
+/// A secret the sealed index lists and whose file is gone (`Missing`), or
+/// that a note says was deleted while the vault was locked, is not there
+/// for a secret of the user's: the page of the vault names it, and the user
+/// types it anew. For one of [`OWN_SECRETS`] it is damaged: Mimir would
+/// otherwise make it anew and lose, without a word, what it protected (the
+/// seals over rights entries, the user's dangerous patterns, what the
+/// record sealed).
+fn handed_out(id: &SecretId, judged: Judged) -> Result<Option<Secret>, SecretError> {
+    match judged {
+        Judged::Fine { secret, .. } => Ok(Some(secret)),
+        Judged::Absent => Ok(None),
+        Judged::Missing | Judged::DeletedWhileLocked if is_own(id) => Err(SecretError::Damaged),
+        Judged::Missing | Judged::DeletedWhileLocked => Ok(None),
+        Judged::RolledBack | Judged::Foreign => Err(SecretError::Damaged),
+    }
+}
+
 /// The secret in the text of an entry of format 3, and the number of its
 /// write; `None` if it does not open as this secret under this key.
 fn opened_entry(key: &VaultKey, id: &SecretId, text: &str) -> Option<(Secret, u64)> {
@@ -2912,7 +2963,8 @@ fn opened_entry(key: &VaultKey, id: &SecretId, text: &str) -> Option<(Secret, u6
 /// behind: a write that was begun takes the number its file has, one that
 /// never got to its file goes; a deletion that was begun is finished; a
 /// secret with a note of a deletion while locked goes. Says whether the
-/// index changed, and the notes that may go once it is written.
+/// index changed, and the notes that may go once it is written. A note for
+/// one of [`OWN_SECRETS`] is left as it is and changes nothing.
 fn settle(
     key: &VaultKey,
     entries: &Path,
@@ -2929,6 +2981,12 @@ fn settle(
             let Some(id) = of_gone_note(name) else {
                 continue;
             };
+            // Mimir never writes such a note for one of its own secrets:
+            // it takes away neither the file nor the place in the index
+            // ([`judge`] does not read it either).
+            if is_own(&id) {
+                continue;
+            }
             if found.file_type().is_ok_and(|kind| kind.is_file()) {
                 remove_entry_file(&entries.join(id.file_name()), entries)?;
                 index.drop_id(&id);

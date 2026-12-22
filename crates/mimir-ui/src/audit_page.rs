@@ -521,6 +521,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_locked_screen" => "audit.tool_vault_locked_screen",
         "vault_record_key_swapped" => "audit.tool_vault_record_key_swapped",
         "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
+        "vault_seals_unreadable" => "audit.tool_vault_seals_unreadable",
         _ => return as_data(&entry.tool),
     };
     t!(key).into_owned()

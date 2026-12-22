@@ -16,7 +16,10 @@ use mimir_core::access::{
     SEAL_CONFIRMED, SEAL_DISCARDED,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
-use mimir_core::seal::{MemorySeals, SealState, Seals, INDEX_NAME, PROFILE_KIND, SESSION_KIND};
+use mimir_core::seal::{
+    MemorySeals, SealState, Seals, INDEX_NAME, KEY_NAME, PROFILE_KIND, SESSION_KIND,
+};
+use mimir_core::secrets::{Secret, Vault};
 use mimir_core::store::Store;
 use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
@@ -865,6 +868,150 @@ fn a_vault_that_vanishes_in_the_run_is_taken_as_locked() {
     setup.seals.vault_ended();
     assert_eq!(setup.gate.seal_state(), SealState::NoVault);
     assert_eq!(setup.gate.rules().len(), 1);
+}
+
+// The key or the index of the seals taken away (finding H3 of the third
+// review): never silent, never made anew over seals that were there.
+
+/// The whole attack as it happens, on a real vault of format 3: whoever
+/// can write the user's files, without the vault, deletes the index of the
+/// seals and the file of a pattern. Before, the vault said the index was
+/// not there, an empty one took its place, the pattern was gone for the
+/// gate and the checking hook, and nothing was doubtful.
+#[test]
+fn the_index_of_the_seals_deleted_with_a_pattern_is_never_silent() {
+    let vault_place = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::open(vault_place.path()));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(directory.path()).unwrap());
+    let log = Arc::new(Log(Mutex::new(Vec::new())));
+    // A start of Mimir: a gate with seals read anew from the vault.
+    let start = || {
+        let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
+        gate.set_settings(AccessSettings {
+            enabled: true,
+            levels: Levels {
+                read: true,
+                navigate: true,
+                write: true,
+                run: true,
+            },
+        });
+        gate.use_seals(Seals::of_vault(vault.clone()));
+        gate.use_store(store.clone(), directory.path().to_owned());
+        gate
+    };
+    let gate = start();
+    assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(gate.add_own_pattern(&words));
+    let id = gate.own_patterns()[0].id.clone();
+    assert_eq!(gate.rules().len(), 1);
+
+    vault.lock();
+    // A set-up vault keeps its secrets in "secrets", each in a file named
+    // after it.
+    let index_file = vault_place
+        .path()
+        .join("secrets")
+        .join(format!("{INDEX_NAME}.json"));
+    std::fs::remove_file(&index_file).unwrap();
+    assert!(store.delete(DANGER_KIND, &id).unwrap());
+    vault.unlock(&master).unwrap();
+
+    let gate = start();
+    assert_eq!(gate.seal_state(), SealState::Unreadable);
+    assert!(gate.rules().is_empty(), "no rule counts");
+    assert!(gate.pattern_reading().doubtful, "every command asks");
+    assert!(!index_file.exists(), "no empty index takes its place");
+    assert!(vault
+        .findings()
+        .unwrap()
+        .missing
+        .iter()
+        .any(|missing| missing.as_str() == INDEX_NAME));
+}
+
+/// Format 2 cannot tell a key deleted from one never made: but beside an
+/// index that holds seals a new key would make every one worthless, and
+/// the empty index it needs would be written over the one there.
+#[test]
+fn in_format_2_a_key_gone_beside_seals_is_not_made_anew() {
+    let place = MemorySeals::open();
+    place.set_rollback_checked(false);
+    let setup = setup_with(place);
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    let index = setup.place.get_raw(INDEX_NAME).unwrap();
+    setup.place.lock();
+    setup.place.take_away(KEY_NAME);
+    setup.place.unlock();
+    let writes = setup.place.writes();
+
+    assert_eq!(setup.gate.seal_state(), SealState::Unreadable);
+    assert!(setup.gate.rules().is_empty());
+    assert_eq!(setup.place.writes(), writes, "nothing is written");
+    assert_eq!(setup.place.get_raw(INDEX_NAME), Some(index));
+    assert!(setup.place.get_raw(KEY_NAME).is_none());
+}
+
+/// Format 2 cannot tell an index deleted from one never written: beside a
+/// key there always was one, so a missing one is taken as unreadable, not
+/// as empty.
+#[test]
+fn in_format_2_an_index_gone_beside_its_key_seals_nothing() {
+    let place = MemorySeals::open();
+    place.set_rollback_checked(false);
+    let setup = setup_with(place);
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
+    setup.place.lock();
+    setup.place.take_away(INDEX_NAME);
+    setup.place.unlock();
+    let writes = setup.place.writes();
+
+    assert_eq!(setup.gate.seal_state(), SealState::Unreadable);
+    assert!(setup.gate.rules().is_empty());
+    assert!(!setup.gate.add_rule(&Allows::Tool("close_pane".to_owned())));
+    assert_eq!(setup.place.writes(), writes, "nothing is written");
+    assert!(setup.place.get_raw(INDEX_NAME).is_none());
+}
+
+/// While the seals do not read, which patterns hold cannot be said: every
+/// command asks, and the patterns the last read kept hold as well.
+#[test]
+fn with_the_seals_unreadable_every_command_asks_and_the_patterns_last_read_hold() {
+    let setup = setup();
+    let words = vec!["terraform".to_owned(), "apply".to_owned()];
+    assert!(setup.gate.add_own_pattern(&words));
+    let id = setup.gate.own_patterns()[0].id.clone();
+    setup.place.lock();
+    setup.place.take_away(INDEX_NAME);
+    let _ = setup.store.delete(DANGER_KIND, &id);
+    setup.place.unlock();
+
+    assert_eq!(setup.gate.seal_state(), SealState::Unreadable);
+    let reading = setup.gate.pattern_reading();
+    assert!(reading.doubtful, "every command asks");
+    assert!(reading.patterns.iter().any(|own| own.words == words));
+}
+
+/// A vault that never had seals still makes them, in the order that a
+/// crash between the two steps can finish: the empty index first.
+#[test]
+fn a_vault_without_seals_makes_its_index_first_and_then_its_key() {
+    let place = MemorySeals::open();
+    // A crash after the empty index, before the key.
+    place.put_raw(INDEX_NAME, b"{\"version\":1,\"seals\":[]}");
+    let setup = setup_with(place);
+    assert_eq!(
+        setup.gate.seal_state(),
+        SealState::Open {
+            rollback_checked: true
+        }
+    );
+    assert!(setup.place.get_raw(KEY_NAME).is_some());
+    assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
 }
 
 // No client seals.

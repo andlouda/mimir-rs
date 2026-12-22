@@ -701,8 +701,9 @@ pub struct PatternReading {
     /// pair of words once.
     pub patterns: Vec<OwnPattern>,
     /// It cannot be said which patterns hold: a file of a pattern or a
-    /// seal does not read, or the vault is locked and its seals were never
-    /// read in this run. Then every command asks.
+    /// seal does not read, the key or the index of the seals does not read
+    /// or is gone ([`SealState::Unreadable`]), or the vault is locked and
+    /// its seals were never read in this run. Then every command asks.
     pub doubtful: bool,
 }
 
@@ -740,7 +741,14 @@ pub fn read_patterns(store: &Store, seals: &Seals) -> PatternReading {
             Some(opened.kept(DANGER_KIND))
         }
         Reading::Unsealed => Some(Vec::new()),
-        Reading::Withheld(_) => seals.remembered(),
+        Reading::Withheld(state) => {
+            // The key or the index of the seals does not read, or is gone
+            // although the vault lists it: what it held cannot be told, also
+            // not whether a pattern was removed since the last read. What
+            // that read kept holds as well.
+            doubtful |= state == SealState::Unreadable;
+            seals.remembered()
+        }
     };
     match kept {
         Some(kept) => {

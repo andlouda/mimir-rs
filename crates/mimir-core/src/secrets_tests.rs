@@ -725,6 +725,128 @@ fn a_secret_deleted_while_the_vault_was_locked_is_told_and_then_taken_in() {
     assert_eq!(notes, 0);
 }
 
+// Mimir's own secrets (finding H3 of the third review): one that is gone
+// is damaged, never absent, and a note of a deletion counts for nothing.
+
+/// A vault of format 3 that is set up and open, with the key and the index
+/// of the seals made by a first reading of the seals.
+fn vault_with_seals(directory: &Path) -> Arc<Vault> {
+    let vault = Arc::new(Vault::open(directory));
+    vault.set_up(&secret(MASTER)).unwrap();
+    let seals = crate::seal::Seals::of_vault(vault.clone());
+    assert_eq!(
+        seals.state(),
+        crate::seal::SealState::Open {
+            rollback_checked: true
+        },
+        "a vault that never had seals makes them"
+    );
+    vault
+}
+
+#[test]
+fn the_key_of_the_seals_taken_away_is_damaged_and_never_made_anew() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = vault_with_seals(place.path());
+    let key = id(crate::seal::KEY_NAME);
+    let file = place.path().join(ENTRIES).join(key.file_name());
+    assert!(vault.get(&key).unwrap().is_some());
+
+    // Whoever can write the files, without the vault, deletes the key.
+    vault.lock();
+    std::fs::remove_file(&file).unwrap();
+    vault.unlock(&secret(MASTER)).unwrap();
+
+    // The vault lists it: it is damaged, not "never made". (Before, the
+    // vault said it was not there, and the seals made a new key with an
+    // empty index over the old one, without a word.)
+    assert_eq!(vault.get(&key).map(|_| ()), Err(SecretError::Damaged));
+    assert_eq!(
+        vault.get_quietly(&key).map(|_| ()),
+        Err(SecretError::Damaged)
+    );
+    assert_eq!(vault.findings().unwrap().missing, vec![key.clone()]);
+    // A new start of Mimir: the seals do not read, and nothing is made.
+    let seals = crate::seal::Seals::of_vault(vault.clone());
+    assert_eq!(seals.state(), crate::seal::SealState::Unreadable);
+    assert!(std::fs::symlink_metadata(&file).is_err(), "no new key");
+}
+
+#[test]
+fn a_note_of_a_deletion_takes_away_none_of_mimirs_own_secrets() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = vault_with_seals(place.path());
+    let index = id(crate::seal::INDEX_NAME);
+    let entries = place.path().join(ENTRIES);
+    let file = entries.join(index.file_name());
+
+    // Mimir itself does not delete one of them while the vault is locked.
+    vault.lock();
+    assert_eq!(vault.delete(&index), Err(SecretError::Locked));
+    assert!(file.exists());
+    // Whoever can write the files leaves the note by hand.
+    std::fs::write(entries.join(gone_note(&index)), b"").unwrap();
+    vault.unlock(&secret(MASTER)).unwrap();
+
+    // The note counts for nothing: the index of the seals is there, also
+    // after a write of the vault's index, which takes notes in. (Before,
+    // the vault said it was deleted while locked and handed out nothing,
+    // and the next write removed the file and struck it from the index.)
+    assert!(vault.get(&index).unwrap().is_some());
+    let (login, value) = kept().remove(0);
+    vault.put(&login, &secret(value)).unwrap();
+    assert!(vault.get(&index).unwrap().is_some());
+    assert!(file.exists());
+    assert!(vault.findings().unwrap().is_clean());
+
+    // With its file gone as well it is missing, a fault, and stays so
+    // after the next write.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(vault.get(&index).map(|_| ()), Err(SecretError::Damaged));
+    let found = vault.findings().unwrap();
+    assert_eq!(found.missing, vec![index.clone()]);
+    assert!(found.deleted_while_locked.is_empty());
+    vault.put(&login, &secret(value)).unwrap();
+    assert_eq!(vault.get(&index).map(|_| ()), Err(SecretError::Damaged));
+    let seals = crate::seal::Seals::of_vault(vault.clone());
+    assert_eq!(seals.state(), crate::seal::SealState::Unreadable);
+    assert!(!file.exists(), "no empty index takes its place");
+}
+
+#[test]
+fn the_key_of_the_record_taken_away_is_damaged_not_absent() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Vault::open(place.path());
+    vault.set_up(&secret(MASTER)).unwrap();
+    let record = id(crate::record_seal::RECORD_KEY);
+    // A made-up value: the record checks its length when it reads it.
+    vault.put(&record, &secret("made-up-record-key")).unwrap();
+    std::fs::remove_file(place.path().join(ENTRIES).join(record.file_name())).unwrap();
+    // Before, `Ok(None)`: the record made a new key, and what was sealed
+    // to the old one stayed unread without a fault being named.
+    assert_eq!(
+        vault.get_quietly(&record).map(|_| ()),
+        Err(SecretError::Damaged)
+    );
+    // A secret of the user's that is gone is still "not there": the page
+    // of the vault names it, and the user types it anew.
+    let (login, value) = kept().remove(0);
+    vault.put(&login, &secret(value)).unwrap();
+    std::fs::remove_file(place.path().join(ENTRIES).join(login.file_name())).unwrap();
+    assert_eq!(vault.get(&login).map(|found| found.is_some()), Ok(false));
+    assert_eq!(vault.findings().unwrap().missing, vec![record, login]);
+}
+
+#[test]
+fn the_own_secrets_are_the_names_mimir_keeps_for_itself() {
+    for name in OWN_SECRETS {
+        let named = SecretId::new(name).expect("a usable name");
+        assert!(is_own(&named));
+        assert!(!may_leave_in_export(&named), "{name}");
+    }
+    assert!(!is_own(&kept()[0].0));
+}
+
 #[test]
 fn a_write_that_broke_off_between_index_and_file_is_no_attack() {
     let place = tempfile::tempdir().unwrap();

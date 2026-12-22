@@ -394,6 +394,7 @@ mod tests {
             "vault_auto_lock_changed",
             crate::record::KEY_SWAPPED_WORD,
             crate::record::KEY_ORPHANED_WORD,
+            "vault_seals_unreadable",
         ];
         for tool in tools {
             log.record(&vault_entry(tool)).unwrap();
